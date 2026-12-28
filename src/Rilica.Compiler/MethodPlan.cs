@@ -30,7 +30,7 @@ namespace Rilica.Compiler;
 internal sealed class MethodPlan
 {
     /// <summary>The plan that says to compile the function as one method whatever its size: nothing else was possible.</summary>
-    public static readonly MethodPlan Whole = new() { PartOf = [], Frequencies = [], Entries = [0], Costs = [], BytesPerInstruction = 0, Share = 0, Reserve = 0, OwnsAllocas = false };
+    public static readonly MethodPlan Whole = new() { PartOf = [], Frequencies = [], Entries = [0], Costs = [], BytesPerInstruction = 0, Share = 0, Reserve = 0, OwnsAllocas = false, InlinesParts = false };
 
     /// <summary>By the block: its part. 0 is the function's own method.</summary>
     public required int[] PartOf { get; init; }
@@ -56,13 +56,25 @@ internal sealed class MethodPlan
     /// <summary>Whether what a block allocates is its method's memory.</summary>
     public required bool OwnsAllocas { get; init; }
 
+    /// <summary>Whether the JIT is to put the likeliest parts into the function's method again.</summary>
+    public required bool InlinesParts { get; init; }
+
     public bool IsSplit => Entries.Length > 1;
 
     /// <summary>
     /// What a method costs besides its calls, in runs of the function's most frequent block. A larger number makes fewer and larger
-    /// parts, more of them where the function runs often.
+    /// parts, more of them where the function runs often. (With 0.001 whole instructions of an interpreter were parts where only their less likely
+    /// ways had to be: PCRE2 ran up to 15% more instructions.)
     /// </summary>
-    private const double MethodCost = 0.001;
+    private const double MethodCost = 0.0002;
+
+    /// <summary>
+    /// The same for a function that calls itself, by way of others too, none of whose parts is inlined again. An interpreter that does so for each
+    /// call of its program is entered about as often as it runs an instruction, and pays each time for the registers and the frame of all its code:
+    /// QuickJS's calls took 1.10 of the time on an Apple M4 with the smaller parts, and 1.13 with them inlined, though they ran none of them. And
+    /// each level of a recursion has the frame, which is several times as large with the locals of the parts in it.
+    /// </summary>
+    private const double MethodCostOfRecursive = 0.001;
 
     // What the call of a part adds to the function's method, and what a part has besides its blocks: an estimate,
     // since the methods are measured once they are made
@@ -78,7 +90,9 @@ internal sealed class MethodPlan
     /// Makes the plan of a function whose method was measured, or null where no parts make every method fit.
     /// </summary>
     /// <param name="ownsAllocas">Whether memory that a block allocates is the method's, and gone when that returns.</param>
-    public static MethodPlan? Make(Function function, ILMeasure[] costs, double bytesPerInstruction, MethodLimits limits, double share, long reserve, bool ownsAllocas)
+    /// <param name="isRecursive">Whether the function may be called again before it has returned (<see cref="ModuleCompiler.IsRecursive"/>).</param>
+    public static MethodPlan? Make(
+        Function function, ILMeasure[] costs, double bytesPerInstruction, MethodLimits limits, double share, long reserve, bool ownsAllocas, bool isRecursive)
     {
         var blocks = function.Blocks;
         int count = blocks.Count;
@@ -99,6 +113,7 @@ internal sealed class MethodPlan
 
         bool Fits(ILMeasure measure) => ShareOf(limits, measure, measure.Instructions * bytesPerInstruction) <= share;
         var frequencies = BlockFrequencies.Of(function, dominators);
+        double methodCost = isRecursive ? MethodCostOfRecursive : MethodCost;
         if ((ChooseAtOnce() ?? ChooseOneByOne()) is not { } entries)
         {
             return null;
@@ -130,6 +145,7 @@ internal sealed class MethodPlan
             Share = share,
             Reserve = reserve,
             OwnsAllocas = ownsAllocas,
+            InlinesParts = !isRecursive,
         };
 
         // What a block and all it dominates come to, with a call for each of the parts that there are. (A block that ends with a
@@ -214,7 +230,7 @@ internal sealed class MethodPlan
                 for (int i = order.Count - 1; i >= 1; i--)
                 {
                     int block = order[i];
-                    double own = sizes[block] > 0 ? (sizes[block] * worth) - (frequencies[block] / most) - MethodCost : 0;
+                    double own = sizes[block] > 0 ? (sizes[block] * worth) - (frequencies[block] / most) - methodCost : 0;
                     if (own > best[block])
                     {
                         best[block] = own;

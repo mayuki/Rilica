@@ -126,6 +126,118 @@ internal sealed partial class ModuleCompiler
         }
     }
 
+    private HashSet<Function>? _recursive;
+
+    /// <summary>
+    /// Whether a function may be called again before it has returned: it calls itself, or something that comes to call it. Only calls by name count,
+    /// and those through a pointer of which it is known what they call. What any other pointer calls is not known, and that it may be any
+    /// function says nothing.
+    /// </summary>
+    public bool IsRecursive(Function function) => (_recursive ??= FindRecursive()).Contains(function);
+
+    /// <summary>The functions on a way of calls that comes back to where it began: the strongly connected components of the calls (Tarjan's algorithm).</summary>
+    private HashSet<Function> FindRecursive()
+    {
+        var found = new HashSet<Function>(ReferenceEqualityComparer.Instance);
+        int count = 0;
+        var numbers = new Dictionary<Function, int>(ReferenceEqualityComparer.Instance);
+        var lowest = new Dictionary<Function, int>(ReferenceEqualityComparer.Instance);
+        var open = new Stack<Function>();
+        var isOpen = new HashSet<Function>(ReferenceEqualityComparer.Instance);
+
+        // (A program's functions call one another thousands deep: the way that is being gone is a stack of its own)
+        var way = new Stack<(Function Function, IEnumerator<Function> Called)>();
+        foreach (var first in _inliningPositions.Keys)
+        {
+            if (!numbers.ContainsKey(first))
+            {
+                Enter(first);
+            }
+
+            while (way.TryPeek(out var at))
+            {
+                if (at.Called.MoveNext())
+                {
+                    var called = at.Called.Current;
+                    if (called == at.Function)
+                    {
+                        found.Add(called);
+                    }
+                    else if (!numbers.TryGetValue(called, out int number))
+                    {
+                        Enter(called);
+                    }
+                    else if (isOpen.Contains(called))
+                    {
+                        lowest[at.Function] = Math.Min(lowest[at.Function], number);
+                    }
+
+                    continue;
+                }
+
+                way.Pop();
+                if (way.TryPeek(out var caller))
+                {
+                    lowest[caller.Function] = Math.Min(lowest[caller.Function], lowest[at.Function]);
+                }
+
+                if (lowest[at.Function] == numbers[at.Function])
+                {
+                    // All since it was entered that are still open come back to it
+                    bool isAlone = open.Peek() == at.Function;
+                    Function member;
+                    do
+                    {
+                        member = open.Pop();
+                        isOpen.Remove(member);
+                        if (!isAlone)
+                        {
+                            found.Add(member);
+                        }
+                    }
+                    while (member != at.Function);
+                }
+            }
+        }
+
+        return found;
+
+        void Enter(Function function)
+        {
+            numbers[function] = lowest[function] = count++;
+            open.Push(function);
+            isOpen.Add(function);
+            way.Push((function, CalledBy(function).GetEnumerator()));
+        }
+
+        IEnumerable<Function> CalledBy(Function function)
+        {
+            foreach (var call in function.Blocks.SelectMany(static block => block.Instructions).OfType<CallInst>())
+            {
+                if (call.ForMachineCode is { } other)
+                {
+                    yield return other;
+                }
+
+                foreach (var target in CalleesOf(call) ?? [])
+                {
+                    yield return target.Function;
+                }
+
+                var called = call.Callee switch
+                {
+                    Function callee => Program.ResolveFunction(callee),
+                    GlobalAlias alias => Program.ResolveFunction(alias),
+                    _ => null,
+                };
+                if (called is DefinedFunction defined)
+                {
+                    yield return defined.Function;
+                }
+            }
+        }
+    }
+
     private HashSet<Function>? _referredTo;
 
     /// <summary>

@@ -242,37 +242,35 @@ internal sealed partial class FunctionCompiler
         int end = _il.Count;
         EmitPrologue();
         int moved = _il.Count - end;
-        byte[]? locals = null, partLocals = null;
-        if (_locals.Count > 0)
+        var types = new SigType[_locals.Count];
+        for (int i = 0; i < types.Length; i++)
         {
-            var types = new SigType[_locals.Count];
-            for (int i = 0; i < types.Length; i++)
-            {
-                types[i] = i == _frameVariable ? SigType.ValueType(_module.FrameType(FrameVariableSize)) : _module.Sig(_locals[i]);
-            }
-
-            locals = Signature.Locals(types);
-
-            if (_frameVariable >= 0)
-            {
-                _module.NoteFrame(FrameVariableSize);
-            }
-
-            // (the parts are given the frame's address, and have none of their own: it is the last local, which only
-            // the prologue has asked for)
-            partLocals = IsSplit && _frameVariable >= 0 ? Signature.Locals(types[..^1]) : locals;
+            types[i] = i == _frameVariable ? SigType.ValueType(_module.FrameType(FrameVariableSize)) : _module.Sig(_locals[i]);
         }
 
-        // Every method of the function has all its locals: a value has the same local in each
+        if (_frameVariable >= 0)
+        {
+            _module.NoteFrame(FrameVariableSize);
+        }
+
         foreach (var made in IsSplit ? _parts.Select(part => (part.Method ?? method, part.Il)) : [(method, _il)])
         {
+            // A value has the same local in every method of the function until here. A part has only those that its code names: the JIT
+            // inlines no method that has very many. (The frame is not among them: the parts are given its address)
             var (definition, il) = made;
-            bool isPart = definition != method;
+            var own = types;
+            if (definition != method)
+            {
+                int[] used = [.. il.Locals()];
+                il.RenumberLocals(used);
+                own = Array.ConvertAll(used, local => types[local]);
+            }
+
             definition.Body = il.Assemble();
             definition.InitLocals = _keptOffsets is not null;
             definition.SequencePoints = SequencePointsOf(definition.Body);
-            definition.LocalsSignature = isPart ? partLocals : locals;
-            definition.LocalCount = isPart && _frameVariable >= 0 ? _locals.Count - 1 : _locals.Count;
+            definition.LocalsSignature = own.Length > 0 ? Signature.Locals(own) : null;
+            definition.LocalCount = own.Length;
         }
 
         PlanNext(method, blocksEnd, moved);

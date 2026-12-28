@@ -45,7 +45,7 @@ public class MethodPartTests
     }
 
     private static CompiledProgram Build(
-        string source, string[] clangOptions, string triple, bool shareLocals, int instructions, Linker.AddressModel model)
+        string source, string[] clangOptions, string triple, bool shareLocals, int instructions, Linker.AddressModel model, double? inlinedParts = null)
     {
         return CompiledProgram.Build(source, new CompiledProgram.Options
         {
@@ -60,6 +60,7 @@ public class MethodPartTests
                 options.MethodLimits.Blocks = instructions / 5;
                 options.MethodLimits.CodeSize = instructions * 4;
                 options.MethodLimits.SmallestPart = 12;
+                options.MethodLimits.InlinedParts = inlinedParts ?? options.MethodLimits.InlinedParts;
                 options.ImportBindings["env"] =
                     new ImportBinding(typeof(ConformanceHost).Assembly.GetName().Name!, typeof(ConformanceHost).FullName!);
             },
@@ -289,6 +290,158 @@ public class MethodPartTests
         var parts = PartsOf(parted);
         Assert.True(parts.Length >= 6, $"{parts.Length} parts");
         Assert.All(parts, static part => Assert.InRange(part.GetParameters().Length, 1, 3));
+    }
+
+    /// <summary>
+    /// What a part does not name is neither handed to it nor among its locals, the function's first local no more than the others: many values here
+    /// live from the function's start to its end, and the cases read none of them.
+    /// </summary>
+    [Fact]
+    public void APartHasOnlyTheLocalsThatItNames()
+    {
+        string cases = string.Concat(Enumerable.Range(0, 12).Select(static k => $"case {k}: {Mixing(k * 9, 9)} break;\n"));
+        string kept = string.Concat(Enumerable.Range(0, 20).Select(static k => $"unsigned k{k} = *any;\n"));
+        string source = $$"""
+            __attribute__((noinline)) static unsigned f(int op, unsigned *x, const volatile unsigned *any)
+            {
+                {{kept}}
+                switch (op) { {{cases}} }
+                return x[0] ^ x[1] ^ x[2] ^ x[3] ^ x[4] {{string.Concat(Enumerable.Range(0, 20).Select(static k => $" ^ (k{k} >> {k % 9})"))}};
+            }
+            __attribute__((visibility("default"))) long long run(int op)
+            {
+                unsigned x[5] = { 1, 20, 300, 4000, 50000 };
+                volatile unsigned any = 12345;
+                return f(op, x, &any);
+            }
+            """;
+        using var whole = Build(source, ["-O1"], Clang.TripleAArch64, shareLocals: true, instructions: 20_000, Linker.AddressModel.Host);
+        using var parted = Build(source, ["-O1"], Clang.TripleAArch64, shareLocals: true, instructions: 1000, Linker.AddressModel.Host);
+        for (int op = 0; op < 12; op++)
+        {
+            Assert.Equal((op, whole.Call("run", op)), (op, parted.Call("run", op)));
+        }
+
+        var parts = PartsOf(parted);
+        Assert.True(parts.Length >= 6, $"{parts.Length} parts");
+        int locals = LocalsOf(parted.Type("F0").GetMethod("f")!);
+        Assert.True(locals > 20, $"{locals} locals");
+        Assert.All(parts, part => Assert.InRange(LocalsOf(part), 1, locals - 20));
+
+        // (the array alone)
+        Assert.All(parts, static part => Assert.Single(part.GetParameters()));
+
+        static int LocalsOf(MethodInfo method) => method.GetMethodBody()!.LocalVariables.Count;
+    }
+
+    /// <summary>
+    /// The JIT is told to put the parts into the function's method again as long as that is no more than some times what it optimizes, those that run
+    /// most often before the others, and they are called in that order.
+    /// </summary>
+    [Fact]
+    public void ThePartsThatRunMostOftenAreInlinedAgain()
+    {
+        // The two ways of a loop, one of them unlikely, and what comes after the loop: each a part of its own, or several
+        static string Way(int number) => $"{Mixing(number, 9)} x[0] += {0x5A5A0000 + number};";
+        string source = $$"""
+            __attribute__((noinline)) static unsigned f(const unsigned char *p, int n, unsigned *x)
+            {
+                if (n & 1) { {{Way(1)}} }
+                for (int i = 0; i < n; i++)
+                {
+                    if (__builtin_expect(p[i] == 9, 0)) { {{Way(2)}} }
+                    else if (p[i] & 1) { {{Way(3)}} }
+                    else { {{Way(4)}} }
+                }
+                return x[0] ^ x[1] ^ x[2] ^ x[3] ^ x[4];
+            }
+            __attribute__((visibility("default"))) long long run(void)
+            {
+                unsigned x[5] = { 1, 20, 300, 4000, 50000 };
+                return f((const unsigned char *)"\1\2\11\3\4", 5, x);
+            }
+            """;
+        using var whole = Build(source, ["-O1"], Clang.TripleAArch64, shareLocals: true, instructions: 20_000, Linker.AddressModel.Host);
+        long expected = (long)whole.Call("run")!;
+        int before = 0;
+        foreach (double times in new[] { 0, 1.5, 2, 3, 100 })
+        {
+            using var parted = Build(source, ["-O1"], Clang.TripleAArch64, shareLocals: true, instructions: 700, Linker.AddressModel.Host, times);
+            Assert.Equal(expected, parted.Call("run"));
+            var called = MethodCode.MethodsOf(parted, "f").Where(static method => method.Name.Contains('$', StringComparison.Ordinal)).ToArray();
+            Assert.Equal(Parts(parted), called.Length);
+
+            // (parts without a number are what is before the ways, or between them)
+            int[] ways = [.. called.Select(WayOf).Where(static way => way != 0)];
+            Assert.Equal([1, 2], ways[^2..]);
+            Assert.Equal([3, 4], ways[..^2].Order());
+
+            int[] inlined = [.. called.Where(IsInlined).Select(WayOf)];
+            Assert.Equal(times > 1, inlined.Any(static way => way > 2));
+            Assert.Equal(times == 100, inlined.Contains(2));
+            Assert.InRange(inlined.Length, before, times == 100 ? called.Length : called.Length - 1);
+            before = inlined.Length;
+        }
+
+        Assert.True(before >= 4, $"{before} parts");
+
+        static bool IsInlined(MethodBase part)
+        {
+            var how = part.MethodImplementationFlags & (MethodImplAttributes.AggressiveInlining | MethodImplAttributes.NoInlining);
+            Assert.True(how is MethodImplAttributes.AggressiveInlining or MethodImplAttributes.NoInlining, $"{part.Name}: {how}");
+            return how == MethodImplAttributes.AggressiveInlining;
+        }
+
+        static int WayOf(MethodBase part)
+        {
+            byte[] code = part.GetMethodBody()!.GetILAsByteArray()!;
+            return Enumerable.Range(1, 4).FirstOrDefault(way => code.AsSpan().IndexOf(BitConverter.GetBytes(0x5A5A0000 + way)) >= 0);
+        }
+    }
+
+    /// <summary>
+    /// None of a function's parts that calls itself, by way of others or not, which is entered as often as it does something and has a frame for each
+    /// time: they are methods of their own, in the order of the source. A function that only calls one that does is as any other.
+    /// </summary>
+    [Theory]
+    [InlineData("return n > 9 ? n : 1;", "f(p, n - 3, x)", false)]
+    [InlineData("return f(p, n, x) + 1;", "g(p, n - 3, x)", false)]
+    [InlineData("return n & 1 ? f(p, n, x) : g(p, n - 1, x) + 1;", "g(p, n - 3, x)", false)]
+    [InlineData("return n > 0 ? g(p, n - 1, x) + 1 : 1;", "g(p, n - 3, x)", true)]
+    public void NoPartOfAFunctionThatCallsItselfIsInlined(string other, string call, bool isInlined)
+    {
+        string source = $$"""
+            static unsigned f(const unsigned char *p, int n, unsigned *x);
+            __attribute__((noinline)) static unsigned g(const unsigned char *p, int n, unsigned *x) { __asm__ volatile(""); {{other}} }
+            __attribute__((noinline)) static unsigned f(const unsigned char *p, int n, unsigned *x)
+            {
+                if (n > 5) { x[1] ^= {{call}}; {{Mixing(1, 9)}} }
+                for (int i = 0; i < n; i++)
+                {
+                    if (__builtin_expect(p[i] == 9, 0)) { {{Mixing(2, 9)}} }
+                    else if (p[i] & 1) { {{Mixing(3, 9)}} }
+                    else { {{Mixing(4, 9)}} }
+                }
+                return x[0] ^ x[1] ^ x[2] ^ x[3] ^ x[4];
+            }
+            __attribute__((visibility("default"))) long long run(void)
+            {
+                unsigned x[5] = { 1, 20, 300, 4000, 50000 };
+                return f((const unsigned char *)"\1\2\11\3\4\5\6\11\7\10\1\2", 12, x);
+            }
+            """;
+        using var whole = Build(source, ["-O1"], Clang.TripleAArch64, shareLocals: true, instructions: 20_000, Linker.AddressModel.Host);
+        using var parted = Build(source, ["-O1"], Clang.TripleAArch64, shareLocals: true, instructions: 700, Linker.AddressModel.Host);
+        Assert.Equal(whole.Call("run"), parted.Call("run"));
+        string[] called = [.. MethodCode.MethodsOf(parted, "f").Where(static method => method.Name.Contains('$', StringComparison.Ordinal)).Select(static method => method.Name)];
+        Assert.InRange(called.Length, 3, 20);
+        var inlined = PartsOf(parted).Where(static part => (part.MethodImplementationFlags & MethodImplAttributes.AggressiveInlining) != 0);
+        Assert.Equal(isInlined, inlined.Any());
+        if (!isInlined)
+        {
+            Assert.Equal([.. Enumerable.Range(1, called.Length).Select(static number => $"f${number}")], called);
+            Assert.All(PartsOf(parted), static part => Assert.Equal(MethodImplAttributes.NoInlining, part.MethodImplementationFlags & MethodImplAttributes.NoInlining));
+        }
     }
 
     /// <summary>What the parts hand over are many numbers of 32 bits, and vectors of any width between them.</summary>
