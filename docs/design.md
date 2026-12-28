@@ -2835,7 +2835,8 @@ registers (ten on Arm64) is left as it is.
 
 The estimate knows of one condition more than LLVM's: a count that goes down by one (`if (--left == 0)`) is 0 once in 17 times, unless that ends the
 loop (`BlockFrequencies.CountedDown`). So coders count the bits that are left of a byte or the bytes of a buffer, and call something when there
-are none.
+are none. A count that the loop sets to less than 7 again is none of these. What a variable sets it to is not known: from 16 on the values are
+set aside for nothing worse, and at 4 the loop takes a fifth longer (x64, 14 values).
 
 `decode_mcu_AC_refine` of libjpeg-turbo, which calls for more bits now and then, runs a fifth fewer instructions with
 this on Arm64, and the coder of OpenJPEG (`opj_t1_cblk_encode_processor`, with 44 such calls and up to 38 values across them) 6% fewer.

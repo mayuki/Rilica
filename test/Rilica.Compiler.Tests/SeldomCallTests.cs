@@ -106,26 +106,33 @@ public class SeldomCallTests
     /// being told. Of any other comparison it knows nothing, and the end of a loop is one as well.
     /// </summary>
     [Theory]
-    [InlineData("--left == 0", 1, true)]
-    [InlineData("!(--left != 0)", 1, true)]
-    [InlineData("(--left & 7) == 0", 1, false)]
-    [InlineData("(left -= 2) == 0", 1, false)]
+    [InlineData("--left == 0", "8", 1, true)]
+    [InlineData("!(--left != 0)", "8", 1, true)]
+    [InlineData("(--left & 7) == 0", "8", 1, false)]
+    [InlineData("(left -= 2) == 0", "8", 1, false)]
+
+    // (how far it goes down may be there to see: a byte of seven bits is the least that is taken for seldom)
+    [InlineData("--left == 0", "n", 1, true)]
+    [InlineData("--left == 0", "bits == 0xff ? 7 : 8", 1, true)]
+    [InlineData("--left == 0", "4", 1, false)]
+    [InlineData("--left == 0", "({ long a = 8; if (bits == 0xff) { full = k; a = 2; } a; })", 1, false)]
 
     // (the calls are many, but few in each loop)
-    [InlineData("--left == 0", 20, true)]
-    public void ACountThatGoesDownIsSeldomZero(string isFull, int loops, bool isSetAside)
+    [InlineData("--left == 0", "8", 20, true)]
+    public void ACountThatGoesDownIsSeldomZero(string isFull, string again, int loops, bool isSetAside)
     {
         string source = $$"""
             __attribute__((noinline)) long put(long bits) { static long sum; return sum = sum * 31 + bits; }
+            volatile long full;
             long run(long n, long x)
             {
-                long left = 8, bits = 1, sum = 0;
+                long left = 1, bits = 1, sum = 0;
                 {{string.Concat(Enumerable.Range(0, 12).Select(static i => $"long v{i} = x * {i + 3};\n"))}}
                 {{string.Concat(Enumerable.Range(0, loops).Select(loop => $$"""
                     for (long k = {{loop}}; k < n; k++)
                     {
                         bits = bits << 1 | (v{{loop % 12}} >> (k & 31) & 1);
-                        if ({{isFull}}) { sum ^= put(bits); left = 8; bits = 0; }
+                        if ({{isFull}}) { sum ^= put(bits); left = {{again}}; bits = 0; }
                         {{(loops > 1 ? "if (__builtin_expect(bits == 0x5a, 0)) sum += put(k);" : "")}}
                         sum += k {{string.Concat(Enumerable.Range(0, 12).Select(static i => $"^ (v{i} += k)"))}};
                     }

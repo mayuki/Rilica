@@ -22,6 +22,12 @@ internal static class BlockFrequencies
     /// </summary>
     private const double CountedDown = 1.0 / 16;
 
+    /// <summary>The least that such a count is set to again in its loop: of one that is seen to be set to less nothing is known.</summary>
+    private const int LeastCount = 7;
+
+    /// <summary>How many phis are looked at for that.</summary>
+    private const int MostPhis = 32;
+
     /// <summary>How many times the ways around the loops are followed: no loop runs longer than that.</summary>
     private const int Rounds = 16;
 
@@ -101,7 +107,7 @@ internal static class BlockFrequencies
 
                 default:
                     Array.Fill(each, 1);
-                    if (AtZeroOfCount(blocks[block].Terminator) is { } atZero && !IsLeaving(atZero.Index))
+                    if (AtZeroOfCount(blocks[block].Terminator) is var (atZero, count) && !IsLeaving(atZero.Index) && !IsSetToLittle(count))
                     {
                         each[Array.IndexOf(successors, atZero.Index)] = CountedDown;
                     }
@@ -114,6 +120,33 @@ internal static class BlockFrequencies
             return all > 0 ? Array.ConvertAll(each, way => way / all) : each;
 
             bool IsLeaving(int successor) => loopOf[block] >= 0 && !loops[loopOf[block]].Contains(successor);
+
+            // Whether a count is one of a few in the loop
+            bool IsSetToLittle(Value count)
+            {
+                var seen = new HashSet<Value>(ReferenceEqualityComparer.Instance);
+                var open = new Stack<Value>([count]);
+                while (open.TryPop(out var value) && seen.Count < MostPhis)
+                {
+                    switch (value)
+                    {
+                        case ConstantInt number when number.Value < LeastCount:
+                            return true;
+                        case PhiInst phi when seen.Add(phi):
+                            foreach (var (from, set) in phi.IncomingBlocks.Zip(phi.Operands))
+                            {
+                                if (loopOf[block] < 0 || loops[loopOf[block]].Contains(from.Index))
+                                {
+                                    open.Push(set);
+                                }
+                            }
+
+                            break;
+                    }
+                }
+
+                return false;
+            }
 
             void Reduce()
             {
@@ -128,11 +161,11 @@ internal static class BlockFrequencies
         }
     }
 
-    /// <summary>Where a branch goes if a number is 0 after 1 was taken from it, or null for any other branch.</summary>
-    private static BasicBlock? AtZeroOfCount(Instruction terminator) =>
+    /// <summary>Where a branch goes if a number is 0 after 1 was taken from it, and that number, or null for any other branch.</summary>
+    private static (BasicBlock AtZero, Value Count)? AtZeroOfCount(Instruction terminator) =>
         terminator is BranchInst { FalseTarget: { } otherwise } branch && branch.TrueTarget != otherwise &&
         branch.Operands is [ICmpInst { Predicate: IntPredicate.Eq or IntPredicate.Ne, Operands: [Instruction { Op: Opcode.Add } left, ConstantInt { IsZero: true }] } compare] &&
-        left.Operands is [_, ConstantInt { Bits: <= 64, SExtValue: -1 }]
-            ? compare.Predicate == IntPredicate.Eq ? branch.TrueTarget : otherwise
+        left.Operands is [var count, ConstantInt { Bits: <= 64, SExtValue: -1 }]
+            ? (compare.Predicate == IntPredicate.Eq ? branch.TrueTarget : otherwise, count)
             : null;
 }
