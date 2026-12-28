@@ -78,6 +78,7 @@ internal static class WindowsPaths
 
     /// <summary>Follows a path name by name from a directory of the program's.</summary>
     /// <param name="written">The part of the path that is written as on Windows.</param>
+    /// <param name="parts">The names from the root down, also of what is in no drive (<see cref="LinuxErrno.NoEntry"/>).</param>
     /// <returns><see cref="LinuxErrno.Invalid"/> where no file can have a name in it.</returns>
     public static LinuxErrno Follow(string[] from, string path, (int Start, int End) written, out string[] parts)
     {
@@ -147,13 +148,8 @@ internal static class WindowsPaths
             }
         }
 
-        if (names.Count > 0 && !IsDrive(names[0]) && names[0] is not (Shares or Temporary) && !IsOfDevices([.. names]))
-        {
-            return LinuxErrno.NoEntry;
-        }
-
         parts = [.. names];
-        return LinuxErrno.None;
+        return parts.Length == 0 || IsDrive(parts[0]) || parts[0] is Shares or Temporary || IsOfDevices(parts) ? LinuxErrno.None : LinuxErrno.NoEntry;
     }
 
     private static bool IsDrive(string name) => name is [_, ':'];

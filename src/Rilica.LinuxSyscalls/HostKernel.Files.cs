@@ -216,6 +216,44 @@ internal static unsafe partial class HostKernel
         return place == -1 ? Answer(-1) : place;
     }
 
+    /// <summary>Opens a file that has no name, is gone when it is closed, and has some bytes in it, of which none was read.</summary>
+    public static SafeFileHandle OpenNameless(ReadOnlySpan<byte> content)
+    {
+        SafeFileHandle file;
+        if (s_isLinux)
+        {
+            const uint CloseOnExecute = 1;
+            file = new(memfd_create("rilica", CloseOnExecute), ownsHandle: true);
+            if (file.IsInvalid)
+            {
+                throw new IOException("There is no file without a name to be had.", Marshal.GetLastPInvokeError());
+            }
+        }
+        else
+        {
+            string path = Path.Join(Path.GetTempPath(), Path.GetRandomFileName());
+            file = File.OpenHandle(
+                path, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.Read | FileShare.Delete, s_isWindows ? FileOptions.DeleteOnClose : FileOptions.None);
+            if (!s_isWindows)
+            {
+                File.Delete(path);
+            }
+        }
+
+        try
+        {
+            // (a file of Windows' is behind what was written then, wherever that was)
+            RandomAccess.Write(file, content, fileOffset: 0);
+            Seek(file, 0, FromStart);
+            return file;
+        }
+        catch
+        {
+            file.Dispose();
+            throw;
+        }
+    }
+
 #pragma warning disable IDE1006 // The names are the C library's
     [LibraryImport("libc", StringMarshalling = StringMarshalling.Utf8)]
     private static partial nint readlink(string path, byte* target, nint length);
@@ -240,5 +278,8 @@ internal static unsafe partial class HostKernel
 
     [LibraryImport("libc", SetLastError = true)]
     private static partial nint pwritev64(SafeFileHandle file, Buffer* buffers, int count, long place);
+
+    [LibraryImport("libc", SetLastError = true, StringMarshalling = StringMarshalling.Utf8)]
+    private static partial int memfd_create(string name, uint flags);
 #pragma warning restore IDE1006
 }

@@ -1,5 +1,6 @@
 using System.Buffers;
 using System.Buffers.Binary;
+using System.Globalization;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -303,15 +304,15 @@ public sealed partial class LinuxSyscallHost
         return !HasDrives && _root == FileSystemRoot && (parts is ["dev", "fd"] || (OperatingSystem.IsLinux()
             && (parts is ["proc", var process, "fd"] ? process is "self" or "thread-self" || IsThread(process)
                 : parts is ["proc", var one, "task", var thread, "fd"] && (one is "self" or "thread-self" || IsThread(one)) && IsThread(thread))));
-
-        // (one of this process, whose own number is that of its first)
-        static bool IsThread(string number) => char.IsAsciiDigit(number[0]) && Directory.Exists("/proc/self/task/" + number);
     }
+
+    /// <summary>Whether the system has a thread of this process by a number, which is the process's own for the first.</summary>
+    private static bool IsThread(string number) => char.IsAsciiDigit(number[0]) && Directory.Exists("/proc/self/task/" + number);
 
     /// <summary>
     /// Takes names that have a descriptor of the program's behind a link (<c>here/5</c>, where <c>here</c> leads to
     /// <c>/proc/self/fd</c>) for those that it is found by. A name that is itself a link to a descriptor, with more names
-    /// behind it, stays unknown: every name of every path would have to be asked for.
+    /// behind it, stays unknown: every name of every path would have to be asked for. The auxiliary vector is found so as well.
     /// </summary>
     /// <returns>Whether there is one, also where a directory's own names are now in place of its number.</returns>
     private bool TakeDescriptorBehindLink(ref string[] parts)
@@ -337,11 +338,11 @@ public sealed partial class LinuxSyscallHost
             }
 
             // Every path comes by here. Few have a number in them, and of these one question tells nearly all others
-            if (!parts[i].AsSpan().ContainsAnyExceptInRange('0', '9') && HostPathOf(parts[..i]) is var directory
+            if ((!parts[i].AsSpan().ContainsAnyExceptInRange('0', '9') || parts[i] == AuxiliaryVector) && HostPathOf(parts[..i]) is var directory
                 && HostKernel.IsWhereDescriptorsAre(directory) && RealNamesOf(directory) is { } real)
             {
                 string[] names = [.. real, .. parts[i..]];
-                if (FindDescriptor(names, out _, out _))
+                if (FindDescriptor(names, out _, out _) || IsAuxiliaryVector(names))
                 {
                     (parts, i, isThere) = (names, real.Length, true);
                 }
@@ -842,6 +843,13 @@ public sealed partial class LinuxSyscallHost
         var errno = create
             ? ResolveName(directory, path, out parts, out hostPath, out end, followsLink && !exclusive, isThere: true)
             : Resolve(directory, path, out parts, out hostPath, followsLink);
+
+        // (where the program's root has none, nothing else is there either)
+        if (errno is LinuxErrno.None or LinuxErrno.NoEntry && IsAuxiliaryVector(parts))
+        {
+            return OpenAuxiliaryVector(flags, EndsAsDirectory(path), out opened);
+        }
+
         if (errno != LinuxErrno.None)
         {
             return Error(errno);
@@ -929,6 +937,47 @@ public sealed partial class LinuxSyscallHost
         return 0;
     }
 
+    /// <summary>The name of the file in <c>/proc/self</c>.</summary>
+    private const string AuxiliaryVector = "auxv";
+
+    /// <summary>
+    /// Whether names are those by which a process reads the auxiliary vector that it was started with, as libraries do that find
+    /// out by themselves what the processor has. The system's file there, where it has one, tells of the process that the program
+    /// is in, and of the bits of another processor.
+    /// </summary>
+    private bool IsAuxiliaryVector(string[] parts)
+    {
+        return parts is ["proc", var process, AuxiliaryVector] ? process is "self" or "thread-self" || IsOwn(process)
+            : parts is ["proc", var one, "task", var thread, AuxiliaryVector] && (one is "self" or "thread-self" || IsOwn(one)) && IsOwn(thread);
+
+        // (the program's numbers, and where it has the system's files also those that it finds there)
+        bool IsOwn(string number) => number == _processId.ToString(CultureInfo.InvariantCulture) || number == ThreadId.ToString(CultureInfo.InvariantCulture)
+            || (OperatingSystem.IsLinux() && _root == FileSystemRoot && IsThread(number));
+    }
+
+    /// <param name="isDirectory">Whether the path is written as only a directory's may be.</param>
+    private long OpenAuxiliaryVector(long flags, bool isDirectory, out Descriptor? opened)
+    {
+        opened = null;
+        if ((flags & (OpenCreate | OpenExclusive)) == (OpenCreate | OpenExclusive))
+        {
+            return Error(LinuxErrno.Exists);
+        }
+
+        if (isDirectory || (flags & OpenDirectory) != 0)
+        {
+            return Error(LinuxErrno.NotDirectory);
+        }
+
+        if ((flags & OpenAccessMode) != 0)
+        {
+            return Error(LinuxErrno.Access);
+        }
+
+        opened = new FileDescriptor(this, HostKernel.OpenNameless(_auxiliaryVector), FileAccess.Read, "");
+        return 0;
+    }
+
     /// <summary>Opens a file that was found: 0, or an error. It uses nothing of the host's that another call changes.</summary>
     private long Open(in FileToOpen asked, out Descriptor? opened)
     {
@@ -974,9 +1023,9 @@ public sealed partial class LinuxSyscallHost
         return 0;
     }
 
-    /// <summary>Why there is nothing at a path: a name of it that is a file has nothing under it.</summary>
+    /// <summary>Why there is nothing at a path: a name of it that is a file has nothing under it. (A link that leads nowhere is no file.)</summary>
     private static LinuxErrno MissingEntry(string hostPath) =>
-        File.Exists(Path.GetDirectoryName(hostPath)) ? LinuxErrno.NotDirectory : LinuxErrno.NoEntry;
+        Path.GetDirectoryName(hostPath) is { } directory && File.Exists(directory) && IsThere(directory) ? LinuxErrno.NotDirectory : LinuxErrno.NoEntry;
 
     private long Close(long descriptor)
     {

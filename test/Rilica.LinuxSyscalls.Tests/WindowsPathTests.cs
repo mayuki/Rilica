@@ -487,6 +487,14 @@ public sealed class WindowsPathTests : IDisposable
         Assert.Equal((path, parts), (path, leads ? string.Join('|', found) : null));
     }
 
+    /// <summary>The host has a file of its own there (<c>/proc/self/auxv</c>), for which it asks by the names.</summary>
+    [Fact]
+    public void WhatIsInNoDriveHasItsNames()
+    {
+        Assert.Equal(LinuxErrno.NoEntry, WindowsPaths.Follow(s_www, "/proc/./self/fd/../auxv", default, out string[] found));
+        Assert.Equal(["proc", "self", "auxv"], found);
+    }
+
     [Fact]
     public void WhatIsNoPathIsRefused()
     {
