@@ -200,9 +200,14 @@ segment's runtime address—recorded in relocations; see The image, below.)
   addresses, addresses modified by `xor`) fail linking naming the variable; in runtime code they evaluate normally once
   the base is added. Relocated words may be unaligned (e.g., in packed structs).
 - **Constructors.** `llvm.global_ctors` (C `constructor` attributes, C++ static initializers) are invoked by a
-  linker-generated `__wasm_call_ctors` sorted by priority then link order, matching `wasm-ld`. Only C-library startup
-  or the host calls it; programs with constructors and neither caller receive a warning. `llvm.global_dtors` (C
-  `destructor` attributes) are not called and trigger a warning.
+  linker-generated `__wasm_call_ctors` sorted by priority then link order, matching `wasm-ld`, except that
+  `rilica compile` links the archives given with `--whole-archive` before all other files. Only C-library startup or the
+  host calls it; programs with constructors and neither caller receive a warning. Functions named by a variable in the
+  `.init_array` or `.init_array.N` section (priority 65535 or N) are constructors too: Rust has no other way to declare
+  one (the `ctor` crate does this). `llvm.global_dtors` (C `destructor` attributes) and the functions named in
+  `.fini_array`, `.preinit_array`, `.ctors`, and `.dtors` are not called and trigger a warning. With a linker script all
+  of these sections are left alone, because the script places them where the program's own startup code looks for them,
+  as in a kernel.
 - **Imports and exports.** Undefined functions become imports using `"wasm-import-module"` and `"wasm-import-name"`
   (defaulting to `env` and the symbol name); undefined variables error. C declarations without prototypes
   (`int sched_yield()`, as in `wasi-libc`) appear in WebAssembly IR as variadic with `no-prototype`; as imports they

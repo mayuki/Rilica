@@ -796,8 +796,14 @@ What does not work:
   threads) fails, and `_Unwind_RaiseException` never returns on uncaught exceptions (breaking runtimes that expect a
   return to take custom action). musl, libc++abi, and Rust's `std` require none of these.
 - **Landing pads in machine code.** Exceptions unwind cleanly through functions from AArch64 machine-code objects, but
-  objects containing landing pads/destructors are rejected because compilers place personality addresses in COMDAT
-  groups, which are an [error](../support-status.md#objects-of-other-compilers).
+  objects with landing pads that run destructors or catch exceptions are an
+  [error](../support-status.md#objects-of-other-compilers). One kind of pad is accepted: a filter without types in an
+  object whose only personality function is Rust's (`ExceptionTable` recognizes it in the LSDA tables). rustc emits it
+  for `extern "C"` functions, which no panic may leave, so Rust's `compiler_builtins` (always machine code, and needed
+  even by `f64::cbrt`) links. Natively the pad aborts, after dropping the values of functions inlined into it. Here an
+  exception propagates through the function and does neither, which makes no difference to `compiler_builtins`, because
+  it calls nothing that throws. C++ objects are rejected: the pad of a C++14 `throw()` function has the same filter and
+  may run destructors, and `noexcept` compiles to the same catch-all pad as a handler.
 
 ## Aggregates, and the calling convention of AArch64
 
