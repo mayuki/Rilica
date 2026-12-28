@@ -3928,7 +3928,10 @@ What is not simply passed on:
   But a process that is started has a copy of all descriptors until it runs its program, and in one process the application and
   other programs start some too, of which this program knows nothing. Its epoll would tell it of a connection that it has
   closed, with a pointer to what it has freed. So the host has the epolls leave it before it closes the last descriptor of
-  one (`KernelDescriptor.Close`).
+  one (`KernelDescriptor.Close`). Three cases are left to Linux, and are told of as long as such a process has its copy, or the
+  application the descriptor: a number that is watched, was copied (`dup`) and is closed before the copy, which the epoll
+  cannot be told of by another number; an epoll that was copied and whose first number is closed; and the real standard
+  input, which stays open in the application.
 - **The network is the caller's to give.** `LinuxSyscallHost.HasNetwork` is false for a host that a caller makes, as such
   a program has no files without a `RootDirectory`. Without it a socket of any family but `AF_UNIX`, a name of
   `AF_UNIX` that is no path (Linux's abstract names, which every process sees, and which Linux chooses for a `bind`
