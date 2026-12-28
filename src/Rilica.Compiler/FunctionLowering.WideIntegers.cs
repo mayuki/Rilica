@@ -7,12 +7,13 @@ namespace Rilica.Compiler;
 /// <para>Integers of more bits than the runtime has a type for (<see cref="Aggregates.IsWideInteger"/>). No C has them
 /// for WebAssembly or AArch64; LLVM's passes make them of vectors. Once functions of several files are inlined into
 /// each other, instcombine has the last eight of <c>&lt;32 x i32></c> as one of four <c>i256</c>, and two of them as
-/// an <c>i1024</c> that is shifted and cut to 64 bits.</para>
+/// an <c>i1024</c> that is shifted and cut to 64 bits. It makes them of products as well: the upper half of one of two
+/// numbers of 128 bits is an <c>i256</c> that is shifted by 128 (Rust's standard library prints a <c>u128</c> so).</para>
 /// <para>Here they are words of 64 bits, the lowest first, and the last has the rest. What is done with one is done
 /// with its words: a bitcast takes them from the bits of a vector or puts them there, a shift moves words and then
-/// bits, a carry goes from each to the next. Most words of such a shift are cut off again: what computes them is
-/// dropped at the end. Of what no pass makes of a vector, only sums and differences are there: products, divisions,
-/// numbers of floating point and the intrinsics are reported.</para>
+/// bits, a carry goes from each to the next, and a product is that of each word by each. Most words of such a shift are
+/// cut off again: what computes them is dropped at the end. Divisions, numbers of floating point and the intrinsics, which
+/// no pass was seen to make, are reported.</para>
 /// </remarks>
 internal sealed partial class FunctionLowering
 {
@@ -122,6 +123,12 @@ internal sealed partial class FunctionLowering
                 return LeavesOfWords(
                     code, instruction,
                     Sum(code, instruction, instruction.Op, WordsOf(code, instruction, operands[0], isSigned: false), WordsOf(code, instruction, operands[1], isSigned: false)),
+                    type);
+
+            case { Op: Opcode.Mul }:
+                return LeavesOfWords(
+                    code, instruction,
+                    Product(code, instruction, WordsOf(code, instruction, operands[0], isSigned: false), WordsOf(code, instruction, operands[1], isSigned: false)),
                     type);
 
             case { Op: Opcode.Shl or Opcode.LShr or Opcode.AShr }:
