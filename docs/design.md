@@ -3835,9 +3835,9 @@ twice before it is taken comes once, those from 32 on are queued. While a handle
 one on top of the other. The calls that wait with a mask of their own (`ppoll`, `pselect`, `epoll_pwait`, `sigsuspend`)
 have it for just as long. A call that has moved some bytes says how many; one that has not ends with `EINTR`, or begins
 anew with `SA_RESTART` where Linux does that: reads, writes, connections, locks of files, the `open` of a pipe that has
-a name, waits for other programs and futexes without a time do, `poll`, `select`, `epoll`, sleeping and a socket with
-`SO_RCVTIMEO` do not. A signal without a handler ends the program with 128 and its number, in a process of its own also
-while it computes; those that would stop it are refused.
+a name, waits for other programs and futexes without a time do, `poll`, `select`, `epoll`, sleeping and a socket with a
+time (`SO_RCVTIMEO`, or `SO_SNDTIMEO` for what sends and connects) do not. A signal without a handler ends the program
+with 128 and its number, in a process of its own also while it computes; those that would stop it are refused.
 
 **Ending a wait** (`SystemWait`, `WaitInterruption`). What a thread waits in is .NET's own (a futex, a sleep, the host's
 own descriptors), which is woken as any other, or a call of the system's (`read`, `poll`, `flock` of a descriptor of the
@@ -3853,6 +3853,11 @@ the call ends with `EINTR`. Two things make that right:
   none whatever has come, so a `write` to a pipe with room never gives `EINTR`. `poll` and the like look once first.
 - One that comes just after the call would end one of the application's own. So a thread that leaves waits for who is
   sending it a signal, and makes a system call that does nothing, by whose end the signal has come.
+
+A thread that finds nothing to take makes the interrupted call again, as Linux itself does. `connect` too: an attempt
+over a network goes on meanwhile and the next call waits for it, while a socket of this machine waits for room in the
+queue of the other side, and `poll` would say at once that it is connected. The system counts the time of a socket
+(`SO_RCVTIMEO`) from the beginning in each call, so a thread is not woken for a signal that it blocks.
 
 A native thread that calls a library and blocks that signal is not woken, and native code that sets what the signal does
 back to the default, after the host took it, has the next one end the process. On Windows the host's own descriptors and locks
