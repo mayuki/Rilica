@@ -626,7 +626,11 @@ The tests of OpenSSL 3.5 for its ciphers, hashes, elliptic curves, RSA and TLS, 
 of mbedTLS for its ciphers and hashes, and the functions for ciphers and hashes of libgcrypt and BoringSSL were run with
 these instructions, and gave what a native build gives; those of the ciphers in both address models, and with the
 setting both ways where the library asks. On an x64 processor AES-128-GCM of OpenSSL is 12 times as fast with them as
-without (1.9 GB/s for blocks of 16 KB; native code for x64 with AVX-512 comes to 15.6 GB/s).
+without (1.9 GB/s for blocks of 16 KB; native code for x64 with AVX-512 comes to 15.6 GB/s). Under Native AOT, pass
+`-p:IlcInstructionSet=x86-64-v3%2caes` on x64 or `-p:IlcInstructionSet=apple-m1%2caes` on Apple Silicon when publishing
+code that encrypts; otherwise the generated code checks before each round whether AES is supported (BoringSSL's
+AES-128-GCM takes 1.9 µs for 1,350 bytes by default on x64, 0.7 µs with `x86-64-v3`, and 0.4 µs with both; on an Apple
+M4 it drops from 0.42 µs to 0.18 µs, while `apple-m1` alone changes nothing).
 
 ## The linker (`Rilica.Linker`)
 
