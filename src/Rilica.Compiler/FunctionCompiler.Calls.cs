@@ -237,7 +237,9 @@ internal sealed partial class FunctionCompiler
     /// <param name="machineCode">Where to go on if the function is machine code (<see cref="CallInst.ForMachineCode"/>), or null if that is a trap too.</param>
     private void EmitTableEntry(Value pointer, int typeId, ILLabel? machineCode = null)
     {
-        // The pointer is a number in the function table: the entry it names must hold a function of the type called
+        // The pointer is a number in the function table, or where pointers are addresses of the host that of an entry: it must
+        // hold a function of the type called. An address is not looked at itself. What is no address of the program's is
+        // read as by any other access, null above all
         if (_indexLocal < 0)
         {
             _indexLocal = NewScratch(CilType.I8);
@@ -245,20 +247,35 @@ internal sealed partial class FunctionCompiler
 
         var fail = _il.DefineLabel();
         var ok = _il.DefineLabel();
-        var table = _module.TableField;
         EmitValue(pointer);
         EmitConvert(_module.PointerType, CilType.I8, signed: false);
-        _il.StoreLocal(_indexLocal);
+        if (_module.UsesHostAddresses && pointer is Instruction { Op: Opcode.IntToPtr, Operands: [Instruction { Op: Opcode.ZExt, Operands: [{ Type: IntType { Bits: 32 } }] }] })
+        {
+            // (WebAssembly's instruction takes 32 bits also where addresses have 64)
+            EmitLoadState(_module.PlaceOfTableField);
+            _il.LoadConstant(_module.TableSize);
+            _il.EmitToken(ILOpCode.Call, _module.PointerOfLowerHalfToken, 3, 1);
+        }
 
-        EmitLoadState(table);
-        _il.LoadLocal(_indexLocal);
-        _il.Emit(ILOpCode.Conv_u);
-        _il.LoadConstant(4);
-        _il.Emit(ILOpCode.Shl);
-        _il.Emit(ILOpCode.Add);
-        _il.LoadLocal(_indexLocal);
-        _il.LoadConstant((long)_module.TableSize);
-        _il.Branch(ILOpCode.Bge_un, fail);
+        _il.StoreLocal(_indexLocal);
+        if (_module.TableField is { } table)
+        {
+            EmitLoadState(table);
+            _il.LoadLocal(_indexLocal);
+            _il.Emit(ILOpCode.Conv_u);
+            _il.LoadConstant(4);
+            _il.Emit(ILOpCode.Shl);
+            _il.Emit(ILOpCode.Add);
+            _il.LoadLocal(_indexLocal);
+            _il.LoadConstant((long)_module.TableSize);
+            _il.Branch(ILOpCode.Bge_un, fail);
+        }
+        else
+        {
+            _il.LoadLocal(_indexLocal);
+            _il.Emit(ILOpCode.Conv_u);
+        }
+
         _il.Emit(ILOpCode.Dup);
         _il.LoadConstant(8);
         _il.Emit(ILOpCode.Add);
@@ -278,7 +295,7 @@ internal sealed partial class FunctionCompiler
         _il.MarkLabel(fail);
         _il.Emit(ILOpCode.Pop);
         _il.LoadLocal(_indexLocal);
-        EmitLoadState(table);
+        EmitLoadState(_module.PlaceOfTableField);
         _il.LoadConstant(_module.TableSize);
         if (_module.IndirectCallTrapTakesType)
         {
@@ -300,8 +317,16 @@ internal sealed partial class FunctionCompiler
         EmitArguments(call, _module.Lowered(call.FunctionType));
         EmitStateArgument();
         EmitValue(call.Callee);
-        EmitConvert(_module.PointerType, CilType.I4, signed: false);
-        _il.LoadConstant(one.TableIndex);
+        if (_module.UsesHostAddresses)
+        {
+            EmitWithAddress(_program.Evaluate(one.Function), _module.PointerType);
+        }
+        else
+        {
+            EmitConvert(_module.PointerType, CilType.I4, signed: false);
+            _il.LoadConstant(one.TableIndex);
+        }
+
         _il.Branch(ILOpCode.Beq, isOne);
 
         _il.EmitToken(ILOpCode.Call, _module.MethodToken(other), arguments, results);

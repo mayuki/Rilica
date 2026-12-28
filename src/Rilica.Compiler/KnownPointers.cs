@@ -196,14 +196,17 @@ internal sealed class KnownPointers
             _program.WriteBytes(variable.Initializer!, bytes, addresses);
             foreach (var (offset, word) in words)
             {
-                if (offset < 0 || offset + _pointerSize > bytes.Length || addresses.Contains((int)offset))
+                if (offset < 0 || offset + _pointerSize > bytes.Length)
                 {
                     word.IsUnknown = true;
                     continue;
                 }
 
                 var number = bytes.AsSpan((int)offset, _pointerSize);
-                TakeEntry(word, _pointerSize == 8 ? BinaryPrimitives.ReadUInt64LittleEndian(number) : BinaryPrimitives.ReadUInt32LittleEndian(number));
+                TakeInitial(
+                    word,
+                    _pointerSize == 8 ? BinaryPrimitives.ReadInt64LittleEndian(number) : BinaryPrimitives.ReadUInt32LittleEndian(number),
+                    addresses.Contains((int)offset));
             }
 
             // What has a name outside of the program, by which its host finds it
@@ -215,15 +218,15 @@ internal sealed class KnownPointers
         }
     }
 
-    /// <summary>A pointer to a function is its number in the program's table; that of none is 0.</summary>
-    private void TakeEntry(Word word, ulong number)
+    /// <summary>What a word is initialized with: nothing, or a pointer to a function, which may be an address (<see cref="LinkedProgram.PointerToEntry"/>).</summary>
+    private void TakeInitial(Word word, long value, bool isAddress)
     {
-        if (number == 0)
+        if (value == 0 && !isAddress)
         {
             return;
         }
 
-        if (number < (ulong)_program.Table.Count && _program.Table[(int)number] is DefinedFunction function)
+        if (isAddress == (_program.AddressModel == AddressModel.Host) && _program.FunctionOfPointer(value) is DefinedFunction function)
         {
             word.Take(function);
         }

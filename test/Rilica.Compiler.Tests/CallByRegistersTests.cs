@@ -84,8 +84,14 @@ public class CallByRegistersTests
             void of(long pointer) { call((void *)pointer, 0); }
             void of_many(void) { call(ANY(many), 0); }
             void of_wide(void) { call(ANY(wide), 0); }
+            void into(int bytes) { call((char *)ANY(many) + bytes, 0); }
             """,
             model, mode, triple);
+
+        if (model == AddressModel.Host)
+        {
+            Assert.All([1, 4, 8, -8], bytes => Assert.Contains("is no function", Assert.Throws<TrapException>(() => program.Call<object?>("into", bytes)).Message));
+        }
 
         Assert.Contains("a null pointer", Assert.Throws<TrapException>(() => program.Call<object?>("of", 0L)).Message);
         Assert.Contains("is no function", Assert.Throws<TrapException>(() => program.Call<object?>("of", 1L << 40)).Message);
