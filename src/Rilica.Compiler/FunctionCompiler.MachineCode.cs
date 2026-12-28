@@ -26,6 +26,12 @@ namespace Rilica.Compiler;
 /// </remarks>
 internal sealed partial class FunctionCompiler
 {
+    /// <summary>
+    /// What is added to the address of a <c>va_list</c> that a function gets for its variable arguments, so that it can tell
+    /// it from that of the arguments themselves, which are at multiples of 8 (<see cref="MachineCodeFunctions.List"/>).
+    /// </summary>
+    internal const int ListMark = 1;
+
     private bool _entersMachineStack;
     private int _machineStackLocal = -1;
     private ILLabel _machineStackReturn;
@@ -161,6 +167,13 @@ internal sealed partial class FunctionCompiler
                 StoreResult(call);
                 break;
 
+            case MachineCodeFunctions.List:
+                EmitValue(call.Operands[0]);
+                EmitPointerConstant(ListMark);
+                _il.Emit(ILOpCode.Add);
+                StoreResult(call);
+                break;
+
             case MachineCodeFunctions.HasAes or MachineCodeFunctions.HasSha2:
                 _il.EmitToken(ILOpCode.Call, _module.MachineCpu(name == MachineCodeFunctions.HasAes ? "get_HasAes" : "get_HasSha2", SigType.Boolean), 0, 1);
                 StoreResult(call);
@@ -169,6 +182,17 @@ internal sealed partial class FunctionCompiler
             case MachineCodeFunctions.Illegal:
                 _il.EmitToken(ILOpCode.Call, _module.MachineCpu("Refuse", SigType.Void), 0, 0);
                 break;
+
+            case MachineCodeFunctions.Expect:
+            {
+                var isExpected = _il.DefineLabel();
+                EmitValue(call.Operands[0]);
+                EmitValue(call.Operands[1]);
+                _il.Branch(ILOpCode.Beq, isExpected);
+                EmitUnreachable();
+                _il.MarkLabel(isExpected);
+                break;
+            }
 
             case MachineCodeFunctions.Clock or MachineCodeFunctions.ClockFrequency:
                 _il.EmitToken(ILOpCode.Call, _module.MachineCpu(name == MachineCodeFunctions.Clock ? "get_Clock" : "get_ClockFrequency", SigType.Int64), 0, 1);
