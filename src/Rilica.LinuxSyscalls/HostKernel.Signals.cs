@@ -188,7 +188,8 @@ internal static unsafe partial class HostKernel
                 Register(signal, tell);
 
                 // (.NET sets its handler once, and not where the signal was ignored when it looked first. It has the same one for
-                // all signals, and for SIGCONT in any case)
+                // all signals, and for SIGCONT in any case. So it is in .NET 10 and 11, and .NET promises nothing of it: with
+                // another one TakesTheSignalsThatItWasStartedToLeave fails)
                 byte[] handler = GetAction(number);
                 used.Handler = IsHandler(handler) ? handler : GetAction(SystemNumberOf(SignalSet.Continue));
             }

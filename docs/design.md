@@ -4084,6 +4084,8 @@ host has it come to the program, as if the program had sent it itself, and all t
 - **What the system does about a signal is set by the host itself** (`sigaction`). .NET has no way to ignore one, and does
   not put its handler in the place of what it once found ignored: a program that `nohup` has started, and that sets a
   handler for `SIGHUP`, would never have that called. The handler is .NET's own, which it has for `SIGCONT` from the start.
+  That it is the same one for all signals is how .NET 10 and 11 are made, and not promised: a test tells if a later one is
+  made otherwise.
 - **What the program has no handler for ends it as if nobody had taken the signal**: it is sent to the process once more,
   also where it had to wait until the program did not block it any more, and whoever has started the program is told that a
   signal has ended it. (One that the program sends itself ends it with the exit code 128 and its number.) Where a signal
