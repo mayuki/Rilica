@@ -231,7 +231,7 @@ internal sealed partial class InstructionBuilder(Func<string, FunctionType, Func
     /// The bits that may be one in a value: what is known without looking far, for the masks that a byte or a half of a
     /// register gets though it has nothing above.
     /// </summary>
-    private static UInt128 PossibleBits(Value value) => value switch
+    internal static UInt128 PossibleBits(Value value) => value switch
     {
         ConstantInt constant => constant.Value,
         Instruction { Op: Opcode.ZExt, Operands: [var narrow] } => PossibleBits(narrow),

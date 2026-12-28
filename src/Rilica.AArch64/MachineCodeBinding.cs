@@ -604,6 +604,12 @@ internal sealed partial class MachineCodeBinding(MachineCodeRequest request, Mis
             return null;
         }
 
+        if (reference.IsCode && _bases.Remove((source, reference.Code)) && MachineVersion(source, reference.Code) is var version && !_summaries.ContainsKey(version))
+        {
+            // (a jump goes by the distances from this place, but whoever has its address from here may go to it as well)
+            version.Function.Blocks.Clear();
+        }
+
         var address = IRTypes.Place(AddressOf(source, reference), reference.Offset);
         if (bits == 64 && !isDistance)
         {

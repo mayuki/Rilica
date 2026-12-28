@@ -26,7 +26,7 @@ namespace Rilica.AArch64.Lifting;
 /// the function's frame. Of a function that is called through a pointer nothing is known, of one that puts the register away
 /// and back not always that it is the same again, and of a frame that others have addresses in not what they store there.
 /// Where a jump goes by it, the function is translated for the address that it was, and the program ends if it is another
-/// (<see cref="_expected"/>).
+/// (<see cref="_expected"/>). Where code that is found later stores something else there, it is translated anew without that.
 /// </para>
 /// </remarks>
 internal sealed partial class FunctionLifter
@@ -58,6 +58,9 @@ internal sealed partial class FunctionLifter
     /// <summary>The calls of what is in a register, with what it has.</summary>
     private readonly List<(CodePlace Place, Value Value)> _callsOfAny = [];
 
+    /// <summary>The jumps that go to fewer places than those that the function was translated with, and to which.</summary>
+    private readonly List<(CodePlace Place, List<CodePlace> To)> _fewer = [];
+
     /// <summary>The calls by a table that turned out not to go by it.</summary>
     private readonly List<CodePlace> _mistakenCalls = [];
 
@@ -83,15 +86,34 @@ internal sealed partial class FunctionLifter
     /// </summary>
     private readonly IReadOnlyDictionary<RegisterAt, Reference?> _expected;
 
+    /// <summary>The loads that were taken so to give one address, but may give something else as well, as code shows that was found later.</summary>
+    private readonly IReadOnlySet<RegisterAt> _doubted;
+
+    /// <summary>The loads that <see cref="_expected"/> has an address for.</summary>
+    private readonly List<(RegisterAt At, LoadInst Load)> _loadsAsExpected = [];
+
+    /// <summary>Those of them that turned out to be mistaken (<see cref="FindDoubted"/>).</summary>
+    private List<RegisterAt> _doubts = [];
+
+    /// <summary>Whether jumps or calls go to more places than those that the function was translated with.</summary>
+    private bool _isMore;
+
+    /// <summary>The elements of tables that jumps and calls go by, which the program does not need for anything else.</summary>
+    private readonly List<(ElfSection Section, long Offset, bool IsOfCall)> _elements = [];
+
+    /// <summary>The places in the code that addresses of others are computed from.</summary>
+    private readonly HashSet<CodePlace> _bases = [];
+
     /// <summary>What was taken for granted so for the jump that is looked at.</summary>
-    private readonly Dictionary<RegisterAt, Reference?> _guessed = [];
+    private Dictionary<RegisterAt, Reference?>? _guessed;
 
     /// <summary>The loads of a whole general register.</summary>
     private readonly List<(RegisterAt At, LoadInst Load)> _loads = [];
 
     /// <summary>Those of them from places of the frame where nothing but one address is stored before, with this, once it was asked for.</summary>
     private Dictionary<Value, (RegisterAt At, Value Address)>? _loadsOfAddresses;
-    private readonly Dictionary<Value, Value> _guesses = new(ReferenceEqualityComparer.Instance);
+    private Dictionary<Value, Value> _guesses = new(ReferenceEqualityComparer.Instance);
+    private readonly Dictionary<Value, Value> _guessesNotNoted = new(ReferenceEqualityComparer.Instance);
 
     /// <summary>
     /// The addresses, one of several, that the elements are at from which a register has its value, by this value: they say
@@ -202,13 +224,17 @@ internal sealed partial class FunctionLifter
     /// <summary>Writes the jumps to places of the function and the calls by tables, once all else is there.</summary>
     private void JumpWithin()
     {
-        foreach (var (at, place, value, targets, isCall) in _jumpsWithin)
+        // (a jump that is not understood, by what it has loaded, may go by the same table as one that is)
+        bool isAllUnderstood = !_jumpsToOthers.Exists(jump => MayBeSaved(jump.Value));
+
+        // (all are looked at before anything is written: what comes first in a block is known by where it is)
+        var found = _jumpsWithin.ConvertAll(jump => FindDestinations(jump.Value, jump.IsCall));
+        foreach (var ((at, place, value, targets, isCall), ways) in _jumpsWithin.Zip(found))
         {
             (_build.Block, _place) = (at, place);
-            var ways = FindDestinations(value, isCall);
-            var found = ways?.SelectMany(static way => way.Places).Select(static way => way.Place).ToHashSet();
+            var places = ways?.SelectMany(static way => way.Places).Select(static way => way.Place).ToHashSet();
             bool isReturn = ways?.Exists(static way => IsWayBack(way.Value)) is true;
-            if (isReturn || found is null || !found.SetEquals(targets.Select(static target => target.Place)))
+            if (isReturn || places is null || !places.SetEquals(targets.Select(static target => target.Place)))
             {
                 // (the branches are there, so the code has to have them)
                 if (isCall)
@@ -217,6 +243,11 @@ internal sealed partial class FunctionLifter
                 }
                 else
                 {
+                    if (!isReturn && places?.IsSubsetOf(targets.Select(static target => target.Place)) is true)
+                    {
+                        _fewer.Add((place, [.. places]));
+                    }
+
                     Missing(isReturn ? ReturnOrJump : "a jump of machine code by a table that is chosen in a way which is not understood");
                 }
 
@@ -226,7 +257,11 @@ internal sealed partial class FunctionLifter
 
             foreach (var way in ways!)
             {
-                way.Elements.ForEach(element => _context.NoteTable(way.Table!, element, isCall));
+                if (isCall || isAllUnderstood)
+                {
+                    way.Elements.ForEach(element => _elements.Add((way.Table!, element, isCall)));
+                }
+
                 if (way.Table is not null)
                 {
                     NoteBases(way.Value, []);
@@ -259,7 +294,7 @@ internal sealed partial class FunctionLifter
         value = Known(value);
         if (ReferenceOf(value) is { IsCode: true } reference)
         {
-            _context.NoteBase(reference.Code);
+            _bases.Add(reference.Code);
         }
         else if (value is Instruction { Operands: var operands } and not CallInst && seen.Add(value))
         {
@@ -373,12 +408,13 @@ internal sealed partial class FunctionLifter
     /// is more than before.
     /// </summary>
     /// <param name="expected">Gets what has to be true for it (<see cref="_expected"/>).</param>
-    private bool FindJumps(Dictionary<CodePlace, List<CodePlace>> known, Dictionary<RegisterAt, Reference?> expected)
+    /// <param name="settled">The jumps of which nothing more is to be found (<see cref="_fewer"/>).</param>
+    private bool FindJumps(Dictionary<CodePlace, List<CodePlace>> known, Dictionary<RegisterAt, Reference?> expected, HashSet<CodePlace> settled)
     {
         bool isMore = false;
         foreach (var (at, value) in _jumps)
         {
-            if ((FindDestinations(value) ?? FindDestinationsByGuess(value, expected, ref isMore)) is not { } ways)
+            if (settled.Contains(at) || (FindDestinations(value) ?? FindDestinationsByGuess(value, expected, ref isMore)) is not { } ways)
             {
                 continue;
             }
@@ -410,13 +446,13 @@ internal sealed partial class FunctionLifter
         _guess = Guess.CallsLeaveKeptRegisters;
         _loadsOfAddresses ??= FindLoadsOfAddresses();
         _guesses.Clear();
-        _guessed.Clear();
+        var guessed = _guessed = [];
         var ways = FindDestinations(value);
         _guesses.Clear();
-        _guess = Guess.None;
+        (_guess, _guessed) = (Guess.None, null);
         if (ways is not null)
         {
-            foreach (var (at, address) in _guessed)
+            foreach (var (at, address) in guessed)
             {
                 isMore |= expected.TryAdd(at, address);
             }
@@ -428,17 +464,29 @@ internal sealed partial class FunctionLifter
     private Dictionary<Value, (RegisterAt, Value)> FindLoadsOfAddresses()
     {
         var result = new Dictionary<Value, (RegisterAt, Value)>(ReferenceEqualityComparer.Instance);
-        var withAddresses = StoresInFrame.Values.SelectMany(static stores => stores).Where(store => ReferenceOf(store.Value) is not null).Select(static store => store.Offset).ToHashSet();
+        var withAddresses = StoresInFrame.Values.SelectMany(static stores => stores).Where(store => ReferenceOf(Known(store.Value)) is not null).Select(static store => store.Offset).ToHashSet();
         foreach (var (at, load) in _loads)
         {
-            if (OffsetInFrame(load.Operands[0]) is { } offset && withAddresses.Contains(offset) && StoredBefore(load) is { } stored && ReferenceOf(stored) is not null)
+            if (!_doubted.Contains(at) && OffsetInFrame(load.Operands[0]) is { } offset && withAddresses.Contains(offset) &&
+                StoredBefore(load) is { } stored && Known(stored) is var address && ReferenceOf(address) is not null)
             {
-                result.Add(load, (at, stored));
+                result.Add(load, (at, address));
             }
         }
 
         return result;
     }
+
+    /// <summary>
+    /// Finds the loads that were taken to give one address, and have something else stored before them now that more of the
+    /// function is there.
+    /// </summary>
+    private List<RegisterAt> FindDoubted() => AsIfCallsLeaveKept<List<RegisterAt>>(() =>
+    [
+        .. _loadsAsExpected
+            .Where(expected => StoredBefore(expected.Load) is not { } stored || ReferenceOf(Known(stored)) != _expected[expected.At])
+            .Select(static expected => expected.At),
+    ]);
 
     /// <summary>What each block stores in the frame, by the places of the stores in it.</summary>
     private Dictionary<BasicBlock, List<(int At, long Offset, long End, Value Value)>> StoresInFrame => _storesInFrame ??= FindStoresInFrame();
@@ -459,7 +507,7 @@ internal sealed partial class FunctionLifter
                         result.Add(block, stores = []);
                     }
 
-                    stores.Add((i, offset, offset + value.Type.Size, Known(value)));
+                    stores.Add((i, offset, offset + value.Type.Size, Registers.Replaced(value, _replaced)));
                 }
             }
         }
@@ -519,7 +567,7 @@ internal sealed partial class FunctionLifter
     }
 
     /// <summary>How far an address is from where the stack was when the function began, if that is a number and calls leave the stack where it is.</summary>
-    private long? OffsetInFrame(Value address)
+    private long? OffsetInFrame(Value address) => AsIfCallsLeaveKept<long?>(() =>
     {
         long offset = 0;
         while (true)
@@ -545,6 +593,19 @@ internal sealed partial class FunctionLifter
                     return null;
             }
         }
+    });
+
+    /// <summary>
+    /// Finds something as if calls left the stack and the registers alone that functions are to keep, where it need not be
+    /// noted: what is made of it is looked at when the program runs.
+    /// </summary>
+    private T AsIfCallsLeaveKept<T>(Func<T> find)
+    {
+        var before = (_guess, _guesses, _guessed);
+        (_guess, _guesses, _guessed) = (Guess.CallsLeaveKeptRegisters, _guessesNotNoted, null);
+        var found = find();
+        (_guess, _guesses, _guessed) = before;
+        return found;
     }
 
     /// <summary>
@@ -736,13 +797,13 @@ internal sealed partial class FunctionLifter
                     return null;
                 }
 
-                _guessed[passed] = null;
+                _guessed?[passed] = null;
                 return call.Value;
             }
 
             if (_loadsOfAddresses?.TryGetValue(read, out var load) is true)
             {
-                _guessed[load.At] = ReferenceOf(load.Address);
+                _guessed?[load.At] = ReferenceOf(load.Address);
                 return load.Address;
             }
 
@@ -837,6 +898,10 @@ internal sealed partial class FunctionLifter
         int size = (int)load.Type.Size, each = Math.Max(1, size / Math.Max(1, step));
         var (end, isKnown) = number is null ? ((long)first.Number + size, true) : _source.EndOfTable(section, (long)first.Number);
         long largest = isKnown ? long.MaxValue : LargestOf(number!, load.Parent);
+        if (!isKnown && number is { Type: IntType } && InstructionBuilder.PossibleBits(number) is var bits && bits <= uint.MaxValue)
+        {
+            end = Math.Min(end, PlaceOfElement((long)bits) + size);
+        }
 
         // (a table may have a 0 for what there is not, also at its start)
         long begin = 0;
@@ -892,7 +957,13 @@ internal sealed partial class FunctionLifter
                     return null;
                 }
 
-                break;
+                if (largest == long.MaxValue)
+                {
+                    break;
+                }
+
+                // (a compiler lets the elements for numbers that never come lead anywhere, such as to the end of the function)
+                isCertain = false;
             }
 
             if (number is null)
@@ -930,24 +1001,25 @@ internal sealed partial class FunctionLifter
     private long LargestOf(Value number, BasicBlock block)
     {
         int asked = 0;
-        var path = new HashSet<(BasicBlock, Value)>();
-        return Largest(number, block, long.MaxValue);
+        var path = new HashSet<(BasicBlock, Value, LowerBits)>();
+        return Largest(number, LowerBits.AllOf(number), block, long.MaxValue);
 
-        long Largest(Value number, BasicBlock block, long largest)
+        // (the number of an element that is there is the lower bits of the value)
+        long Largest(Value value, LowerBits? bits, BasicBlock block, long largest)
         {
-            number = Original(number);
-            if (++asked > MostAsked)
+            (value, bits) = Original(value, bits);
+            if (++asked > MostAsked || bits is not { } left)
             {
                 return largest;
             }
 
             // (a way that comes back to here with the same number has nothing to say but what the others do)
-            if (!path.Add((block, number)))
+            if (!path.Add((block, value, left)))
             {
                 return -1;
             }
 
-            if (number is Instruction { Op: Opcode.And, Operands: [_, ConstantInt { Bits: <= 64 } mask] })
+            if (value is Instruction { Op: Opcode.And, Operands: [_, ConstantInt { Bits: <= 64 } mask] })
             {
                 largest = Math.Min(largest, LargestWith(mask.Value));
             }
@@ -955,68 +1027,146 @@ internal sealed partial class FunctionLifter
             var ways = _registers.Before(block);
             if (ways is [var before])
             {
-                largest = Largest(number, before, Math.Min(largest, LargestOnWay(number, before, block)));
+                largest = Largest(value, left, before, Math.Min(largest, LargestOnWay(value, left, before, block)));
             }
             else if (largest == long.MaxValue && ways.Length > 0)
             {
                 largest = ways.Max(way =>
                 {
-                    var onWay = Original(number is PhiInst phi && phi.Parent == block ? phi.Operands[Array.IndexOf(phi.IncomingBlocks, way)] : number);
-                    long there = LargestOnWay(onWay, way, block);
-                    return there < long.MaxValue ? there : Largest(onWay, way, there);
+                    var (onWay, leftOnWay) = value is PhiInst phi && phi.Parent == block ? Original(phi.Operands[Array.IndexOf(phi.IncomingBlocks, way)], left) : (value, left);
+                    long there = leftOnWay is null ? long.MaxValue : LargestOnWay(onWay, leftOnWay.Value, way, block);
+                    return there < long.MaxValue ? there : Largest(onWay, leftOnWay, way, there);
                 });
             }
 
-            path.Remove((block, number));
+            path.Remove((block, value, left));
             return largest;
         }
 
-        // What the branch at the end of a block says of a number where it leads to another
-        long LargestOnWay(Value number, BasicBlock from, BasicBlock to)
+        // What the branch at the end of a block says of the lower bits of a value where it leads to another
+        long LargestOnWay(Value value, LowerBits bits, BasicBlock from, BasicBlock to)
         {
             if (from.Instructions is not [.., BranchInst { IsConditional: true, Operands: [var condition] } branch] || branch.TrueTarget == branch.FalseTarget ||
                 Known(condition) is not ICmpInst { Operands: [var compared, var other] } comparison || Known(other) is not ConstantInt { Bits: <= 64 } limit ||
-                !AreEqual(Original(compared), number))
+                Original(compared, LowerBits.AllOf(compared)) is not (var origin, { } left))
             {
                 return long.MaxValue;
             }
 
-            return (comparison.Predicate, branch.TrueTarget == to) switch
+            long largest = (comparison.Predicate, branch.TrueTarget == to) switch
             {
                 (IntPredicate.Ule or IntPredicate.Sle or IntPredicate.Eq, true) or (IntPredicate.Ugt or IntPredicate.Sgt or IntPredicate.Ne, false) => LargestWith(limit.Value),
                 (IntPredicate.Ult or IntPredicate.Slt, true) or (IntPredicate.Uge or IntPredicate.Sge, false) => LargestWith(limit.Value) - 1,
                 _ => long.MaxValue,
             };
+            bool isSigned = comparison.Predicate is IntPredicate.Sle or IntPredicate.Slt or IntPredicate.Sge or IntPredicate.Sgt;
+            return largest == long.MaxValue || Says(value, bits) ? largest
+                : value is Instruction { Op: Opcode.Add, Operands: [var number, ConstantInt { SExtValue: < 0 and var first }] } && bits.Count >= LowerBits.OfElements &&
+                    Original(number, LowerBits.AllOf(number)) is (var before, { } bitsBefore) && Says(before, bitsBefore) ? Math.Max(largest + first, -1)
+                : long.MaxValue;
+
+            // Whether the comparison is one of all the bits that the number is of, so that a larger one cannot have passed it. A
+            // comparison with a sign lets negative numbers pass as well: these have to be none of an element
+            bool Says(Value value, LowerBits bits)
+            {
+                int same = SameBits(origin, value);
+                return Math.Min(left.Count, same) >= Math.Min(bits.Count, LowerBits.OfElements) &&
+                    (!isSigned || !left.IsNegativeByHighest ||
+                        (left.Count <= Math.Min(bits.Count, same) && (left.Count >= LowerBits.OfElements || bits.IsNegativeByHighest)));
+            }
         }
 
         // (one that has the sign says nothing)
         static long LargestWith(UInt128 value) => value <= long.MaxValue ? (long)value : long.MaxValue;
 
-        // The value of which another has some of the lower bits, or which was put into the frame and is loaded again, as code
-        // does that is not optimized. (A jump by what is cut off, or by something else that is there, would be a trap)
-        Value Original(Value value)
+        // The value of which another has some of the lower bits, and which of these are left
+        (Value Value, LowerBits? Left) Original(Value value, LowerBits? left)
         {
             while (true)
             {
-                switch (value = Known(value))
+                switch (value = Stored(value))
                 {
-                    case Instruction { Op: Opcode.ZExt or Opcode.SExt or Opcode.Trunc, Operands: [var same] }:
+                    case Instruction { Op: Opcode.And, Operands: [var same, ConstantInt { Value: var mask }] } when mask == uint.MaxValue:
+                        left = left?.Before(Opcode.ZExt, IRTypes.I32);
                         value = same;
                         break;
-                    case LoadInst load when StoredBefore(load) is { } stored:
-                        value = stored;
+                    case Instruction { Op: Opcode.ZExt or Opcode.SExt or Opcode.Trunc, Operands: [var same] } conversion:
+                        left = left?.Before(conversion.Op, same.Type);
+                        value = same;
                         break;
                     default:
-                        return value;
+                        return (value, left);
                 }
             }
         }
 
-        bool AreEqual(Value one, Value other) =>
-            Registers.AreSame(one, other) ||
-            (one is Instruction { Op: Opcode.Add or Opcode.Sub or Opcode.And, Operands: [var left, ConstantInt by] } first &&
-                other is Instruction { Operands: [var right, ConstantInt byAsMuch] } second && first.Op == second.Op && by.Value == byAsMuch.Value &&
-                AreEqual(Original(left), Original(right)));
+        // What was put into the frame and is loaded again, as code does that is not optimized. (A jump by something else that
+        // is there would be a trap)
+        Value Stored(Value value)
+        {
+            while ((value = Known(value)) is LoadInst load && StoredBefore(load) is { } stored)
+            {
+                value = stored;
+            }
+
+            return value;
+        }
+
+        // How many of the lower bits of two values are known to be the same
+        int SameBits(Value one, Value other)
+        {
+            if (AreEqual(one, other))
+            {
+                return int.MaxValue;
+            }
+
+            if (Stored(one) is not Instruction { Op: Opcode.Add or Opcode.Sub or Opcode.And, Operands: [var left, ConstantInt by] } first ||
+                Stored(other) is not Instruction { Operands: [var right, ConstantInt byAsMuch] } second || first.Op != second.Op || by.Value != byAsMuch.Value ||
+                Original(left, LowerBits.AllOf(left)) is not (var ofLeft, { } leftBits) || Original(right, LowerBits.AllOf(right)) is not (var ofRight, { } rightBits))
+            {
+                return 0;
+            }
+
+            // (a byte that is extended in the same way is the same number, whatever the size of the register)
+            int same = Math.Min(SameBits(ofLeft, ofRight), Math.Min(leftBits.Count, rightBits.Count));
+            return leftBits == rightBits && leftBits.Count < LowerBits.OfElements && same == leftBits.Count ? Math.Min(first.Type.IntegerBits, second.Type.IntegerBits) : same;
+        }
+
+        // (code that is not optimized computes the same number twice)
+        bool AreEqual(Value one, Value other)
+        {
+            (one, other) = (Stored(one), Stored(other));
+            return Registers.AreSame(one, other) || (one is Instruction first && other is Instruction second && first.Op == second.Op && first.Type == second.Type && first switch
+            {
+                { Op: Opcode.Add or Opcode.Sub or Opcode.And, Operands: [var left, ConstantInt by] } =>
+                    second.Operands is [var right, ConstantInt byAsMuch] && by.Value == byAsMuch.Value && AreEqual(left, right),
+                { Op: Opcode.ZExt or Opcode.SExt or Opcode.Trunc } => first.Operands[0].Type == second.Operands[0].Type && AreEqual(first.Operands[0], second.Operands[0]),
+                _ => false,
+            });
+        }
+    }
+
+    /// <summary>
+    /// What is left of a number after it was cut and extended: so many of its lower bits.
+    /// </summary>
+    /// <param name="Count">How many bits those are.</param>
+    /// <param name="IsNegativeByHighest">
+    /// Whether what they were extended to is negative, or too large for the number of an element, where the highest of them is set.
+    /// </param>
+    private readonly record struct LowerBits(int Count, bool IsNegativeByHighest)
+    {
+        /// <summary>No table has so many elements that their numbers need more bits, or the highest of these.</summary>
+        public const int OfElements = 32;
+
+        public static LowerBits? AllOf(Value value) => value.Type is IntType { Bits: var bits } ? new LowerBits((int)bits, IsNegativeByHighest: true) : null;
+
+        /// <summary>What is left of the value that this is left of once it was cut or extended; null if that is not so simple.</summary>
+        public LowerBits? Before(Opcode conversion, IRType type) =>
+            type is not IntType { Bits: var bits } ? null
+            : conversion == Opcode.Trunc || Count <= bits ? this
+            : conversion == Opcode.ZExt ? new LowerBits((int)bits, IsNegativeByHighest: bits >= OfElements)
+            : IsNegativeByHighest ? new LowerBits((int)bits, IsNegativeByHighest: true)
+            : null;
     }
 
     private CodePlace? PlaceOf(Address? address) =>
@@ -1073,6 +1223,10 @@ internal sealed partial class FunctionLifter
 
             switch (part)
             {
+                // (a number less the first of the cases is what is compared with the last of them)
+                case Instruction { Op: Opcode.Add, Operands: [var one, ConstantInt] } when number is null && IsNumber(Known(one)):
+                    number = part;
+                    break;
                 case Instruction { Op: Opcode.Add, Operands: [var left, var right] }:
                     pending.Push(left);
                     pending.Push(right);
@@ -1107,6 +1261,10 @@ internal sealed partial class FunctionLifter
         }
 
         return AddressOf(address, number) is { } start ? (number, start, step) : null;
+
+        // Whether a value is no address, and not computed from what may be one or from the number
+        bool IsNumber(Value value) =>
+            value is Argument or (Instruction { Op: not (Opcode.Add or Opcode.Shl or Opcode.IntToPtr or Opcode.PtrToInt) } and not GetElementPtrInst) && AddressOf(value) is null;
     }
 
     /// <summary>Computes a value, with a number or an address in place of one of those that it is computed from; null where there is more that is not known.</summary>
