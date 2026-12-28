@@ -784,7 +784,13 @@ internal sealed partial class ModuleCompiler
                     SteppedProducts.Run(this, target.Function);
                     LateNumbersLast.Run(target.Function);
                     ChoicesWithoutJumps.Run(this, target.Function);
+                    if (UsesHostAddresses)
+                    {
+                        EndsOfLoops.Run(target.Function);
+                    }
+
                     ValuesAtUses.Run(this, target.Function);
+                    CutProducts.Run(target.Function);
                     TablesBeforeLoops.Run(this, target.Function);
                     ValuesInBranches.Run(this, target.Function);
                     JumpTargets.Run(this, target.Function);

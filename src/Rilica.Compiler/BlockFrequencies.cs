@@ -32,7 +32,10 @@ internal static class BlockFrequencies
     /// <summary>How many times the ways around the loops are followed: no loop runs longer than that.</summary>
     private const int Rounds = 16;
 
-    public static double[] Of(Function function, Dominators dominators)
+    public static double[] Of(Function function, Dominators dominators) => Of(function, dominators, out _);
+
+    /// <param name="shares">By the block: how often it goes to each of its successors, for once that it runs.</param>
+    public static double[] Of(Function function, Dominators dominators, out double[][] shares)
     {
         var blocks = function.Blocks;
         int count = blocks.Count;
@@ -60,7 +63,7 @@ internal static class BlockFrequencies
                 (dominators.Successors[block] is { Length: > 0 } successors && Array.TrueForAll(successors, successor => ends[successor]));
         }
 
-        var ways = new double[count][];
+        var ways = shares = new double[count][];
         foreach (int block in dominators.Order)
         {
             ways[block] = WaysOf(block);
