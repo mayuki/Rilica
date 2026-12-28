@@ -189,7 +189,8 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() }}
         with:
-          name: ${{ matrix.run.configuration }}-${{ matrix.run.dotnet }}-${{ matrix.tests }}
+          # (what a job gave stays when it is run again, and of two with one name "Results" may get the older one)
+          name: ${{ matrix.run.configuration }}-${{ matrix.run.dotnet }}-${{ matrix.tests }}-${{ github.run_attempt }}
           path: results
           retention-days: 14
 
@@ -203,7 +204,7 @@ jobs:
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: '*-*-*'
+          pattern: '*-*-*-*'
           path: results
 
       - name: Tell the results
@@ -213,7 +214,12 @@ jobs:
         run: |
           $messages = @()
           $skipped = @()
-          $counts = foreach ($file in Get-ChildItem results -Recurse -Filter *.trx) {
+
+          # Of a job that was run again the last results count. The others have theirs from an earlier attempt
+          $directories = Get-ChildItem results -Directory | Group-Object { $_.Name -replace '-\d+$' } |
+            ForEach-Object { $_.Group | Sort-Object { [int]$_.Name.Split('-')[-1] } -Bottom 1 }
+
+          $counts = foreach ($file in $directories | Get-ChildItem -Filter *.trx) {
             $configuration, $dotnet, $null = $file.Directory.Name.Split('-')
             $name = "$configuration, .NET $dotnet"
             $run = ([xml](Get-Content $file -Raw)).TestRun
