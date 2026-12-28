@@ -25,13 +25,24 @@ public sealed partial class LinuxSyscallHost
     /// that of <see cref="AtomicWaiters"/>. A program with a memory of its own has one: nobody waits when there is a
     /// wake, and nothing ends a wait but the time it is given, or a signal.
     /// </summary>
-    private unsafe long Futex(long address, long operation, long value, long timeout)
+    /// <param name="bits">
+    /// With the two operations that have them, for which of 32 bits it waits or wakes. A wake for some of them wakes all who wait at
+    /// the address: a wait may end for nothing, and who waits looks again.
+    /// </param>
+    private unsafe long Futex(long address, long operation, long value, long timeout, uint bits)
     {
-        const long OperationMask = 0x7f, Wait = 0, Wake = 1, Requeue = 3;
-        switch (operation & OperationMask)
+        const long OperationMask = 0x7f, ByRealTime = 0x100, Wait = 0, Wake = 1, Requeue = 3, WaitForBits = 9, WakeForBits = 10;
+        long asked = operation & OperationMask;
+        if (asked is WaitForBits or WakeForBits && bits == 0)
         {
-            case Wake:
-                return TakesHostAddresses ? AtomicWaiters.Notify((void*)address, (int)Math.Clamp(value, 0, int.MaxValue)) : 0;
+            return Error(LinuxErrno.Invalid);
+        }
+
+        switch (asked)
+        {
+            case Wake or WakeForBits:
+                int count = asked == WakeForBits && bits != uint.MaxValue ? int.MaxValue : (int)Math.Clamp(value, 0, int.MaxValue);
+                return TakesHostAddresses ? AtomicWaiters.Notify((void*)address, count) : 0;
 
             // Wakes some, and has others wait at another address (as many as the argument in the timeout's place says).
             // Those are woken as well: each looks at what it waits for again, and then waits there itself.
@@ -40,11 +51,17 @@ public sealed partial class LinuxSyscallHost
                     ? AtomicWaiters.Notify((void*)address, (int)Math.Clamp(Math.Max(value, 0) + Math.Max(timeout, 0), 0, int.MaxValue))
                     : 0;
 
-            case Wait:
+            case Wait or WaitForBits:
                 Int128? time = null;
                 if (timeout != 0 && (time = ReadTime(timeout)) is null)
                 {
                     return Error(LinuxErrno.Invalid);
+                }
+
+                if (asked == WaitForBits && time is { } end)
+                {
+                    // (until then, and not for as long)
+                    time = Int128.Max(end - Now((operation & ByRealTime) != 0 ? 0 : 1)!.Value, 0);
                 }
 
                 return TakesHostAddresses ? WaitForThread(address, (int)value, time) : WaitAlone(address, (int)value, time);

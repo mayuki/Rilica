@@ -3597,7 +3597,9 @@ a `LinuxSyscallHost.Run` that returns the exit code.
   (`AtomicWaiters`, which has the threads that wait by the address, and is the wait of WebAssembly's threads as well). A
   thread that is to be moved to another address (`FUTEX_REQUEUE`, for `pthread_cond_broadcast`) is woken instead, looks
   at what it waits for and waits there. In a program with a memory of its own a wake wakes nobody, and a wait without a
-  time would never end, and is an exception instead.
+  time would never end, and is an exception instead. The locks of Rust's standard library wait by `FUTEX_WAIT_BITSET`, whose
+  time is one of a clock. The 32 bits that it can name are not told apart: a wake for some of them wakes all who wait at
+  the address, which look again.
 - **What a library has for a thread** (`RILICA_THREAD_AREA`) is native memory: 240 bytes, and 1 KiB more in a library
   that makes keys (`pthread_key_create`). Nothing says that a thread of .NET's ended; its thread-static variables are
   then nobody's, and one of them holds an object whose finalizer frees the memory. So it is given back at a collection
