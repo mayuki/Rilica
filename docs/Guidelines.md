@@ -59,7 +59,9 @@ The projects are in `src` and `test` under the repository root.
   it into the docs
 - [design.md](design.md) says how the toolkit is built and why, [kernel.md](kernel.md) how a
   kernel is built with it and what was measured, [programs-benchmark.md](programs-benchmark.md)
-  how the benchmark of programs other than a kernel is run and what it measured;
+  how the benchmark of programs other than a kernel is run and what it measured,
+  [support-status.md](support-status.md) what is supported and what is not (a change that adds something of it, or takes
+  it away, changes its row there);
   [kernel-direct-cil.md](kernel-direct-cil.md) is the study it started from
 
 ## Coding rules
