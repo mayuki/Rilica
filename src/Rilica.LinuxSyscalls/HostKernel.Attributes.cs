@@ -56,7 +56,7 @@ internal static unsafe partial class HostKernel
         }
 
         // (the file that has the name may be open, which takes more than .NET asks for)
-        if (!s_isWindows || !Windows.Rename(from, to))
+        if (!TryRename(from, to))
         {
             File.Move(from, to, overwrite: true);
         }
@@ -64,14 +64,47 @@ internal static unsafe partial class HostKernel
         return 0;
     }
 
-    /// <summary>Takes away the name of a file or of a link, and not of what the link leads to.</summary>
-    public static void Delete(string path)
+    /// <summary>
+    /// The same on Windows, in one step: whoever looks finds either of the two by the name. False where the file system cannot
+    /// do this.
+    /// </summary>
+    public static bool TryRename(string from, string to) => s_isWindows && Windows.Rename(from, to);
+
+    /// <summary>Gives a file or a directory a name that nothing has: 0, or an error, also where something has just got it.</summary>
+    public static long RenameToNew(string from, string to)
     {
-        if (!s_isWindows || !WindowsFiles.Delete(path))
+        if (OperatingSystem.IsWindows())
         {
-            File.Delete(path);
+            return Windows.RenameToNew(from, to);
         }
+
+        const uint DoNotReplace = 1;
+        long result = Answer(OperatingSystem.IsMacOS() ? renamex_np(from, to, MacOS.DoNotReplace) : RuntimeInformation.ProcessArchitecture switch
+        {
+            // (renameat2, for which not every C library has a function)
+            Architecture.X64 => (int)syscall(316, CurrentDirectory, from, CurrentDirectory, to, DoNotReplace),
+            Architecture.Arm64 => (int)syscall(276, CurrentDirectory, from, CurrentDirectory, to, DoNotReplace),
+            _ => rename(from, to),
+        });
+
+        // (not every file system can do this, and the caller has looked that there is nothing)
+        return result is -(long)LinuxErrno.Invalid or -(long)LinuxErrno.NotImplemented or -(long)LinuxErrno.NotSupported ? Answer(rename(from, to)) : result;
     }
+
+    /// <summary>
+    /// Takes away the name of a file or of a link, and not of what the link leads to: 0, or an error, also where somebody
+    /// else has just taken it away, of which .NET says nothing.
+    /// </summary>
+    public static long Delete(string path) =>
+        !OperatingSystem.IsWindows() ? Answer(unlink(path)) : s_isWindows && WindowsFiles.Delete(path) ? 0 : Windows.Delete(path);
+
+    /// <summary>
+    /// Makes a directory: 0, or an error, also where there is one. (.NET does not say so, and a program may take who makes
+    /// a directory for the one whose turn it is.)
+    /// </summary>
+    /// <param name="mode">Its mode, but for what the process's own mask takes away. Windows has none.</param>
+    public static long MakeDirectory(string path, int mode) =>
+        OperatingSystem.IsWindows() ? Windows.MakeDirectory(path) : Answer(mkdir(path, (uint)mode));
 
     /// <summary>Gives a file one more name: 0, or an error.</summary>
     /// <param name="follows">Whether the file is meant that a symbolic link leads to, and not the link.</param>
@@ -146,11 +179,13 @@ internal static unsafe partial class HostKernel
     {
         if (s_isLinux || s_isMacOS)
         {
-            // (to open the file besides, and to close it, would end the locks that the process has on it)
+            // (to open the file besides, and to close it, would end the locks that the process has on it. macOS refuses it by
+            // the path of a descriptor)
+            var open = DescriptorAt(path);
             int result;
             do
             {
-                result = truncate(path, length);
+                result = open is null ? truncate(path, length) : ftruncate(open, length);
             }
             while (result == -1 && Marshal.GetLastPInvokeError() == Interrupted);
 
@@ -202,6 +237,7 @@ internal static unsafe partial class HostKernel
     private static partial class MacOS
     {
         public const int CurrentDirectory = -2, TheLinkItself = 0x20, FollowSymbolicLink = 0x40;
+        public const uint DoNotReplace = 4;
     }
 
     [LibraryImport("libc")]
@@ -209,6 +245,18 @@ internal static unsafe partial class HostKernel
 
     [LibraryImport("libc", SetLastError = true, StringMarshalling = StringMarshalling.Utf8)]
     private static partial int rename(string from, string to);
+
+    [LibraryImport("libc", SetLastError = true, StringMarshalling = StringMarshalling.Utf8)]
+    private static partial int renamex_np(string from, string to, uint flags);
+
+    [LibraryImport("libc", SetLastError = true, StringMarshalling = StringMarshalling.Utf8)]
+    private static partial long syscall(long number, int directory, string path, int newDirectory, string newPath, uint flags);
+
+    [LibraryImport("libc", SetLastError = true, StringMarshalling = StringMarshalling.Utf8)]
+    private static partial int unlink(string path);
+
+    [LibraryImport("libc", SetLastError = true, StringMarshalling = StringMarshalling.Utf8)]
+    private static partial int mkdir(string path, uint mode);
 
     [LibraryImport("libc", SetLastError = true, StringMarshalling = StringMarshalling.Utf8)]
     private static partial int linkat(int directory, string path, int newDirectory, string newPath, int flags);
@@ -227,6 +275,9 @@ internal static unsafe partial class HostKernel
 
     [LibraryImport("libc", SetLastError = true, StringMarshalling = StringMarshalling.Utf8)]
     private static partial int truncate(string path, long length);
+
+    [LibraryImport("libc", SetLastError = true)]
+    private static partial int ftruncate(SafeFileHandle file, long length);
 
     [LibraryImport("libc", SetLastError = true, StringMarshalling = StringMarshalling.Utf8)]
     private static partial int utimensat(int directory, string path, NewTime* times, int flags);

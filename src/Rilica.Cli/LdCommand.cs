@@ -109,7 +109,7 @@ internal static class LdCommand
                 case var _ when IsOption("--machine-code", out string mode):
                     request.MachineCode = LinkRequest.TryParse(mode, out MachineCodeMode machineCode)
                         ? machineCode
-                        : throw new LinkException($"--machine-code takes skip or lift, not '{mode}'");
+                        : throw new LinkException($"--machine-code takes lift or skip, not '{mode}'");
                     break;
                 case var _ when IsOption("--machine-code-missing", out string missing):
                     request.MissingMachineCode = LinkRequest.TryParse(missing, out MissingMachineCode missingMachineCode)
@@ -205,7 +205,17 @@ internal static class LdCommand
         using var logging = LoggerFactory.Create(builder => builder
             .AddSimpleConsole(console => console.SingleLine = true)
             .SetMinimumLevel(verbose ? LogLevel.Information : LogLevel.Warning));
-        var program = request.Link(logging.CreateLogger("rilica ld"));
+        LinkedProgram program;
+        try
+        {
+            program = request.Link(logging.CreateLogger("rilica ld"));
+        }
+        catch (LinkException e) when (request.AdviceFor(e) is { } advice)
+        {
+            Console.Error.WriteLine($"rilica ld: error: {e.Message}\nrilica ld: note: {advice}");
+            return 1;
+        }
+
         LinkBundle.Write(output, request, program);
         if (mapPath is not null)
         {
