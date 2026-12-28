@@ -267,4 +267,52 @@ public sealed class DescriptorPathTests : IDisposable
         int code = program.Run();
         Assert.Equal((string.Concat(paths.Select(static _ => "2 2 1 2\n")), "", 0), (program.Output, program.Error, code));
     }
+
+    // libdeflate asks so for the processor's features, and musl's getauxval has them from the program's memory
+    [Theory]
+    [InlineData(AddressModel.Isolated, true)]
+    [InlineData(AddressModel.Isolated, false)]
+    [InlineData(AddressModel.Host, true)]
+    [InlineData(AddressModel.Host, false)]
+    public void TheAuxiliaryVectorIsTheProgramsOwn(AddressModel model, bool hasAllFiles)
+    {
+        using var program = LinuxProgram.BuildWithLibc(
+            """
+            #include <errno.h>
+            #include <fcntl.h>
+            #include <stdio.h>
+            #include <sys/auxv.h>
+            #include <unistd.h>
+
+            static int look(const char *path)
+            {
+                unsigned long entry[2];
+                int file = open(path, O_RDONLY), same = 0;
+                if (file < 0) return -errno;
+                while (read(file, entry, sizeof entry) == sizeof entry && entry[0]) same += getauxval(entry[0]) == entry[1];
+                int ends = !entry[0] && read(file, entry, 1) == 0 && write(file, entry, 1) < 0;
+                lseek(file, 0, SEEK_SET);
+                ends &= read(file, entry, sizeof entry) == sizeof entry && getauxval(entry[0]) == entry[1];
+                close(file);
+                return ends && same >= 8;
+            }
+
+            static int fails(const char *path, int flags) { int file = open(path, flags, 0600); return file < 0 ? errno : -1; }
+
+            int main(void)
+            {
+                char path[64];
+                sprintf(path, "/proc/%d/auxv", getpid());
+                printf("%d %d %d", look("/proc/self/auxv"), look("/proc/../proc/self/auxv"), look(path));
+                printf(" %d %d", fails("/proc/self/auxv", O_RDWR), fails("/proc/self/auxv", O_RDONLY | O_DIRECTORY));
+                printf(" %d\n", fails("/proc/self/auxv", O_WRONLY | O_CREAT | O_EXCL));
+                return 0;
+            }
+            """,
+            model);
+        program.Host.RootDirectory = hasAllFiles ? LinuxSyscallHost.FileSystemRoot : _directory;
+
+        int code = program.Run();
+        Assert.Equal(("1 1 1 13 20 17\n", "", 0), (program.Output, program.Error, code));
+    }
 }

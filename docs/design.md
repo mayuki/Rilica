@@ -3330,7 +3330,7 @@ a `LinuxSyscallHost.Run` that returns the exit code.
   (`O_TRUNC`, `O_APPEND`, `O_NONBLOCK`) changes nothing for the descriptor that there is. Linux opens a file anew by
   such a name, and writes over it from its beginning. `stat` tells what `fstat` does, and none of these can be made,
   renamed or taken away. Other descriptors have no name: one may be somebody's connection, which nobody is to have by a
-  path. Nor is there a `/dev/tty`, a `/dev/urandom` (there is `getrandom`) or a `/proc`.
+  path. Nor is there a `/dev/tty`, a `/dev/urandom` (there is `getrandom`) or a `/proc` (but for one file, see below).
 - **`/dev` on Linux and macOS** is the system's, but the numbers in it are the process's and not the program's: the
   system's `/dev/fd/5` may be a file of .NET's own. So `/dev/stdin`, `/dev/stdout`, `/dev/stderr` and `/dev/fd/N`, and
   on Linux `/proc/self/fd/N`, lead to what the program has by that number, also after a `dup2` and where C# code has
@@ -3348,6 +3348,12 @@ a `LinuxSyscallHost.Run` that returns the exit code.
       itself each time. So is all else in `/proc/self` the process's (`cwd`, `exe`).
     - What a program has started with `posix_spawn` opens by such a path is what the program itself has by the number,
       not what an action before has put there (`adddup2`).
+- **`/proc/self/auxv`** is the auxiliary vector that the program was started with, the same that `getauxval` reads, on
+  every system and also where the root is a directory without it. Libraries look there for what the processor has
+  (libdeflate, for its CRC-32 and Adler-32), and Linux's own file would tell them of the host's: the bits of x64's
+  `cpuid`, taken for AArch64's, or an Arm processor with instructions that Rilica does not compile. It is opened by this
+  name and by that of the process's number; `stat` and a list of the directory know nothing of it. Beneath is a file
+  without a name (`memfd_create`, elsewhere a temporary one that is deleted at once).
 - **A path as Windows writes it** (`C:\data`, `..\x`) is what a user has, and who calls a library. But the same text
   may come from anybody: a server puts what it is asked for behind the name of its directory, once it has seen that no
   `..` leaves that, and `tar` does so with the names in an archive. To a program for Linux `C:` and `..\x` are names

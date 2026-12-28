@@ -1,5 +1,6 @@
 using System.Buffers;
 using System.Buffers.Binary;
+using System.Globalization;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -716,6 +717,11 @@ public sealed partial class LinuxSyscallHost
             return Error(errno);
         }
 
+        if (IsAuxiliaryVector(parts))
+        {
+            return OpenAuxiliaryVector(flags, out opened);
+        }
+
         if (end == PathEnd.Slash)
         {
             // What is made here is a file, whatever there is
@@ -802,6 +808,36 @@ public sealed partial class LinuxSyscallHost
             Appends: (flags & OpenAppend) != 0, IsNonBlocking: (flags & OpenNonBlocking) != 0, followsLink,
             ModeOfNew(permissions), IsCompleted: create && !exists && _creationMask is not null,
             Source: FindDescriptor(parts, out int source, out _) && Get(source) is { } open ? HandleOfTheSystem(open) : null);
+        return 0;
+    }
+
+    /// <summary>
+    /// Whether names are those by which a process reads the auxiliary vector that it was started with, as libraries do that find
+    /// out by themselves what the processor has. The system's file there, where it has one, tells of the process that the program
+    /// is in, and of the bits of another processor.
+    /// </summary>
+    private bool IsAuxiliaryVector(string[] parts) =>
+        parts is ["proc", var process, "auxv"] && (process is "self" or "thread-self" || process == _processId.ToString(CultureInfo.InvariantCulture));
+
+    private long OpenAuxiliaryVector(long flags, out Descriptor? opened)
+    {
+        opened = null;
+        if ((flags & (OpenCreate | OpenExclusive)) == (OpenCreate | OpenExclusive))
+        {
+            return Error(LinuxErrno.Exists);
+        }
+
+        if ((flags & OpenDirectory) != 0)
+        {
+            return Error(LinuxErrno.NotDirectory);
+        }
+
+        if ((flags & OpenAccessMode) != 0)
+        {
+            return Error(LinuxErrno.Access);
+        }
+
+        opened = new FileDescriptor(this, HostKernel.OpenNameless(_auxiliaryVector), FileAccess.Read, "");
         return 0;
     }
 
