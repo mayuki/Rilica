@@ -227,10 +227,32 @@ public class InterpreterRegisterTests
     [InlineData(AddressModel.Isolated, true, 20_000)]
     [InlineData(AddressModel.Isolated, false, 1300)]
     [InlineData(AddressModel.Isolated, true, 1300)]
-    public unsafe void ItRunsAsTheModel(AddressModel model, bool callsItself, int limit)
+    [InlineData(AddressModel.Host, false, 20_000, true)]
+    [InlineData(AddressModel.Host, false, 1250, true)]
+    [InlineData(AddressModel.Isolated, false, 20_000, true)]
+    public unsafe void ItRunsAsTheModel(AddressModel model, bool callsItself, int limit, bool hasLoopBefore = false)
     {
+        string source = Interpreter(Constants, more: 0, callsItself);
+        if (hasLoopBefore)
+        {
+            // Two of the constants are what a loop has at its end, which has them in each round
+            source = source.Replace("%entry ]", "%rest ]").Replace("  %k0 = load i64, ptr %at0\n", "").Replace("  %k1 = load i64, ptr %at1\n", """
+                  %step = load i64, ptr %at0
+                  br label %before
+                before:
+                  %p = phi i64 [ 9, %entry ], [ %k0, %before ]
+                  %n = phi i64 [ 0, %entry ], [ %k1, %before ]
+                  %k0 = add i64 %p, %step
+                  %k1 = add i64 %n, 1
+                  %again = icmp ult i64 %k1, 5
+                  br i1 %again, label %before, label %rest
+                rest:
+
+                """);
+        }
+
         var instructions = Instructions(callsItself);
-        using var program = Build(Interpreter(Constants, more: 0, callsItself), model, limit);
+        using var program = Build(source, model, limit);
         var parts = PartsOf(program);
         Assert.Equal(limit < 20_000, parts.Length > 0);
 
@@ -243,6 +265,12 @@ public class InterpreterRegisterTests
             long seed = random.NextInt64(), x = seed, y = 0;
             long[] constants = [.. Enumerable.Range(0, Constants).Select(_ => random.NextInt64())];
             var worker = new Worker();
+            long[] given = [.. constants];
+            if (hasLoopBefore)
+            {
+                (constants[0], constants[1]) = (9 + (5 * constants[0]), 5);
+            }
+
             foreach (int instruction in code.SkipLast(1))
             {
                 (x, y) = instructions[instruction & 255].Step(x, y, instruction >> 8, constants, worker);
@@ -253,7 +281,7 @@ public class InterpreterRegisterTests
             if (model == AddressModel.Host)
             {
                 fixed (int* at = code)
-                fixed (long* constant = constants)
+                fixed (long* constant = given)
                 {
                     result = program.Call<long>("run", (nint)at, seed, (nint)constant);
                 }
@@ -262,7 +290,7 @@ public class InterpreterRegisterTests
             {
                 const long Code = 1 << 20, Constant = Code + 4096;
                 MemoryMarshal.AsBytes(code.AsSpan()).CopyTo(program.Memory.GetSpan(Code, code.Length * sizeof(int)));
-                MemoryMarshal.AsBytes(constants.AsSpan()).CopyTo(program.Memory.GetSpan(Constant, constants.Length * sizeof(long)));
+                MemoryMarshal.AsBytes(given.AsSpan()).CopyTo(program.Memory.GetSpan(Constant, given.Length * sizeof(long)));
                 result = program.Call<long>("run", Code, seed, Constant);
             }
 
