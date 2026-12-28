@@ -53,9 +53,10 @@ What is supported and what is not, by instructions, system calls and features of
   nginx serves HTTP so. So do `setjmp` and `longjmp`, for any target: a jump is an exception of .NET that the function
   that called `setjmp` catches, which takes microseconds
   ([docs/design.md](docs/design.md#going-back-to-a-place-setjmp-and-longjmp)). Lua passes its tests so. Threads
-  (`pthread_create`, C11's) are .NET's, in a program whose pointers are addresses of the process. Signals that a program
-  sends itself and its timer (`setitimer`) have their handlers called at its next system call or read of a volatile
-  variable, or are read from a descriptor (`signalfd`) ([docs/design.md](docs/design.md#signals)). Other programs are
+  (`pthread_create`, C11's) are .NET's, in a program whose pointers are addresses of the process. Signals of other
+  processes (`kill`, Ctrl+C), of the program's own and of its timer (`setitimer`) have their handlers called at its next
+  system call or read of a volatile variable, or are read from a descriptor (`signalfd`)
+  ([docs/design.md](docs/design.md#signals)). Other programs are
   started by `posix_spawn`, `system` and `popen`, but not on Windows, and not by `fork`, of which a program is told when
   it is compiled. C++ without exceptions works with a libc++ built as bitcode, which `eng/musl` does not make.
 - **Such a program starts by itself.** `rilica compile --executable` makes one assembly of a program and its C library

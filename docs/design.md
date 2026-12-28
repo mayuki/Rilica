@@ -3266,7 +3266,8 @@ the place of musl's files of the same name:
   Everything of the library goes through `__rilica_call_host` before that, by whose name and type lifted machine code may
   call it as well: it has a thread that is new to the library join it, and the handlers of [signals](#signals) called.
 - **Signals** (`sigaction.c`, `pthread_cancel.c`, `syscall_cp.c`) are musl's but for who calls a handler: the library
-  does, when the host has answered a system call so.
+  does, when the host has answered a system call so. Where musl blocks all signals for a moment itself (`block.c`), it
+  tells the host that it is not the program that does.
 - **The atomic operations** (`atomic_arch.h`) are the compiler's; `a_crash` is a trap, since address 0, which musl
   writes to, is memory here. **The thread pointer** (`pthread_arch.h`) is a variable, `__rilica_thread_pointer`, of
   which each thread has its own where the pointers of a program are addresses of the host. A program that reads the
@@ -3821,8 +3822,9 @@ a `LinuxSyscallHost.Run` that returns the exit code.
   the same time, with any `FileShare`, is in the way of the program's `flock(LOCK_EX)`, whichever process it is in, and
   fails to open one that is so locked. On macOS that is so for the locks of `fcntl` too, which Linux keeps apart from
   them: C# code that opens a database's file while it is in use is in the way of it there.
-- **Signals** are those that the program sends itself and that its timer has come: [Signals](#signals). Other processes
-  can be sent any ([Other programs](#other-programs)).
+- **Signals** are those that the program sends itself and that its timer has come, and, for a program that is all of its
+  process, those of other processes: [Signals](#signals). Other processes can be sent any ([Other
+  programs](#other-programs)).
 - **A console of Windows** is text of UTF-16, and its bytes are of a code page that is seldom that of UTF-8. The host
   reads and writes the text (`ConsoleStream`), so that a program's UTF-8 is shown and typed whichever code page there
   is, and a line ends with a line feed as a terminal's does. To set the code page would be less to write, but it is the
@@ -3861,7 +3863,7 @@ A program has its handlers called for what it sends itself (`raise`, `kill`, `pt
 (`setitimer`, `alarm`) and for a pipe that nobody reads (`SIGPIPE`), and can block signals, wait for them (`sigsuspend`,
 `sigtimedwait`), read them from a descriptor (`signalfd`) and be ended by them. It is so in both address models, and on
 Windows as on Linux: a signal here is the host's own thing, and none of the system's. What the process is sent from
-outside goes to .NET as before.
+outside becomes one of these in a program that is all of its process ([below](#signals-of-other-processes)).
 
 **A handler runs where the program makes a system call**: before the call is made, while it waits, or when it is done.
 Nothing can interrupt a method of .NET's in its middle and have it call another. A signal that comes is noted
@@ -3919,7 +3921,8 @@ have it for just as long. A call that has moved some bytes says how many; one th
 anew with `SA_RESTART` where Linux does that: reads, writes, connections, locks of files, the `open` of a pipe that has
 a name, waits for other programs and futexes without a time do, `poll`, `select`, `epoll`, sleeping and a socket with a
 time (`SO_RCVTIMEO`, or `SO_SNDTIMEO` for what sends and connects) do not. A signal without a handler ends the program
-with 128 and its number, in a process of its own also while it computes; those that would stop it are refused.
+with 128 and its number, in a process of its own also while it computes. Those that stop a program (`SIGTSTP`, `SIGSTOP`)
+stop its process with all that is in it, and are refused where the process is not the program's.
 
 **Ending a wait** (`SystemWait`, `WaitInterruption`). What a thread waits in is .NET's own (a futex, a sleep, the host's
 own descriptors), which is woken as any other, or a call of the system's (`read`, `poll`, `flock` of a descriptor of the
@@ -3966,8 +3969,6 @@ exception that says so. An access to an address that is not there stays an excep
 
 - A loop that neither makes a system call nor reads a volatile or atomic variable is not interrupted, be it by a handler
   that jumps out of it (`siglongjmp`).
-- Signals from other processes, and `SIGCHLD`, do not come. (The program can send any: [Other
-  programs](#other-programs).)
 - Timers of the processor's time (`ITIMER_VIRTUAL`, `ITIMER_PROF`) and `timer_create` (`ENOSYS`).
 - On Windows a timer goes off with a tick of the system's clock, which is every 15.6 ms unless the process asked for
   more. A signal is late by up to that, or more where the machine is busy, and a timer of 10 ms goes off as rarely.
@@ -3980,6 +3981,54 @@ exception that says so. An access to an address that is not there stays an excep
   so for that thread alone. A `read` by another waits on, or says that there is nothing (`EAGAIN`). So another thread that
   goes back to waiting for the descriptor (`epoll_wait`, `poll`) is told at once each time, and keeps a processor busy
   until the first has read its signal.
+
+#### Signals of other processes
+
+`kill`, Ctrl+C, Ctrl+Z, another size of the terminal (`SIGWINCH`), and the end of a program that the program has started
+(`SIGCHLD`) are signals of the system's to the process. A program that [starts by
+itself](#a-program-that-starts-by-itself) is all of its process, so they are for it. .NET has a handler that can run wherever
+a thread is, and tells of a signal on one of its own threads (`PosixSignalRegistration`), 0.1 ms after it was sent. Then the
+host has it come to the program, as if the program had sent it itself, and all that is said above is so for it
+(`LinuxSyscallHost.OutsideSignals.cs`, `HostKernel.Signals.cs`).
+
+- **Only what the program has said something about is taken from the system.** It has a handler for the signal, blocks it,
+  waits for it (`sigwait`) or reads it from a descriptor. About all others the process does what it did before. So a
+  program that knows nothing of signals ends by Ctrl+C at once, wherever it is. (One that has a handler for `SIGINT` goes on
+  in a loop that neither makes a system call nor reads a volatile variable: natively the handler would run there.) musl
+  blocks all signals for some instructions of its own, as a thread is started. It says so in the call
+  (`eng/musl/src/signal/block.c`), or .NET would have to tell every program with threads of all signals.
+- **What the system does about a signal is set by the host itself** (`sigaction`). .NET has no way to ignore one, and does
+  not put its handler in the place of what it once found ignored: a program that `nohup` has started, and that sets a
+  handler for `SIGHUP`, would never have that called. The handler is .NET's own, which it has for `SIGCONT` from the start.
+- **What the program has no handler for ends it as if nobody had taken the signal**: .NET sends it to the process once more,
+  and whoever has started the program is told that a signal has ended it. Where a signal comes after the program has ended,
+  while .NET ends the process, that ends by it only if it is still there a second later.
+- **A program that stops itself** does so with all its threads. One that has changed the terminal has a handler for Ctrl+Z,
+  puts the terminal in order there, and has the signal do then what it does without a handler (`raise(SIGTSTP)`). It goes on
+  from there with `SIGCONT`.
+- **`SIGCHLD`** says which program has ended or stopped, and how (`si_pid`, `si_status`). .NET tells only that there was one,
+  so the host looks at each that the program has started (`waitid`, which leaves all as it is with `WNOWAIT`). On Linux the
+  handler has run when `waitpid` returns, and .NET may tell of the signal later than that. So a wait that comes to
+  something which the program was not told of has the signal come itself, and what .NET says of it afterwards is passed over.
+- **A program that an application runs, and a library,** have none of these signals: they are the application's, which sends a
+  program [what it wants to](#a-program-inside-of-an-application). Only `SIGCHLD` they have, for those that they have
+  started themselves (`StartsProcesses`), whatever else the process has started.
+- **A console of Windows** has four things that are such signals: Ctrl+C (`SIGINT`), Ctrl+Break (`SIGQUIT`), that its window is
+  closed (`SIGHUP`), and the end of the system (`SIGTERM`). After the last two Windows ends the process as soon as it was
+  told, or after some seconds. So the host does not come back from being told, and the program has that time to come to its
+  end. No process can send another one there, and nothing tells of the size of a console.
+
+What is not as natively:
+
+- **Some find no handler**, since .NET or the host needs them: those of faults and `SIGABRT` when another process sends them,
+  `SIGPIPE` (a write to a closed pipe has it come, but nobody else), `SIGSTKFLT`, those of real time, and `SIGUSR1` on macOS.
+- **Who has sent it is not known**: `si_pid` is 0, which on Linux is a process that the program cannot see, and `si_uid` is the
+  user of the program's own process.
+- **It is not there when `kill` returns in the other process.** A program that has a command send it a signal
+  (`system("kill -USR1 $PPID")`) may go on a little before its handler runs.
+- **Several that come close together may be one.** So it is with `SIGCHLD` on Linux too, and a program asks in a loop who has
+  ended (`waitpid` with `WNOHANG`). What a program went through that has ended meanwhile (it was stopped, and went on) may
+  not be told.
 
 ### Sockets, and what waits for them
 
@@ -4129,7 +4178,6 @@ start the program (`LinuxSyscallHost.Processes.cs`).
 
 What is not as natively:
 
-- **No handler is called** when one ends (`SIGCHLD`). A [signal](#signals) that does come ends a wait for one.
 - **A file that the list opens** (`posix_spawn_file_actions_addopen`) is opened by this process. Where it is one that
   the program has locked by `fcntl`, the locks end, and where it is a pipe (`mkfifo`), the program's other threads can
   open and close nothing until somebody opens the other end.
@@ -4140,8 +4188,6 @@ What is not as natively:
   counters, epolls and sockets of this one: their numbers are closed.
 - **In a library** the program's `umask` and the signals that it ignores are not those of the programs that it starts,
   since both are the whole process's.
-- **A signal that the process was started to block** and that another process sends stays with the system, also when the
-  program does not block it any more: signals from other processes do not come to a program.
 - **`SIGTERM`, `SIGPIPE`** and those that are left alone, where the process was started to ignore them: .NET has set
   another action for the first two by then, so the program is told that they are as by default, and ends when it writes
   to a pipe that nobody reads.
@@ -4430,11 +4476,11 @@ What is not as on Linux there:
 ## What is not there yet
 
 - **For a program of Linux on AArch64**: threads in a program with a memory of its own (`pthread_create` fails with
-  `EAGAIN`), signals from other processes, `fork`, [other programs](#other-programs) on Windows, `timerfd` and `inotify`,
-  dynamic loading, exceptions of C++ and a libc++ that comes with the sysroot, and most functions in assembly: of their
-  machine code only a part is translated ([What is translated of it](#what-is-translated-of-it)). The compiler tells a call
-  of what is not there ([Calls that cannot work](#calls-that-cannot-work)). Functions that C marks `destructor` are not
-  called at the end, which the linker warns of; those of `atexit` are.
+  `EAGAIN`), `fork`, [other programs](#other-programs) on Windows, `timerfd` and `inotify`, dynamic loading,
+  exceptions of C++ and a libc++ that comes with the sysroot, and most functions in assembly: of their machine code
+  only a part is translated ([What is translated of it](#what-is-translated-of-it)). The compiler tells a call of what
+  is not there ([Calls that cannot work](#calls-that-cannot-work)). Functions that C marks `destructor` are not called
+  at the end, which the linker warns of; those of `atexit` are.
 
 - **For a library that is compiled already**: calls of `setjmp` from machine code, constructors in `.init_array`, variables
   of each thread (`.tdata`), sections of which the linker takes one of several (C++), and the functions that compilers call

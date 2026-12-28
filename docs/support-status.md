@@ -26,7 +26,7 @@ was found](#how-this-was-found) says how, so that it can be done again.
 | Assembly for AArch64 | Yes | 16-byte atomic operations; what the processor that a program finds does not have |
 | Prebuilt static libraries of C | Partly | Those with `setjmp`, constructors or thread-local variables, and more is not planned: 26 of 39 that were tried compile ([Objects of other compilers](#objects-of-other-compilers)) |
 | Threads | Partly | Only with addresses of the host |
-| Files, memory, sockets, `epoll`, signals of the program's own | Yes | Small things ([System calls](#system-calls)) |
+| Files, memory, sockets, `epoll`, signals | Yes | Small things ([System calls](#system-calls)) |
 | Starting programs (`posix_spawn`, `execve`) | Partly | Windows |
 | `fork` | Not planned | |
 | `dlopen` | No | |
@@ -192,7 +192,7 @@ called.
 | Memory | `mmap`, `munmap`, `mprotect`, `madvise`, `msync`, `brk`, `mremap`, `shmget`, `shmat`, `shmctl`, `shmdt` | `MAP_FIXED` is refused (`ENOTSUP`), and `mremap` always (`ENOMEM`), for which C libraries copy. `mprotect` counts only for mapped files and shared pages |
 | Waiting | `epoll_create1`, `epoll_ctl`, `epoll_pwait`, `ppoll`, `pselect6`, `eventfd2`, `signalfd4`, `futex`, `nanosleep`, `clock_nanosleep` | |
 | Pipes and sockets | `pipe2`, `socket`, `socketpair`, `bind`, `listen`, `accept`, `accept4`, `connect`, `getsockname`, `getpeername`, `sendto`, `recvfrom`, `sendmsg`, `recvmsg`, `recvmmsg`, `setsockopt`, `getsockopt`, `shutdown` | Descriptors cannot be sent through a socket (`SCM_RIGHTS`). Options that are not known are refused |
-| Signals | `rt_sigaction`, `rt_sigprocmask`, `rt_sigpending`, `rt_sigsuspend`, `rt_sigtimedwait`, `rt_sigqueueinfo`, `sigaltstack`, `kill`, `tkill`, `tgkill`, `setitimer`, `getitimer` | [Those that the program sends itself](design.md#signals), not those of other processes. `ITIMER_REAL` alone |
+| Signals | `rt_sigaction`, `rt_sigprocmask`, `rt_sigpending`, `rt_sigsuspend`, `rt_sigtimedwait`, `rt_sigqueueinfo`, `sigaltstack`, `kill`, `tkill`, `tgkill`, `setitimer`, `getitimer` | [Those that the program sends itself](design.md#signals), and in a program that is all of its process [those of other processes](design.md#signals-of-other-processes). On Windows these are Ctrl+C, Ctrl+Break and the end of the console. `ITIMER_REAL` alone |
 | Processes | `execve`, `execveat`, `wait4`, `waitid`, `getpid`, `getppid`, `getpgid`, `getsid`, `exit`, `exit_group`; `posix_spawn` by a number of the host's own | [Not on Windows](design.md#other-programs). `execveat` with `AT_EMPTY_PATH` alone |
 | Users | `getuid`, `geteuid`, `getgid`, `getegid`, `getresuid`, `getresgid`, `getgroups` | |
 | Limits and counts | `prlimit64`, `getrusage`, `times`, `sysinfo` | Of the limits the number of descriptors and the size of core files can be set. The others can be set to what they are, else `EPERM` |
@@ -271,7 +271,8 @@ Nothing tells of these, neither when the program is compiled nor when it runs.
 | `fetestexcept` | Always 0: no division by zero, no overflow is told | |
 | `mprotect` of memory without a file | Returns 0, and the memory stays as it was. A guard page guards nothing | On purpose ([why](design.md#the-host-of-linux-system-calls-rilicalinuxsyscalls)) |
 | A handler for `SIGSEGV` | Is taken and never called: an access near null ends the program with an exception of .NET | |
-| A handler for a signal of another process (`SIGTERM`, Ctrl+C, `SIGCHLD`, `SIGWINCH`) | Is taken and never called. `kill` and Ctrl+C end the process at once, so a server does not close what it has open | In [an application](design.md#a-program-inside-of-an-application) `StopAsync` sends one that is |
+| A handler for `SIGABRT`, `SIGPIPE`, `SIGSTKFLT`, one of real time, or `SIGUSR1` on macOS, that another process sends | Is taken and never called: .NET or the host needs the signal | Sent by the program itself, all have their handlers called. Those of other processes that do: [Signals of other processes](design.md#signals-of-other-processes) |
+| A handler for `SIGWINCH` on Windows | Is taken and never called: Windows does not tell of it | |
 | `__builtin_return_address(0)` | 0 | |
 | A program that makes machine code (`mmap` with `PROT_EXEC`) | The pages are there, and the first call of what is in them is a trap | A JIT has to be switched off, as PCRE2's |
 | A garbage collector that looks through the stack | Misses what is only in a variable of CIL, in a program with a memory of its own. MicroPython loses objects so. With addresses of the host it finds them | |
@@ -330,12 +331,12 @@ another way. The second is what was found with some 25 large programs that were 
 | `splice`, `tee` | 12 (1%) | None |
 | `sched_setscheduler`, `sched_setparam`, which musl itself refuses | 12 (1%) | None |
 | `fetestexcept` and its like; `fesetround` | 3; 0 | None |
-| Handlers for signals, of other processes or its own | 384 (44%) | None tried: servers that close what they have open by `SIGTERM` |
 
-But for the handlers, 412 of the 876 (47%) refer to nothing of all this. Of the others, some need one thing alone: 47
-C++ exceptions, 31 `dlopen`, 21 the settings of a terminal, and 20 something among the small system calls (those from
-`setrlimit` on, and those for the administration of a system). Before `statfs`, `mkfifo`, `getpriority`, `fchdir`,
-`sysinfo` and the others beside them were there, 394 referred to nothing that was missing.
+412 of the 876 (47%) refer to nothing of all this. (Handlers for signals are there, and not in the table: 384 of the
+876, 44%, set some.) Of the others, some need one thing alone: 47 C++ exceptions, 31 `dlopen`, 21 the settings of a
+terminal, and 20 something among the small system calls (those from `setrlimit` on, and those for the administration
+of a system). Before `statfs`, `mkfifo`, `getpriority`, `fchdir`, `sysinfo` and the others beside them were there, 394
+referred to nothing that was missing.
 
 Alpine's `community` has more C++ than its `main`: 1,523 of 4,425 projects with machine code (34%) need libstdc++, by
 what their packages depend on.
@@ -349,17 +350,13 @@ Nothing of this is decided. It goes by the counts above, and by what the work is
    already; the runtime of libc++abi and Rust's (`_Unwind_RaiseException`, the tables of types) needs a counterpart,
    and the sysroot a libc++. Large. Not known is what the code within a `try` loses: variables that are used on both
    sides of it are not in registers for the JIT.
-2. **Signals of other processes**: `SIGTERM`, `SIGINT`, `SIGHUP`, `SIGCHLD`, `SIGWINCH`. .NET tells of them
-   (`PosixSignalRegistration`), and the handlers of a program are called already for those that it sends itself. What
-   is missing is the way from the one to the other, in a program that is all of its process. Servers would end in
-   order.
-3. **Settings of a terminal** (`tcgetattr`, `tcsetattr`), without which no program reads keys as they are pressed. On
+2. **Settings of a terminal** (`tcgetattr`, `tcsetattr`), without which no program reads keys as they are pressed. On
    Windows the console has them in another shape.
-4. **`dlopen` of what was compiled with the program**: a module that is in the same assembly, found by its name. It
+3. **`dlopen` of what was compiled with the program**: a module that is in the same assembly, found by its name. It
    would do for PostgreSQL's and Valkey's modules. A module compiled by itself is a larger question: its functions, its
    memory and the symbols that it shares with the program.
-5. **Small things**: `is.fpclass` of vectors, which plain C comes to; `sem_open` and `shm_open` on Windows and macOS.
-6. **`inotify` and `timerfd`**, other programs on Windows, and the rest of `arm_neon.h`: each when a program asks for
+4. **Small things**: `is.fpclass` of vectors, which plain C comes to; `sem_open` and `shm_open` on Windows and macOS.
+5. **`inotify` and `timerfd`**, other programs on Windows, and the rest of `arm_neon.h`: each when a program asks for
    it.
 
 ## How this was found

@@ -25,9 +25,11 @@ public delegate void LinuxRandomSource(Span<byte> buffer);
 /// </para>
 /// <para>
 /// A program can start others where <see cref="StartsProcesses"/> says so, but not a copy of itself (<c>fork</c>). It gets
-/// no signals but its own: those that it sends itself, and those of its timer. A handler is called at the end of a system
-/// call, or where one waits, and nowhere else. A system call that is not here answers <c>ENOSYS</c> and is told to
-/// <see cref="Log"/>.
+/// the signals that it sends itself, those of its timer and those that tell of the processes that it has started. What
+/// other processes send to this one (and Ctrl+C) it gets only where it is all of the process, which <c>rilica compile
+/// --executable</c> and <c>--main</c> make it: a host that a caller makes leaves these to the application. A handler is
+/// called at the end of a system call, where one waits, or before a read of a volatile variable. A system call that is not
+/// here answers <c>ENOSYS</c> and is told to <see cref="Log"/>.
 /// </para>
 /// <para>
 /// A program whose pointers are addresses of the host may start threads, each of which is one of .NET's. Those of a
