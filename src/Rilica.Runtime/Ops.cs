@@ -1333,7 +1333,7 @@ public static unsafe partial class Ops
 
     /// <summary>The same to an integer of up to 128 bits.</summary>
     public static UInt128 SaturateWideF64(double value, int bits, int signed) =>
-        SoftFloat.ToInteger(BitConverter.DoubleToUInt64Bits(value), bits, signed != 0, BinaryFormat.Double);
+        SoftFloat.ToInteger<DoubleFormat>(BitConverter.DoubleToUInt64Bits(value), bits, signed != 0);
 
     /// <summary>
     /// Whether a number is of one of the kinds that a mask names (<c>llvm.is.fpclass</c>): a signaling and a quiet
@@ -1341,10 +1341,10 @@ public static unsafe partial class Ops
     /// and zero: 4, 8, 16, 32, 64, 128, 256, 512.
     /// </summary>
     public static int IsClassF32(float value, int mask) =>
-        (SoftFloat.ClassOf(BitConverter.SingleToUInt32Bits(value), BinaryFormat.Single) & mask) != 0 ? 1 : 0;
+        (SoftFloat.ClassOf<SingleFormat>(BitConverter.SingleToUInt32Bits(value)) & mask) != 0 ? 1 : 0;
 
     public static int IsClassF64(double value, int mask) =>
-        (SoftFloat.ClassOf(BitConverter.DoubleToUInt64Bits(value), BinaryFormat.Double) & mask) != 0 ? 1 : 0;
+        (SoftFloat.ClassOf<DoubleFormat>(BitConverter.DoubleToUInt64Bits(value)) & mask) != 0 ? 1 : 0;
 
     // ---- Less, equal or greater as -1, 0 or 1 (llvm.scmp, llvm.ucmp) ----
 
@@ -1366,20 +1366,20 @@ public static unsafe partial class Ops
 
     // ---- Floating point of 128 bits (fp128, a C program's long double): its bits in an integer ----
     //
-    // CIL has no such number, so its arithmetic is software (SoftFloat): exact, rounded once to the nearest, and slow.
+    // CIL has no such number, so its arithmetic is software (SoftFloat), rounded once to the nearest.
 
     private static UInt128 SignF128 => UInt128.One << 127;
 
-    public static UInt128 AddF128(UInt128 left, UInt128 right) => SoftFloat.Add(left, right, BinaryFormat.Quad);
+    public static UInt128 AddF128(UInt128 left, UInt128 right) => SoftFloat.Add<QuadFormat>(left, right);
 
-    public static UInt128 SubtractF128(UInt128 left, UInt128 right) => SoftFloat.Subtract(left, right, BinaryFormat.Quad);
+    public static UInt128 SubtractF128(UInt128 left, UInt128 right) => SoftFloat.Subtract<QuadFormat>(left, right);
 
-    public static UInt128 MultiplyF128(UInt128 left, UInt128 right) => SoftFloat.Multiply(left, right, BinaryFormat.Quad);
+    public static UInt128 MultiplyF128(UInt128 left, UInt128 right) => SoftFloat.Multiply<QuadFormat>(left, right);
 
-    public static UInt128 DivideF128(UInt128 left, UInt128 right) => SoftFloat.Divide(left, right, BinaryFormat.Quad);
+    public static UInt128 DivideF128(UInt128 left, UInt128 right) => SoftFloat.Divide<QuadFormat>(left, right);
 
     /// <summary><c>frem</c>, which is C's <c>fmod</c>: what is left of a division whose quotient is cut to an integer.</summary>
-    public static UInt128 RemainderF128(UInt128 left, UInt128 right) => SoftFloat.Remainder(left, right, BinaryFormat.Quad);
+    public static UInt128 RemainderF128(UInt128 left, UInt128 right) => SoftFloat.Remainder<QuadFormat>(left, right);
 
     public static UInt128 NegateF128(UInt128 value) => value ^ SignF128;
 
@@ -1388,53 +1388,53 @@ public static unsafe partial class Ops
     public static UInt128 CopySignF128(UInt128 magnitude, UInt128 sign) => (magnitude & ~SignF128) | (sign & SignF128);
 
     public static UInt128 FractionF128(UInt128 value) =>
-        CopySignF128(AbsF128(value) == BinaryFormat.Quad.Infinity ? 0 : SubtractF128(value, TruncateF128(value)), value);
+        CopySignF128(AbsF128(value) == BinaryFormat<QuadFormat>.Infinity ? 0 : SubtractF128(value, TruncateF128(value)), value);
 
     /// <summary>
     /// Whether two numbers compare as a predicate of <c>fcmp</c> says. The predicate is its number in LLVM, which has
     /// a bit for each way two numbers compare: equal 1, greater 2, less 4, unordered 8.
     /// </summary>
     public static int CompareF128(UInt128 left, UInt128 right, int predicate) =>
-        (SoftFloat.Compare(left, right, BinaryFormat.Quad) & predicate) != 0 ? 1 : 0;
+        (SoftFloat.Compare<QuadFormat>(left, right) & predicate) != 0 ? 1 : 0;
 
     /// <summary>A product and a sum, rounded once (<c>llvm.fma</c>).</summary>
     public static UInt128 MultiplyAddF128(UInt128 left, UInt128 right, UInt128 addend) =>
-        SoftFloat.MultiplyAdd(left, right, addend, BinaryFormat.Quad);
+        SoftFloat.MultiplyAdd<QuadFormat>(left, right, addend);
 
-    public static UInt128 SqrtF128(UInt128 value) => SoftFloat.Sqrt(value, BinaryFormat.Quad);
+    public static UInt128 SqrtF128(UInt128 value) => SoftFloat.Sqrt<QuadFormat>(value);
 
-    public static UInt128 FloorF128(UInt128 value) => SoftFloat.RoundToIntegral(value, Rounding.Down, BinaryFormat.Quad);
+    public static UInt128 FloorF128(UInt128 value) => SoftFloat.RoundToIntegral<QuadFormat>(value, Rounding.Down);
 
-    public static UInt128 CeilingF128(UInt128 value) => SoftFloat.RoundToIntegral(value, Rounding.Up, BinaryFormat.Quad);
+    public static UInt128 CeilingF128(UInt128 value) => SoftFloat.RoundToIntegral<QuadFormat>(value, Rounding.Up);
 
-    public static UInt128 TruncateF128(UInt128 value) => SoftFloat.RoundToIntegral(value, Rounding.TowardZero, BinaryFormat.Quad);
+    public static UInt128 TruncateF128(UInt128 value) => SoftFloat.RoundToIntegral<QuadFormat>(value, Rounding.TowardZero);
 
-    public static UInt128 RoundToEvenF128(UInt128 value) => SoftFloat.RoundToIntegral(value, Rounding.ToEven, BinaryFormat.Quad);
+    public static UInt128 RoundToEvenF128(UInt128 value) => SoftFloat.RoundToIntegral<QuadFormat>(value, Rounding.ToEven);
 
-    public static UInt128 RoundAwayFromZeroF128(UInt128 value) => SoftFloat.RoundToIntegral(value, Rounding.AwayFromZero, BinaryFormat.Quad);
+    public static UInt128 RoundAwayFromZeroF128(UInt128 value) => SoftFloat.RoundToIntegral<QuadFormat>(value, Rounding.AwayFromZero);
 
     /// <summary>The lesser of two numbers; the one that is a number where the other is not (<c>llvm.minnum</c>).</summary>
-    public static UInt128 MinNumberF128(UInt128 left, UInt128 right) => SoftFloat.Compare(left, right, BinaryFormat.Quad) switch
+    public static UInt128 MinNumberF128(UInt128 left, UInt128 right) => SoftFloat.Compare<QuadFormat>(left, right) switch
     {
-        SoftFloat.Unordered => SoftFloat.IsNaN(left, BinaryFormat.Quad) ? right : left,
+        SoftFloat.Unordered => SoftFloat.IsNaN<QuadFormat>(left) ? right : left,
         SoftFloat.Equal => left | right,                // of the two zeros, the negative one
         SoftFloat.Less => left,
         _ => right,
     };
 
-    public static UInt128 MaxNumberF128(UInt128 left, UInt128 right) => SoftFloat.Compare(left, right, BinaryFormat.Quad) switch
+    public static UInt128 MaxNumberF128(UInt128 left, UInt128 right) => SoftFloat.Compare<QuadFormat>(left, right) switch
     {
-        SoftFloat.Unordered => SoftFloat.IsNaN(left, BinaryFormat.Quad) ? right : left,
+        SoftFloat.Unordered => SoftFloat.IsNaN<QuadFormat>(left) ? right : left,
         SoftFloat.Equal => left & right,                // of the two zeros, the one that is not negative
         SoftFloat.Greater => left,
         _ => right,
     };
 
     public static UInt128 MinimumF128(UInt128 left, UInt128 right) =>
-        SoftFloat.Compare(left, right, BinaryFormat.Quad) == SoftFloat.Unordered ? BinaryFormat.Quad.NaN : MinNumberF128(left, right);
+        SoftFloat.Compare<QuadFormat>(left, right) == SoftFloat.Unordered ? BinaryFormat<QuadFormat>.NaN : MinNumberF128(left, right);
 
     public static UInt128 MaximumF128(UInt128 left, UInt128 right) =>
-        SoftFloat.Compare(left, right, BinaryFormat.Quad) == SoftFloat.Unordered ? BinaryFormat.Quad.NaN : MaxNumberF128(left, right);
+        SoftFloat.Compare<QuadFormat>(left, right) == SoftFloat.Unordered ? BinaryFormat<QuadFormat>.NaN : MaxNumberF128(left, right);
 
     public static UInt128 PowerF128(UInt128 value, int exponent)
     {
@@ -1459,62 +1459,65 @@ public static unsafe partial class Ops
         return isReciprocal ? DivideF128(one, result) : result;
     }
 
-    public static UInt128 ScaleF128(UInt128 value, int exponent) => SoftFloat.Scale(value, exponent, BinaryFormat.Quad);
+    public static UInt128 ScaleF128(UInt128 value, int exponent) => SoftFloat.Scale<QuadFormat>(value, exponent);
 
     public static long SaturateF128(UInt128 value, int bits, int signed) =>
-        (long)(ulong)SoftFloat.ToInteger(value, bits, signed != 0, BinaryFormat.Quad);
+        SoftFloat.ToInt64<QuadFormat>(value, bits, signed != 0);
 
     public static UInt128 SaturateWideF128(UInt128 value, int bits, int signed) =>
-        SoftFloat.ToInteger(value, bits, signed != 0, BinaryFormat.Quad);
+        SoftFloat.ToInteger<QuadFormat>(value, bits, signed != 0);
 
-    public static int IsClassF128(UInt128 value, int mask) => (SoftFloat.ClassOf(value, BinaryFormat.Quad) & mask) != 0 ? 1 : 0;
+    public static int IsClassF128(UInt128 value, int mask) => (SoftFloat.ClassOf<QuadFormat>(value) & mask) != 0 ? 1 : 0;
 
     public static UInt128 F64ToF128(double value) =>
-        SoftFloat.Convert(BitConverter.DoubleToUInt64Bits(value), BinaryFormat.Double, BinaryFormat.Quad);
+        SoftFloat.Convert<DoubleFormat, QuadFormat>(BitConverter.DoubleToUInt64Bits(value));
 
     public static double F128ToF64(UInt128 value) =>
-        BitConverter.UInt64BitsToDouble((ulong)SoftFloat.Convert(value, BinaryFormat.Quad, BinaryFormat.Double));
+        BitConverter.UInt64BitsToDouble((ulong)SoftFloat.Convert<QuadFormat, DoubleFormat>(value));
 
     /// <summary>The nearest float to the number itself: by way of a double it would be rounded twice.</summary>
     public static float F128ToF32(UInt128 value) =>
-        BitConverter.UInt32BitsToSingle((uint)SoftFloat.Convert(value, BinaryFormat.Quad, BinaryFormat.Single));
+        BitConverter.UInt32BitsToSingle((uint)SoftFloat.Convert<QuadFormat, SingleFormat>(value));
 
-    public static UInt128 Int64ToF128(long value) => SoftFloat.FromInteger(value, BinaryFormat.Quad);
+    public static UInt128 Int64ToF128(long value) => SoftFloat.FromInteger<QuadFormat>(value < 0, (ulong)(value < 0 ? -value : value));
 
-    public static UInt128 UInt64ToF128(long value) => SoftFloat.FromInteger((ulong)value, BinaryFormat.Quad);
+    public static UInt128 UInt64ToF128(long value) => SoftFloat.FromInteger<QuadFormat>(false, (ulong)value);
 
-    public static UInt128 Int128ToF128(UInt128 value) => SoftFloat.FromInteger((Int128)value, BinaryFormat.Quad);
+    /// <summary>A signed integer of 128 bits without its sign.</summary>
+    private static UInt128 MagnitudeOf(UInt128 value) => (Int128)value < 0 ? UInt128.Zero - value : value;
 
-    public static UInt128 UInt128ToF128(UInt128 value) => SoftFloat.FromInteger(value, BinaryFormat.Quad);
+    public static UInt128 Int128ToF128(UInt128 value) => SoftFloat.FromInteger<QuadFormat>((Int128)value < 0, MagnitudeOf(value));
+
+    public static UInt128 UInt128ToF128(UInt128 value) => SoftFloat.FromInteger<QuadFormat>(false, value);
 
     // To an integer the number is cut toward zero. One that the integer has no room for is the nearest it has, and
     // what is not a number is zero: C says nothing of either, and LLVM's saturating conversions say this.
 
-    public static long F128ToInt64(UInt128 value) => (long)(ulong)SoftFloat.ToInteger(value, 64, isSigned: true, BinaryFormat.Quad);
+    public static long F128ToInt64(UInt128 value) => SoftFloat.ToInt64<QuadFormat>(value, 64, isSigned: true);
 
-    public static long F128ToUInt64(UInt128 value) => (long)(ulong)SoftFloat.ToInteger(value, 64, isSigned: false, BinaryFormat.Quad);
+    public static long F128ToUInt64(UInt128 value) => SoftFloat.ToInt64<QuadFormat>(value, 64, isSigned: false);
 
-    public static UInt128 F128ToInt128(UInt128 value) => SoftFloat.ToInteger(value, 128, isSigned: true, BinaryFormat.Quad);
+    public static UInt128 F128ToInt128(UInt128 value) => SoftFloat.ToInteger<QuadFormat>(value, 128, isSigned: true);
 
-    public static UInt128 F128ToUInt128(UInt128 value) => SoftFloat.ToInteger(value, 128, isSigned: false, BinaryFormat.Quad);
+    public static UInt128 F128ToUInt128(UInt128 value) => SoftFloat.ToInteger<QuadFormat>(value, 128, isSigned: false);
 
     // ---- A float or a double and an integer of 128 bits: CIL converts neither ----
 
     public static double Int128ToF64(UInt128 value) =>
-        BitConverter.UInt64BitsToDouble((ulong)SoftFloat.FromInteger((Int128)value, BinaryFormat.Double));
+        BitConverter.UInt64BitsToDouble((ulong)SoftFloat.FromInteger<DoubleFormat>((Int128)value < 0, MagnitudeOf(value)));
 
     public static double UInt128ToF64(UInt128 value) =>
-        BitConverter.UInt64BitsToDouble((ulong)SoftFloat.FromInteger(value, BinaryFormat.Double));
+        BitConverter.UInt64BitsToDouble((ulong)SoftFloat.FromInteger<DoubleFormat>(false, value));
 
     public static float Int128ToF32(UInt128 value) =>
-        BitConverter.UInt32BitsToSingle((uint)SoftFloat.FromInteger((Int128)value, BinaryFormat.Single));
+        BitConverter.UInt32BitsToSingle((uint)SoftFloat.FromInteger<SingleFormat>((Int128)value < 0, MagnitudeOf(value)));
 
     public static float UInt128ToF32(UInt128 value) =>
-        BitConverter.UInt32BitsToSingle((uint)SoftFloat.FromInteger(value, BinaryFormat.Single));
+        BitConverter.UInt32BitsToSingle((uint)SoftFloat.FromInteger<SingleFormat>(false, value));
 
     public static UInt128 F64ToInt128(double value) =>
-        SoftFloat.ToInteger(BitConverter.DoubleToUInt64Bits(value), 128, isSigned: true, BinaryFormat.Double);
+        SoftFloat.ToInteger<DoubleFormat>(BitConverter.DoubleToUInt64Bits(value), 128, isSigned: true);
 
     public static UInt128 F64ToUInt128(double value) =>
-        SoftFloat.ToInteger(BitConverter.DoubleToUInt64Bits(value), 128, isSigned: false, BinaryFormat.Double);
+        SoftFloat.ToInteger<DoubleFormat>(BitConverter.DoubleToUInt64Bits(value), 128, isSigned: false);
 }
