@@ -2,7 +2,8 @@
 # `rilica compile` tells a call of one before the program is run (docs/design.md, Calls that cannot work).
 #
 # A line that begins with `warning:` or `error:` says what a call of the functions after it is, and why. The indented
-# lines after it each name a header and functions that it declares. An error is what the library does not define (or
+# lines after it each name a header and functions that it declares. One that several headers declare is named with each:
+# clang takes no mark that the first declaration of a function has not. An error is what the library does not define (or
 # defines by what it does not); a warning what it defines and the host (Rilica.LinuxSyscalls) does not serve, so that
 # the function fails, mostly with ENOSYS. What works in part is not here (res_query finds a server where a file names one,
 # mmap gives memory, setitimer has the one timer that most programs use). When the host learns a system call, its
@@ -21,17 +22,15 @@ warning: [one thread] it always fails, since one thread runs this program; one w
 warning: it always fails, since nothing is loaded at run time
     dlfcn.h dlopen
 
-warning: it always fails, since the host makes no pipe that has a name
-    sys/stat.h mkfifo
-
 warning: it always fails, since the host does not make descriptors for these events
     sys/timerfd.h timerfd_create
     sys/inotify.h inotify_init inotify_init1
+    sys/fanotify.h fanotify_init
 
 warning: it always fails, since the host does not have the system call
-    unistd.h fchdir copy_file_range
-    sys/statfs.h statfs fstatfs
-    sys/statvfs.h statvfs fstatvfs
+    fcntl.h splice tee vmsplice name_to_handle_at open_by_handle_at
+    sys/uio.h process_vm_readv process_vm_writev
+    sys/mman.h mincore remap_file_pages
 
 warning: it calls its function as one of another type, which is a trap here; nftw works
     ftw.h ftw
@@ -39,20 +38,36 @@ warning: it calls its function as one of another type, which is a trap here; nft
 warning: it always fails, since a program has no timers but the one of setitimer
     time.h timer_create
 
-warning: it always fails, since the host does not tell or change what a process may use
-    sys/resource.h getpriority setpriority
-    sys/sysinfo.h sysinfo
-    sys/mman.h mlock mlockall
-    sched.h sched_setaffinity sched_getcpu
-    unistd.h nice
+warning: it always fails, since the host does not change what a process may use
+    sys/mman.h mlock mlock2 mlockall
+    sched.h sched_setaffinity
+    pthread.h pthread_setaffinity_np
+
+warning: it always fails, since musl does it for no process, on Linux neither; pthread_getschedparam and pthread_setschedparam do it for a thread
+    sched.h sched_getscheduler sched_getparam sched_setscheduler sched_setparam
 
 warning: it always fails, since the host does not change the user, nor the session or the group that the process is in
-    unistd.h setuid setgid seteuid setegid setreuid setregid
+    unistd.h setuid setgid seteuid setegid setreuid setregid setresuid setresgid setgroups
+    grp.h setgroups initgroups
+    sys/fsuid.h setfsuid setfsgid
     unistd.h setsid setpgid
 
 warning: it always fails, since the program does not set the host's clock
-    time.h clock_settime
-    sys/time.h settimeofday
+    time.h clock_settime stime
+    sys/time.h settimeofday adjtime
+    sys/timex.h adjtimex clock_adjtime
+
+warning: it always fails, since the program does not administer the host's system
+    sys/mount.h mount umount umount2
+    unistd.h chroot sethostname setdomainname acct vhangup
+    sys/acct.h acct
+    sched.h unshare setns
+    sys/personality.h personality
+    sys/ptrace.h ptrace
+    sys/reboot.h reboot
+    sys/swap.h swapon swapoff
+    sys/quota.h quotactl
+    sys/klog.h klogctl
 
 warning: it always fails, since there is no other process to share it with
     sys/sem.h semget

@@ -1349,9 +1349,8 @@ public sealed partial class LinuxSyscallHost
     /// Writes what a file has to another descriptor (<c>sendfile</c>): from the place that <paramref name="at"/> points
     /// at, which moves on, or without it from the file's own.
     /// </summary>
-    private unsafe long SendFile(long to, long from, long at, long count)
+    private long SendFile(long to, long from, long at, long count)
     {
-        const int Piece = 1 << 17;
         var (source, target) = (Find(from), Find(to));
         if (source is null or FileDescriptor { CanRead: false } ||
             target is null or DirectoryDescriptor or FileDescriptor { CanWrite: false } or StreamDescriptor { Stream.CanWrite: false })
@@ -1372,40 +1371,10 @@ public sealed partial class LinuxSyscallHost
             return Error(LinuxErrno.Invalid);
         }
 
-        long sent = 0, error = 0;
-        byte[] buffer = ArrayPool<byte>.Shared.Rent((int)Math.Min(count, Piece));
-        try
+        long sent = CopyBytes(file, place, Math.Min(count, MaximumTransfer), target, at: null);
+        if (sent <= 0)
         {
-            fixed (byte* start = buffer)
-            {
-                count = Math.Min(count, MaximumTransfer);
-                while (sent < count)
-                {
-                    long read = HostKernel.TransferAt(
-                        file.Handle, [new HostKernel.Buffer(start, (nuint)Math.Min(count - sent, buffer.Length))], place + sent, write: false);
-                    long done = read <= 0 ? read : Transfer(target, [new HostKernel.Buffer(start, (nuint)read)], at: null, write: true);
-                    if (done <= 0)
-                    {
-                        error = done;
-                        break;
-                    }
-
-                    sent += done;
-                    if (done < read)
-                    {
-                        break;
-                    }
-                }
-            }
-        }
-        finally
-        {
-            ArrayPool<byte>.Shared.Return(buffer);
-        }
-
-        if (sent == 0)
-        {
-            return error;
+            return sent;
         }
 
         if (at != 0)
@@ -1418,6 +1387,46 @@ public sealed partial class LinuxSyscallHost
         }
 
         return sent;
+    }
+
+    /// <summary>
+    /// Writes what a file has at a place to another descriptor, by way of a buffer of the host's: how many bytes, which are
+    /// fewer where there are no more or the other takes no more, or an error where there was none.
+    /// </summary>
+    /// <param name="at">Where to write it, or null for the place of the other itself.</param>
+    private unsafe long CopyBytes(FileDescriptor source, long place, long count, Descriptor target, long? at)
+    {
+        const int Piece = 1 << 17;
+        long copied = 0;
+        byte[] buffer = ArrayPool<byte>.Shared.Rent((int)Math.Min(count, Piece));
+        try
+        {
+            fixed (byte* start = buffer)
+            {
+                while (copied < count)
+                {
+                    long read = HostKernel.TransferAt(
+                        source.Handle, [new HostKernel.Buffer(start, (nuint)Math.Min(count - copied, buffer.Length))], place + copied, write: false);
+                    long done = read <= 0 ? read : Transfer(target, [new HostKernel.Buffer(start, (nuint)read)], at + copied, write: true);
+                    if (done <= 0)
+                    {
+                        return copied > 0 ? copied : done;
+                    }
+
+                    copied += done;
+                    if (done < read)
+                    {
+                        break;
+                    }
+                }
+            }
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(buffer);
+        }
+
+        return copied;
     }
 
     /// <summary>
@@ -1614,7 +1623,7 @@ public sealed partial class LinuxSyscallHost
     private long ControlDescriptor(long descriptor, long command, long argument)
     {
         const long Duplicate = 0, GetDescriptorFlags = 1, SetDescriptorFlags = 2, GetStatusFlags = 3, SetStatusFlags = 4;
-        const long DuplicateCloseOnExecute = 1030, CloseOnExecute = 1;
+        const long DuplicateCloseOnExecute = 1030, AddSeals = 1033, GetSeals = 1034, CloseOnExecute = 1;
         if (Get(descriptor) is not { } open)
         {
             return Error(LinuxErrno.BadDescriptor);
@@ -1660,6 +1669,12 @@ public sealed partial class LinuxSyscallHost
                 }
 
                 return 0;
+
+            // (where a file in memory is one like any other, nothing would keep the program or others from it)
+            case AddSeals when open is FileDescriptor file && HostKernel.HasFilesInMemory:
+                return HostKernel.AddSeals(file.Handle, (int)argument);
+            case GetSeals when open is FileDescriptor file && HostKernel.HasFilesInMemory:
+                return HostKernel.GetSeals(file.Handle);
 
             default:
                 return Error(LinuxErrno.Invalid);
