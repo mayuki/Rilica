@@ -131,6 +131,11 @@ commit of a pull request ends the run of the one before it. What is run is the p
 newest commit alone, so one that conflicts with `main` is not run. Of several merges in a short time, the commits between are
 not run: only the newest waits for the run that has begun.
 
+Documentation is what is in `docs`, and every `.md` elsewhere. Commits that change nothing else, added to a pull request
+that changes code too, are not tested either if the commit before them passed: the job "Changes" names the run that did,
+which was with the `main` of its time, and the others are skipped. Pushed while that run is still going, they end it, and
+all tests start again.
+
 - The job "Results" tells how many tests ran, failed and were skipped in each of the three, which failed, and why how many
   were skipped. It fails if any test did, if a job did not come to its end, if a project ran no test, and if tests were
   skipped because a C library was missing. Without a browser:

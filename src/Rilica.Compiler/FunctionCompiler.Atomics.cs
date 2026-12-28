@@ -158,7 +158,7 @@ internal sealed partial class FunctionCompiler
     {
         var type = CilTypes.Of(rmw.Type);
         long bytes = rmw.Type.StoreSize;
-        if (type is not (CilType.I4 or CilType.I8) || bytes is not (1 or 2 or 4 or 8) || rmw.Operation == AtomicRMWOp.Unsupported)
+        if (type is not (CilType.I4 or CilType.I8 or CilType.R4 or CilType.R8) || bytes is not (1 or 2 or 4 or 8) || rmw.Operation == AtomicRMWOp.Unsupported)
         {
             throw new CompileException($"atomicrmw {rmw.Operation} of {rmw.Type} is not supported{WhyNotAtomic(rmw.Type)}");
         }
@@ -176,6 +176,8 @@ internal sealed partial class FunctionCompiler
             return;
         }
 
+        // (a number with digits after the point is its bits: compared as a number, NaN is not equal to itself)
+        var bits = BitsTypeOf(type);
         string width = bytes == 4 ? "32" : "64";
         string? direct = rmw.Operation switch
         {
@@ -191,18 +193,20 @@ internal sealed partial class FunctionCompiler
         if (direct is not null && bytes is 4 or 8)
         {
             EmitValue(value);
+            EmitReinterpret(type, bits);
             if (rmw.Operation == AtomicRMWOp.Sub)
             {
                 _il.Emit(ILOpCode.Neg);
             }
 
-            _il.EmitToken(ILOpCode.Call, _module.Ops(direct + width, _module.Sig(type), SigType.NativeInt, _module.Sig(type)), 2, 1);
+            _il.EmitToken(ILOpCode.Call, _module.Ops(direct + width, _module.Sig(bits), SigType.NativeInt, _module.Sig(bits)), 2, 1);
         }
         else
         {
             // An operation or a width without a method of its own: a loop of compare and exchange in the runtime
             EmitValue(value, Extension.Zero);
-            EmitConvert(type, CilType.I8, signed: false);
+            EmitReinterpret(type, bits);
+            EmitConvert(bits, CilType.I8, signed: false);
             _il.LoadConstant((int)rmw.Operation);
             _il.LoadConstant((int)bytes);
             _il.EmitToken(
@@ -210,11 +214,15 @@ internal sealed partial class FunctionCompiler
                 _module.Ops("AtomicReadModifyWrite", SigType.Int64, SigType.NativeInt, SigType.Int64, SigType.Int32, SigType.Int32),
                 4,
                 1);
-            EmitConvert(CilType.I8, type, signed: false);
+            EmitConvert(CilType.I8, bits, signed: false);
         }
 
+        EmitReinterpret(bits, type);
         StoreResult(rmw);
     }
+
+    /// <summary>The type of the integers that hold the bits of a number of a type.</summary>
+    private static CilType BitsTypeOf(CilType type) => type switch { CilType.R4 => CilType.I4, CilType.R8 => CilType.I8, _ => type };
 
     /// <summary>A read-modify-write as a load, the operation and a store: nothing else runs in between.</summary>
     private void EmitPlainReadModifyWrite(AtomicRMWInst rmw, CilType type)
@@ -252,6 +260,29 @@ internal sealed partial class FunctionCompiler
                 }
 
                 break;
+
+            case AtomicRMWOp.FAdd or AtomicRMWOp.FSub when type is CilType.R4 or CilType.R8:
+                _il.LoadLocal(old);
+                EmitValue(value);
+                _il.Emit(rmw.Operation == AtomicRMWOp.FAdd ? ILOpCode.Add : ILOpCode.Sub);
+                break;
+
+            case AtomicRMWOp.FAdd or AtomicRMWOp.FSub or AtomicRMWOp.FMax or AtomicRMWOp.FMin or AtomicRMWOp.FMaximum or AtomicRMWOp.FMinimum:
+            {
+                var bits = BitsTypeOf(type);
+                _il.LoadLocal(old);
+                EmitReinterpret(type, bits);
+                EmitConvert(bits, CilType.I8, signed: false);
+                EmitValue(value);
+                EmitReinterpret(type, bits);
+                EmitConvert(bits, CilType.I8, signed: false);
+                _il.LoadConstant((int)rmw.Operation);
+                _il.LoadConstant((int)rmw.Type.StoreSize);
+                Ops("AtomicResult", CilType.I8, CilType.I8, CilType.I8, CilType.I4, CilType.I4);
+                EmitConvert(CilType.I8, bits, signed: false);
+                EmitReinterpret(bits, type);
+                break;
+            }
 
             default:
             {

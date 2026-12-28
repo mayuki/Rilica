@@ -846,7 +846,8 @@ public static unsafe partial class Ops
     /// <summary>
     /// An atomic read-modify-write of an operation or a width that has no method of its own: a loop of compare and
     /// exchange. <paramref name="operation"/> is the compiler's number of the operation, <paramref name="bytes"/> the
-    /// width (1, 2, 4 or 8). The old value is returned zero-extended.
+    /// width (1, 2, 4 or 8). The old value is returned zero-extended. A floating point number is its bits here and is
+    /// compared by them: NaN is not equal to itself, and the loop would not end.
     /// </summary>
     public static long AtomicReadModifyWrite(nint address, long value, int operation, int bytes)
     {
@@ -859,7 +860,7 @@ public static unsafe partial class Ops
                 4 => (uint)Volatile.Read(ref *(int*)address),
                 _ => Volatile.Read(ref *(long*)address),
             };
-            long replacement = Apply(operation, current, value, bytes);
+            long replacement = AtomicResult(current, value, operation, bytes);
             long found = AtomicCompareExchange(address, current, replacement, bytes);
             if (found == current)
             {
@@ -893,10 +894,25 @@ public static unsafe partial class Ops
 
     /// <summary>The numbers of <see cref="AtomicReadModifyWrite"/>'s operations.</summary>
     public const int RmwExchange = 0, RmwAdd = 1, RmwSubtract = 2, RmwAnd = 3, RmwNand = 4, RmwOr = 5, RmwXor = 6,
-        RmwMax = 7, RmwMin = 8, RmwUnsignedMax = 9, RmwUnsignedMin = 10;
+        RmwMax = 7, RmwMin = 8, RmwUnsignedMax = 9, RmwUnsignedMin = 10, RmwFloatAdd = 11, RmwFloatSubtract = 12,
+        RmwFloatMaxNumber = 13, RmwFloatMinNumber = 14, RmwFloatMaximum = 15, RmwFloatMinimum = 16;
 
-    private static long Apply(int operation, long current, long value, int bytes)
+    /// <summary>What <see cref="AtomicReadModifyWrite"/> writes, zero-extended.</summary>
+    public static long AtomicResult(long current, long value, int operation, int bytes)
     {
+        if (operation >= RmwFloatAdd)
+        {
+            return bytes switch
+            {
+                2 => BitConverter.HalfToUInt16Bits(
+                    Combined(BitConverter.UInt16BitsToHalf((ushort)current), BitConverter.UInt16BitsToHalf((ushort)value), operation)),
+                4 => BitConverter.SingleToUInt32Bits(
+                    Combined(BitConverter.UInt32BitsToSingle((uint)current), BitConverter.UInt32BitsToSingle((uint)value), operation)),
+                _ => BitConverter.DoubleToInt64Bits(
+                    Combined(BitConverter.Int64BitsToDouble(current), BitConverter.Int64BitsToDouble(value), operation)),
+            };
+        }
+
         int shift = 64 - (8 * bytes);
         long signedCurrent = current << shift >> shift, signedValue = value << shift >> shift;
         ulong mask = bytes == 8 ? ulong.MaxValue : (1UL << (8 * bytes)) - 1;
@@ -918,6 +934,17 @@ public static unsafe partial class Ops
         };
         return (long)((ulong)result & mask);
     }
+
+    private static T Combined<T>(T current, T value, int operation) where T : struct, IBinaryFloatingPointIeee754<T> => operation switch
+    {
+        RmwFloatAdd => current + value,
+        RmwFloatSubtract => current - value,
+        RmwFloatMaxNumber => T.MaxNumber(current, value),
+        RmwFloatMinNumber => T.MinNumber(current, value),
+        RmwFloatMaximum => T.Max(current, value),
+        RmwFloatMinimum => T.Min(current, value),
+        _ => throw new TrapException($"atomic operation #{operation}"),
+    };
 
     // ---- Waiting on a word of memory ----
 
