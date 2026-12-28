@@ -140,7 +140,8 @@ all tests start again.
 
 - The job "Results" tells how many tests ran, failed and were skipped in each of the three, which failed, and why how many
   were skipped. It fails if any test did, if a job did not come to its end, if a project ran no test, and if tests were
-  skipped because a C library was missing. Without a browser:
+  skipped because a C library was missing. Of a job that was run again it counts the last results, and names what failed
+  before. Without a browser:
   `gh api repos/mayuki/Rilica/actions/jobs/ID/logs`. The files of the results (`.trx`, `.md`, `.log`) are the run's
   artifacts for 14 days.
 - A test that takes longer than a minute is named in the log of its job once a minute, so that one which never ends can be
