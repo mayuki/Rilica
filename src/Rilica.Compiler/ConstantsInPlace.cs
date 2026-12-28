@@ -69,7 +69,7 @@ internal sealed class ConstantsInPlace(LinkedProgram program)
         }
 
         // (an address is known only when the program is loaded)
-        if (offset < 0 || offset + size > contents.Bytes.Length || HasAddress(contents.Addresses, (int)offset, size))
+        if (offset < 0 || offset > contents.Bytes.Length - size || HasAddress(contents.Addresses, (int)offset, size))
         {
             return null;
         }

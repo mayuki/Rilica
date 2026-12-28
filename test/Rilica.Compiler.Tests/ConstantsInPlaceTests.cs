@@ -113,6 +113,35 @@ public class ConstantsInPlaceTests
         Assert.Equal(77, address.Call<long>("run"));
     }
 
+    /// <summary>A load that no run may reach, of what no variable has: it stays, whatever its offset is.</summary>
+    [Theory]
+    [InlineData(9)]
+    [InlineData(16)]
+    [InlineData(-1)]
+    [InlineData(int.MaxValue + 1L)]
+    [InlineData((1L << 32) + 8)]
+    [InlineData(long.MaxValue)]
+    [InlineData(long.MaxValue - 7)]
+    [InlineData(long.MinValue)]
+    public void ALoadBesideTheVariableStays(long offset)
+    {
+        using var program = Build($$"""
+            @data = external constant [2 x i64]
+            define i64 @run(i64 %i) {
+              %c = icmp eq i64 %i, 0
+              br i1 %c, label %never, label %end
+            never:
+              %p = getelementptr i8, ptr @data, i64 {{offset}}
+              %v = load i64, ptr %p
+              ret i64 %v
+            end:
+              ret i64 7
+            }
+            """, "@data = constant [2 x i64] [i64 5, i64 6]");
+        Assert.Equal(1, Loads(program));
+        Assert.Equal(7, program.Call<long>("run", 1L));
+    }
+
     /// <summary>An operation of numbers that are all known, which LLVM leaves in no code of its own.</summary>
     [Fact]
     public void EveryOperationTakesNumbersThatAreKnown()
