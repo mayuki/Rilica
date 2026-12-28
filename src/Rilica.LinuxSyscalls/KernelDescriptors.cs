@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using Microsoft.Win32.SafeHandles;
 
@@ -80,10 +81,51 @@ internal sealed class KernelDescriptors : HostDescriptors
 
     private sealed unsafe class KernelDescriptor(SafeFileHandle handle, SystemKind kind) : HostDescriptor(kind)
     {
+        // EPOLL_CTL_ADD, EPOLL_CTL_DEL
+        private const int Watches = 1, NoLongerWatches = 2;
+
         public SafeFileHandle Handle { get; } = handle;
         public override SafeHandle SystemHandle => Handle;
 
-        public override void Close() => Handle.Dispose();
+        /// <summary>How many descriptors of the program's are of the same, all of which have this, or null where there was never another.</summary>
+        private StrongBox<int>? _count;
+
+        /// <summary>The epolls that watch this one, by its number.</summary>
+        private List<KernelDescriptor>? _epolls;
+
+        /// <summary>Closes the system's descriptor, which no epoll watches any more if it was the last one of the same.</summary>
+        /// <remarks>
+        /// An epoll of Linux's leaves off by itself when nobody has what it watches. But whoever starts a process has it have a copy of
+        /// all descriptors until that runs its program, which may be the application or another program in it. The epoll
+        /// would tell the program of what it has closed, by a pointer to what it has freed.
+        /// </remarks>
+        public override void Close()
+        {
+            if (Handle.IsClosed)
+            {
+                return;
+            }
+
+            if ((_count is null || Interlocked.Decrement(ref _count.Value) == 0) && _epolls is { } epolls)
+            {
+                foreach (var epoll in epolls)
+                {
+                    epoll.Forget(Handle);
+                }
+            }
+
+            Handle.Dispose();
+        }
+
+        private void Forget(SafeFileHandle watched)
+        {
+            // (another thread may have closed this one)
+            if (TryHold())
+            {
+                _ = HostKernel.ChangeEpoll(Handle, NoLongerWatches, (int)watched.DangerousGetHandle(), 0, 0);
+                Handle.DangerousRelease();
+            }
+        }
 
         /// <summary>Keeps the system's descriptor from being closed (<see cref="SafeHandle.DangerousAddRef"/>): false where it is by now.</summary>
         public bool TryHold()
@@ -103,7 +145,14 @@ internal sealed class KernelDescriptors : HostDescriptors
         public override long Duplicate(out HostDescriptor another)
         {
             long result = HostKernel.Duplicate(Handle, out var made);
-            another = new KernelDescriptor(made, Kind);
+            var descriptor = new KernelDescriptor(made, Kind);
+            if (result >= 0)
+            {
+                descriptor._count = _count ??= new(1);
+                Interlocked.Increment(ref _count.Value);
+            }
+
+            another = descriptor;
             return result;
         }
 
@@ -163,7 +212,7 @@ internal sealed class KernelDescriptors : HostDescriptors
 
         public override long ChangeWatched(int operation, object key, HostDescriptor? watched, int standard, uint events, long data)
         {
-            if (watched is not KernelDescriptor { Handle: var handle })
+            if (watched is not KernelDescriptor { Handle: var handle } descriptor)
             {
                 return HostKernel.ChangeEpoll(Handle, operation, standard, events, data);
             }
@@ -172,7 +221,20 @@ internal sealed class KernelDescriptors : HostDescriptors
             try
             {
                 handle.DangerousAddRef(ref added);
-                return HostKernel.ChangeEpoll(Handle, operation, (int)handle.DangerousGetHandle(), events, data);
+                long result = HostKernel.ChangeEpoll(Handle, operation, (int)handle.DangerousGetHandle(), events, data);
+                if (result >= 0 && operation == Watches)
+                {
+                    // (a program may make an epoll for each wait, and only close it)
+                    descriptor._epolls ??= [];
+                    descriptor._epolls.RemoveAll(static epoll => epoll.Handle.IsClosed);
+                    descriptor._epolls.Add(this);
+                }
+                else if (result >= 0 && operation == NoLongerWatches)
+                {
+                    descriptor._epolls?.Remove(this);
+                }
+
+                return result;
             }
             finally
             {
