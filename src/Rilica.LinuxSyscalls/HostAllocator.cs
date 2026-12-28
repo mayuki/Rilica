@@ -127,13 +127,29 @@ internal static unsafe class HostAllocator
     /// <exception cref="NotSupportedException">The C library has no function that says it.</exception>
     public static long UsableSizeOf(long block) => OperatingSystem.IsLinux() ? UsableSizeOnLinux(block) : UsableSizeElsewhere(block);
 
-    private static long UsableSizeOnLinux(long block) => MayBeAligned(block) && Aligned.Blocks.TryGetValue(block, out nuint size)
-        ? (long)size : (long)((delegate* unmanaged[Cdecl, SuppressGCTransition]<void*, nuint>)UsableSizeFunction)((void*)block);
+    private static long UsableSizeOnLinux(long block)
+    {
+        if (MayBeAligned(block) && Aligned.Blocks.TryGetValue(block, out nuint size))
+        {
+            return (long)size;
+        }
 
-    private static long UsableSizeElsewhere(long block) => MayBeAligned(block) && Aligned.Blocks.TryGetValue(block, out nuint size)
-        ? (long)size : (long)((delegate* unmanaged[Cdecl]<void*, nuint>)UsableSizeFunction)((void*)block);
+        nint usableSize = SystemAllocator.UsableSize;
+        return usableSize != 0 ? (long)((delegate* unmanaged[Cdecl, SuppressGCTransition]<void*, nuint>)usableSize)((void*)block) : throw NoUsableSize();
+    }
 
-    private static nint UsableSizeFunction => SystemAllocator.UsableSize is var function and not 0 ? function : throw new NotSupportedException(
+    private static long UsableSizeElsewhere(long block)
+    {
+        if (MayBeAligned(block) && Aligned.Blocks.TryGetValue(block, out nuint size))
+        {
+            return (long)size;
+        }
+
+        nint usableSize = SystemAllocator.UsableSize;
+        return usableSize != 0 ? (long)((delegate* unmanaged[Cdecl]<void*, nuint>)usableSize)((void*)block) : throw NoUsableSize();
+    }
+
+    private static NotSupportedException NoUsableSize() => new(
         "The program calls malloc_usable_size, and there is no such function in this system's C library, whose malloc gives .NET its memory: link the program with malloc-musl.o (musl's own malloc), or have it not ask.");
 
     /// <summary>
