@@ -591,8 +591,8 @@ enum { INTEGERS, SINGLES, DOUBLES_, HALVES_, PLACES, ANY_SINGLES, ANY_DOUBLES, A
     FLOATS_ACROSS(addv, FADDV) FLOATS_ACROSS(maxv, FMAXV) FLOATS_ACROSS(minv, FMINV) FLOATS_ACROSS(maxnmv, FMAXNMV) FLOATS_ACROSS(minnmv, FMINNMV) \
     HALVES_ACROSS(maxv, FMAXV) HALVES_ACROSS(minv, FMINV) HALVES_ACROSS(maxnmv, FMAXNMV) HALVES_ACROSS(minnmv, FMINNMV)
 
-// (clang 18 converts one half to 32 bits and drops the upper 16 of them, where the instruction gives the limit of 16)
-#if __clang_major__ > 18
+// (clang before 22 converts one half to 32 bits and drops the upper 16 of them, where the instruction gives the limit of 16)
+#if __clang_major__ > 21
 #define TESTC_OF_SHORT(name, way) TESTC(name, int16_t, int16_t, float16_t, float16_t, way)
 #else
 #define TESTC_OF_SHORT(name, way)
