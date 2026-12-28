@@ -1272,8 +1272,8 @@ internal sealed partial class ModuleCompiler
         {
             var signature = Lower(export.Target.Type);
             var il = new ILBuilder();
-            (ILLabel End, int Result, int Stack)? held = HoldsLock ? BeginHeld(il, export.Target.Type, method) : null;
             int arguments = ArgumentCount(signature);
+            var guard = BeginGuard(il, export.Target, method);
             for (int i = 0; i < arguments; i++)
             {
                 il.LoadArgument(i);
@@ -1290,9 +1290,9 @@ internal sealed partial class ModuleCompiler
                 il.Emit(ILOpCode.Conv_u);
             }
 
-            if (held is { } begun)
+            if (guard is { } begun)
             {
-                EndHeld(il, begun);
+                EndGuard(il, begun);
             }
 
             il.Emit(ILOpCode.Ret);
@@ -1300,6 +1300,126 @@ internal sealed partial class ModuleCompiler
         }
 
         EmitAddressExports();
+    }
+
+    /// <summary>What an export has around the call of the program's function (<see cref="BeginGuard"/>).</summary>
+    /// <param name="End">Where it goes on when the call has returned.</param>
+    /// <param name="Result">The local of what the function returned, or -1.</param>
+    /// <param name="Stack">The local of the stack pointer that the program is left with, or -1.</param>
+    /// <param name="State">The argument that is the program's state, or -1 where that is in static fields.</param>
+    private readonly record struct Guard(ILLabel End, int Result, int Stack, int State);
+
+    /// <summary>
+    /// Begins what is to be put right however the call of an export ends. A program with a stack pointer of its own gets that
+    /// back as it was when an exception leaves it: that passes the functions that would see to it, and who catches it may call
+    /// the program again. And a program that one thread at a time runs has a lock to give back. Null where there is neither.
+    /// </summary>
+    private Guard? BeginGuard(ILBuilder il, FunctionTarget target, MethodDef method)
+    {
+        var type = target.Type;
+        bool hasStack = _registerGlobals.ContainsKey(StackPointerName) && target is DefinedFunction defined && MayLeaveStack(defined.Function);
+        if (!hasStack && !HoldsLock)
+        {
+            return null;
+        }
+
+        var signature = Lower(type);
+        var locals = new List<SigType>();
+        int result = -1, stack = -1;
+        if (signature.Return != CilType.Void)
+        {
+            result = locals.Count;
+            locals.Add(UsesHostAddresses && ReturnsPointer(type) ? s_pointer : Sig(signature.Return));
+        }
+
+        if (hasStack)
+        {
+            stack = locals.Count;
+            locals.Add(Sig(PointerType));
+        }
+
+        method.LocalsSignature = locals.Count > 0 ? Signature.Locals(locals) : null;
+        method.LocalCount = locals.Count;
+
+        if (HoldsLock)
+        {
+            il.EmitToken(ILOpCode.Ldsfld, _exportsLock!.Token, 0, 1);
+            il.EmitToken(ILOpCode.Callvirt, LockMethod("Enter"), 1, 0);
+        }
+
+        var guard = new Guard(il.DefineLabel(), result, stack, HasStateArgument ? ArgumentCount(signature) - 1 : -1);
+        EmitNoteStack(il, guard);
+        il.BeginTry();
+        return guard;
+    }
+
+    /// <summary>
+    /// Whether an exception may leave the stack pointer of the program elsewhere than it was when the function was called: one
+    /// that calls nothing and has no variable of a size known only at run time does not move it, and its export stays what the
+    /// JIT inlines.
+    /// </summary>
+    private static bool MayLeaveStack(Function function) =>
+        function.Blocks.Any(static block => block.Instructions.Any(static instruction => instruction is CallInst or AllocaInst));
+
+    private void EndGuard(ILBuilder il, Guard guard)
+    {
+        if (guard.Result >= 0)
+        {
+            il.StoreLocal(guard.Result);
+        }
+
+        // (a function that has returned may have moved the stack pointer for its caller, who wants room for something)
+        EmitNoteStack(il, guard);
+        il.Branch(ILOpCode.Leave, guard.End);
+        il.BeginFinally();
+        if (guard.Stack >= 0)
+        {
+            if (guard.State >= 0)
+            {
+                il.LoadArgument(guard.State);
+                il.LoadLocal(guard.Stack);
+                il.EmitToken(ILOpCode.Stfld, StackPointer.Field.Token, 2, 0);
+            }
+            else
+            {
+                il.LoadLocal(guard.Stack);
+                il.EmitToken(ILOpCode.Stsfld, StackPointer.Field.Token, 1, 0);
+            }
+        }
+
+        if (HoldsLock)
+        {
+            il.EmitToken(ILOpCode.Ldsfld, _exportsLock!.Token, 0, 1);
+            il.EmitToken(ILOpCode.Callvirt, LockMethod("Exit"), 1, 0);
+        }
+
+        il.EndFinally();
+        il.MarkLabel(guard.End);
+        if (guard.Result >= 0)
+        {
+            il.LoadLocal(guard.Result);
+        }
+    }
+
+    /// <summary>Notes the stack pointer as what the program is left with.</summary>
+    private void EmitNoteStack(ILBuilder il, Guard guard)
+    {
+        if (guard.Stack < 0)
+        {
+            return;
+        }
+
+        if (guard.State >= 0)
+        {
+            il.LoadArgument(guard.State);
+            il.EmitToken(ILOpCode.Ldfld, StackPointer.Field.Token, 1, 1);
+        }
+        else
+        {
+            il.EmitToken(ILOpCode.Ldsfld, StackPointer.Field.Token, 0, 1);
+        }
+
+        il.StoreLocal(guard.Stack);
     }
 
     // ---- The table, the image, the start ----

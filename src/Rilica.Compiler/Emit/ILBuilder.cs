@@ -25,15 +25,15 @@ internal readonly record struct ILMeasure(int Instructions, int LocalReferences,
 internal sealed record ILBody(byte[] Code, int MaxStack, (int Offset, int Id)[] Marks, ExceptionRegion[] Regions);
 
 /// <summary>
-/// A <c>try</c> with what follows it: a <c>finally</c>, or a filter and the handler of what the filter takes. Where in
-/// the code each begins, and where the handler ends; <paramref name="Filter"/> is -1 where the handler is a <c>finally</c>.
+/// A <c>try</c> with what follows it: a <c>finally</c>, a <c>catch</c> of a type, or a filter and the handler of what the
+/// filter takes. Where in the code each begins, and where the handler ends.
 /// </summary>
-internal readonly record struct ExceptionRegion(int Try, int Filter, int Handler, int End)
+/// <param name="Filter">Where the filter begins, or -1 where there is none.</param>
+/// <param name="CatchType">The token of the type of the exceptions that the handler takes, or 0 where it is no <c>catch</c> of a type.</param>
+internal readonly record struct ExceptionRegion(int Try, int Filter, int Handler, int End, int CatchType)
 {
-    public bool IsFinally => Filter < 0;
-
     /// <summary>Where the code of the <c>try</c> ends: what follows it begins there.</summary>
-    public int TryEnd => IsFinally ? Handler : Filter;
+    public int TryEnd => Filter < 0 ? Handler : Filter;
 }
 
 /// <summary>
@@ -67,8 +67,14 @@ internal sealed class ILBuilder
         public ILLabel[]? Targets;
     }
 
+    private readonly record struct Region(ILLabel Try, ILLabel? Filter = null, ILLabel Handler = default, ILLabel End = default, int CatchType = 0);
+
     private readonly List<Instruction> _instructions = [];
-    private readonly List<(ILLabel Try, ILLabel? Filter, ILLabel Handler, ILLabel End)> _regions = [];
+
+    // The regions that are begun and not ended, the innermost last, and those that are ended, in the order of their ends:
+    // one inside of another is before it, as the runtime wants them
+    private readonly Stack<Region> _open = new();
+    private readonly List<Region> _regions = [];
 
     // The labels where code begins that an exception enters, which is then all the evaluation stack has
     private readonly HashSet<int> _entered = [];
@@ -122,7 +128,7 @@ internal sealed class ILBuilder
                 case >= ILOpCode.Ldarg and <= ILOpCode.Stloc:
                     references++;
                     break;
-                case ILOpCode.Ret or ILOpCode.Throw:
+                case ILOpCode.Ret or ILOpCode.Throw or ILOpCode.Rethrow:
                     begins = true;
                     break;
                 default:
@@ -288,32 +294,40 @@ internal sealed class ILBuilder
 
     /// <summary>
     /// Begins code that is followed by code to run however it is left (<see cref="BeginFinally"/>), or by code that takes
-    /// some of the exceptions thrown in it (<see cref="BeginFilter"/>). The evaluation stack is empty here, and the code
-    /// is left by a <c>leave</c>. (One is not begun inside of another.) Returns the label of its first instruction, which
-    /// is the only one of it that code outside of it goes to.
+    /// some of the exceptions thrown in it (<see cref="BeginCatch"/>, <see cref="BeginFilter"/>). The evaluation stack is
+    /// empty here, and the code is left by a <c>leave</c>. One may be begun in the code of another, and is ended there.
+    /// Returns the label of its first instruction, which is the only one of it that code outside of it goes to.
     /// </summary>
     public ILLabel BeginTry()
     {
-        var label = MarkHere();
-        _regions.Add((label, null, default, default));
+        var label = MarkBoundary();
+        _open.Push(new(label));
         return label;
     }
 
     /// <summary>Ends the code of the last <see cref="BeginTry"/>, and begins what is run after it, up to <see cref="EndFinally"/>.</summary>
-    public void BeginFinally() => _regions[^1] = _regions[^1] with { Handler = MarkHere() };
+    public void BeginFinally() => _open.Push(_open.Pop() with { Handler = MarkBoundary() });
 
     public void EndFinally()
     {
         Emit(ILOpCode.Endfinally);
-        _regions[^1] = _regions[^1] with { End = MarkHere() };
+        EndHandler();
     }
+
+    /// <summary>
+    /// Ends the code of the last <see cref="BeginTry"/>, and begins the code that is run for an exception of a type thrown in
+    /// it, up to <see cref="EndHandler"/>: the exception is on the evaluation stack, and the code is left by a <c>leave</c>
+    /// or a <c>rethrow</c>.
+    /// </summary>
+    /// <param name="type">The token of the type.</param>
+    public void BeginCatch(int type) => _open.Push(_open.Pop() with { Handler = MarkEntered(), CatchType = type });
 
     /// <summary>
     /// Ends the code of the last <see cref="BeginTry"/>, and begins the code that says of an exception thrown in it
     /// whether it is taken, up to <see cref="EndFilter"/>: the exception is on the evaluation stack, and at the end a
     /// number that is 0 for one that is not taken. It runs before any code that the exception leaves is left.
     /// </summary>
-    public void BeginFilter() => _regions[^1] = _regions[^1] with { Filter = MarkEntered() };
+    public void BeginFilter() => _open.Push(_open.Pop() with { Filter = MarkEntered() });
 
     /// <summary>
     /// Ends the filter, and begins the code that is run for an exception it took, up to <see cref="EndHandler"/>: the
@@ -322,15 +336,23 @@ internal sealed class ILBuilder
     public void EndFilter()
     {
         Emit(ILOpCode.Endfilter);
-        _regions[^1] = _regions[^1] with { Handler = MarkEntered() };
+        _open.Push(_open.Pop() with { Handler = MarkEntered() });
     }
 
-    public void EndHandler() => _regions[^1] = _regions[^1] with { End = MarkHere() };
+    public void EndHandler() => _regions.Add(_open.Pop() with { End = MarkBoundary() });
 
     private ILLabel MarkEntered()
     {
-        var label = MarkHere();
+        var label = MarkBoundary();
         _entered.Add(label.Id);
+        return label;
+    }
+
+    /// <summary>Marks where a part of a region begins or ends. A block of the JIT's does there, though no branch goes to it.</summary>
+    private ILLabel MarkBoundary()
+    {
+        var label = MarkHere();
+        _targeted.Add(label.Id);
         return label;
     }
 
@@ -501,6 +523,11 @@ internal sealed class ILBuilder
 
     public ILBody Assemble()
     {
+        if (_open.Count > 0)
+        {
+            throw new InvalidOperationException("a region of the code is not ended");
+        }
+
         var instructions = System.Runtime.InteropServices.CollectionsMarshal.AsSpan(_instructions);
         var labelOffsets = new int[_labels];
         var isLong = new bool[instructions.Length];
@@ -614,7 +641,7 @@ internal sealed class ILBuilder
             ComputeMaxStack(instructions),
             marks,
             [.. _regions.Select(r => new ExceptionRegion(
-                labelOffsets[r.Try.Id], r.Filter is { } filter ? labelOffsets[filter.Id] : -1, labelOffsets[r.Handler.Id], labelOffsets[r.End.Id]))]);
+                labelOffsets[r.Try.Id], r.Filter is { } filter ? labelOffsets[filter.Id] : -1, labelOffsets[r.Handler.Id], labelOffsets[r.End.Id], r.CatchType))]);
     }
 
     private int ComputeMaxStack(ReadOnlySpan<Instruction> instructions)
@@ -631,7 +658,9 @@ internal sealed class ILBuilder
                 int known = depthAt[instruction.Operand];
                 if (_entered.Contains((int)instruction.Operand))
                 {
+                    // (the exception, which the first instruction may already take)
                     depth = 1;
+                    max = Math.Max(max, depth);
                 }
                 else if (known >= 0)
                 {
@@ -733,7 +762,7 @@ internal sealed class ILBuilder
 
     private static (int Pop, int Push) StackChange(ILOpCode op) => op switch
     {
-        ILOpCode.Nop or ILOpCode.Volatile or ILOpCode.Tail or ILOpCode.Break => (0, 0),
+        ILOpCode.Nop or ILOpCode.Volatile or ILOpCode.Tail or ILOpCode.Break or ILOpCode.Rethrow => (0, 0),
 
         ILOpCode.Ldnull or ILOpCode.Ldc_i4_m1 or ILOpCode.Ldc_i4_0 or ILOpCode.Ldc_i4_1 or ILOpCode.Ldc_i4_2 or ILOpCode.Ldc_i4_3
             or ILOpCode.Ldc_i4_4 or ILOpCode.Ldc_i4_5 or ILOpCode.Ldc_i4_6 or ILOpCode.Ldc_i4_7 or ILOpCode.Ldc_i4_8 => (0, 1),
