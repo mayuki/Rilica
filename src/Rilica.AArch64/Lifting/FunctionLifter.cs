@@ -235,7 +235,7 @@ internal sealed partial class FunctionLifter
             }
             else
             {
-                WaitingLoops.KeepLoads(function, [lifter._block, lifter._ownFrame]);
+                WaitingLoops.KeepLoads(function, lifter._block, lifter._ownFrame);
                 context.NotePassed(function, lifter.Taken(), lifter._given.Select(static given => (given.Register, given.Store)), lifter._calls);
                 return lifter.Summary();
             }
