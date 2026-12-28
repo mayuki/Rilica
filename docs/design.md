@@ -4243,14 +4243,17 @@ a network have one lock for their descriptors, as what one does with its end is 
 Measured with nginx 1.30 and `HttpClient` in one process (Linux x64, 4 processors), for a page of 17 bytes, and for a file of
 24 MB:
 
-| | Inside of the application | By a port of the system's |
-|---|---|---|
-| 1 request at a time | 57 to 69 µs | 78 to 84 µs |
-| 16 at a time | 10 to 15 µs a request | 25 to 27 µs |
-| 256 at a time | 9 to 13 µs a request | 21 to 26 µs |
-| 1 at a time, beside 1,000 connections that do nothing | 106 µs | 80 µs |
-| The same beside 3,000 | 455 µs | 85 µs |
-| The file | 2.2 GB/s | 2.5 to 2.9 GB/s |
+| | Inside of the application | By a port of the system's, without a `ProgramNetwork` | By one of `SystemPorts` |
+|---|---|---|---|
+| 1 request at a time | 40 to 47 µs | 89 µs | 90 µs |
+| 16 at a time | 11 to 13 µs a request | 28 µs | 28 to 30 µs |
+| 256 at a time | 11 to 12 µs a request | 24 µs | 22 µs |
+| 1 at a time, beside 1,000 connections that do nothing | 116 to 121 µs | 91 µs | 464 µs |
+| The same beside 3,000 | 488 to 497 µs | 103 µs | 1,152 µs |
+| The file | 2.1 to 2.3 GB/s | 2.4 GB/s | 2.3 to 2.5 GB/s |
+
+So a server with thousands of connections that are open to others is better off with the system's network alone: an epoll of
+the host's own objects looks at all of them for each wait.
 
 What is not as on a machine of its own:
 
