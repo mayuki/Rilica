@@ -2286,6 +2286,87 @@ public sealed class SignalTests : IDisposable
         Check(program, "in time\n");
     }
 
+    /// <summary>
+    /// A thread may be woken for a signal that is not for it to take, as one that it blocks. Its wait goes on then for the
+    /// rest of its time, and the program sees nothing of it.
+    /// </summary>
+    [Fact]
+    public void AWaitThatIsWokenForNothingGoesOn()
+    {
+        const string Source =
+            """
+            #include <errno.h>
+            #include <poll.h>
+            #include <pthread.h>
+            #include <semaphore.h>
+            #include <signal.h>
+            #include <stdio.h>
+            #include <sys/epoll.h>
+            #include <time.h>
+            #include <unistd.h>
+
+            enum { Kinds = 4, Time = 200 };
+            static _Atomic int waiting, calls;
+            static const char *found[Kinds];
+
+            static void handler(int signal) { calls++; }
+
+            static long now(int clock)
+            {
+                struct timespec time;
+                clock_gettime(clock, &time);
+                return time.tv_sec * 1000000000 + time.tv_nsec;
+            }
+
+            static int wait_for(int kind)
+            {
+                struct epoll_event event;
+                struct timespec time = { 0, Time * 1000000 };
+                long end = now(CLOCK_REALTIME) + time.tv_nsec;
+                struct timespec until = { end / 1000000000, end % 1000000000 };
+                sem_t never;
+                switch (kind) {
+                    case 0: return poll(0, 0, Time);
+                    case 1: return epoll_wait(epoll_create1(0), &event, 1, Time);
+                    case 2: return nanosleep(&time, 0);
+                    default: return sem_init(&never, 0, 0) || sem_timedwait(&never, &until) != -1 || errno != ETIMEDOUT;
+                }
+            }
+
+            static void *waits(void *kind)
+            {
+                waiting++;
+                long from = now(CLOCK_MONOTONIC);
+                int result = wait_for((int)(long)kind);
+                long took = now(CLOCK_MONOTONIC) - from;
+                // (clocks need not have the same ticks)
+                found[(long)kind] = result != 0 ? "interrupted" : took < (Time - 20) * 1000000 ? "early" : "whole";
+                waiting--;
+                return 0;
+            }
+
+            int main(void)
+            {
+                pthread_t threads[Kinds];
+                sigset_t signals;
+                sigaction(SIGRTMIN, &(struct sigaction) { .sa_handler = handler }, 0);
+                sigemptyset(&signals);
+                sigaddset(&signals, SIGRTMIN);
+                pthread_sigmask(SIG_BLOCK, &signals, 0);
+                for (long i = 0; i < Kinds; i++) pthread_create(&threads[i], 0, waits, (void *)i);
+                while (waiting < Kinds) { }
+                while (waiting > 0) {
+                    for (int i = 0; i < Kinds; i++) pthread_kill(threads[i], SIGRTMIN);
+                    usleep(1000);
+                }
+                for (int i = 0; i < Kinds; i++) pthread_join(threads[i], 0);
+                printf("%s %s %s %s %d\n", found[0], found[1], found[2], found[3], calls);
+            }
+            """;
+        using var program = Build(Source, AddressModel.Host);
+        Check(program, "whole whole whole whole 0\n");
+    }
+
     /// <summary>A thread that reads a stream of the caller's cannot be woken: a signal is not left to it, but for whoever looks.</summary>
     [Fact]
     public void ASignalIsNotLeftToAThreadThatNothingWakes()
