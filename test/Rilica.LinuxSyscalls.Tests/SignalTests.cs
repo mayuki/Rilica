@@ -1,4 +1,6 @@
 using System.Diagnostics;
+using System.Net;
+using System.Net.Sockets;
 using System.Runtime.InteropServices;
 using Rilica.Linker;
 
@@ -2287,8 +2289,8 @@ public sealed class SignalTests : IDisposable
     }
 
     /// <summary>
-    /// A thread may be woken for a signal that is not for it to take, as one that it blocks. Its wait goes on then for the
-    /// rest of its time, and the program sees nothing of it.
+    /// A thread that is about to wait is woken for a signal that another one takes as well. If that one has it first, the
+    /// wait goes on for the rest of its time, and the program sees nothing of it.
     /// </summary>
     [Fact]
     public void AWaitThatIsWokenForNothingGoesOn()
@@ -2305,11 +2307,12 @@ public sealed class SignalTests : IDisposable
             #include <time.h>
             #include <unistd.h>
 
-            enum { Kinds = 4, Time = 200 };
-            static _Atomic int waiting, calls;
-            static const char *found[Kinds];
+            enum { Kinds = 4, Turns = 60, Time = 5 };
+            static _Atomic int turn, handled, is_over;
+            static _Thread_local int handled_here;
+            static int wrong[Kinds], early[Kinds];
 
-            static void handler(int signal) { calls++; }
+            static void handler(int signal) { handled_here++, handled++; }
 
             static long now(int clock)
             {
@@ -2318,53 +2321,68 @@ public sealed class SignalTests : IDisposable
                 return time.tv_sec * 1000000000 + time.tv_nsec;
             }
 
-            static int wait_for(int kind)
+            static int wait_for(int kind, int epoll, sem_t *never)
             {
                 struct epoll_event event;
                 struct timespec time = { 0, Time * 1000000 };
                 long end = now(CLOCK_REALTIME) + time.tv_nsec;
                 struct timespec until = { end / 1000000000, end % 1000000000 };
-                sem_t never;
                 switch (kind) {
-                    case 0: return poll(0, 0, Time);
-                    case 1: return epoll_wait(epoll_create1(0), &event, 1, Time);
-                    case 2: return nanosleep(&time, 0);
-                    default: return sem_init(&never, 0, 0) || sem_timedwait(&never, &until) != -1 || errno != ETIMEDOUT;
+                    case 0: turn++; return poll(0, 0, Time);
+                    case 1: turn++; return epoll_wait(epoll, &event, 1, Time);
+                    case 2: turn++; return nanosleep(&time, 0);
+                    default: turn++; return sem_timedwait(never, &until) != -1 || errno != ETIMEDOUT;
                 }
             }
 
-            static void *waits(void *kind)
+            static void *waits(void *unused)
             {
-                waiting++;
-                long from = now(CLOCK_MONOTONIC);
-                int result = wait_for((int)(long)kind);
-                long took = now(CLOCK_MONOTONIC) - from;
-                // (clocks need not have the same ticks)
-                found[(long)kind] = result != 0 ? "interrupted" : took < (Time - 20) * 1000000 ? "early" : "whole";
-                waiting--;
+                int epoll = epoll_create1(0);
+                sem_t never;
+                sem_init(&never, 0, 0);
+                for (int i = 0; i < Kinds * Turns; i++) {
+                    int before = handled_here, kind = i / Turns;
+                    long from = now(CLOCK_MONOTONIC);
+                    int result = wait_for(kind, epoll, &never);
+                    long took = now(CLOCK_MONOTONIC) - from;
+                    if (handled_here == before) wrong[kind] += result != 0, early[kind] += took < 2 * 1000000;
+                }
+                is_over = 1;
+                return 0;
+            }
+
+            static void *sends(void *unused)
+            {
+                for (int i = 1; i <= Kinds * Turns; i++) {
+                    while (turn < i) { }
+                    for (volatile int pause = i % 60 * 16; pause > 0; pause--) { }
+                    kill(getpid(), SIGUSR1);
+                }
                 return 0;
             }
 
             int main(void)
             {
-                pthread_t threads[Kinds];
+                pthread_t sender, waiter;
                 sigset_t signals;
-                sigaction(SIGRTMIN, &(struct sigaction) { .sa_handler = handler }, 0);
+                sigaction(SIGUSR1, &(struct sigaction) { .sa_handler = handler }, 0);
+                raise(SIGUSR1);
+                pthread_create(&waiter, 0, waits, 0);
                 sigemptyset(&signals);
-                sigaddset(&signals, SIGRTMIN);
+                sigaddset(&signals, SIGUSR1);
                 pthread_sigmask(SIG_BLOCK, &signals, 0);
-                for (long i = 0; i < Kinds; i++) pthread_create(&threads[i], 0, waits, (void *)i);
-                while (waiting < Kinds) { }
-                while (waiting > 0) {
-                    for (int i = 0; i < Kinds; i++) pthread_kill(threads[i], SIGRTMIN);
-                    usleep(1000);
-                }
-                for (int i = 0; i < Kinds; i++) pthread_join(threads[i], 0);
-                printf("%s %s %s %s %d\n", found[0], found[1], found[2], found[3], calls);
+                pthread_create(&sender, 0, sends, 0);
+                pthread_sigmask(SIG_UNBLOCK, &signals, 0);
+
+                // (it looks for signals wherever it reads the variable)
+                while (!is_over) { }
+                pthread_join(waiter, 0);
+                pthread_join(sender, 0);
+                for (int i = 0; i < Kinds; i++) printf("%d %d\n", wrong[i], early[i]);
             }
             """;
         using var program = Build(Source, AddressModel.Host);
-        Check(program, "whole whole whole whole 0\n");
+        Check(program, "0 0\n0 0\n0 0\n0 0\n");
     }
 
     /// <summary>A thread that reads a stream of the caller's cannot be woken: a signal is not left to it, but for whoever looks.</summary>
@@ -2945,6 +2963,150 @@ public sealed class SignalTests : IDisposable
     private sealed class EndingWait : SystemWait
     {
         public override bool EndsWait() => true;
+    }
+
+    /// <summary>
+    /// A wait for a connection that is interrupted for nothing goes on until there is one: at once when the other side takes
+    /// it, or not at all where the time is over that the socket waits. The queue of the other side is full, and has no
+    /// room for another attempt.
+    /// </summary>
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    [InlineData(false, true)]
+    public unsafe void AConnectionIsWaitedForAgainAfterAnInterruption(bool isOfThisMachine, bool hasTime)
+    {
+        Assert.SkipUnless(OperatingSystem.IsLinux(), "The calls are those of Linux.");
+        const int SocketLevel = 1, SendTime = 21;
+        EndPoint at = isOfThisMachine ? new UnixDomainSocketEndPoint(Path.Combine(_directory, "queue")) : new IPEndPoint(IPAddress.Loopback, 0);
+        Socket Make() => new(at.AddressFamily, SocketType.Stream, ProtocolType.Unspecified);
+        using var listener = Make();
+        listener.Bind(at);
+        listener.Listen(0);
+        at = listener.LocalEndPoint!;
+        Socket[] others = [Make(), Make(), Make()];
+        foreach (var other in isOfThisMachine ? others.AsSpan(0, 1) : others)
+        {
+            other.Blocking = false;
+            try
+            {
+                other.Connect(at);
+            }
+            catch (SocketException error) when (error.SocketErrorCode is SocketError.WouldBlock or SocketError.InProgress)
+            {
+            }
+        }
+
+        Assert.InRange(HostKernel.OpenSocket(isOfThisMachine ? 1 : 2, type: 1, 0, out var waiting), 0, long.MaxValue);
+        using var closes = waiting;
+        if (hasTime)
+        {
+            long* time = stackalloc long[] { 0, 500_000 };
+            Assert.Equal(0, HostKernel.SetOption(waiting, SocketLevel, SendTime, time, 16));
+        }
+
+        var wait = new LastingWait();
+        long result = 0;
+        byte[] address = at.Serialize().Buffer[..at.Serialize().Size].ToArray();
+        var thread = new Thread(() =>
+        {
+            using (wait.Enter())
+            {
+                result = HostKernel.Connect(waiting, address);
+            }
+        }) { IsBackground = true };
+        thread.Start();
+
+        // (the last of them early enough that the time is over soon after)
+        Assert.True(SpinWait.SpinUntil(() => wait.IsWaiting, 10_000));
+        for (int i = 1; i <= 3; i++)
+        {
+            wait.Waits.Request();
+            Assert.True(SpinWait.SpinUntil(() => wait.Interruptions == i || !thread.IsAlive, 10_000));
+        }
+
+        if (!hasTime)
+        {
+            Assert.False(thread.Join(50));
+            listener.Accept().Dispose();
+        }
+
+        Assert.True(thread.Join(20_000));
+        Assert.Equal(hasTime ? -(long)(isOfThisMachine ? LinuxErrno.Again : LinuxErrno.InProgress) : 0, result);
+        Assert.Equal(!hasTime, HostKernel.GetName(waiting, ofPeer: true, new byte[128], out _) == 0);
+        Assert.Equal(3, wait.Interruptions);
+        Array.ForEach(others, static other => other.Dispose());
+    }
+
+    private sealed class LastingWait : SystemWait
+    {
+        private int _interruptions;
+
+        public int Interruptions => Volatile.Read(ref _interruptions);
+
+        public override bool EndsWait()
+        {
+            Interlocked.Increment(ref _interruptions);
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// A signal that a thread blocks does nothing to its waits, whose time is over when it is, however often one comes: the
+    /// system counts the time of a socket from the beginning in each call.
+    /// </summary>
+    [Fact]
+    public void WhatAThreadBlocksDoesNotLengthenItsWaits()
+    {
+        const string Source =
+            """
+            #include <errno.h>
+            #include <pthread.h>
+            #include <signal.h>
+            #include <stdio.h>
+            #include <sys/socket.h>
+            #include <sys/time.h>
+            #include <time.h>
+            #include <unistd.h>
+
+            static _Atomic int is_over;
+            static pthread_t waits;
+
+            static void handler(int signal) { }
+
+            static void *sends(void *unused)
+            {
+                // (it ends at last where the wait does not before)
+                for (int i = 0; i < 300 && !is_over; i++) {
+                    pthread_kill(waits, SIGRTMIN);
+                    usleep(20000);
+                }
+                return 0;
+            }
+
+            int main(void)
+            {
+                pthread_t sender;
+                sigset_t signals;
+                int pair[2];
+                char byte;
+                waits = pthread_self();
+                sigaction(SIGRTMIN, &(struct sigaction) { .sa_handler = handler }, 0);
+                sigemptyset(&signals);
+                sigaddset(&signals, SIGRTMIN);
+                pthread_sigmask(SIG_BLOCK, &signals, 0);
+                socketpair(AF_UNIX, SOCK_STREAM, 0, pair);
+                setsockopt(pair[0], SOL_SOCKET, SO_RCVTIMEO, &(struct timeval) { 0, 200000 }, sizeof(struct timeval));
+                pthread_create(&sender, 0, sends, 0);
+                time_t begun = time(0);
+                int result = recv(pair[0], &byte, 1, 0), error = errno;
+                printf("%d %d %s\n", result, error == EAGAIN, time(0) - begun < 4 ? "in time" : "late");
+                is_over = 1;
+                pthread_join(sender, 0);
+            }
+            """;
+        using var program = Build(Source, AddressModel.Host);
+        Check(program, "-1 1 in time\n");
     }
 
     /// <summary>An instruction that fails (<c>__rilica_fault</c>) has its handler called there and then, which jumps away.</summary>

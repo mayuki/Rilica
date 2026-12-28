@@ -135,7 +135,10 @@ public sealed partial class LinuxSyscallHost
             }
 
             _signals++;
-            woken = to is null ? group.LeaveTo(taker, bit, sender, isAnother) : [to];
+
+            // (a thread that blocks it looks for it when it does so no longer. Woken before, it would go on with its wait, and
+            // the system counts the time of a socket, SO_RCVTIMEO, from the beginning then)
+            woken = to is null ? group.LeaveTo(taker, bit, sender, isAnother) : isTaken || (to.Awaited & bit) != 0 ? [to] : [];
             endsProgram = effect == SignalEffect.End && isTaken;
             if (isTaken && taker != CurrentThread?.Signals)
             {
