@@ -189,7 +189,8 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() }}
         with:
-          name: ${{ matrix.run.configuration }}-${{ matrix.run.dotnet }}-${{ matrix.tests }}
+          # (what a job gave stays when it is run again, and of two with one name "Results" may get the older one)
+          name: ${{ matrix.run.configuration }}-${{ matrix.run.dotnet }}-${{ matrix.tests }}-${{ github.run_attempt }}
           path: results
           retention-days: 14
 
@@ -203,7 +204,7 @@ jobs:
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: '*-*-*'
+          pattern: '*-*-*-*'
           path: results
 
       - name: Tell the results
@@ -213,7 +214,25 @@ jobs:
         run: |
           $messages = @()
           $skipped = @()
-          $counts = foreach ($file in Get-ChildItem results -Recurse -Filter *.trx) {
+
+          # Of a job that was run again the last results count. The others have theirs from an earlier attempt
+          $all = Get-ChildItem results -Directory
+          $last = @($all | Group-Object { $_.Name -replace '-\d+$' } |
+            ForEach-Object { $_.Group | Sort-Object { [int]$_.Name.Split('-')[-1] } -Bottom 1 })
+
+          # (as many as the matrix has jobs: those of an earlier attempt are kept for some days only)
+          if ($last.Count -ne 9) {
+            $messages += "There are the results of $($last.Count) jobs, and not of 9"
+          }
+
+          # What fails now and then is seen nowhere else once the job has passed
+          $before = foreach ($file in $all | Where-Object Name -notin $last.Name | Get-ChildItem -Filter *.trx) {
+            $configuration, $dotnet, $null, $attempt = $file.Directory.Name.Split('-')
+            ([xml](Get-Content $file -Raw)).TestRun.Results.UnitTestResult | Where-Object outcome -eq 'Failed' |
+              ForEach-Object { "- Failed in attempt $attempt, before the job was run again ($configuration, .NET $dotnet): $($_.testName)" }
+          }
+
+          $counts = foreach ($file in $last | Get-ChildItem -Filter *.trx) {
             $configuration, $dotnet, $null = $file.Directory.Name.Split('-')
             $name = "$configuration, .NET $dotnet"
             $run = ([xml](Get-Content $file -Raw)).TestRun
@@ -250,6 +269,7 @@ jobs:
 
           $lines += '', "The jobs with the tests: $env:OUTCOME", ''
           $lines += $messages | ForEach-Object { "- $_" }
+          $lines += $before
 
           $names = $counts.Name | Sort-Object -Unique
           $lines += '', "| Skipped because | $($names -join ' | ') |", "|---$('|---' * $names.Count)|"
