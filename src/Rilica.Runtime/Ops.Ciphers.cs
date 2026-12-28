@@ -38,6 +38,7 @@ public static unsafe partial class Ops
     // processor the program is for. So this asks for nothing again and is one call, and leaves the state in its register on
     // the way with the instruction. Arm64 returns a vector in a register. x64 returns it in memory, and what is given an
     // address stays there on both ways: that is a variable that nothing else uses, and that is not cleared before.
+    // (Both compute the same: with all of x64's instructions turned off it is the other one there.)
 
     private static bool ReturnsVectorsInMemory => X86Base.IsSupported;
 

@@ -35,7 +35,27 @@ public class CipherTests
             static (state, key) => SoftCiphers.SubstituteAndShiftBack(state ^ key),
             static (state, key) => SoftCiphers.MixColumnsBack(SoftCiphers.SubstituteAndShiftBack(state ^ key)),
             SoftCiphers.MixColumnsBack),
+        ["soft, whole rounds"] = new(
+            static (state, key) => SoftCiphers.SubstituteAndShift(state ^ key),
+            static (state, key) => SoftCiphers.Round(state ^ key),
+            static (state, key) => SoftCiphers.SubstituteAndShiftBack(state ^ key),
+            static (state, key) => SoftCiphers.RoundBack(state ^ key),
+            SoftCiphers.MixColumnsBack),
+        ["soft, in place"] = new(
+            static (state, key) => InPlace(SoftCiphers.SubstituteAndShift, state ^ key),
+            static (state, key) => InPlace(SoftCiphers.Round, state ^ key),
+            static (state, key) => InPlace(SoftCiphers.SubstituteAndShiftBack, state ^ key),
+            static (state, key) => InPlace(SoftCiphers.RoundBack, state ^ key),
+            SoftCiphers.MixColumnsBack),
     };
+
+    private delegate void Change(ref Vector128<byte> state);
+
+    private static Vector128<byte> InPlace(Change change, Vector128<byte> state)
+    {
+        change(ref state);
+        return state;
+    }
 
     [Theory]
     [InlineData("pairs", 16)]
@@ -44,6 +64,10 @@ public class CipherTests
     [InlineData("one by one", 32)]
     [InlineData("soft", 16)]
     [InlineData("soft", 32)]
+    [InlineData("soft, whole rounds", 16)]
+    [InlineData("soft, whole rounds", 32)]
+    [InlineData("soft, in place", 16)]
+    [InlineData("soft, in place", 32)]
     public void TheRoundsOfAesAreTheCipher(string name, int sizeOfKey)
     {
         var steps = s_aes[name];
@@ -146,6 +170,8 @@ public class CipherTests
             Assert.Equal(Product(left[1], right[1]), Ops.MultiplyWithoutCarryUpper(left, right));
             Assert.Equal(Product(left[0], right[1]), Ops.MultiplyWithoutCarryLowerUpper(left, right));
             Assert.Equal(Product(left[0], right[1]), SoftCiphers.MultiplyWithoutCarry(left[0], right[1]));
+            SoftCiphers.MultiplyWithoutCarry(left[1], right[0], out var product);
+            Assert.Equal(Product(left[1], right[0]), product);
         }
 
         ulong Next(int i) => i < 49 ? edges[i % edges.Length] : (ulong)random.NextInt64(long.MinValue, long.MaxValue);
