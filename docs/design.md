@@ -2356,8 +2356,9 @@ These are all functions of the header that plain ARMv8-A has, those that move an
 among them (`float16x4_t`: `vcvt_f16_f32`). Of what ARMv8-A may have and clang has to be asked for (`-march=armv8-a+…`)
 these are compiled: arithmetic of half precision (`+fp16`: `vfmaq_f16` and the rest, and `arm_fp16.h` for one number),
 sums of products of bytes (`+dotprod`: `vdotq_s32`; `+i8mm`: `vusdotq_s32`, `vmmlaq_s32`), `vqrdmlahq_s16` and its like
-(`armv8.1-a`), the instructions for a CRC, and those for ciphers (`+crypto`: `vaeseq_u8`, `vmull_p64`, `vsha256hq_u32`). The
-others are reported as not compiled: SHA-512, SHA-3, SM3 and SM4, complex numbers, products of `bfloat16_t`, SVE. A library
+(`armv8.1-a`), the instructions for a CRC, those for ciphers (`+crypto`: `vaeseq_u8`, `vmull_p64`, `vsha256hq_u32`), and those for SHA-3
+(`+sha3`: `veor3q_u8`, `vbcaxq_u8`, `vrax1q_u64`, `vxarq_u64`), which are two or three plain operations each and which the folding of a CRC has as
+well. The others are reported as not compiled: SHA-512, SM3 and SM4, complex numbers, products of `bfloat16_t`, SVE. A library
 that asks at run time what the machine has (`getauxval(AT_HWCAP)`) is told what [machine code finds as
 well](#the-processor-that-a-program-finds). (`vcvth_n_f16_s32`, `vcvth_n_s64_f16` and the others
 of one half and an integer with digits after the point take the lower 16 bits of the integer, or give one with the limits
@@ -2605,6 +2606,22 @@ A method should have few locals: the JIT tracks a limited number and optimizes t
   bitcode, had SQLite and libwebp take longer on an Apple M4. So it is for products alone, at most four in a loop, and not
   where the loop calls a function or where more than 16 instructions would be computed before it (what several products take is
   computed there once). With addresses of the host only: in a memory of the program's own each access masks its address anew.
+- **The order of a sum.** Numbers that are all added, or combined by `xor`, `|` or `&`, may be so in any order, and the program has them in the
+  order of its source: a checksum that looks its next value up in eight tables (xz's CRC-32) begins with the four entries that are found by the value
+  before. Of that a processor waits in each turn of the loop, while it has the other four long before, and then it has all eight still to combine. So
+  what comes late is put last (`LateNumbersLast`): one chain in the order in which the numbers are there. LLVM does that in its back ends
+  (`MachineCombiner`), the JIT keeps the order that it is given. When a number is there is estimated by going through each loop four times
+  with a processor's usual times: what each turn hands on to the next is later each time by as much as a turn takes, and an address that moves on
+  hardly so. A sum stays as it is where another order gains no cycle. It stays a chain, for the JIT makes one of a tree in any case (`fgMoveOpsLeft`);
+  constants stay last, where the JIT puts them too; and the first is a number that is neither a product nor shifted, if there is one, for those are part of the
+  instruction that adds them on Arm64.
+- **Some bits of a number at another place.** LLVM shifts first and cuts then: `(x << 1) & 0x1fffffffe` is twice the lower half of `x`. The JIT has one
+  instruction of Arm64 for the two (`ubfiz`) only where the number is cut first, by a conversion. So a cut to 8, 16 or 32 bits is one here, before the
+  shift (`EmitCutAndShift`): Argon2 runs 0.91 of the instructions. An index that is a part of a number, `table[(x >> 8) & 0xff]`, is
+  taken to where the size of an entry puts it by one shift and one mask (`EmitScaledBits`), where the JIT cuts, extends and shifts it. That is so
+  for entries of more than 8 bytes, as the variables of an interpreter are, and for smaller ones where the address has a constant as well, as in the second of
+  several tables: without one the shift is a part of the access. The lowest bits of a number stay as they are there, since x64 has
+  the shift and the constant in the access, and would have an instruction more.
 - **A choice in a loop.** Processors have an instruction that takes one of two values (`csel`, `cmov`). The JIT makes it of a
   jump over an assignment, but not where a way leads back to that (`optIfConversion` leaves out the blocks that reach
   themselves), so each `select` of a loop was a jump, which is often predicted wrongly where data decides. A jump that
@@ -3426,7 +3443,7 @@ a `LinuxSyscallHost.Run` that returns the exit code.
   (`O_TRUNC`, `O_APPEND`, `O_NONBLOCK`) changes nothing for the descriptor that there is. Linux opens a file anew by
   such a name, and writes over it from its beginning. `stat` tells what `fstat` does, and none of these can be made,
   renamed or taken away. Other descriptors have no name: one may be somebody's connection, which nobody is to have by a
-  path. Nor is there a `/dev/tty`, a `/dev/urandom` (there is `getrandom`) or a `/proc`.
+  path. Nor is there a `/dev/tty`, a `/dev/urandom` (there is `getrandom`) or a `/proc` (but for one file, see below).
 - **`/dev` on Linux and macOS** is the system's, but the numbers in it are the process's and not the program's: the
   system's `/dev/fd/5` may be a file of .NET's own. So `/dev/stdin`, `/dev/stdout`, `/dev/stderr` and `/dev/fd/N`, and
   on Linux `/proc/self/fd/N`, lead to what the program has by that number, also after a `dup2` and where C# code has
@@ -3455,6 +3472,13 @@ a `LinuxSyscallHost.Run` that returns the exit code.
       one of them now and then of the other's kind, or that there is nothing (3 to 5 of 100 times with 12 processes).
       What it tells is then also the mode of the file, as on Linux, and not only what the descriptor is open for. And
       `truncate`, which macOS refuses there, works where the descriptor is open to write.
+- **`/proc/self/auxv`** is the auxiliary vector that the program was started with, the same that `getauxval` reads, on
+  every system and also where the root is a directory without it. Libraries look there for what the processor has
+  (libdeflate, for its CRC-32 and Adler-32), and Linux's own file would tell them of the host's: the bits of x64's
+  `cpuid`, taken for AArch64's, or an Arm processor with instructions that Rilica does not compile. It is opened by this
+  name, by those of the process's and the thread's number, and by links to these or to their directory (on Linux: elsewhere
+  such a link leads nowhere); `stat` and a list of the directory know nothing of it. Beneath is a file without a name (`memfd_create`, elsewhere a temporary one that is deleted at once),
+  which is the program's to read alone.
 - **A path as Windows writes it** (`C:\data`, `..\x`) is what a user has, and who calls a library. But the same text
   may come from anybody: a server puts what it is asked for behind the name of its directory, once it has seen that no
   `..` leaves that, and `tar` does so with the names in an archive. To a program for Linux `C:` and `..\x` are names

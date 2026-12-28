@@ -370,7 +370,8 @@ public class InterpreterLoopTests
     [InlineData("i32", 5, 0x7FFFFFF, 32, true)]
     [InlineData("i64", 40, 0xFFFFF, 64, true)]
     [InlineData("i64", 6, -1, 64, true)]
-    [InlineData("i32", 3, 0xFF, 16, false)]
+    [InlineData("i32", 3, 0xFF, 16, true)]
+    [InlineData("i32", 3, 0x1FF, 16, false)]
     [InlineData("i32", 16, 0xFF, 24, false)]
     [InlineData("i32", 16, 0xFF, 8, false)]
     public void BitsAreAnIndexWithoutAMultiplication(string type, int shift, long mask, int size, bool folded)

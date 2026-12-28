@@ -512,6 +512,9 @@ public sealed partial class LinuxSyscallHost : IDisposable
 
     // ---- The start ----
 
+    /// <summary>The auxiliary vector that the program was started with, as it has it in its memory.</summary>
+    private byte[] _auxiliaryVector = [];
+
     /// <summary>
     /// Writes what Linux leaves on a new process's stack, in pages of its own: the number of arguments, the pointers
     /// to them and to the environment, each list ended by a null, and the auxiliary vector.
@@ -575,12 +578,14 @@ public sealed partial class LinuxSyscallHost : IDisposable
         Word(arguments.Length);
         Strings(arguments);
         Strings(environment);
+        long vector = word;
         foreach (var (type, value) in auxiliary)
         {
             Word(type);
             Word(type == RandomEntry ? random : value);
         }
 
+        _auxiliaryVector = _memory.GetSpan(vector, (int)(word - vector)).ToArray();
         return block;
     }
 
