@@ -26,6 +26,7 @@ internal sealed class ModuleConverter
     private readonly uint _noReturn = AttributeKind("noreturn");
     private readonly uint _noInline = AttributeKind("noinline");
     private readonly uint _cold = AttributeKind("cold");
+    private readonly uint _noUnwind = AttributeKind("nounwind");
     private readonly uint _align = AttributeKind("align");
 
     /// <summary>The number of the metadata <c>!prof</c>.</summary>
@@ -290,7 +291,7 @@ internal sealed class ModuleConverter
     {
         var type = (FunctionType)ConvertType(f.GlobalValueType);
         string section = f.Section;
-        bool noReturn = false, noInline = false, cold = false;
+        bool noReturn = false, noInline = false, cold = false, noUnwind = false;
         var attributes = new List<(string, string)>();
         foreach (var attribute in f.GetAttributesAtIndex(LLVMAttributeIndex.LLVMAttributeFunctionIndex))
         {
@@ -304,6 +305,7 @@ internal sealed class ModuleConverter
                 noReturn |= kind == _noReturn;
                 noInline |= kind == _noInline;
                 cold |= kind == _cold;
+                noUnwind |= kind == _noUnwind;
             }
         }
 
@@ -318,6 +320,7 @@ internal sealed class ModuleConverter
             IsNoReturn = noReturn,
             IsNoInline = noInline,
             IsCold = cold,
+            IsNoUnwind = noUnwind,
             SourceFile = SourceFileOf(f),
             ReturnAttributes = ReadParameterAttributes(
                 f.GetAttributeCountAtIndex(LLVMAttributeIndex.LLVMAttributeReturnIndex),
@@ -640,12 +643,39 @@ internal sealed class ModuleConverter
             for (var i = b.FirstInstruction; i.Handle != IntPtr.Zero; i = i.NextInstruction)
             {
                 var instruction = CreateInstruction(i);
-                instruction.Parent = block;
-                instruction.Id = id++;
-                instruction.Location = LocationOf(i);
-                block.Instructions.Add(instruction);
+                var location = LocationOf(i);
+                if (i.InstructionOpcode == LLVMOpcode.LLVMInvoke)
+                {
+                    Append(MarkOfInvoke(Unwinding.Begin, new VoidType(), function.Type));
+                    Append(instruction);
+                    var landed = MarkOfInvoke(Unwinding.Landed, new IntType { Bits = 1, Size = 1, StoreSize = 1, Align = 1 }, function.Type);
+                    Append(landed);
+                    Append(new BranchInst
+                    {
+                        Type = new VoidType(),
+                        Op = Opcode.Br,
+                        TrueTarget = Block(i.UnwindDest),
+                        FalseTarget = Block(i.NormalDest),
+                        TrueWeight = 1,
+                        FalseWeight = UsualWeight,
+                        Operands = [landed],
+                    });
+                }
+                else
+                {
+                    Append(instruction);
+                }
+
                 _locals[i.Handle] = instruction;
                 created.Add((i, instruction));
+
+                void Append(Instruction instruction)
+                {
+                    instruction.Parent = block;
+                    instruction.Id = id++;
+                    instruction.Location = location;
+                    block.Instructions.Add(instruction);
+                }
             }
         }
 
@@ -653,6 +683,28 @@ internal sealed class ModuleConverter
         {
             FillOperands(i, instruction);
         }
+
+        // (a function may name one that has nothing to ask it, and then it does not matter what that is)
+        if (f.HasPersonalityFn && created.Exists(static each => each.Item2 is LandingPadInst))
+        {
+            function.Personality = ConvertConstant(f.PersonalityFn);
+        }
+    }
+
+    /// <summary>The weight of the way on from an <c>invoke</c>, where that to the landing pad has 1: LLVM's own.</summary>
+    private const uint UsualWeight = (1 << 20) - 1;
+
+    /// <summary>A call that says of the code around it what an <c>invoke</c> does (<see cref="Unwinding"/>).</summary>
+    private static CallInst MarkOfInvoke(string name, IRType type, IRType pointer)
+    {
+        var signature = new FunctionType { Return = type, Params = [] };
+        return new CallInst
+        {
+            Type = type,
+            Op = Opcode.Call,
+            FunctionType = signature,
+            Callee = new Function { Type = pointer, Name = name, FunctionType = signature, Linkage = Linkage.External },
+        };
     }
 
     private BasicBlock Block(LLVMBasicBlockRef block) => _blocks[block.Handle];
@@ -766,7 +818,11 @@ internal sealed class ModuleConverter
                 return new PhiInst { Type = type, Op = Opcode.Phi, IncomingBlocks = blocks };
             }
 
+            case LLVMOpcode.LLVMLandingPad:
+                return new LandingPadInst { Type = type, Op = Opcode.LandingPad, IsCleanup = i.IsCleanup };
+
             case LLVMOpcode.LLVMCall:
+            case LLVMOpcode.LLVMInvoke:
             {
                 uint arguments = i.ArgOperandsCount;
                 var attributes = new ParameterAttributes[arguments];
@@ -784,8 +840,10 @@ internal sealed class ModuleConverter
                     Op = Opcode.Call,
                     FunctionType = (FunctionType)ConvertType(i.CalledFunctionType),
                     ArgumentAttributes = attributes,
-                    IsTailCall = i.IsTailCall,
-                    IsMustTail = i.TailCallKind == LLVMTailCallKind.LLVMTailCallKindMustTail,
+
+                    // (LLVM asks that of a call only)
+                    IsTailCall = llvmOpcode == LLVMOpcode.LLVMCall && i.IsTailCall,
+                    IsMustTail = llvmOpcode == LLVMOpcode.LLVMCall && i.TailCallKind == LLVMTailCallKind.LLVMTailCallKindMustTail,
                 };
             }
 
@@ -907,6 +965,10 @@ internal sealed class ModuleConverter
             case UnsupportedInst:
                 break;
 
+            case LandingPadInst:
+                instruction.Operands = ClausesOf(i);
+                break;
+
             default:
             {
                 int count = i.OperandCount;
@@ -920,6 +982,17 @@ internal sealed class ModuleConverter
                 break;
             }
         }
+    }
+
+    private unsafe Value[] ClausesOf(LLVMValueRef pad)
+    {
+        var clauses = new Value[LLVM.GetNumClauses((LLVMOpaqueValue*)pad.Handle)];
+        for (uint n = 0; n < (uint)clauses.Length; n++)
+        {
+            clauses[n] = ConvertConstant(LLVM.GetClause((LLVMOpaqueValue*)pad.Handle, n));
+        }
+
+        return clauses;
     }
 
     /// <summary>LLVM's name of an instruction, and why no machine code was made of it where that was asked for (<c>asm goto</c>).</summary>
@@ -984,6 +1057,7 @@ internal sealed class ModuleConverter
     {
         LLVMOpcode.LLVMRet => Opcode.Ret,
         LLVMOpcode.LLVMUnreachable => Opcode.Unreachable,
+        LLVMOpcode.LLVMResume => Opcode.Resume,
         LLVMOpcode.LLVMAdd => Opcode.Add,
         LLVMOpcode.LLVMSub => Opcode.Sub,
         LLVMOpcode.LLVMMul => Opcode.Mul,

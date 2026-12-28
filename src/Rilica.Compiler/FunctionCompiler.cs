@@ -336,6 +336,13 @@ internal sealed partial class FunctionCompiler
                     continue;
                 }
 
+                // (every landing pad that nothing has made ordinary code of, and with it the exceptions that come to it)
+                if (instruction.Op is Opcode.LandingPad or Opcode.Resume)
+                {
+                    Report($"the instruction '{(instruction.Op == Opcode.Resume ? "resume" : "landingpad")}' is not supported", instruction);
+                    continue;
+                }
+
                 if (instruction is CallInst { IsMustTail: true } tail)
                 {
                     CheckTailCall(tail, Report);
