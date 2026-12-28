@@ -58,8 +58,21 @@ internal sealed partial class FunctionCompiler
         }
         else
         {
-            _il.LoadLocal(FrameLocal);
+            EmitFrameLocal();
         }
+    }
+
+    /// <summary>Pushes the frame's address from the local that has it, or from its place in memory in an interpreter's loop.</summary>
+    private void EmitFrameLocal()
+    {
+        int local = FrameLocal;
+        if (_frameAtRest >= 0 && _part == 0 && (_restsHeld & FrameAsRest) == 0)
+        {
+            _isFrameAtRest = true;
+            local = _frameAtRest;
+        }
+
+        _il.LoadLocal(local);
     }
 
     /// <summary>Pushes the address of the frame, as an address of the host.</summary>
@@ -71,7 +84,7 @@ internal sealed partial class FunctionCompiler
         }
         else
         {
-            _il.LoadLocal(FrameLocal);
+            EmitFrameLocal();
             _il.Emit(ILOpCode.Conv_u);
         }
     }
@@ -106,6 +119,12 @@ internal sealed partial class FunctionCompiler
             }
 
             prologue.StoreLocal(_frameLocal);
+            if (_isFrameAtRest)
+            {
+                prologue.LoadLocal(_frameLocal);
+                prologue.StoreLocal(_frameAtRest);
+            }
+
             if (_frameAddressLocal >= 0)
             {
                 prologue.LoadLocal(_frameLocal);

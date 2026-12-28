@@ -597,13 +597,35 @@ internal sealed partial class FunctionCompiler
 
         // One pass over them by where their stretches begin; a local is free again after its value's last use
         // (Those of an interpreter's loop have the first ones, which lie near in the frame)
-        if (changing.Count == 0 && atRest.Count == 0)
+        int[] ofInterpreters = [.. changing];
+        foreach (int v in FindValuesAcrossSeldomCalls(tracked, number, united, written, lastRead, live).Where(v => !atRest.Contains(v)))
         {
-            changing = FindValuesAcrossSeldomCalls(tracked, number, united, written, lastRead, live);
+            if (changing.Count < MostSetAside)
+            {
+                changing.Add(v);
+            }
+        }
+
+        // Of an interpreter's, the places that are written and read around calls come first, then what is at rest, by how often it is read: the
+        // JIT needs an instruction more on Arm64 for a place that is more than 256 bytes from the frame's end, and longer ones on x64
+        int[] reads = _fromInterpreters.Count > 0 ? CountReads(values, number, united) : [];
+        var placeOf = new Dictionary<int, int>();
+        if (_fromInterpreters.Count > 0)
+        {
+            foreach (int v in ofInterpreters)
+            {
+                placeOf[v] = NewLocal(TypeOf(tracked[v]));
+            }
+
+            if (_module.UsesHostAddresses && !IsFrameLocalToMethod)
+            {
+                _scratchLocals.Add(_frameAtRest = NewLocal(_module.PointerType));
+            }
         }
 
         var order = Enumerable.Range(0, values).Where(v => united[v] == v)
-            .OrderByDescending(v => changing.Contains(v) || atRest.Contains(v)).ThenBy(v => start[v]).ThenBy(v => v).ToArray();
+            .OrderByDescending(v => changing.Contains(v) || atRest.Contains(v)).ThenByDescending(v => atRest.Contains(v) ? reads[v] : 0)
+            .ThenBy(v => start[v]).ThenBy(v => v).ToArray();
         var slotsOf = new int[values][];
         int others = _locals.Count;
         Assign(shares: true);
@@ -662,12 +684,17 @@ internal sealed partial class FunctionCompiler
             foreach (int v in changing)
             {
                 // (it holds nothing from one of the function's methods to another)
-                int local = slotsOf[v][0], place = NewLocal(_locals[local]);
+                int local = slotsOf[v][0], place = placeOf.TryGetValue(v, out int first) ? first : NewLocal(_locals[local]);
                 _scratchLocals.Add(_placeAside[local] = place);
                 _placesInMemory.Add(place);
             }
 
             _placesInMemory.AddRange(atRest.Select(v => slotsOf[v][0]));
+            if (_fromInterpreters.Count > 0)
+            {
+                PlanRests(tracked, united, atRest, slotsOf);
+            }
+
             PlanAroundCalls(tracked, number, united, written, lastRead, live, [.. changing]);
         }
 

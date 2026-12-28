@@ -15,6 +15,11 @@ internal sealed partial class FunctionCompiler
         EmitSetAside(before);
         EmitCallItself(call);
         EmitBringBack(after);
+        if (_restsHeld != 0 && IsRealCall(call))
+        {
+            // (also what the same expression still reads: a common local that is needed after a call takes a register that calls keep)
+            _restsHeld = 0;
+        }
     }
 
     private void EmitCallItself(CallInst call)

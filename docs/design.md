@@ -3021,8 +3021,17 @@ ten integers and pointers live through:
   the one instruction before the `switch`, its number above all, where one needs it after a call.
 - **What the loop only carries along is at rest in memory**: each use loads it. Another loop that goes on from such a value, once the interpreter has
   come to its end (`for (p = buffer; p < top; p++) release(p)`), has a local of its own for it, and does not store and load it at each turn.
+- **What is read several times is loaded once up to the next call** (`FunctionCompiler.Rests.cs`): the first read puts it into a common local
+  as well, and so does the instruction that computes it before the loop. That local is needed after no call, so it takes no register that calls keep and
+  is never stored. QuickJS builds the frame of each call of its program before the loop, from what it has just computed for it.
+  A common local that lives on over the calls was tried, and gave nothing: the JIT stores it where it is computed.
+- **These places lie near the frame's end**: the JIT assigns them in the order of their numbers, and an access of a local that is more than 256 bytes away
+  is two instructions on Arm64 (`mov x17, #-416; ldr x2, [x29, x17]`). So the places that calls store and load have the first numbers, then what is at
+  rest, by how often the code reads it.
 
-A copy to a common local would do nothing: the JIT sees that both are the same, and drops the copy. So these places are locals whose
+QuickJS runs 0.952 to 0.994 of the instructions on Arm64 with the last two, and `JS_CallInternal` has 34 KB of code instead of 42.
+
+Setting something aside in another common local would do nothing: the JIT sees that both are the same, and drops the copy. So these places are locals whose
 address is used as a number, in a sum that nothing needs. The JIT takes such a local for one that others may know the address of,
 keeps it in memory, and leaves nothing of the sum in the code.
 
@@ -3043,7 +3052,8 @@ The compiler sets such values aside around the calls, as those of an interpreter
 estimated frequencies say that these are at most 0.3 of its reads and writes in loops, and that each of the calls is made at most 0.3 times as often as
 a block runs that has one. A half would not do: an `if` of which nothing is known counts for a half, and if its call is made each time the loop
 takes twice as long (x64, 12 values). Reads and writes in blocks that fewer than a quarter of a loop's rounds come through do not count, and nor do those of an
-interpreter's loop: what runs there is not to be told from the code. A value that is needed after more than 32 calls of one loop stays as it is,
+interpreter's loop: what runs there is not to be told from the code. (A loop within one of its instructions is as any other. QuickJS frees the arguments of a call in one, with a call for
+those that nothing else has.) A value that is needed after more than 32 calls of one loop stays as it is,
 for the estimate of each may be right and that of all together wrong. A function in which no call has more values across it than calls keep
 registers (ten on Arm64) is left as it is.
 
