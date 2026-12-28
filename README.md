@@ -144,17 +144,9 @@ dotnet build
 dotnet test
 ```
 
-- **SDK & runtime.** Requires .NET 10 SDK or later. Run tests on .NET 10.0.16+ or 11.0.1+ (10.0.0–10.0.15 and 11.0.0 can
-  intermittently fail with *"was called on another thread"* due to a
-  [runtime bug](docs/design/compiler-memory-and-calls.md#addresses-of-the-host)).
-- **Clang & LLVM.** Tests compile C with `clang` on `PATH` (or `RILICA_CLANG`), requiring AArch64 and WebAssembly
-  targets.
-  - **Linux:** NuGet `libLLVM` requires `libz3.so.4` (`apt-get install libz3-4`).
-  - **macOS:** Apple's clang lacks WebAssembly and NuGet `libLLVM` fails to load; install `brew install llvm@22` and set
-    `RILICA_CLANG=/opt/homebrew/opt/llvm@22/bin/clang`.
-- **Whole-program tests.** Require the musl sysroot (`eng/musl/build.sh`), `wasi-sdk` sysroot
-  (`eng/wasi/fetch-sysroot.sh`), for C++ tests `eng/libcxx/build.sh`, and for Rust tests rustc 1.98 with `rust-src`
-  ([docs/Guidelines.md](docs/Guidelines.md#building-and-testing)); skipped automatically when absent.
+Building requires the .NET 10 SDK or later. The tests also need clang and, on macOS, Homebrew's LLVM; whole-program
+tests need sysroots that scripts in `eng` create. [Building and testing](docs/Guidelines.md#building-and-testing) has
+the details for each OS.
 
 Publish `rilica` itself with Native AOT:
 
