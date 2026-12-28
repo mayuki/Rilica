@@ -2739,6 +2739,12 @@ A method should have few locals: the JIT tracks a limited number and optimizes t
   bitcode, had SQLite and libwebp take longer on an Apple M4. So it is for products alone, at most four in a loop, and not
   where the loop calls a function or where more than 16 instructions would be computed before it (what several products take is
   computed there once). With addresses of the host only: in a memory of the program's own each access masks its address anew.
+- **A product without its lower bits.** Code for speech and sound multiplies fixed-point numbers, `(int)(((long)a * b) >> 16)`, in filters where each product
+  waits for the one before. Arm64 widens and multiplies in one instruction (`smull`), and the JIT uses it where both are widened in the product. The
+  widening of a factor that is the same all through a loop it takes out of the loop, and nothing in CIL keeps it from that: a widening, a product
+  of 64 bits and a shift were left. With `a` taken 31 bits higher and `b` the 33 less those that are cut off, what is asked for is the upper half of the product of 128 bits
+  (`CutProducts`, `Ops.MultiplyAndCut`): `sbfiz; smulh`. `b` is prepared once, where it is computed. Opus runs 0.984 of the instructions for speech. On other
+  processors the helper is the product and the shift, as before.
 - **The order of a sum.** Numbers that are all added, or combined by `xor`, `|` or `&`, may be so in any order, and the program has them in the
   order of its source: a checksum that looks its next value up in eight tables (xz's CRC-32) begins with the four entries that are found by the value
   before. Of that a processor waits in each turn of the loop, while it has the other four long before, and then it has all eight still to combine. So
