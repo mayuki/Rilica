@@ -15,17 +15,21 @@ namespace Rilica.Compiler;
 /// types too, and in structures. An exchange reads it as well (<c>while (!atomic_exchange(&amp;come, 0))</c>). A variable of
 /// the function's own is none as long as nobody else can have its address: C has such a one volatile for the sake of
 /// <c>setjmp</c>.
+/// <para>The function looks at one variable, and does nothing more as long as that is 0. That much is done where the call
+/// stands, and only another number is a call (<see cref="NumberOf"/>): the JIT puts a method of this size in line, but in a large
+/// function only until its budget for that is spent. Lua reads such a variable each time that a function of its is called.</para>
 /// </remarks>
 internal static class SignalLooks
 {
     /// <summary>The C library's function (<c>eng/musl/src/signal/sigaction.c</c>): a program without handlers does not have it.</summary>
     private const string Name = "__rilica_look_for_signals";
 
-    public static void Run(IReadOnlyList<DefinedFunction> functions)
+    /// <returns>The library's function and the variable that it looks at first, where nothing is to be done as long as that is 0.</returns>
+    public static (Function Look, GlobalVariable Number)? Run(IReadOnlyList<DefinedFunction> functions)
     {
         if (functions.FirstOrDefault(static target => target is { Name: Name, Type: { Return: VoidType, Params: [], IsVarArg: false } })?.Function is not { } look)
         {
-            return;
+            return null;
         }
 
         var nothing = new VoidType();
@@ -54,7 +58,22 @@ internal static class SignalLooks
                 }
             }
         }
+
+        return NumberOf(look) is { } number ? (look, number) : null;
     }
+
+    /// <summary>
+    /// The variable that the library's function looks at first, where it returns if that is 0, or null if it does something else.
+    /// </summary>
+    private static GlobalVariable? NumberOf(Function look) =>
+        look is
+        {
+            Blocks: [{ Instructions: [LoadInst { IsVolatile: true, Type: IntType { Bits: 32 }, Operands: [GlobalVariable { IsThreadLocal: false, ValueType: IntType { Bits: 32 } } variable] } number, ICmpInst { Predicate: IntPredicate.Eq or IntPredicate.Ne } compare, BranchInst { FalseTarget: { } otherwise } branch] }, ..],
+        } &&
+        branch.Operands[0] == compare && compare.Operands[0] == number && compare.Operands[1] is ConstantInt { IsZero: true } &&
+        (compare.Predicate == IntPredicate.Eq ? branch.TrueTarget : otherwise).Instructions is [{ Op: Opcode.Ret }]
+            ? variable
+            : null;
 
     /// <summary>The address that a volatile or atomic instruction reads from, or null for any other.</summary>
     private static Value? AddressRead(Instruction instruction) => instruction switch
@@ -64,7 +83,7 @@ internal static class SignalLooks
 
         // (a structure that is volatile is copied so as a whole)
         CallInst { IntrinsicName: { } name, Operands: [_, var from, _, ConstantInt { IsZero: false }] }
-            when name.StartsWith("llvm.memcpy.", StringComparison.Ordinal) => from,
+            when name.StartsWith("llvm.memcpy.", StringComparison.Ordinal) || name.StartsWith("llvm.memmove.", StringComparison.Ordinal) => from,
         _ => null,
     };
 
