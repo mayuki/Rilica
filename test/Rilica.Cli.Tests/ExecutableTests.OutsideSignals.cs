@@ -300,19 +300,20 @@ public sealed partial class ExecutableTests
             changes: 1, 2, 140
             once: 1, 130
             others: 143
-            """);
+            """,
+            way =>
+            {
+                var (code, output) = RunWithSignals(ProgramWith(way));
+                return $"{output.Replace("\n", ", ")}{code}";
+            });
     }
 
-    /// <summary>Runs the program in each way that is named, all at once, and compares what they write and end with.</summary>
-    private void CheckWays(string expected)
+    /// <summary>Runs a program in each way that is named, several at once, and compares what they write and end with.</summary>
+    private static void CheckWays(string expected, Func<string, string> run)
     {
-        string[] ways = [.. expected.ReplaceLineEndings("\n").Split('\n').Select(static line => line[..line.IndexOf(':')])];
-        string[] written = [.. ways.AsParallel().AsOrdered().WithDegreeOfParallelism(4).Select(way =>
-        {
-            var (code, output) = RunWithSignals(ProgramWith(way));
-            return $"{way}: {output.Replace("\n", ", ")}{code}";
-        })];
-        Assert.Equal(expected.ReplaceLineEndings("\n"), string.Join('\n', written));
+        string text = expected.ReplaceLineEndings("\n");
+        string[] ways = [.. text.Split('\n').Select(static line => line[..line.IndexOf(':')])];
+        Assert.Equal(text, string.Join('\n', ways.AsParallel().AsOrdered().WithDegreeOfParallelism(4).Select(way => $"{way}: {run(way)}")));
     }
 
     /// <summary>The first thread does the work, and another one waits for signals: what most programs with threads do about them.</summary>
