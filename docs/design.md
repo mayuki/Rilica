@@ -3405,6 +3405,7 @@ aligned block it is the size asked for, which the table has. Where the system ha
 `malloc` and `free`, as QuickJS does, and on Linux the answer takes less time than to tell the garbage collector that the thread is away and
 back: glibc's function and musl's read a few words and take no lock, so they are called without that (`SuppressGCTransition`). QuickJS takes a tenth
 less time to put strings together. Windows' `_msize` and, for a large block, macOS' `malloc_size` take a lock of the heap, and are called in the ordinary way.
+The two calls are in methods of their own, since the JIT prepares the frame for an ordinary one when a method is entered, whether it is made or not.
 
 **One heap for C and .NET.** The process has these blocks among its own, .NET's among them. An error of the C code's
 with them (a block that is freed twice or was never allocated, a write past its end) damages the heap that .NET itself
