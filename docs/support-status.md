@@ -109,7 +109,7 @@ error with their name:
 | `dlopen` | No | Warning, then `NULL` | `dlerror` says `Dynamic loading not supported` |
 | A call through a pointer cast to another type | No | Trap | But where only the types of pointers differ. musl's `ftw` is such a call |
 | An integer divided by zero, `INT_MIN / -1` | Undefined in C | Trap | A processor for AArch64 gives 0, and `INT_MIN`. Machine code here does so too |
-| An atomic operation at an address that is not aligned | Undefined in C | Trap on Arm64 (`DataMisalignedException`) | On x64 it works |
+| An atomic operation at an address that is not aligned, as in a `packed` structure | Undefined in C | Trap on Arm64 (`DataMisalignedException`). **Silent** on x64 | On x64 it works within a line of the cache. Across two a load can have a half of each value, which native code did not show. clang 22 writes such a load as any other; clang 18 calls `__atomic_load_8`, a name that nothing defines, where it sees that the field is `packed` |
 | The `destructor` attribute | No | Warning by the linker | `atexit` works, and so do the destructors of C++'s static objects |
 | `ifunc`, `target_clones` | No | Error. clang 22 ignores the first for musl, with a warning: then it is a name that nothing defines | |
 | Nested functions | No | clang refuses them | |
@@ -164,7 +164,8 @@ for libraries without sources: bitcode is smaller and faster.
 |---|---|---|
 | Calls in both directions, `malloc`, the string functions, variables | Yes | |
 | Calls of `printf`, `open` and others with any number of arguments | Yes | |
-| `switch` by a table | Yes | Error for two rare forms, where the code does not show which table it is or where it ends |
+| `switch` by a table | Yes | Error for two rare forms, where the code does not show which table it is or where it ends. A trap for one that compilers do not write: entries of two bytes that are read at any byte (`ldrh w9, [x10, x0]`) and overlap |
+| A function of the program's own named `__stack_chk_fail`, `__cxa_throw`, `__cxa_rethrow` or `_Unwind_Resume` that comes back to machine code | No | Trap: they are taken for functions that never do |
 | `setjmp`, thread-local variables (`.tdata`), constructors (`.init_array`), templates of C++ (COMDAT) | Not planned | Error |
 | What gcc or clang have in a library of their own: `__int128` division, `long double`, `__clear_cache`, atomic operations out of line | Not planned | Error. The last goes with `-mno-outline-atomics` |
 | Functions of glibc alone (`__printf_chk`, which `-D_FORTIFY_SOURCE` makes) | No | Error: a name that nothing defines |
