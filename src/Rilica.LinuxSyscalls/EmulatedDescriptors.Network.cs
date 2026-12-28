@@ -275,9 +275,11 @@ internal sealed unsafe partial class EmulatedDescriptors
             bool isInside = isNamed && to.Reached.IsLoopback && !network.IsOfSystem(to.Port);
             if (_become is SystemSocket socket)
             {
-                // (one that has tried another address before does not reach what is inside)
+                // (one that has tried another address before does not reach what is inside. Whether that is under way is looked at
+                // first: the thread that connects it may be done before this one asks whether it is connected)
+                bool isUnderWay = _isBecoming || socket.IsConnecting;
                 return !isInside || socket.IsConnected ? socket.Connect(address)
-                    : -(long)(_isBecoming || socket.IsConnecting ? LinuxErrno.Already : LinuxErrno.ConnectionRefused);
+                    : -(long)(isUnderWay ? LinuxErrno.Already : LinuxErrno.ConnectionRefused);
             }
 
             NetworkAddress? own;
