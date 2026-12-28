@@ -39,7 +39,7 @@ internal sealed class TablesBeforeLoops
     private const int MostHeld = 26;
 
     /// <summary>The same for a block with a call, in a loop that makes calls often: a call keeps ten registers.</summary>
-    private const int MostOverCalls = 10;
+    internal const int MostOverCalls = 10;
 
     /// <summary>How many blocks with calls a round of a loop goes through at least, for them to count.</summary>
     private const double Often = 0.3;
@@ -184,20 +184,7 @@ internal sealed class TablesBeforeLoops
                 _loops[block].Add(loop);
             }
 
-            double calls = 0;
-            foreach (int block in blocks)
-            {
-                if (_function.Blocks[block].Instructions.Exists(static i => i is CallInst call && FunctionCompiler.IsRealCall(call)))
-                {
-                    calls += frequencies[block];
-                    loop.Calls.Add(block);
-                }
-            }
-
-            if (calls < Often * frequencies[header])
-            {
-                loop.Calls.Clear();
-            }
+            loop.Calls.UnionWith(CallsOf(_function, header, blocks, frequencies));
         }
 
         // (in an order where the blocks that dominate one come before it)
@@ -210,6 +197,13 @@ internal sealed class TablesBeforeLoops
                 : before == header ? null // (the function's first block has none before it)
                 : _function.Blocks[before];
         }
+    }
+
+    /// <summary>The blocks of a loop with calls, or none if the loop goes through them less than often.</summary>
+    internal static IReadOnlyCollection<int> CallsOf(Function function, int header, IReadOnlySet<int> blocks, double[] frequencies)
+    {
+        int[] calls = [.. blocks.Where(block => function.Blocks[block].Instructions.Exists(static i => i is CallInst call && FunctionCompiler.IsRealCall(call)))];
+        return calls.Sum(block => frequencies[block]) >= Often * frequencies[header] ? calls : [];
     }
 
     /// <summary>

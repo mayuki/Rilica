@@ -2717,7 +2717,9 @@ A method should have few locals: the JIT tracks a limited number and optimizes t
   each took a register, or went to the stack and back where the JIT had none left. LLVM's back ends do the same before they allocate
   registers (CodeGenPrepare). A value that is called stays, and so does a pointer that an index is added to, as the start of a table
   in a structure is: AArch64 has no address of a pointer, an index and a constant, and one load of LZ4's tables had become
-  four instructions. What several phis take from one block is computed there once. bzip2 runs a ninth fewer instructions to
+  four instructions. It is computed at each use all the same in a loop that calls often and holds more than the ten registers that a
+  call keeps, if the structure's pointer is held there for something else or for several of its tables: it would be loaded from the stack, by one instruction too,
+  and the loop's variables lay there because of it. The two functions of libjpeg-turbo that code numbers arithmetically run 0.85 of the instructions so. What several phis take from one block is computed there once. bzip2 runs a ninth fewer instructions to
   compress, Zstandard and SQLite 2 to 6%, zlib as many. In a memory of the program's own it is not done: an address that
   several accesses are near of is masked once for all of them there.
 - **In each access.** The address of an element (`&p[i]`) that is loaded and stored, as `count[symbol]++` does, is made there
