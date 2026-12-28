@@ -261,6 +261,9 @@ internal sealed class ValuesAtUses
         return users.TrueForAll(user => _held[user.Parent.Index] <= MostHeld);
     }
 
+    /// <summary>By the block: how many numbers and pointers it is entered with.</summary>
+    internal static int[] HeldInto(Function function) => new ValuesAtUses(function).CountHeld();
+
     private int[] CountHeld()
     {
         int[] held = new int[_function.Blocks.Count];
