@@ -497,6 +497,13 @@ instructions, and is [several methods](#a-function-as-several-methods): as one i
   the loop stores and the address stays the same, and the loop would never end. `WaitingLoops` finds these loads and makes them
   volatile, and those of a function that consists of little else, which may be in a loop of its caller. That is one with no
   more than four loads: a loop in C around a function that comes to the place through more pointers than that does not end.
+  A loop may wait for the handler of a [signal](#signals) as well, for which the program looks before volatile loads. So where
+  a loop stores something, a load is volatile if a branch of the loop goes by it and by nothing else that changes in the loop,
+  such as a number that the loop counts, be it in a register or in memory. A loop that computes and loads the number of its
+  rounds each time (`i < c->limit`) would take twice as long with volatile loads. Of a function that stores something, the
+  loads are volatile that it gives back, for a loop of its caller. A loop that stores something does not see what a
+  handler has written if it looks at another place in each round, through a table of flags for instance, or compares the flag
+  together with a number that it counts (`stop & mask`, where the mask changes).
 - **A system call** (`svc #0`) is the call of the C library's `__rilica_call_host`, or of `__rilica_syscall` where there is no
   C library ([The host of Linux system calls](#the-host-of-linux-system-calls-rilicalinuxsyscalls)), with `w8` and `x0` to
   `x5`. The other registers stay as they were.
@@ -3592,6 +3599,9 @@ large function the JIT does that only until its budget is spent. Lua reads such 
 and each return, and an eighth of what `fib` ran were these calls.) There is no look in every loop: it would cost the
 short ones, and what a handler writes for a loop to see is volatile or atomic by C's rules. (So a loop that reads
 nothing of the kind and calls nothing, `for (;;) { }`, does not end where a handler would end the program itself.)
+
+Machine code does not say what is volatile. There it is before the loads by which a loop waits
+([Other threads and the system in machine code](#other-threads-and-the-system-in-machine-code)).
 
 The library has one such variable for all threads, and the one that sees it first may not be the one that the signal
 is for. So the number stays until no thread has a signal to take, and each thread keeps the one for which it has
