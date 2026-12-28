@@ -1496,6 +1496,17 @@ internal sealed partial class FunctionCompiler
             return;
         }
 
+        if (second is ConstantZero && width == 128 && sourceWidth == 128 && (mask.Length * bits) == 128 && mask[0] == 0 &&
+            mask.Index().All(at => at.Index < mask.Length / 2 ? at.Item == at.Index : at.Item < 0 || at.Item >= count))
+        {
+            // The lower half, with zeros above it
+            EmitVector(first, sourceType);
+            EmitAs(128, lane, false, Lane.U64, false);
+            _il.EmitToken(ILOpCode.Call, _module.Ops("VectorLower", VSig(128, SigType.UInt64), [VSig(128, SigType.UInt64)]), 1, 1);
+            EmitAs(128, Lane.U64, false, lane, false);
+            return;
+        }
+
         // Each 128 bits of the result of those of the operands that they have elements of. That is what every processor
         // permutes in one instruction, and no matter which they are
         if (sourceWidth == width && width > 128)
@@ -1684,6 +1695,12 @@ internal sealed partial class FunctionCompiler
                 Operand(1);
                 _il.LoadConstant(ShufflePlan.StartOf(places) * plan.Size);
                 Helper("VectorExtract", SigType.UInt8);
+                break;
+
+            case ShuffleKind.Select when plan.Size == 8:
+                Operand(places[0] / count);
+                Operand(places[1] / count);
+                Helper("VectorLowerAndUpper");
                 break;
 
             case ShuffleKind.Select:

@@ -51,10 +51,77 @@ internal sealed partial class FunctionLowering
         (Value Vector, bool IsUpper) HalfWith(Value number)
         {
             var type = Aggregates.VectorOf(number.Type, 128 / BitsOf(number.Type));
-            return number is Instruction { Op: Opcode.ExtractElement, Operands: [{ Type: VectorType of } vector, ConstantInt place] } && of.Count == type.Count &&
+            return HalfOf(number, new Computation(this, call, code), 8) is { } half ? half : number is Instruction { Op: Opcode.ExtractElement, Operands: [{ Type: VectorType of } vector, ConstantInt place] } && of.Count == type.Count &&
                 (place.IsZero || (type.Count == 2 && place.Value == 1))
                 ? (Map(vector), !place.IsZero)
                 : (Append(code, call, new Instruction { Type = type, Op = Opcode.InsertElement, Operands = [new ConstantUndef { Type = type, IsPoison = true }, number, zero] }), false);
+        }
+    }
+
+    /// <summary>
+    /// A number of 64 bits as the half of a vector, where it is one or the sum without carries of two: assembly computes in the lower half
+    /// of a register what it multiplies. None for any other number.
+    /// </summary>
+    /// <param name="steps">How many instructions to look through. They are of the block, so that a loop computes nothing that it did not.</param>
+    private (Value Vector, bool IsUpper)? HalfOf(Value number, Computation by, int steps)
+    {
+        if (steps == 0 || number is not Instruction { Type.Size: 8 } instruction)
+        {
+            return null;
+        }
+
+        var operands = instruction.Operands;
+        bool isNear = instruction.Parent == by.At.Parent;
+        switch (instruction)
+        {
+            case { Op: Opcode.ExtractElement } when operands is [{ Type: VectorType { Count: 2 } } vector, ConstantInt { Value: var place }] && place < 2:
+                return isNear && place == 0 && WidenedIn(vector) is { } lower && HalfOf(lower, by, steps - 1) is { } half ? half : (Halves(vector), place != 0);
+
+            case ShuffleVectorInst { Mask: var mask } when operands[0].Type.Size == 16 && (mask[0] == 0 || mask[0] == mask.Length) && IsInOrder(mask):
+                return (Halves(operands[0]), mask[0] != 0);
+
+            case { Op: Opcode.BitCast } or { Op: Opcode.ExtractElement } when isNear && operands[0].Type is not VectorType { Size: > 8 }:
+                return HalfOf(operands[0], by, steps - 1);
+
+            case { Op: Opcode.InsertElement, Type: VectorType { Count: 1 } } when isNear:
+                return HalfOf(operands[1], by, steps - 1);
+
+            case { Op: Opcode.Xor } when isNear && HalfOf(operands[0], by, steps - 1) is var (left, isLeftUpper) && HalfOf(operands[1], by, steps - 1) is var (right, isRightUpper):
+                return (by.Do(Opcode.Xor, isLeftUpper == isRightUpper ? left : by.Exchanged(left), right), isRightUpper);
+
+            default:
+                return null;
+        }
+
+        Value Halves(Value vector) => by.Cast(Opcode.BitCast, Map(vector), Aggregates.VectorOf(IntegerOf(64), 2));
+
+        static bool IsInOrder(ReadOnlySpan<int> places)
+        {
+            for (int i = 1; i < places.Length; i++)
+            {
+                if (places[i] != places[0] + i)
+                {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
+        // What a vector of 128 bits has as its lower half, where it was made of that
+        static Value? WidenedIn(Value vector)
+        {
+            while (vector is Instruction { Op: Opcode.BitCast, Operands: [{ Type.Size: 16 } from] })
+            {
+                vector = from;
+            }
+
+            return vector switch
+            {
+                ShuffleVectorInst { Operands: [{ Type.Size: 8 } half, _], Mask: [0, ..] mask } when IsInOrder(mask.AsSpan(0, mask.Length / 2)) => half,
+                Instruction { Op: Opcode.InsertElement, Operands: [_, { Type.Size: 8 } lowest, ConstantInt { IsZero: true }] } => lowest,
+                _ => null,
+            };
         }
     }
 
