@@ -142,7 +142,7 @@ jobs:
           if ($failed) { exit 1 }
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: always()
+        if: ${{ !cancelled() }}
         with:
           name: ${{ matrix.run.configuration }}-${{ matrix.run.dotnet }}-${{ matrix.tests }}
           path: results
@@ -151,7 +151,8 @@ jobs:
   results:
     name: Results
     needs: test
-    if: always()
+    # (also when tests failed, but not for a commit that a newer one has taken the place of, which would be told as failed)
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-26.04
     timeout-minutes: 5
     steps:
