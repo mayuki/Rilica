@@ -2659,6 +2659,15 @@ A method should have few locals: the JIT tracks a limited number and optimizes t
   numbers and pointers than there are registers for (`MostHeld`): LZ4's best compression ran 3% more instructions with 35 to
   42 of them. On Arm64 progressive JPEG runs 3.2% fewer to decode, Zstandard and Brotli 1 to 2%, OpenJPEG 1.2%; Zstandard's
   loop that counts bytes takes 0.86 of them.
+- **Before the loop.** The address of a table of the program that a loop looks numbers up in (`TablesBeforeLoops`, with addresses of the
+  host): `crc_table[k][byte]` is at a constant distance from where the program's data begins, which a method has in a register. x64
+  loads `[data + 4 * index + distance]`. Arm64 has no such address and adds the distance first, which the JIT does not take out of the
+  loop, since it puts the distance behind the index (`fgMorphSmpOp`). So the address is a value that is computed at the end of the last
+  block that every way into the loop leads through, on Arm64 alone: elsewhere it would only take a register. One assembly is for all
+  processors, so the code of each look-up has both, the held address times `AdvSimd.IsSupported` and the computed one times its
+  opposite. The JIT knows the question's answer as it reads the code, and leaves the product with 0 out. That is done while the loop is
+  entered with at most 26 numbers and pointers, these addresses among them; with 29 xz ran 4% more instructions. On Arm64 zlib's
+  CRC-32 runs 0.73 of the instructions, LAME 0.95 to 0.98, and WebP's encoder 0.99. The machine code for x64 is the same as without it.
 - **In the branch that uses it.** What only one way behind a jump uses is computed on that way (`ValuesInBranches`, with
   addresses of the host): the last block that all its uses are behind, unless that is in a loop that the value is not in, or
   one that every way leads through. The optimizer computes ahead what is cheap, to join two conditions or for both ways, and

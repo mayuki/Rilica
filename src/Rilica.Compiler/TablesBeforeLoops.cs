@@ -1,0 +1,230 @@
+using Rilica.IR;
+using Rilica.Linker;
+
+namespace Rilica.Compiler;
+
+/// <summary>
+/// The address of a table in the program's data, or of a place in it, for the elements that a loop looks up. It is one on Arm64
+/// alone, and zero elsewhere (<see cref="TablesBeforeLoops"/>).
+/// </summary>
+internal sealed class TableAddress : Instruction
+{
+    /// <summary>Where the place is from the begin of the program's data.</summary>
+    public required long Offset { get; init; }
+}
+
+/// <summary>
+/// Computes the address of a table before the loop that looks its elements up, as LLVM does for a processor whose instructions
+/// have no room for it.
+/// </summary>
+/// <remarks>
+/// <para>A table of the program is at a constant distance from where the program's data begins, which every method that needs it has
+/// in a register. x64 loads <c>[data + 4 * index + distance]</c> in one instruction. Arm64 has no such address: it adds the distance
+/// first, and loads <c>[sum, index, lsl #2]</c> then. The JIT does not take the sum out of a loop. It puts the distance last
+/// (<c>data + 4 * index + distance</c>, <c>fgMorphSmpOp</c>), so that a loop that looks up in eight tables, as zlib's CRC-32,
+/// computes sixteen sums each time round.</para>
+/// <para>So the sum is a value here, computed at the end of the last block that every way into the loop leads through. The elements
+/// are looked up from it on Arm64, and as before on other processors, where it would only take a register: the code that is
+/// emitted asks which it is, and the JIT leaves out the other (<c>FunctionCompiler.EmitBaseOfElement</c>).</para>
+/// <para>Each such address is in a register of its own all through the loop. Where none is free it is worse than the sums, for it
+/// is loaded from the stack then, or something else is.</para>
+/// </remarks>
+internal sealed class TablesBeforeLoops
+{
+    /// <summary>
+    /// With how many numbers and pointers a block of the loop may be entered at most, the tables' addresses among them. The JIT has 26
+    /// registers of Arm64 for them. With 29 xz's search for a match took 4% more instructions, with 23 zstd's gained nothing.
+    /// </summary>
+    private const int MostHeld = 26;
+
+    private readonly LinkedProgram _program;
+    private readonly Function _function;
+
+    // From the outermost to the innermost
+    private readonly List<Loop> _loops = [];
+
+    private TablesBeforeLoops(LinkedProgram program, Function function)
+    {
+        _program = program;
+        _function = function;
+    }
+
+    private sealed class Loop
+    {
+        public required IReadOnlySet<int> Blocks { get; init; }
+
+        /// <summary>The last block that every way into the loop leads through, and that is in no loop but those around this one.</summary>
+        public required BasicBlock Before { get; init; }
+
+        public int MostHeld { get; set; }
+        public Dictionary<(Value Table, long Distance), TableAddress> Tables { get; } = [];
+    }
+
+    public static void Run(ModuleCompiler module, Function function)
+    {
+        if (module.UsesHostAddresses && function.Blocks.Exists(static block => block.Instructions.Exists(IsOfTable)))
+        {
+            new TablesBeforeLoops(module.Program, function).Run();
+        }
+    }
+
+    private static bool IsOfTable(Instruction instruction) =>
+        instruction is GetElementPtrInst { Type: PointerType, Operands: [GlobalVariable or ConstantExpr, ..] } element && FunctionCompiler.OffsetOf(element).HasVariable;
+
+    private void Run()
+    {
+        FindLoops();
+        if (_loops.Count == 0)
+        {
+            return;
+        }
+
+        // The elements by their tables, those first that are looked up in the innermost loops
+        var elements = new Dictionary<(Value Table, long Distance), (double Weight, List<GetElementPtrInst> Elements)>();
+        foreach (var block in _function.Blocks)
+        {
+            int depth = _loops.Count(loop => loop.Blocks.Contains(block.Index));
+            if (depth == 0)
+            {
+                continue;
+            }
+
+            foreach (var instruction in block.Instructions)
+            {
+                if (IsOfTable(instruction) && (GetElementPtrInst)instruction is var element && DistanceOf(element) is { } distance)
+                {
+                    var key = (element.Operands[0], distance);
+                    var (weight, others) = elements.GetValueOrDefault(key, (0, []));
+                    others.Add(element);
+                    elements[key] = (weight + Math.Pow(8, depth), others);
+                }
+            }
+        }
+
+        if (elements.Count == 0)
+        {
+            return;
+        }
+
+        int[] held = ValuesAtUses.HeldInto(_function);
+        CountMostHeld(held);
+        var replaced = new Dictionary<Value, GetElementPtrInst>(ReferenceEqualityComparer.Instance);
+        foreach (var (key, (_, others)) in elements.OrderByDescending(static pair => pair.Value.Weight))
+        {
+            foreach (var element in others)
+            {
+                if (_loops.Find(loop => loop.Blocks.Contains(element.Parent.Index) && (loop.Tables.ContainsKey(key) || loop.MostHeld < MostHeld)) is not { } around)
+                {
+                    continue;
+                }
+
+                if (!around.Tables.TryGetValue(key, out var address))
+                {
+                    around.Tables[key] = address = AddressBefore(around, key.Table, key.Distance);
+                    foreach (int block in around.Blocks)
+                    {
+                        held[block]++;
+                    }
+
+                    CountMostHeld(held);
+                }
+
+                replaced[element] = From(address, element);
+            }
+        }
+
+        foreach (var instructions in _function.Blocks.Select(static block => block.Instructions))
+        {
+            for (int i = 0; i < instructions.Count; i++)
+            {
+                var instruction = instructions[i] = replaced.TryGetValue(instructions[i], out var element) ? element : instructions[i];
+                instruction.Operands = Array.ConvertAll(instruction.Operands, Now);
+                if (instruction is CallInst call)
+                {
+                    call.Callee = Now(call.Callee);
+                }
+            }
+        }
+
+        Value Now(Value value) => replaced.TryGetValue(value, out var element) ? element : value;
+    }
+
+    private void FindLoops()
+    {
+        var dominators = new Dominators(_function);
+        var loops = dominators.Loops().ToArray();
+        foreach (var loop in loops)
+        {
+            int before = dominators[loop.Header];
+            while (before != dominators[before] && Array.Exists(loops, other => other.Blocks.Contains(before) && !other.Blocks.Contains(loop.Header)))
+            {
+                before = dominators[before];
+            }
+
+            // (the function's first block has none before it)
+            if (before != loop.Header)
+            {
+                _loops.Add(new Loop { Blocks = loop.Blocks, Before = _function.Blocks[before] });
+            }
+        }
+
+        _loops.Sort(static (one, other) => other.Blocks.Count.CompareTo(one.Blocks.Count));
+    }
+
+    private void CountMostHeld(int[] held)
+    {
+        foreach (var loop in _loops)
+        {
+            loop.MostHeld = loop.Blocks.Max(block => held[block]);
+        }
+    }
+
+    /// <summary>
+    /// How far the place that an index counts from is from the table's begin, or null for an element that is left as it is: one of
+    /// several indices, or one that a constant is added to and whose size is no part of an instruction.
+    /// </summary>
+    private long? DistanceOf(GetElementPtrInst element)
+    {
+        var indices = new List<(Value Index, long Size)>(1);
+        long distance = FunctionCompiler.OffsetOf(element, indices).Constant;
+        return indices is [(_, var size)] && (distance == 0 || IsScale(size)) && _program.Evaluate((Constant)element.Operands[0]) is { IsAddress: true, IsThreadLocal: false }
+            ? distance
+            : null;
+    }
+
+    private static bool IsScale(long size) => size is 1 or 2 or 4 or 8;
+
+    private TableAddress AddressBefore(Loop loop, Value table, long distance)
+    {
+        var instructions = loop.Before.Instructions;
+        var address = new TableAddress
+        {
+            Type = table.Type,
+            Op = Opcode.Freeze,
+            Operands = [table],
+            Offset = (long)(ulong)_program.Evaluate((Constant)table).Number + distance,
+            Parent = loop.Before,
+            Location = instructions[^1].Location,
+        };
+        instructions.Insert(instructions.Count - 1, address);
+        return address;
+    }
+
+    /// <summary>The same element, as one of the place that has its address in a value.</summary>
+    private static GetElementPtrInst From(TableAddress address, GetElementPtrInst element)
+    {
+        var indices = new List<(Value Index, long Size)>(1);
+        _ = FunctionCompiler.OffsetOf(element, indices);
+        var (index, size) = indices[0];
+        return new GetElementPtrInst
+        {
+            Type = element.Type,
+            Op = element.Op,
+            IsInBounds = element.IsInBounds,
+            SourceElementType = IsScale(size) ? FunctionLowering.IntegerOf(8 * (int)size) : element.SourceElementType,
+            Operands = IsScale(size) ? [address, index] : [address, .. element.Operands[1..]],
+            Parent = element.Parent,
+            Location = element.Location,
+        };
+    }
+}
