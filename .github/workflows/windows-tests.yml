@@ -5,10 +5,10 @@ name: Windows tests
 on:
   # (where only documentation changes there is no check at all: one that the repository requires would be waited for)
   pull_request:
-    paths-ignore: ['docs/**', '**.md']
+    paths-ignore: ['docs/**', README.md, AGENTS.md]
   push:
     branches: [main]
-    paths-ignore: ['docs/**', '**.md']
+    paths-ignore: ['docs/**', README.md, AGENTS.md]
   workflow_dispatch:
 
 permissions:
@@ -45,7 +45,8 @@ jobs:
           name: musl-sysroot
           path: artifacts/musl-sysroot/aarch64
           if-no-files-found: error
-          retention-days: 1
+          # (as long as the results: a job that is run again needs it)
+          retention-days: 14
 
   test:
     name: ${{ matrix.tests }} (${{ matrix.run.configuration }}, .NET ${{ matrix.run.dotnet }})
@@ -79,9 +80,10 @@ jobs:
         env:
           TESTS: ${{ matrix.tests }}
         run: |
-          $alone = 'Compiler', 'LinuxSyscalls'
-          $names = (Get-ChildItem test -Directory -Filter Rilica.*.Tests).Name -replace '^Rilica\.|\.Tests$'
-          $names = $names | Where-Object { $env:TESTS -eq 'Others' ? $_ -notin $alone : $_ -eq $env:TESTS }
+          # (what is a project with tests: test/Directory.Build.props)
+          $alone = 'Rilica.Compiler.Tests', 'Rilica.LinuxSyscalls.Tests'
+          $names = (Get-ChildItem test -Directory -Filter *.Tests).Name |
+            Where-Object { $env:TESTS -eq 'Others' ? $_ -notin $alone : $_ -eq "Rilica.$env:TESTS.Tests" }
           "TESTS=$names" >> $env:GITHUB_ENV
           "$names"
 
@@ -101,7 +103,7 @@ jobs:
       - name: Build
         run: |
           foreach ($name in $env:TESTS.Split()) {
-            dotnet build test/Rilica.$name.Tests -c ${{ matrix.run.configuration }}
+            dotnet build test/$name -c ${{ matrix.run.configuration }}
             if ($LASTEXITCODE) { exit $LASTEXITCODE }
           }
 
@@ -115,22 +117,24 @@ jobs:
           $failed = $false
           foreach ($name in $env:TESTS.Split()) {
             # Not by `dotnet test`, which does not tell which test it is that never ends
-            dotnet exec test/Rilica.$name.Tests/bin/${{ matrix.run.configuration }}/net10.0/win-x64/Rilica.$name.Tests.dll `
+            dotnet exec test/$name/bin/${{ matrix.run.configuration }}/net10.0/win-x64/$name.dll `
               -noColor -longRunning 60 -result-trx results/$name.trx -result-markdown results/$name.md |
               Tee-Object results/$name.log
             if ($LASTEXITCODE) { $failed = $true }
 
             if (Test-Path results/$name.md) {
-              "## Rilica.$name.Tests", (Get-Content results/$name.md -Raw) >> $env:GITHUB_STEP_SUMMARY
+              "## $name", (Get-Content results/$name.md -Raw) >> $env:GITHUB_STEP_SUMMARY
             }
 
-            if (!(Test-Path results/$name.trx)) {
-              "::error::Rilica.$name.Tests left no results"
+            # A program that runs no test, or that something ends before its time, may say that all is well
+            $total = (Test-Path results/$name.trx) ? [int]([xml](Get-Content results/$name.trx -Raw)).TestRun.ResultSummary.Counters.total : 0
+            if (!$total) {
+              "::error::$name did not come to its end, or ran no test"
               $failed = $true
             }
 
             if (!(Select-String '\.NET ${{ matrix.run.dotnet }}\.' results/$name.log -Quiet)) {
-              "::error::Rilica.$name.Tests did not run on .NET ${{ matrix.run.dotnet }}"
+              "::error::$name did not run on .NET ${{ matrix.run.dotnet }}"
               $failed = $true
             }
           }
@@ -184,10 +188,6 @@ jobs:
             }
 
             $counters = $run.ResultSummary.Counters
-            if ([int]$counters.total -eq 0) {
-              $messages += "No test ran ($name): $($file.BaseName)"
-            }
-
             [pscustomobject]@{
               Name = $name
               Total = [int]$counters.total

@@ -128,7 +128,8 @@ tests are compared with what the compiler prints.
 `.github/workflows/windows-tests.yml` runs all tests on Windows for every pull request, and for `main` after a merge,
 unless nothing but documentation has changed: in Debug and in Release on .NET 11, and in Release on .NET 10. A newer
 commit of a pull request ends the run of the one before it. What is run is the pull request merged into `main`, not its
-newest commit alone, so one that conflicts with `main` is not run.
+newest commit alone, so one that conflicts with `main` is not run. Of several merges in a short time, the commits between are
+not run: only the newest waits for the run that has begun.
 
 - The job "Results" tells how many tests ran, failed and were skipped in each of the three, which failed, and why how many
   were skipped. It fails if any test did, if a job did not come to its end, if a project ran no test, and if tests were
