@@ -55,8 +55,9 @@ jobs:
 
             # (the same as paths-ignore)
             if [ -n "$files" ] && ! grep -qvE '^docs/|\.md$' <<< "$files"; then
-              passed=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/windows-tests.yml/runs?event=pull_request&status=success&head_sha=$BEFORE" \
-                --jq '.workflow_runs[0].html_url // empty') || passed=
+              # (the newest run of that commit: an older one may have passed where this one failed)
+              passed=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/windows-tests.yml/runs?event=pull_request&head_sha=$BEFORE" \
+                --jq '.workflow_runs[0] | select(.conclusion == "success") | .html_url') || passed=
               if [ -n "$passed" ]; then
                 tests=false
                 echo "Only documentation has changed since $BEFORE, which passed: $passed" | tee -a "$GITHUB_STEP_SUMMARY"
