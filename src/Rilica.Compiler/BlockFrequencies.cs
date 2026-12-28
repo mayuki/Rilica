@@ -18,9 +18,10 @@ internal static class BlockFrequencies
 
     /// <summary>
     /// How often a count that goes down by one (<c>if (--left == 0)</c>) is 0, for once that it is not: what is counted so is the bits that
-    /// are left of a byte or a word, or the bytes of a buffer.
+    /// are left of a byte or a word, or the bytes of a buffer. It is more than the once in eight of a byte: what goes by this
+    /// (FunctionCompiler.SeldomCalls.cs) is to gain something for that too.
     /// </summary>
-    private const double CountedDown = 1.0 / 16;
+    private const double CountedDown = 1.0 / 5;
 
     /// <summary>The least that such a count is set to again in its loop: of one that is seen to be set to less nothing is known.</summary>
     private const int LeastCount = 7;
@@ -107,7 +108,7 @@ internal static class BlockFrequencies
 
                 default:
                     Array.Fill(each, 1);
-                    if (AtZeroOfCount(blocks[block].Terminator) is var (atZero, count) && !IsLeaving(atZero.Index) && !IsSetToLittle(count))
+                    if (AtZeroOfCount(blocks[block].Terminator) is var (atZero, count) && !Array.Exists(successors, IsLeaving) && !IsSetToLittle(count))
                     {
                         each[Array.IndexOf(successors, atZero.Index)] = CountedDown;
                     }

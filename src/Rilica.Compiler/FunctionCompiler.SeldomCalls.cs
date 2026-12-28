@@ -31,6 +31,12 @@ internal sealed partial class FunctionCompiler
     private const int MostSeldomCalls = 32;
 
     /// <summary>
+    /// How many values are looked at for this in all, at each call those that are there: a function with more has thousands of values over
+    /// thousands of calls, and most of them in memory whatever is done.
+    /// </summary>
+    private const int MostAtCalls = 1 << 18;
+
+    /// <summary>
     /// How often a block runs at least for each round of its loop, for its reads and writes to count. An estimate of blocks that run less
     /// says too little.
     /// </summary>
@@ -65,7 +71,7 @@ internal sealed partial class FunctionCompiler
         double[] aside = new double[tracked.Count], called = new double[tracked.Count];
         int[] crossed = new int[tracked.Count];
         var crossedInLoop = new Dictionary<(int Value, int Loop), int>();
-        int most = 0;
+        int most = 0, looked = 0;
         int[] held = [.. Enumerable.Range(0, tracked.Count).Where(v => IsHeldInRegister(tracked[v]))];
         var computed = held.ToLookup(v => tracked[v].Parent.Index);
         var into = live.IntoEach(held);
@@ -73,7 +79,14 @@ internal sealed partial class FunctionCompiler
         {
             foreach (var made in block.Instructions.OfType<CallInst>().Where(call => IsRealCall(call) && !IsTailCall(call)))
             {
-                var across = (into[block.Index] ?? []).Concat(computed[block.Index]).Where(v => IsAcross(made, v)).Select(v => united[v]).ToHashSet();
+                var there = into[block.Index] ?? [];
+                looked += there.Count + computed[block.Index].Count();
+                if (looked > MostAtCalls)
+                {
+                    return [];
+                }
+
+                var across = there.Concat(computed[block.Index]).Where(v => IsAcross(made, v)).Select(v => united[v]).ToHashSet();
                 most = Math.Max(most, across.Count);
                 foreach (int v in across)
                 {

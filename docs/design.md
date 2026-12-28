@@ -2833,13 +2833,14 @@ interpreter's loop: what runs there is not to be told from the code. A value tha
 for the estimate of each may be right and that of all together wrong. A function in which no call has more values across it than calls keep
 registers (ten on Arm64) is left as it is.
 
-The estimate knows of one condition more than LLVM's: a count that goes down by one (`if (--left == 0)`) is 0 once in 17 times, unless that ends the
-loop (`BlockFrequencies.CountedDown`). So coders count the bits that are left of a byte or the bytes of a buffer, and call something when there
-are none. A count that the loop sets to less than 7 again is none of these. What a variable sets it to is not known. If that is
-16 or more the loop takes no longer than before, and at 4 it takes a fifth longer (x64, 14 values).
+The estimate knows of one condition more than LLVM's: a count that goes down by one (`if (--left == 0)`) is 0 once in 6 times, unless one of the two
+ways ends the loop (`BlockFrequencies.CountedDown`). So coders count the bits that are left of a byte or the bytes of a buffer, and call something when
+there are none. That is more often than any of them do: a value has to be read or written twice in a round then to be set aside. A count that the loop sets to less than 7 again is none of these. What a variable sets it to is not known. Of 80 loops
+with 9 to 24 values, those that call at every 8th round take 0.82 of the time on x64 with this, and at every 64th 0.81, though a few of them take up to a fifth
+longer. If the variable is 1 they take 1.10 times as long, at worst 1.57. The same estimate says where a large function is divided (`MethodPlan`).
 
 `decode_mcu_AC_refine` of libjpeg-turbo, which calls for more bits now and then, runs a fifth fewer instructions with
-this on Arm64, and the coder of OpenJPEG (`opj_t1_cblk_encode_processor`, with 44 such calls and up to 38 values across them) 6% fewer.
+this on Arm64, and the coder of OpenJPEG (`opj_t1_cblk_encode_processor`, with 44 such calls and up to 38 values across them) 7% fewer.
 
 ### A branch on two conditions
 
