@@ -1355,13 +1355,19 @@ constant is its bytes (`ConstantBytes`). Divisions, conversions from and to floa
 intrinsics of such integers are reported as not compiled: nothing was seen to make them.
 
 **A number of 128 bits.** CIL has no binary128 and .NET no type for it, so an `fp128` is its 128 bits and every
-operation on it is a call of the runtime (`SoftFloat`): the exact result as an integer of any length and an exponent,
-rounded once to the nearest. That is plain and slow (half a microsecond for a sum or a product, a microsecond for
-a quotient, where a double takes a nanosecond), and it is all of IEEE 754's arithmetic: the four operations, the
+operation on it is a call of the runtime (`SoftFloat`). It is all of IEEE 754's arithmetic: the four operations, the
 remainder, the square root, `fma`, the roundings to an integer, comparisons, and conversions to and from every other
-number. wasi-libc itself converts and prints doubles without a long double, so a program meets the cost only where
-its own source has one. It is checked against libgcc's and glibc's (the conformance program
-`quad.c`), and the same code, given the format of a double, against the processor's own doubles. The target's back
+number. The digits are in two integers of 64 bits with the first in the highest bit, and what is below them sets the
+lowest bit, so that a result is rounded once, to the nearest. A sum takes ten nanoseconds and a quotient forty, where a
+double takes one. Nothing is allocated, but for `fma` and the square root, which compute with integers of any length: they
+are seldom used, and the time of the others was a hundred times this when all did so. musl has a
+long double in every conversion of a double to digits and back (`printf`, `strtod`), so this decides how fast a program for
+AArch64 writes and reads numbers; wasi-libc converts and prints doubles without one.
+
+A format is a type (`IBinaryFormat`, with the numbers of its digits and its exponent's bits as static members) and the
+arithmetic is generic in it, so the JIT and Native AOT compile it for each with those numbers as constants. That is also how it
+is checked: the same code, given the format of a double, against the processor's own doubles; for 128 bits, against
+integers of any length (`QuadArithmeticTests`) and libgcc's and glibc's (the conformance program `quad.c`). The target's back
 end would call compiler-rt for the same operations; here nothing of compiler-rt is linked. The long doubles of other
 targets and `bfloat` are not supported.
 
@@ -3267,7 +3273,8 @@ are or how many, since those of a sort are predicted as badly as their order is,
 compare 64 or more. So a program that is linked with this library needs a Rilica that knows the name. All of the
 library is compiled without a report; what stays undefined in it is `setjmp` and `longjmp`, which musl has in assembly
 and [the linker makes](#going-back-to-a-place-setjmp-and-longjmp). A `long double` has 128 bits, and musl's `printf` and
-`strtod` compute every number as one, in software (Values, above): converting a `double` takes about ten microseconds.
+`strtod` compute every number as one, in software (Values, above): writing a `double` takes 0.2 microseconds and
+reading one 0.6 to 1, against 0.15 and 0.06 to 0.08 with glibc's on the same x64 processor.
 Its `sinl` and `sqrtl` compute all 113 bits; its `expl`, `logl` and `powl` are the functions of a `double`, as in
 wasi-libc.
 
