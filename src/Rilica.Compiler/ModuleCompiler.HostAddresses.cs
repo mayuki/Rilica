@@ -507,12 +507,6 @@ internal sealed partial class ModuleCompiler
     /// <summary>Pushes the address of the program's data, which is made: the image, with its addresses relocated.</summary>
     private void EmitCreateImage(ILBuilder il, FieldDef image, int imageLength, FieldDef relocations)
     {
-        long align = 1;
-        foreach (var chunk in Program.Chunks)
-        {
-            align = Math.Max(align, chunk.Align);
-        }
-
         il.EmitToken(ILOpCode.Ldsflda, image.Token, 0, 1);
         il.Emit(ILOpCode.Conv_u);
         il.LoadConstant((long)imageLength);
@@ -520,13 +514,20 @@ internal sealed partial class ModuleCompiler
         il.Emit(ILOpCode.Conv_u);
         il.LoadConstant(Program.Relocations.Count);
         il.LoadConstant(Program.MemoryEnd);
-        il.LoadConstant(align);
+        il.LoadConstant(AlignOfImage);
+        il.LoadConstant(RoomForTable);
         il.EmitToken(
             ILOpCode.Call,
-            Ops("CreateImage", SigType.NativeInt, SigType.NativeInt, SigType.Int64, SigType.NativeInt, SigType.Int32, SigType.Int64, SigType.Int64),
-            6,
+            Ops("CreateImage", SigType.NativeInt, SigType.NativeInt, SigType.Int64, SigType.NativeInt, SigType.Int32, SigType.Int64, SigType.Int64, SigType.Int64),
+            7,
             1);
     }
+
+    /// <summary>What the address of the program's data is a multiple of: as its pieces ask for, and at least that of the function table's entries.</summary>
+    private long AlignOfImage => Program.Chunks.Aggregate((long)LinkedProgram.TableEntrySize, static (align, chunk) => Math.Max(align, chunk.Align));
+
+    /// <summary>The size of what is before the program's data, whose end the function table is at.</summary>
+    private long RoomForTable => (((long)TableSize * LinkedProgram.TableEntrySize) + AlignOfImage - 1) / AlignOfImage * AlignOfImage;
 
     /// <summary>The addresses of the words to relocate, 64 bits each, as the image has the addresses of its segments.</summary>
     private byte[] SerializeRelocations()

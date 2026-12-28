@@ -139,6 +139,27 @@ public sealed class LinkedProgram
     /// </summary>
     public IReadOnlyDictionary<string, int> FunctionSectionBounds { get; internal set; } = new Dictionary<string, int>();
 
+    /// <summary>The size of an entry of the function table in bytes.</summary>
+    public const int TableEntrySize = 16;
+
+    /// <summary>
+    /// What a pointer to a function is: the function's number in the table, or, where pointers are the host's addresses, where the
+    /// function's entry of the table is from the place of the data on. The entries are before the data, the first next to it, so
+    /// that where one is does not depend on how many there are.
+    /// </summary>
+    public long PointerToEntry(int number) => AddressModel == AddressModel.Host ? -(number + 1L) * TableEntrySize : number;
+
+    /// <summary>The function whose <see cref="PointerToEntry"/> a number is, or null for one that is not of a function's entry.</summary>
+    public FunctionTarget? FunctionOfPointer(long pointer)
+    {
+        if (AddressModel == AddressModel.Host)
+        {
+            pointer = pointer % TableEntrySize == 0 ? -(pointer / TableEntrySize) - 1 : -1;
+        }
+
+        return pointer >= 0 && pointer < Table.Count ? Table[(int)pointer] : null;
+    }
+
     public IReadOnlyList<ImportedFunction> Imports { get; internal set; } = [];
     public IReadOnlyList<DataSegment> DataSegments { get; internal set; } = [];
 
@@ -257,6 +278,21 @@ public sealed class LinkedProgram
     /// bits than an address has, and that is one, is the lowest bits of the sum.
     /// </summary>
     public LinkedValue Evaluate(Constant constant) => _evaluator.Evaluate(constant);
+
+    /// <summary>The same, but false for a constant that is none of these, as what is computed from an address otherwise: only code can compute it.</summary>
+    public bool TryEvaluate(Constant constant, out LinkedValue value)
+    {
+        try
+        {
+            value = _evaluator.Evaluate(constant);
+            return true;
+        }
+        catch (LinkException)
+        {
+            value = default;
+            return false;
+        }
+    }
 
     /// <summary>Writes the bytes of a constant of a type, as it lies in memory.</summary>
     /// <param name="addresses">Gets the offset of every word of 64 bits written that is an address (<see cref="LinkedValue.IsAddress"/>).</param>

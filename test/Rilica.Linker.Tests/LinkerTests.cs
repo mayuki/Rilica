@@ -1189,31 +1189,89 @@ public class LinkerTests
         const string Program = "int make(void) { return 10; } int late(void) { return 11; } int (*const more[])(void) = { late };";
         var options = new LinkOptions { AddressModel = model };
 
+        // Where pointers are addresses, those of the table's entries are 16 bytes apart, and the last function has the lowest
+        int size = model == AddressModel.Host ? 16 : 1;
+        string[] Between(LinkedProgram program, long start, long stop) =>
+            [.. Enumerable.Range(0, (int)((stop - start) / size)).Select(i => program.FunctionOfPointer(start + (i * size))!.Name).Order()];
+
         var alone = Link(options, Library, "int late(void) { return 11; } int (*const more[])(void) = { late };");
         long start = Value(alone, "__start_defaults"), stop = Value(alone, "__stop_defaults");
-        Assert.Equal(["make", "make_many"], Enumerable.Range((int)start, (int)(stop - start)).Select(i => alone.Table[i]!.Name));
-        Assert.Equal(["plain", "late"], alone.Table.Skip(1).Take((int)start - 1).Select(static t => t!.Name));
+        Assert.Equal(["make", "make_many"], Between(alone, start, stop));
+        Assert.Equal(["plain", "late", "make", "make_many"], alone.Table.Skip(1).Select(static t => t!.Name));
 
-        // Numbers, not places in the memory: nothing is to be relocated but the addresses of data
-        Assert.Empty(alone.Relocations);
+        // Not places in the memory of the program. As addresses they are relocated all the same: three pointers in the one table,
+        // the one in the other, and the two bounds
+        Assert.Equal(model == AddressModel.Host ? 6 : 0, alone.Relocations.Count);
         Assert.False(alone.TryGetSymbolAddress("__start_defaults", out _));
 
         // The program's own function in the place of one of them is not among them
         var replaced = Link(options, Library, Program);
         start = Value(replaced, "__start_defaults");
         stop = Value(replaced, "__stop_defaults");
-        Assert.Equal(["make_many"], Enumerable.Range((int)start, (int)(stop - start)).Select(i => replaced.Table[i]!.Name));
+        Assert.Equal(["make_many"], Between(replaced, start, stop));
         Assert.DoesNotContain(null, replaced.Table.Skip(1));
 
         // A section none of whose functions has a number has bounds all the same
         var unnamed = Link(options, Library.Replace("make, plain, make_many", "plain"));
         Assert.Equal(Value(unnamed, "__start_defaults"), Value(unnamed, "__stop_defaults"));
-        Assert.True(Value(unnamed, "__start_defaults") > 1);
     }
 
     // ---- Addresses of the host ----
 
     private static LinkOptions WithHostAddresses => new() { AddressModel = AddressModel.Host };
+
+    [Fact]
+    public void PointersToFunctionsAreAddressesOfTheTablesEntries()
+    {
+        const string Source =
+            """
+            target datalayout = "e-m:e-i8:8:32-i16:16:32-i64:64-i128:128-n32:64-S128"
+            target triple = "aarch64-unknown-linux-musl"
+            define i32 @one() {
+              ret i32 1
+            }
+            define i32 @two() {
+              ret i32 2
+            }
+            declare extern_weak i32 @missing()
+            @variable = global i8 1
+            @pointers = constant [3 x ptr] [ptr @one, ptr @two, ptr @missing]
+            @tagged = constant ptr getelementptr (i8, ptr @one, i64 1)
+            @apart = constant i64 sub (i64 ptrtoint (ptr @two to i64), i64 ptrtoint (ptr @one to i64))
+            @from_a_variable = constant i64 sub (i64 ptrtoint (ptr @variable to i64), i64 ptrtoint (ptr @one to i64))
+            @narrow = constant i32 trunc (i64 sub (i64 ptrtoint (ptr @two to i64), i64 ptrtoint (ptr @variable to i64)) to i32)
+            """;
+        static LinkedProgram Link(LinkOptions options)
+        {
+            var linker = new Linker(options);
+            linker.Add(ModuleLoader.Load(System.Text.Encoding.UTF8.GetBytes(Source), "pointers.ll"));
+            return linker.Link();
+        }
+
+        var program = Link(WithHostAddresses);
+        long Word(string name, int at = 0) => BinaryPrimitives.ReadInt64LittleEndian(Memory(program, Address(program, name) + at, 8));
+
+        // The entries of 16 bytes are before the place of the data. The first are of no function: as numbers of a memory of the
+        // program's own they are null and what Linux gives a meaning as the handler of a signal
+        Assert.Equal([null, null, null, "one", "two"], program.Table.Select(static t => t?.Name));
+        Assert.Equal([-64, -80, 0], [Word("pointers"), Word("pointers", 8), Word("pointers", 16)]);
+        Assert.Equal(["one", "two"], [program.FunctionOfPointer(-64)!.Name, program.FunctionOfPointer(-80)!.Name]);
+        Assert.All([0L, -16, -32, -48, -63, -65, -96, 64, 1, long.MinValue, long.MaxValue], pointer => Assert.Null(program.FunctionOfPointer(pointer)));
+
+        // They are relocated as the addresses of variables are, with a number added to them too; null is not, nor are distances
+        Assert.Equal(-63, Word("tagged"));
+        Assert.Equal([.. new[] { Address(program, "pointers"), Address(program, "pointers") + 8, Address(program, "tagged") }.Order()], program.Relocations);
+        Assert.Equal(-16, Word("apart"));
+        Assert.Equal(Address(program, "variable") + 64, Word("from_a_variable"));
+        Assert.Equal(-80 - Address(program, "variable"), BinaryPrimitives.ReadInt32LittleEndian(Memory(program, Address(program, "narrow"), 4)));
+
+        // In a memory of its own a program has the numbers
+        program = Link(new LinkOptions());
+        Assert.Equal([3, 4, 0, 4], [Word("pointers"), Word("pointers", 8), Word("pointers", 16), Word("tagged")]);
+        Assert.Empty(program.Relocations);
+        Assert.Equal(["one", "two"], [program.FunctionOfPointer(3)!.Name, program.FunctionOfPointer(4)!.Name]);
+        Assert.All([0L, 1, 2, 5, -1, long.MinValue, (1L << 32) + 3], pointer => Assert.Null(program.FunctionOfPointer(pointer)));
+    }
 
     [Fact]
     public void PutsWhatLoopsUseFirstWithAddressesOfTheHost()
@@ -1296,22 +1354,31 @@ public class LinkerTests
             """;
         var program = Link(WithHostAddresses, Source);
 
-        // Each place that has an address of the program's data, and no other: null, a function's number, a distance
+        // Each place that has an address of the program's data or of a function's entry, and no other: null, a distance
         long target = Address(program, "target"), items = Address(program, "items"), loose = Address(program, "loose");
-        long[] expected = [Address(program, "plain"), Address(program, "past"), items + 8, loose + 1, loose + 10, Address(program, "aliased"), Address(program, "boxed")];
+        long[] expected = [Address(program, "plain"), Address(program, "past"), items + 8, items + 16, loose + 1, loose + 10, Address(program, "aliased"), Address(program, "boxed")];
         Assert.Equal(AddressModel.Host, program.AddressModel);
         Assert.Equal(expected.Order(), program.Relocations);
 
         // The image has them as the layout gave them
         Assert.Equal(target + 8, BinaryPrimitives.ReadInt64LittleEndian(Memory(program, expected[0], 8)));
         Assert.Equal(target + 4, BinaryPrimitives.ReadInt64LittleEndian(Memory(program, loose + 10, 8)));
-        Assert.Equal(target + 12, BinaryPrimitives.ReadInt64LittleEndian(Memory(program, expected[5], 8)));
+        Assert.Equal(target + 12, BinaryPrimitives.ReadInt64LittleEndian(Memory(program, Address(program, "aliased"), 8)));
 
-        // (and is the same as in a memory of the program's own, but for where that begins and the stack that is before it there)
+        // (and is the same as in a memory of the program's own, but for the pointer to a function, which is its number there, and for
+        // where that memory begins and the stack that is before it)
         var isolated = Link(new LinkOptions { DefaultBase = 0, DefaultStackSize = 0 }, Source);
         Assert.Equal(AddressModel.Isolated, isolated.AddressModel);
         Assert.Empty(isolated.Relocations);
-        Assert.Equal(program.DataSegments.Select(static s => (s.Address, Convert.ToHexString(s.Bytes))), isolated.DataSegments.Select(static s => (s.Address, Convert.ToHexString(s.Bytes))));
+        foreach (var linked in new[] { program, isolated })
+        {
+            var pointer = Memory(linked, items + 16, 8);
+            Assert.Equal("one", linked.FunctionOfPointer(BinaryPrimitives.ReadInt64LittleEndian(pointer))!.Name);
+        }
+
+        string[] Around(LinkedProgram linked) =>
+            [.. linked.DataSegments.Select(s => $"{s.Address} {Convert.ToHexString(Memory(linked, s.Address, (int)(items + 16 - s.Address)))} {Convert.ToHexString(Memory(linked, items + 24, (int)(s.Address + s.Bytes.Length - items - 24)))}")];
+        Assert.Equal(Around(isolated), Around(program));
     }
 
     [Theory]

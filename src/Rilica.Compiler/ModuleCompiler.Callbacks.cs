@@ -84,7 +84,7 @@ internal sealed partial class ModuleCompiler
     }
 
     /// <summary>
-    /// Declares <c>FunctionPointers</c>: for each exported function a method of its name that returns the number the
+    /// Declares <c>FunctionPointers</c>: for each exported function a method of its name that returns the pointer the
     /// program calls it by. It is the one the function has where the C code takes its address, and otherwise that of an
     /// entry of the table which is only for it. A function of a type that the program calls nothing by has none: what it
     /// is passed for could not call it.
@@ -177,20 +177,28 @@ internal sealed partial class ModuleCompiler
     {
         foreach (var (method, signature) in _creates)
         {
-            var il = BeginWithTable(initialize, arguments: 1);
+            var il = BeginInitialized(initialize);
+            LoadState(il, FunctionsField, arguments: 1);
             il.LoadArgument(0);
             il.LoadConstant(TypeIdInTable(signature));
             il.EmitToken(
                 ILOpCode.Callvirt,
-                Writer.GetMemberReference(TableType, "AddCallback", Signature.Method(SigType.Int32, [SigType.NativeInt, SigType.Int32], hasThis: true)),
+                Writer.GetMemberReference(TableType, "CreateCallback", Signature.Method(SigType.Int64, [SigType.NativeInt, SigType.Int32], hasThis: true)),
                 3,
                 1);
-            method.Body = ReturnPointer(il);
+            if (UsesHostAddresses || PointerType == CilType.I4)
+            {
+                il.Emit(UsesHostAddresses ? ILOpCode.Conv_u : ILOpCode.Conv_i4);
+            }
+
+            il.Emit(ILOpCode.Ret);
+            method.Body = il.Assemble();
         }
 
         if (_freeCallback is not null)
         {
-            var il = BeginWithTable(initialize, arguments: 1);
+            var il = BeginInitialized(initialize);
+            LoadState(il, FunctionsField, arguments: 1);
             il.LoadArgument(0);
             il.Emit(UsesHostAddresses ? ILOpCode.Conv_u8 : ILOpCode.Conv_i8);
             il.EmitToken(
@@ -203,42 +211,41 @@ internal sealed partial class ModuleCompiler
         {
             // An entry that is only for the caller is written when it asks, and by each time it does: what nobody asks
             // for is no reason to keep a function, for whoever trims the assembly, nor work at the start
-            ILBuilder il;
-            if (_exportEntries.TryGetValue(target, out int index))
+            var il = BeginInitialized(initialize);
+            int index = target.TableIndex;
+            if (_exportEntries.TryGetValue(target, out int entry))
             {
-                int token = target is DefinedFunction defined ? MethodToken(defined) : ImportToken((ImportedFunction)target);
-                il = BeginWithTable(initialize, arguments: 0);
-                EmitSetEntry(il, SetOfTable(), index, target, token);
+                index = entry;
+                LoadState(il, FunctionsField, arguments: 0);
+                EmitSetEntry(il, SetOfTable(), index, target, target is DefinedFunction defined ? MethodToken(defined) : ImportToken((ImportedFunction)target));
+            }
+
+            if (UsesHostAddresses)
+            {
+                LoadState(il, MemoryField, arguments: 0);
+                il.LoadConstant(Program.PointerToEntry(index));
+                il.Emit(ILOpCode.Conv_i);
+                il.Emit(ILOpCode.Add);
             }
             else
             {
-                il = new ILBuilder();
-                index = target.TableIndex;
+                il.LoadConstant(index);
+                if (PointerType != CilType.I4)
+                {
+                    il.Emit(ILOpCode.Conv_i8);
+                }
             }
 
-            il.LoadConstant(index);
-            method.Body = ReturnPointer(il);
+            il.Emit(ILOpCode.Ret);
+            method.Body = il.Assemble();
         }
-    }
-
-    /// <summary>Returns the number of a function, which is on the stack, as the pointer to it.</summary>
-    private ILBody ReturnPointer(ILBuilder il)
-    {
-        if (PointerType != CilType.I4)
-        {
-            il.Emit(UsesHostAddresses ? ILOpCode.Conv_u : ILOpCode.Conv_i8);
-        }
-
-        il.Emit(ILOpCode.Ret);
-        return il.Assemble();
     }
 
     /// <summary>
-    /// Pushes the program's function table: of a program that initializes itself after it did, since a callback is
+    /// Begins a method for the program's caller: that of a program that initializes itself does so first, since a callback is
     /// often made before the first call of an export, to be an argument of that.
     /// </summary>
-    /// <param name="arguments">The number of the method's arguments, after which the state is where that is an object.</param>
-    private ILBuilder BeginWithTable(MethodDef initialize, int arguments)
+    private ILBuilder BeginInitialized(MethodDef initialize)
     {
         var il = new ILBuilder();
         if (InitializesItself)
@@ -246,16 +253,21 @@ internal sealed partial class ModuleCompiler
             il.EmitToken(ILOpCode.Call, initialize.Token, 0, 0);
         }
 
+        return il;
+    }
+
+    /// <summary>Pushes a field of the state in a method for the program's caller.</summary>
+    /// <param name="arguments">The number of the method's arguments, after which the state is where that is an object.</param>
+    private void LoadState(ILBuilder il, FieldDef field, int arguments)
+    {
         if (HasStateArgument)
         {
             il.LoadArgument(arguments);
-            il.EmitToken(ILOpCode.Ldfld, FunctionsField.Token, 1, 1);
+            il.EmitToken(ILOpCode.Ldfld, field.Token, 1, 1);
         }
         else
         {
-            il.EmitToken(ILOpCode.Ldsfld, FunctionsField.Token, 0, 1);
+            il.EmitToken(ILOpCode.Ldsfld, field.Token, 0, 1);
         }
-
-        return il;
     }
 }
