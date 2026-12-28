@@ -1066,6 +1066,12 @@ internal sealed class ModuleConverter
         LLVMAtomicRMWBinOp.LLVMAtomicRMWBinOpMin => AtomicRMWOp.Min,
         LLVMAtomicRMWBinOp.LLVMAtomicRMWBinOpUMax => AtomicRMWOp.UMax,
         LLVMAtomicRMWBinOp.LLVMAtomicRMWBinOpUMin => AtomicRMWOp.UMin,
+        LLVMAtomicRMWBinOp.LLVMAtomicRMWBinOpFAdd => AtomicRMWOp.FAdd,
+        LLVMAtomicRMWBinOp.LLVMAtomicRMWBinOpFSub => AtomicRMWOp.FSub,
+        LLVMAtomicRMWBinOp.LLVMAtomicRMWBinOpFMax => AtomicRMWOp.FMax,
+        LLVMAtomicRMWBinOp.LLVMAtomicRMWBinOpFMin => AtomicRMWOp.FMin,
+        LLVMAtomicRMWBinOp.LLVMAtomicRMWBinOpFMaximum => AtomicRMWOp.FMaximum,
+        LLVMAtomicRMWBinOp.LLVMAtomicRMWBinOpFMinimum => AtomicRMWOp.FMinimum,
         _ => AtomicRMWOp.Unsupported,
     };
 }

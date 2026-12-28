@@ -153,7 +153,7 @@ internal static class InspectCommand
                     notes.Add("atomic store");
                     break;
                 case AtomicRMWInst rmw:
-                    notes.Add("atomicrmw " + rmw.Operation.ToString().ToLowerInvariant() + " i" + rmw.Type.IntegerBits);
+                    notes.Add("atomicrmw " + rmw.Operation.ToString().ToLowerInvariant() + " " + rmw.Type);
                     break;
 
                 case CallInst call:
