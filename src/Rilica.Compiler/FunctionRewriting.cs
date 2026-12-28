@@ -106,7 +106,7 @@ internal abstract class FunctionRewriting(Function function)
             : order.Select(block => function.Blocks[block]).Union(function.Blocks);
     }
 
-    /// <summary>Takes out what only computes a vector that nothing takes any more, with what that alone was computed from.</summary>
+    /// <summary>Takes out what only computes a vector that nothing takes any more, or a number of one, with what that alone was computed from.</summary>
     private void DropUnused()
     {
         var used = new HashSet<Value>(ReferenceEqualityComparer.Instance);
@@ -121,15 +121,19 @@ internal abstract class FunctionRewriting(Function function)
             isDone = true;
             foreach (var block in function.Blocks)
             {
-                isDone &= block.Instructions.RemoveAll(i => i.Type is VectorType && !used.Contains(i) && IsForItsValue(i)) == 0;
+                isDone &= block.Instructions.RemoveAll(i => IsOfVectors(i) && !used.Contains(i) && IsForItsValue(i)) == 0;
             }
         }
+
+        // (a number too that is only what a vector has)
+        static bool IsOfVectors(Instruction instruction) =>
+            instruction.Type is VectorType || instruction is { Op: Opcode.BitCast or Opcode.ExtractElement, Operands: [{ Type: VectorType }, ..] };
 
         static bool IsForItsValue(Instruction instruction) => instruction switch
         {
             CallInst { IntrinsicName: { } name } => FunctionCompiler.IntrinsicEffects(name) == FunctionCompiler.Effects.None,
             _ => instruction.Op is (>= Opcode.Add and <= Opcode.FNeg) or (>= Opcode.Trunc and <= Opcode.FCmp) or Opcode.Select or Opcode.InsertElement
-                or Opcode.ShuffleVector or Opcode.Freeze,
+                or Opcode.ExtractElement or Opcode.ShuffleVector or Opcode.Freeze,
         };
     }
 
