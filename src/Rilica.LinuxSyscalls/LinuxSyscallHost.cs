@@ -620,9 +620,13 @@ public sealed partial class LinuxSyscallHost : IDisposable
         2 or 3 when _time == TimeProvider.System => HostKernel.GetProcessorTime(ofThread: clock == 3),
 
         // The monotonic ones and the time since the start
-        1 or 2 or 3 or 4 or 6 or 7 => (long)((Int128)(_time.GetTimestamp() - _started) * NanosecondsPerSecond / _time.TimestampFrequency),
+        1 or 2 or 3 or 4 or 6 or 7 => NanosecondsOf(_time.GetTimestamp() - _started),
         _ => null,
     };
+
+    /// <summary>A time in nanoseconds, which the system's clock counts anyway, but for Windows' (a program may ask some million times a second).</summary>
+    private long NanosecondsOf(long ticks) =>
+        _time.TimestampFrequency is var frequency && frequency == NanosecondsPerSecond ? ticks : (long)((Int128)ticks * NanosecondsPerSecond / frequency);
 
     private long GetClock(long clock, long time)
     {

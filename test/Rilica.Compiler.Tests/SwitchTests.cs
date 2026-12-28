@@ -121,4 +121,48 @@ public class SwitchTests
         Assert.InRange(Jumps("nine").Length, 9, 12);
         Assert.InRange(Jumps("runs").Length, 9, 12);
     }
+
+    /// <summary>Of more than 64 bits: cases that differ in what is above them, below, or both, and values that share one half with a case.</summary>
+    [Theory]
+    [InlineData(65)]
+    [InlineData(100)]
+    [InlineData(128)]
+    public void IntegersOfTwoWordsGoByBothWords(int bits)
+    {
+        var all = UInt128.MaxValue >> (128 - bits);
+        UInt128 high = UInt128.One << 64;
+        (UInt128 Value, int Place)[] cases =
+        [
+            (0, 1), (1, 1), (2, 2), (ulong.MaxValue, 3), (high, 4), (high + 2, 2), (high + ulong.MaxValue, 1), (all, 5), (all - 1, 5), (all - 2, 6), (all >> 1, 7),
+            .. Enumerable.Range(100, 20).Select(i => (high + (UInt128)i, i)),
+        ];
+        cases = [.. cases.DistinctBy(static at => at.Value)];
+        string blocks = string.Concat(cases.Select(static at => at.Place).Distinct().Select(static place => $"p{place}:\n  br label %end\n"));
+        string ways = string.Join(", ", cases.Select(static at => at.Place).Distinct().Select(static place => $"[ {place}, %p{place} ]"));
+        using var program = Build($$"""
+            define i64 @f(i64 %low, i64 %high) noinline {
+              %l = zext i64 %low to i128
+              %h = zext i64 %high to i128
+              %s = shl i128 %h, 64
+              %a = or i128 %s, %l
+              {{(bits == 128 ? "%x = add i128 %a, 0" : $"%x = trunc i128 %a to i{bits}")}}
+              switch i{{bits}} %x, label %none [ {{string.Join(' ', cases.Select(at => $"i{bits} {at.Value}, label %p{at.Place}"))}} ]
+            {{blocks}}
+            none:
+              br label %end
+            end:
+              %r = phi i64 {{ways}}, [ 0, %none ]
+              ret i64 %r
+            }
+            """);
+
+        var places = cases.ToDictionary(static at => at.Value, static at => at.Place);
+        var above = bits == 128 ? UInt128.Zero : ~all;
+        foreach (var value in places.Keys.SelectMany(at => new[] { at - 1, at, at + 1, at ^ high, at ^ 1, at << 64, at >> 64 }).Select(at => at & all).Distinct())
+        {
+            // (what is above the type's bits is not looked at)
+            var given = value | above;
+            Assert.Equal((value, (long)places.GetValueOrDefault(value)), (value, program.Call<long>("f", (long)(ulong)given, (long)(ulong)(given >> 64))));
+        }
+    }
 }
