@@ -127,6 +127,12 @@ that calls it. That is for programs that the objects keep from being linked, suc
 has too. Where a function has an instruction that is not translated, `--machine-code-missing trap` is the smaller step: the
 rest of the objects is in the program then. An error that is of machine code alone names the option that helps.
 
+**A library of C that is compiled already**, as a distribution of Linux with musl has it (`libz.a`), is machine code in whole
+and goes the same way. zlib, bzip2, expat, SQLite and mbedTLS were taken from such a distribution and give what they give on
+a processor. It is for where there is no source: the CIL of it is 17 to 45 times as long as the machine code, since every call
+hands registers over, and the types that the compiler goes by are gone. What such libraries have and this does not is
+[at the end](#what-is-not-there-yet).
+
 An object counts as much as a module of C, as with any linker, and nothing is said of what that decides: its definition is
 taken before a weak one of C, a member of machine code that comes first in the archives before a later one of C, and a weak
 reference finds it (`if (fast) fast();`).
@@ -330,8 +336,29 @@ addresses. The register's value shows how the address is computed from an elemen
 element of the table: what comes out are places in the code, and the jump is a `switch` by the number of the element. An
 element that the table does not have ends the program. The places are more code of the function, so it is translated
 again until there is nothing new. The table ends where its symbol does, or before the next one, or before the first
-element that is neither a place in the code nor 0, which may stand for what there is not; what is after its end in truth
-and looks like such a place only makes the function larger.
+element that is neither a place in the code nor 0, which may stand for what there is not.
+
+- **A table without a name** is what compilers of C write, one after the other, so that what comes after its end is a place
+  in the code as well, of another `switch` or another function. Its end is what the code before the jump says of the
+  element's number: a comparison on each way there, or a mask. (Code that is not optimized puts the number into the frame
+  before it compares it, and takes it from there for the jump. That is the same number only if no call, and no store through
+  a pointer, comes in between.) A comparison counts only if it is of all the bits that the number is of:
+  `if ((signed char)x > 5) return;` before a `switch (x)` says nothing of the cases above 255. Where nothing is said, what
+  is after the end only makes the function larger.
+- **The table's address may be older than a call**, since compilers compute it once before a loop, and have it in a register
+  that a called function has to leave as it was, or in the frame. Of a call through a pointer nobody knows what it does to
+  either. So where a jump is not understood otherwise, it is looked for as if calls left what the calling convention says
+  (`x19` to `x29`, and what was stored in the frame last on every way there). What was found by that is not taken on trust:
+  after the call the register is compared with what it had before, and what is loaded from the frame with the address that it
+  should be, and the program ends if they differ. After that the value is the known one. The jump leads to more code, which
+  may store another table's address in the same place of the frame. Then the function is translated anew without this, and
+  the jump is one to another function: pieces of the code are functions of their own, which is slower, but right.
+- **The place that the distances of a table are from** is an address in the code that is no function, though it goes to
+  other functions in a register like any other value. So it gets one that ends the program in place of code from the middle of
+  a function, which would be translated with registers that nobody set. Only if data has this address as well, such as a
+  table of addresses, the code there is a function.
+- **What only data has the address of** is translated before the data is put in its place, since only the code that jumps
+  by a table shows that the addresses in it are not functions.
 
 - A register may have the address by one of several ways: by one of two tables, or by a choice between two places. Each
   place has a number then, and these are joined as the addresses are. The same is done where not the address but that of
@@ -348,15 +375,23 @@ and looks like such a place only makes the function larger.
   other data with a distance to code, of which a warning tells.
 - What comes after a table whose end does not show may be other data, such as the addresses of functions that C calls. So the
   zeros are only put where an element is the jump's for certain: up to the first 0, and up to the next place that something
-  in the object has the address of. What comes after that stays as it is, though the jump could go there.
+  in the object has the address of. What comes after that stays as it is, though the jump could go there. So does a table of
+  addresses if the function has another jump, by an address that it loads, which is not understood: it may go by this table.
 - `adr x30, 1f` and a `ret` elsewhere in the function is a jump of this kind.
-- **A jump to another function** is a call through a pointer and a return, if the address is from the caller, from another
-  function or from a variable: as with a branch, the arguments stay where they are, also those on the stack. What is loaded
-  from memory may be where the caller goes on as well, saved on the stack and loaded into any register. That shows only
-  when the program runs, so such a jump looks for it first and is a return then.
+- **Nothing runs after a call that does not come back**: of `abort`, `exit` and such, if the program has no others by
+  these names, of `__stack_chk_fail`, of a function that C says it of, or of one whose every way ends in such a call.
+  Compilers write nothing after it, so that another function follows, or a case of a `switch` for which the registers
+  have something else.
+- **A jump to another function** is a call through a pointer and a return, if the address is from the caller, from
+  another function, from a variable, or from constants that have addresses of functions: as with a branch, the arguments
+  stay where they are, also those on the stack. What is loaded from memory may be where the caller goes on as well,
+  saved on the stack and loaded into any register. That shows only when the program runs, so such a jump looks for it
+  first and is a return then.
 - A jump that is not understood is an error: one to an address that is computed, or is from a table that nothing writes. In
-  twelve libraries (dav1d's 169 tables among them) there is none but musl's `longjmp`, which is
-  [another matter here](#going-back-to-a-place-setjmp-and-longjmp).
+  twelve libraries in assembly (dav1d's 169 tables among them) there is none but musl's `longjmp`, which is
+  [another matter here](#going-back-to-a-place-setjmp-and-longjmp). In 21 libraries in C that a distribution has compiled
+  (SQLite, curl, zstd, mbedTLS and ncurses among them) there is none either. One was met in Oniguruma's matcher, which writes
+  addresses of its own code to a table in memory.
 
 **An instruction that the processor does not have** tells the program, if it can be told: a function `void
 __rilica_fault(int signal, int code)` that the program defines is called with `SIGILL` and `ILL_ILLOPC`. Libraries find
@@ -4086,6 +4121,11 @@ What is not as on Linux there:
   machine code only a part is translated ([What is translated of it](#what-is-translated-of-it)). The compiler tells a call
   of what is not there ([Calls that cannot work](#calls-that-cannot-work)). Functions that C marks `destructor` are not
   called at the end, which the linker warns of; those of `atexit` are.
+
+- **For a library that is compiled already**: calls of C's functions with any number of arguments (`printf`, `open`, `fcntl`)
+  and of `setjmp` from machine code, which most such libraries have somewhere, constructors in `.init_array`, variables of
+  each thread (`.tdata`), sections of which the linker takes one of several (C++), and the functions that compilers call
+  by themselves (`__udivti3`, `__clear_cache`).
 
 - **For a program that starts by itself**: the settings of its terminal (`tcgetattr`), so that no program reads keys
   as they are pressed, and names of files that are not UTF-8.

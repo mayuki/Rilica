@@ -95,6 +95,9 @@ internal sealed class Registers(Dictionary<BasicBlock, BasicBlock[]> predecessor
     /// <summary>Tells of a block that is not one of the machine code's, and of the one that leads to it.</summary>
     public void Add(BasicBlock block, BasicBlock before) => predecessors.Add(block, [before]);
 
+    /// <summary>The blocks that lead to another.</summary>
+    public BasicBlock[] Before(BasicBlock block) => predecessors[block];
+
     /// <summary>What a register has at the end of what is written of a block.</summary>
     public Value Read(BasicBlock block, int register)
     {

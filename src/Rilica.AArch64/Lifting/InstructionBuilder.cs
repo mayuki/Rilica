@@ -29,7 +29,7 @@ internal sealed partial class InstructionBuilder(Func<string, FunctionType, Func
     /// <summary>A value that machine code leaves open: what a register has that nothing was put into.</summary>
     public static ConstantUndef Undefined(IRType type) => new() { Type = type };
 
-    private static bool IsZero(Value value) => value is ConstantInt { IsZero: true } or ConstantZero;
+    public static bool IsZero(Value value) => value is ConstantInt { IsZero: true } or ConstantZero;
 
     private static bool IsAllOnes(Value value) =>
         value is ConstantInt constant ? constant.Value == Mask(constant.Bits) : value is ConstantBytes bytes && !bytes.Data.AsSpan().ContainsAnyExcept((byte)0xFF);
@@ -231,7 +231,7 @@ internal sealed partial class InstructionBuilder(Func<string, FunctionType, Func
     /// The bits that may be one in a value: what is known without looking far, for the masks that a byte or a half of a
     /// register gets though it has nothing above.
     /// </summary>
-    private static UInt128 PossibleBits(Value value) => value switch
+    internal static UInt128 PossibleBits(Value value) => value switch
     {
         ConstantInt constant => constant.Value,
         Instruction { Op: Opcode.ZExt, Operands: [var narrow] } => PossibleBits(narrow),

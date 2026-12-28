@@ -170,6 +170,17 @@ internal sealed partial class FunctionCompiler
                 _il.EmitToken(ILOpCode.Call, _module.MachineCpu("Refuse", SigType.Void), 0, 0);
                 break;
 
+            case MachineCodeFunctions.Expect:
+            {
+                var isExpected = _il.DefineLabel();
+                EmitValue(call.Operands[0]);
+                EmitValue(call.Operands[1]);
+                _il.Branch(ILOpCode.Beq, isExpected);
+                EmitUnreachable();
+                _il.MarkLabel(isExpected);
+                break;
+            }
+
             case MachineCodeFunctions.Clock or MachineCodeFunctions.ClockFrequency:
                 _il.EmitToken(ILOpCode.Call, _module.MachineCpu(name == MachineCodeFunctions.Clock ? "get_Clock" : "get_ClockFrequency", SigType.Int64), 0, 1);
                 StoreResult(call);

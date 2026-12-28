@@ -53,6 +53,9 @@ public sealed class MachineCodeObject
 
     /// <summary>The places in data that relocations have the addresses of, once they were asked for.</summary>
     private HashSet<(ElfSection Section, long Offset)>? _referred;
+
+    /// <summary>The places where functions begin, once they were asked for.</summary>
+    private HashSet<CodePlace>? _functions;
     private readonly Dictionary<ElfSymbol, GlobalValue> _symbols = new(ReferenceEqualityComparer.Instance);
 
     /// <summary>The names that symbols have in the program where they have others in the object.</summary>
@@ -566,6 +569,20 @@ public sealed class MachineCodeObject
         return at >= from.Start && at + size <= from.Section.Data.Length ? (from.Section, at) : null;
     }
 
+    /// <summary>Whether a symbol says that a place is where a function begins.</summary>
+    internal bool IsFunction(CodePlace place)
+    {
+        _functions ??=
+        [
+            .. from symbol in Code.Object.Symbols
+               where symbol.Type == ElfSymbolType.Function
+               let section = symbol.Section
+               where section is not null
+               select new CodePlace(section, (int)symbol.Value),
+        ];
+        return _functions.Contains(place);
+    }
+
     // ---- Tables ----
 
     internal bool IsCode(ElfSection section) => _code.ContainsKey(section);
@@ -645,6 +662,31 @@ public sealed class MachineCodeObject
         }
 
         return (known ?? end, known is not null);
+    }
+
+    /// <summary>
+    /// Whether the data that begins at a place in a section has addresses of functions, or of what other objects define, and
+    /// none of a place within a function.
+    /// </summary>
+    internal bool HasFunctions(ElfSection section, long offset)
+    {
+        bool isAny = false;
+        foreach (var relocation in RelocationsIn(section, (int)offset, (int)EndOfTable(section, offset).End))
+        {
+            if (ReferenceOf(relocation) is not { } reference)
+            {
+                continue;
+            }
+
+            if (reference.IsCode && !IsFunction(reference.Code))
+            {
+                return false;
+            }
+
+            isAny |= reference.IsCode || reference.Value is GlobalValue { Linkage: not Linkage.Private };
+        }
+
+        return isAny;
     }
 
     /// <summary>
