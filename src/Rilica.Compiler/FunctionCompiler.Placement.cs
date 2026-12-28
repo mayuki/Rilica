@@ -586,7 +586,9 @@ internal sealed partial class FunctionCompiler
             KeepForJumps(live.Into(0), start, end);
         }
 
+        // (The values of an interpreter's loop have locals of their own)
         int[] united = UnitePhis(tracked, number, written, lastRead, live);
+        var (changing, atRest) = FindValuesOfInterpreters(tracked, united, live);
         for (int v = 0; v < values; v++)
         {
             start[united[v]] = Math.Min(start[united[v]], start[v]);
@@ -594,8 +596,7 @@ internal sealed partial class FunctionCompiler
         }
 
         // One pass over them by where their stretches begin; a local is free again after its value's last use
-        // (The values of an interpreter's loop have locals of their own, and the first ones: those that lie near in the frame)
-        var (changing, atRest) = FindValuesOfInterpreters(tracked, united, live);
+        // (Those of an interpreter's loop have the first ones, which lie near in the frame)
         if (changing.Count == 0 && atRest.Count == 0)
         {
             changing = FindValuesAcrossSeldomCalls(tracked, number, united, written, lastRead, live);
