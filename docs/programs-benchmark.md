@@ -3,7 +3,7 @@
 [eng/bench/programs.sh](../eng/bench/programs.sh) measures how fast a program of C is as an assembly that Rilica
 compiled, on libraries that many programs are made of: each library is compiled with a driver that times paths of
 it, in several ways, and the ways are run in turns. This says what the benchmark runs, how its tables are read and
-what it measured. How such a program is compiled is in [design.md](design.md) (The host of WASI), and the
+what it measured. How such a program is compiled is in [runtime-and-wasi.md](design/runtime-and-wasi.md#the-host-of-wasi-rilicawasi) (The host of WASI), and the
 benchmarks of a kernel are in [kernel.md](kernel.md) (Speed).
 
 For a side-by-side comparison of the final x86-64 instructions, timings after the packed subtraction change
@@ -58,8 +58,8 @@ A subject is a way to compile the drivers and to run them:
 | `native` | The C compiled for the host by the same clang at `-O2`: what the C costs with nothing in between |
 | `rilica` | Compiled for `wasm32-wasip1` to bitcode, linked with wasi-libc and compiled to an assembly by `rilica compile`, which [a host of the benchmark's](../eng/bench/programs/wasi-run) runs on the latest .NET runtime installed |
 | `r2r` | The same assembly and the host that runs it, published with their code compiled ahead beside their CIL ([eng/bench/programs/r2r](../eng/bench/programs/r2r), ReadyToRun): the runtime starts with that code, counts in it, and its JIT compiles again what runs often |
-| `aot` | The program and its [host](../eng/bench/programs/aot) published together with Native AOT for speed. The benchmark passes `--whole-functions` to Rilica by default because no JIT will compile this program, and `--widest-vector 128` unless the SDK is told of the processor's vectors (`-p:IlcInstructionSet=...`; [design.md](design.md), Vectors). |
-| `musl` | The same C compiled for Linux on AArch64 and linked with musl (`eng/musl/build.sh`, once, before), which [another host](../eng/bench/programs/musl-run) runs: a program of 64 bits with a memory of its own. After `--address-model host` its pointers are addresses of the process, as a library's are that .NET code calls ([design.md](design.md), Addresses of the host) |
+| `aot` | The program and its [host](../eng/bench/programs/aot) published together with Native AOT for speed. The benchmark passes `--whole-functions` to Rilica by default because no JIT will compile this program, and `--widest-vector 128` unless the SDK is told of the processor's vectors (`-p:IlcInstructionSet=...`; [compiler-codegen.md](design/compiler-codegen.md#vectors), Vectors). |
+| `musl` | The same C compiled for Linux on AArch64 and linked with musl (`eng/musl/build.sh`, once, before), which [another host](../eng/bench/programs/musl-run) runs: a program of 64 bits with a memory of its own. After `--address-model host` its pointers are addresses of the process, as a library's are that .NET code calls ([compiler-memory-and-calls.md](design/compiler-memory-and-calls.md#addresses-of-the-host), Addresses of the host) |
 | `musl-aot` | The program for Linux on AArch64 with `--address-model host` and its [host](../eng/bench/programs/musl-aot), published together with Native AOT as `aot` is |
 | `wasmtime`, `node` | The same C compiled for `wasm32-wasip1` and linked to a module of WebAssembly by wasm-ld with wasi-sdk's `libc.a`, on Wasmtime or on Node.js: what a runtime of WebAssembly makes of the same program of 32 bits |
 | a directory | As `rilica`, by another checkout of Rilica: a worktree of the commit before a change |
@@ -85,7 +85,7 @@ to compile the same way for Native AOT. The historical tables below use that set
 
 An option of clang that begins with `-m`, after any subject, is for the clang that compiles the C for it:
 `-msimd128` has it make the vectors of WebAssembly, of which `rilica compile` makes those of .NET
-([design.md](design.md), Vectors), and the subject's objects are kept apart from those without.
+([compiler-codegen.md](design/compiler-codegen.md#vectors), Vectors), and the subject's objects are kept apart from those without.
 
 ```sh
 eng/bench/programs.sh --programs vector native rilica "simd=rilica -msimd128" "wasmtime-simd=wasmtime -msimd128"
@@ -174,7 +174,7 @@ SQLite. So:
   `sqlite3VdbeExec`, the loop that runs SQLite's bytecode, was 78,418 bytes (43,750 instructions, 3,269 blocks),
   and still 65,014 with the phis' locals shared. It was compiled as 40 methods from then on, the loop with the short
   instructions (28,725 bytes) and 39 of the long ones, each of which the JIT optimizes: SQLite's paths take 0.76 of
-  the time they took (`sqlite.insert` 0.62, `sqlite.scan` 0.71). Both are in [design.md](design.md) (Where values
+  the time they took (`sqlite.insert` 0.62, `sqlite.scan` 0.71). Both are in [compiler-codegen.md](design/compiler-codegen.md#where-values-are-held) (Where values
   are held, A function as several methods). No other function of the five is past a limit (the next are 27,790
   bytes in SQLite and 25,275 in bzip2), and none of a kernel is ([kernel.md](kernel.md), What was measured).
 - **The phis' locals are a little everywhere**: the other three libraries take 0.98 to 0.99 of the time they
@@ -205,7 +205,7 @@ which is `rilica` of the table above):
   for it was a comparison and a jump in the JIT's code, taken or not by what the data is. The JIT makes a
   conditional move of such code only outside a loop, so in a loop every helper that chooses (a `select`, the least
   of two) is a jump; for most of them that is as well, and for this one it is not. Without a jump
-  ([design.md](design.md), Values) `deflate` takes 0.80 of its time at level 1, 0.92 at level 6 and 0.96 at level
+  ([compiler-codegen.md](design/compiler-codegen.md#values), Values) `deflate` takes 0.80 of its time at level 1, 0.92 at level 6 and 0.96 at level
   9, and is as fast as on the two runtimes.
 - **bzip2's compression is slow by the JIT's profile, and not by its code.** Run without the profile
   (`DOTNET_TieredPGO=0`) or without tiers, `main` takes 1.23 to 1.25 times the host's, which is Wasmtime's time.
@@ -228,7 +228,7 @@ which is `rilica` of the table above):
 - **Some methods called their helpers.** In the code of bzip2's five methods that take the time, 44 selects were
   calls of `Ops.Select32`, as were 22 of the least or greatest of two and 5 shifts of two words: the JIT had
   stopped inlining into them, as it does in a method that has come to its count of locals
-  ([design.md](design.md), The JIT's limits). They are compiled without a helper now, which changed nothing that
+  ([compiler-codegen.md](design/compiler-codegen.md#a-function-as-several-methods), The JIT's limits). They are compiled without a helper now, which changed nothing that
   the times of these programs tell.
 
 **The first pass and the start.** The first pass of a path has in it what compiled the code, and the code as it
@@ -386,7 +386,7 @@ with the samples laid over every version of a method that the JIT made in a run.
 - **Precompiled, such a method is not taken over in a loop**: the listing has `BZ2_blockSort` as a method that is
   optimized and counts (`Instrumented Tier1`) and then as `Tier1`, compiled with the counts of whole calls. That
   is the 0.82 above, with the profile kept everywhere else, so no function is marked by the compiler
-  ([design.md](design.md), The JIT's tiers).
+  ([compiler-codegen.md](design/compiler-codegen.md#the-jits-tiers), The JIT's tiers).
 - **Nothing else was found to take out.** In the optimized code of all that runs in the five programs, the only
   calls into Rilica's runtime are the copy of a long block (`CopyLong`), the traps, and the image's load, and
   divisions are 2 to 109 instructions in a program. With functions of up to 200 or 400 bytes inlined wherever
@@ -434,7 +434,7 @@ vectors carry. The one path that differs in both is `lz4.decompress`, 1.19 and 1
 by what clang makes of it and not by how it is run: its checksum, as below.
 
 **With vectors, for AArch64.** clang makes vectors for AArch64 without being asked, and among them some of more
-than 512 bits, which an assembly computes in parts ([design.md](design.md#vectors)). Three runs of `native`,
+than 512 bits, which an assembly computes in parts ([design.md](design/compiler-codegen.md#vectors)). Three runs of `native`,
 `musl --address-model host -march=armv8-a+nosimd` and `musl --address-model host` (700 ms of warm-up, 300 ms and
 five passes timed), on a Xeon of 2.1 GHz with AVX-512, .NET 11.0.1 and clang 18. The least time of a pass against
 the host's, as geometric means, and the paths that vectors change by more than a tenth of their time:
@@ -490,7 +490,7 @@ host"`:
   compiled for the host).
 - The programs of the table had musl's `malloc`, which now takes `malloc-musl.o` to have. With .NET's, measured in the
   same turns, the libraries take the same time (1.26 for 1.26, `crc32` among them). What an allocation alone takes is in
-  [design.md](design.md) (A `malloc` that is .NET's).
+  [linux-syscalls.md](design/linux-syscalls.md#a-malloc-that-is-nets) (A `malloc` that is .NET's).
 
 **LZ4's decompression with vectors is slower by its checksum.** The driver's frames have a checksum of what was
 compressed (XXH32), which compression and decompression compute over the whole input. Its loop has four independent
@@ -581,7 +581,7 @@ same check value on every path. The last two rows are geometric means of the per
 Treat differences of a few percent with caution on this VM.
 
 **What the JIT generated.** In `fill_window`, clang unrolled a backwards loop four times. The compiler
-then [packed four independent saturating subtractions](design.md#values) into one word. With
+then [packed four independent saturating subtractions](design/compiler-codegen.md#values) into one word. With
 `DOTNET_JitDisasm='*fill_window*'`, the Tier1 loop on this processor loads eight bytes with `vmovq`,
 subtracts with `vpsubusw` and stores eight bytes with `vmovq`. The JIT moved the broadcast and saturating
 narrowing of the amount out of the loop. A prototype with `Math.Min` on the amount instead still had a
@@ -636,7 +636,7 @@ with 32-bit pointers. Level 1 was therefore slower for `musl --address-model hos
 the other levels were faster. Samples of the running code showed that the whole difference was in
 `fill_window`: 23 ms of a pass at level 1, where wasm32 took 6 ms (with `adler32_z`, which the JIT inlined
 into it for the host). Every other function was as fast or faster. The compiler now finds the neighbors by
-[computing with their addresses](design.md#values), and `fill_window` takes 9 ms. Five rounds of all of
+[computing with their addresses](design/compiler-codegen.md#values), and `fill_window` takes 9 ms. Five rounds of all of
 zlib's paths, in turns, the least milliseconds of each and the ratio to native:
 
 | Path | Native | wasm32 before | wasm32 | Host before | Host |
@@ -656,7 +656,7 @@ to 131.9 ms on .NET 10.0.16. The assemblies of Zstandard, LZ4, bzip2 and SQLite 
 
 zlib's `crc32` has two ways, and the compiler chooses: tables, or AArch64's instructions for it where clang is given
 `-march=armv8-a+crc` (`"crc=musl -march=armv8-a+crc --address-model host"`). On a processor of AArch64 the second is what
-the native library has too. x64 has no such instruction, and what stands for it there ([design.md](design.md), The
+the native library has too. x64 has no such instruction, and what stands for it there ([compiler-memory-and-calls.md](design/compiler-memory-and-calls.md#aggregates-and-the-calling-convention-of-aarch64), The
 instructions for a CRC) is not slower than the tables but for a single byte. One call from an aligned address on a Xeon
 of 2.1 GHz with .NET 11.0.1, the least of 6 rounds in nanoseconds; native is the same C by clang for x64, with the
 tables:
@@ -728,7 +728,7 @@ What the time had been spent on, by samples of both programs' machine code:
   a quantizer is made of.
 - **Vectors of 256 and 512 bits under Native AOT**, which are calls of methods there: 7.3 times the host's time for a
   decompressed image, most of it in the conversion of its colours. `--widest-vector 128` has none
-  ([design.md](design.md#vectors)).
+  ([design.md](design/compiler-codegen.md#vectors)).
 - **Bytes that become numbers of 32 bits**, four vectors of one: each quarter was taken out of the 16 bytes and widened
   twice. The halves are widened once now, and those again. This was found on an Apple M4, whose loops of sums had become
   slower than before by vectors of 128 bits.
@@ -768,7 +768,7 @@ with the driver's checks, each divided by those of the program in machine code. 
 | all paths of `vector` | 548 million | 1.22 | 1.12 |
 
 More than half of what libwebp ran more were NEON's operations that the assembly took two to six instructions for, and its
-shuffles. They are one each now, where .NET has the instruction ([design.md](design.md#vectors)). For x64 the code is the
+shuffles. They are one each now, where .NET has the instruction ([design.md](design/compiler-codegen.md#vectors)). For x64 the code is the
 same but for the points of an image, which are taken apart in fewer steps: `vector.blend` takes 0.79 of the time under the
 JIT and `webp.lossy.decode` 0.89, and the compressors and SQLite run the same instructions as before.
 
@@ -784,7 +784,7 @@ what they were:
 
 **Computations in 16 bits.** `image.edges` was 1.60 there after that: it subtracts bytes in 32 bits, and so does the machine's
 own program, whose compiler has shorter ways to widen them. Neither needs 32 bits, nor does `image.blur`
-([design.md](design.md#vectors)). In 16 bits the two functions run 0.50 and 0.80 of the instructions on Arm64, 0.63 and
+([design.md](design/compiler-codegen.md#vectors)). In 16 bits the two functions run 0.50 and 0.80 of the instructions on Arm64, 0.63 and
 0.93 of what machine code runs. On x64, with the machine of the tables above, they take 0.50 and 0.49 of the time under the JIT and
 run 0.58 and 0.76 of the instructions as Native AOT. No other path of `image`, `vector` or `webp` runs anything else than before.
 On the M4 `image.edges` takes 0.69 of the time of machine code (1.53 before; as Native AOT 0.75 for 1.60), which makes the mean of
@@ -799,7 +799,7 @@ which is little more than what two runs differ by; the other paths of `image`, `
 needs the next change as well.
 
 **Loops that add everything up** take `udot` now too, though clang was not told that there is one
-([design.md](design.md#vectors)). `vector.sum` runs 10.3 million instructions in its loop on Arm64 for 36.8 million before and 23.5
+([design.md](design/compiler-codegen.md#vectors)). `vector.sum` runs 10.3 million instructions in its loop on Arm64 for 36.8 million before and 23.5
 million of the machine's program, which is compiled for any AArch64. On x64 it takes 0.73 of the time under the JIT, and as Native
 AOT 0.58 of the time for 0.38 of the instructions. On the M4 it goes from 2.05 to 1.86, and to 1.01 with `-mtune=apple-m1`:
 a turn is hardly more than two `udot`, each of which waits for that of the turn before, and four at a turn take no longer. Machine
@@ -822,7 +822,7 @@ bits:
 **Calls through pointers.** `VP8Decimate` calls libwebp's transformations through pointers, and each such call found the method
 in the program's table, and asked whether there is one and whether its type is the right one: about ten instructions, and a
 jump through a pointer. libwebp sets most of its pointers to one function, whichever processor of AArch64 runs it, and those
-calls are of that function now ([design.md](design.md#calls)). As Native AOT on x64, by the instructions of
+calls are of that function now ([design.md](design/compiler-memory-and-calls.md#calls)). As Native AOT on x64, by the instructions of
 one pass:
 
 | | Instructions | Reads | Mispredicted jumps |
@@ -856,7 +856,7 @@ No other program of the benchmark has such code.
 
 **Choices.** A choice between two values left the chosen one on the stack of CIL behind a jump, where the JIT stores and loads
 it for each way, and conditions that are asked together (`a || b`) were a jump each. A choice assigns the value's own local
-now, and the conditions are one number ([design.md](design.md#values)). On Arm64 LZ4 runs 0.952 of the
+now, and the conditions are one number ([design.md](design/compiler-codegen.md#values)). On Arm64 LZ4 runs 0.952 of the
 instructions, `image.mean` 0.865, and SQLite, zlib, Zstandard and libwebp 0.995 to 0.998. On the Apple M4 (medians of nine
 runs by turns, `new` divided by `before`, and by `native`'s):
 
@@ -878,14 +878,14 @@ that is the JIT decides anew for each change of the code.
 
 **Products of a counter.** `image.turn` reads the points of a row and writes those of a column, and computed both places from
 its counter at each turn, one by a product. That is a variable now which goes up by the length of a line
-([design.md](design.md#values)). It runs 0.65 of the instructions on Arm64, 11 a turn for 9 of machine code; SQLite runs
+([design.md](design/compiler-codegen.md#values)). It runs 0.65 of the instructions on Arm64, 11 a turn for 9 of machine code; SQLite runs
 0.14% more, and the others as many as before. On the M4, measured as above, it takes 0.95 of the time (1.31 to 1.25 of native
 code's, JIT and Native AOT alike), and `image.resize`, 0.90 (1.27 to 1.14): as many instructions, but one of the 18 products
 of its turn is an addition. The mean of all 36 paths is 0.995 under the JIT and 0.998 as Native AOT. `webp.scale` takes 1.085
 as Native AOT and 1.001 under the JIT, by the same instructions as before: its loops lie 32 bytes further on.
 
 **Values that one branch uses.** The optimizer computes ahead what is cheap, also what only one way behind a jump uses. That
-is computed on the way that uses it now ([design.md](design.md#values)). On Arm64 LZ4 runs 0.972 of the instructions and
+is computed on the way that uses it now ([design.md](design/compiler-codegen.md#values)). On Arm64 LZ4 runs 0.972 of the instructions and
 Zstandard 0.983. On the M4, measured as above:
 
 | | JIT | of `native`'s | AOT | of `native`'s |
@@ -901,7 +901,7 @@ Zstandard 0.983. On the M4, measured as above:
 elsewhere again.
 
 **`memcmp`.** musl's compares byte by byte, and is the runtime's comparison now
-([design.md](design.md#musl-for-linux-on-aarch64-engmusl)). On the M4 a call for two runs that are the same takes (ns, the
+([design.md](design/linux-syscalls.md#musl-for-linux-on-aarch64-engmusl)). On the M4 a call for two runs that are the same takes (ns, the
 median of three runs, with a `memcmp` that `native` calls in the system's library):
 
 | bytes | musl's C | now | `native` |
@@ -920,7 +920,7 @@ first three bytes, where a loop over bytes is the least: `sqlite.index` and `sql
 
 **Variables near the start of the data.** An address in the program's data was two instructions more than the JIT needs for
 one that is within 4 KiB of its start. The variables that loops use are there now
-([design.md](design.md#the-linker-rilicalinker)). On Arm64 `zstd.compress.19` runs 0.956 of the instructions,
+([design.md](design/ir-and-linker.md#the-linker-rilicalinker)). On Arm64 `zstd.compress.19` runs 0.956 of the instructions,
 `zstd.compress.3` 0.981, libwebp 0.990, zlib 0.993, and bzip2 and SQLite 0.994. On the M4, measured as above:
 
 | | JIT | of `native`'s | AOT | of `native`'s |
@@ -936,7 +936,7 @@ Fewer of these instructions are less time than of others: a processor makes such
 
 **Choices in loops.** The JIT makes a jump of each choice between two values that is in a loop, which data decides in the
 compressors, so that a processor predicts many of them wrongly. Some are computed without a jump now
-([design.md](design.md#where-values-are-held), A choice in a loop). On the M4, measured as above:
+([design.md](design/compiler-codegen.md#where-values-are-held), A choice in a loop). On the M4, measured as above:
 
 | | JIT | of `native`'s | AOT | of `native`'s |
 |---|---:|---:|---:|---:|
@@ -953,7 +953,7 @@ compressors, so that a processor predicts many of them wrongly. Some are compute
 `sqlite.scan` and `sqlite.lookup` (1.012) take longer as Native AOT and not with the JIT. Why has not been looked for.
 
 **Points of three and four elements.** Pixels that are read or written as a whole are one instruction of Arm64's now, `ld3`,
-`ld4`, `st3` or `st4`, and so is a vector that is widened and shifted ([design.md](design.md#vectors)). On the M4,
+`ld4`, `st3` or `st4`, and so is a vector that is widened and shifted ([design.md](design/compiler-codegen.md#vectors)). On the M4,
 measured as above:
 
 | | JIT | of `native`'s | AOT | of `native`'s |
@@ -990,7 +990,7 @@ had been:
 
 - **Values far from their uses** took a register from where they are computed to there, and the JIT puts others on the
   stack for them: a comparison, the lower half of a number, an address a few bytes from another. They are computed at each
-  use now ([design.md](design.md#where-values-are-held)).
+  use now ([design.md](design/compiler-codegen.md#where-values-are-held)).
 - **Bytes that a loop carries** were extended to 32 bits at every turn, though nothing else could be in them: zlib's search
   for a match spent one of its 20 instructions on that.
 - **zlib's `slide_hash`** subtracted its shorts in 32 bits, and turned each vector round and back: 48 instructions for 16
@@ -1002,7 +1002,7 @@ had been:
 On Arm64 zlib's search for a match had one thing more. It goes from place to place by a table (`cur = prev[cur & mask]`), and
 each load waits for the one before. Arm64's instruction for a load extends an index and scales it, but the JIT left that to an
 instruction before the load, which every turn waits for as well. The load does it now
-([design.md](design.md#where-values-are-held)). On an Apple M4 (.NET 11.0.0, medians of seven runs, divided by `native`'s):
+([design.md](design/compiler-codegen.md#where-values-are-held)). On an Apple M4 (.NET 11.0.0, medians of seven runs, divided by `native`'s):
 
 | | JIT before | JIT | AOT before | AOT |
 |---|---:|---:|---:|---:|
@@ -1018,7 +1018,7 @@ of the instructions as Native AOT, by a copy fewer, in the same time.
 And values shared locals, as they share registers in machine code. To the JIT such a local is one variable, which it writes
 back to the stack each time that it takes its register away; what is written at one place it stores once. So with addresses
 of the host each value has a local of its own, as long as the JIT has room for them
-([design.md](design.md#where-values-are-held)). On Arm64 libwebp, Zstandard and bzip2 run 0.8 to 1.6% fewer instructions for
+([design.md](design/compiler-codegen.md#where-values-are-held)). On Arm64 libwebp, Zstandard and bzip2 run 0.8 to 1.6% fewer instructions for
 it, SQLite 0.6%, zlib 0.3% and LZ4 as many. On the M4 (medians of seven runs, `new` divided by `before`, and by `native`'s):
 
 | | JIT | of `native`'s | AOT | of `native`'s |
@@ -1051,7 +1051,7 @@ What is left:
 Lua's `luaV_execute` is one function with the code of all 83 instructions, each of which ends with a jump by a table of
 addresses to the next (`goto *`), as the interpreters of many languages are written. Rilica compared the address with that of
 each block in turn, so that an instruction in the middle of the table was forty comparisons away. It is one jump by a table
-of the JIT's now ([design.md](design.md#a-jump-to-the-address-of-a-block)). On Arm64 `lua.calls` and
+of the JIT's now ([design.md](design/compiler-codegen.md#a-jump-to-the-address-of-a-block)). On Arm64 `lua.calls` and
 `lua.loops` run 0.40 of the instructions, `lua.nbody` 0.58, and the others 0.76 to 0.87. Times on a Xeon of 2.3 GHz with .NET 11.0.1 (the
 least of five runs, and by `native`'s; `node` runs the module for WASI):
 
@@ -1080,7 +1080,7 @@ On an Apple M4 (nine runs, medians), new divided by before, and of `native`'s ti
 | Geometric mean | 0.351 | 1.33 | 0.333 | 1.24 |
 
 What else lay between two instructions of the interpreter was taken out after that
-([design.md](design.md#from-one-instruction-of-an-interpreter-to-the-next)). Instructions on Arm64 of `native`'s, in the program's own functions:
+([design.md](design/compiler-codegen.md#from-one-instruction-of-an-interpreter-to-the-next)). Instructions on Arm64 of `native`'s, in the program's own functions:
 
 | | Jump by a table | Now |
 |---|---:|---:|
@@ -1107,7 +1107,7 @@ LZ4, Zstandard and libwebp take as long as before (0.994 to 1.000 in the mean of
 
 QuickJS's `JS_CallInternal` is such a function too, and past every limit of the JIT by itself, so that it was never optimized:
 functions with a frame of variable size weren't compiled as several methods
-([design.md](design.md#a-function-as-several-methods)). Times on the Xeon by `native`'s (the least of three runs), before the three
+([design.md](design/compiler-codegen.md#a-function-as-several-methods)). Times on the Xeon by `native`'s (the least of three runs), before the three
 changes of this section and after them:
 
 | | `native` | WASI before | WASI | `node` | `musl`, isolated before | `musl`, isolated | `musl` before | `musl` | Native AOT before | Native AOT |
@@ -1124,7 +1124,7 @@ changes of this section and after them:
 machine of 32 bits, as WASI's is, and 16 on one of 64, so WASI's programs copy less.
 
 What the interpreter carries from one instruction to the next then was in memory still, since it is needed after calls
-([design.md](design.md#the-registers-of-an-interpreters-loop)). With that changed, new divided by old, with addresses of the host (instructions
+([design.md](design/compiler-codegen.md#the-registers-of-an-interpreters-loop)). With that changed, new divided by old, with addresses of the host (instructions
 on Arm64 of `native`'s and with the JIT; time on the M4 of nine runs, on the Xeon of six pairs, medians):
 
 | | Instructions before | Instructions | M4, JIT | M4, Native AOT | Xeon, JIT | Xeon, Native AOT |
@@ -1144,7 +1144,7 @@ processor has fewer registers.
 
 Opus was the first program here with many sums that stop at the ends of their type and with sums of floating point in order, and
 each of those was a call of the runtime's. They are computed in place now, as are divisions of vectors
-([design.md](design.md#values), and [there](design.md#vectors) for vectors). Instructions on Arm64 of `native`'s, in the program's own functions, with addresses of the host and the JIT:
+([design.md](design/compiler-codegen.md#values), and [there](design/compiler-codegen.md#vectors) for vectors). Instructions on Arm64 of `native`'s, in the program's own functions, with addresses of the host and the JIT:
 
 | | Before | Now |
 |---|---:|---:|
@@ -1176,7 +1176,7 @@ is with .NET's own settings:
 `musl` and Native AOT are with addresses of the host. Native AOT compiles for an x64 processor of any age unless it is told
 (`-p:IlcInstructionSet=x86-64-v3`), and one without FMA has no instruction for `vfmaq_f32` and `vfmaq_f64` of `arm_neon.h`, which round once.
 Each of them was a call of the C library's `fmaf` or `fma` for every element: `opus.music.encode` took 4.6 times native's time. The runtime
-and the compiler do without most of the calls since ([Vectors](design.md#vectors)), and shift elements of 16 bits by products. Native AOT on a cloud
+and the compiler do without most of the calls since ([Vectors](design/compiler-codegen.md#vectors)), and shift elements of 16 bits by products. Native AOT on a cloud
 machine (a Xeon, .NET 11.0.1, the least of three runs), the paths that this changes:
 
 | | before | after | x86-64-v3 | JIT |
@@ -1202,7 +1202,7 @@ two rows of numbers up in another order than the ones in C do. What it makes of 
 Three interpreters are past the JIT's limits and compiled as several methods: SQLite's `sqlite3VdbeExec`, PCRE2's `match` and QuickJS's
 `JS_CallInternal`. Which of their blocks are a method was decided by size alone until then, and SQLite's loop called one 34.2 million times for
 75.1 million instructions of its bytecode. It is decided by how often a block is estimated to run now, and the methods hand less to each other
-([design.md](design.md#a-function-as-several-methods)): 17.8 million calls. New divided by old, with the JIT and addresses of the host
+([design.md](design/compiler-codegen.md#a-function-as-several-methods)): 17.8 million calls. New divided by old, with the JIT and addresses of the host
 (instructions on Arm64; time on the M4 of nine runs, on the Xeon of six pairs, medians):
 
 | | Instructions | M4 | Xeon |

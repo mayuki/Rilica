@@ -37,7 +37,7 @@ For a full matrix of supported instructions, language features, system calls, an
   signals (`signalfd`, `setitimer`), and `posix_spawn`/`system`/`popen` (non-Windows) work; `fork` is not planned.
   Real-world programs such as nginx, Lua, and busybox run this way.
 - **C, C++, and Rust.** C compiles broadly. C++ works on Arm64 Linux including exceptions
-  ([docs/design.md](docs/design.md#exceptions-of-the-programs-language)) with bitcode `libc++` and `libc++abi`
+  ([docs/design/compiler-memory-and-calls.md](docs/design/compiler-memory-and-calls.md#exceptions-of-the-programs-language)) with bitcode `libc++` and `libc++abi`
   (and without exceptions on WebAssembly). Rust works with `panic=abort` (`-Zbuild-std=std,panic_abort` using a
   `rustc` matching LLVM 22; `panic=unwind` is not yet tested). Unsupported IR or missing symbols are reported upfront
   per function rather than silently miscompiled.
@@ -51,7 +51,7 @@ For a full matrix of supported instructions, language features, system calls, an
   *(Experimental; CLI/API may change.)*
 - **Libraries called directly from C#.** Compiled with `--address-model host`, `--start`, and `--static-link`, a C
   library shares the process address space and .NET's `NativeMemory` heap
-  ([docs/design.md](docs/design.md#a-malloc-that-is-nets)), supports multi-threaded calls and `_Thread_local`, accepts
+  ([docs/design/linux-syscalls.md](docs/design/linux-syscalls.md#a-malloc-that-is-nets)), supports multi-threaded calls and `_Thread_local`, accepts
   C# static methods via `Callbacks`, and exposes exported function pointers via `FunctionPointers`
   ([samples/ZlibFromCSharp](samples/ZlibFromCSharp)). *(Experimental; CLI/API may change.)*
 - **AArch64 assembly and prebuilt static libraries.** Assembly files (`.S`), inline `asm`/`asm goto` in C, and
@@ -98,8 +98,8 @@ dotnet hello.dll world
 beside it, and runs on Linux, Windows, and macOS with the host process's arguments, environment, streams, files, and
 exit code. Pointers use the host address model by default (pass `--address-model isolated` for an isolated linear
 memory). Use `--main TYPE,ASSEMBLY` to supply a custom entry point; see
-[A program that starts by itself](docs/design.md#a-program-that-starts-by-itself) and
-[Windows path rules](docs/design.md#where-the-system-is-not-linux).
+[A program that starts by itself](docs/design/compiler-packaging.md#a-program-that-starts-by-itself) and
+[Windows path rules](docs/design/linux-syscalls.md#where-the-system-is-not-linux).
 
 To turn the portable assembly into a standalone native binary that requires no .NET installation:
 
@@ -109,7 +109,7 @@ out/hello world
 ```
 
 Other SDK publish modes (framework-dependent or self-contained) also work; see
-[Files that the system starts](docs/design.md#files-that-the-system-starts).
+[Files that the system starts](docs/design/compiler-packaging.md#files-that-the-system-starts).
 
 ### 3. Run a program inside a .NET application
 
@@ -138,9 +138,9 @@ Reference the generated assembly together with `Rilica.LinuxSyscalls.dll` (and `
 Multiple runs can execute concurrently, each with isolated state and threads, and can be stopped via `StopAsync` or a
 `CancellationToken`. Passing `Network = new ProgramNetwork()` lets a server listen on any port solely inside the
 application—with no OS port opened—and be reached as a `Stream` via `hello.ConnectAsync(80)`
-([A network inside of an application](docs/design.md#a-network-inside-of-an-application)). Because pointers are host
+([A network inside of an application](docs/design/linux-syscalls.md#a-network-inside-of-an-application)). Because pointers are host
 addresses, memory errors in the compiled program can still affect the host process
-([docs/design.md](docs/design.md#a-program-inside-of-an-application)).
+([docs/design/linux-syscalls.md](docs/design/linux-syscalls.md#a-program-inside-of-an-application)).
 
 ### 4. Call a C library from C#
 
@@ -173,7 +173,7 @@ For a complete example wrapping zlib 1.3.1 behind safe `Span` APIs, see
 - **Freestanding libraries** (no C library needed) can be compiled directly with just `--address-model host`:
   `rilica compile sum.bc --export sum --address-model host -o Sum.dll`.
 - **C# callbacks.** Where a C function expects a function pointer, wrap a C# static method with `Callbacks.Create`
-  (256 slots by default; configurable via `--callback-slots`, [docs/design.md](docs/design.md#callbacks)):
+  (256 slots by default; configurable via `--callback-slots`, [docs/design/compiler-memory-and-calls.md](docs/design/compiler-memory-and-calls.md#callbacks)):
 
   ```csharp
   static unsafe int Compare(void* a, void* b) => (*(int*)a).CompareTo(*(int*)b);
@@ -187,9 +187,9 @@ For a complete example wrapping zlib 1.3.1 behind safe `Span` APIs, see
 
 - **Exported function pointers.** Pass a library's own exported function back into C via `FunctionPointers`
   (e.g., `Library.FunctionPointers.sqlite3_free()`,
-  [docs/design.md](docs/design.md#pointers-to-exported-functions)).
+  [docs/design/compiler-memory-and-calls.md](docs/design/compiler-memory-and-calls.md#pointers-to-exported-functions)).
 - **Host configuration & sharing.** Omit `--static-link` to share one `Rilica.Runtime` and `Rilica.LinuxSyscalls`
-  across multiple libraries ([docs/design.md](docs/design.md#one-assembly-with-all-that-it-uses)). Set
+  across multiple libraries ([docs/design/compiler-packaging.md](docs/design/compiler-packaging.md#one-assembly-with-all-that-it-uses)). Set
   `LinuxSyscallHost.Default` before the first call (exposed under `--static-link` via `--public-type`) to customize I/O
   or file visibility.
 
@@ -218,7 +218,7 @@ int exitCode = linux.Run(Hello.Exports._start_c);
 ```
 
 Without `RootDirectory`, the program sees no files; network access is controlled independently by `linux.HasNetwork`
-([docs/design.md](docs/design.md#the-host-of-linux-system-calls-rilicalinuxsyscalls)). For isolated libraries, export
+([docs/design/linux-syscalls.md](docs/design/linux-syscalls.md#the-host-of-linux-system-calls-rilicalinuxsyscalls)). For isolated libraries, export
 `_initialize` and use `LinuxSyscallHost.Initialize` / `Enter`.
 
 ### 6. Assembly, prebuilt libraries, and compiler options
@@ -226,7 +226,7 @@ Without `RootDirectory`, the program sees no files; network access is controlled
 - **AArch64 assembly & static libraries.** `.S` files, inline `asm`/`asm goto`, and prebuilt AArch64 `.a` archives are
   linked and lifted automatically (`--machine-code lift`, the default). Use `--machine-code-missing trap` to compile
   past unimplemented instructions (trapping only if reached) or `--machine-code skip` to ignore machine-code objects
-  ([docs/design.md](docs/design.md#machine-code-for-aarch64-rilicaaarch64)).
+  ([docs/design/aarch64.md](docs/design/aarch64.md#machine-code-for-aarch64-rilicaaarch64)).
 - **LTO, inspection, and debug info.**
   - `--lto` optimizes multiple bitcode inputs together before compiling to CIL.
   - `rilica inspect program.bc` summarizes a module's IR.
@@ -236,12 +236,12 @@ Without `RootDirectory`, the program sees no files; network access is controlled
 - **CPU features and Native AOT tuning.**
   - Pass `-march=armv8-a+crc` to clang so libraries like zlib use hardware CRC32 on Arm64 and folded equivalents on
     x64; override runtime CPU feature reporting with `--machine-cpu`
-    ([docs/design.md](docs/design.md#the-processor-that-a-program-finds)).
+    ([docs/design/aarch64.md](docs/design/aarch64.md#the-processor-that-a-program-finds)).
   - For assemblies built **only** for Native AOT, pass `--whole-functions` and `--widest-vector 128` to
     `rilica compile`. On x64 Native AOT, `-p:IlcInstructionSet=x86-64-v3` (or `x86-64-v3%2caes` for AES-heavy code)
     improves floating-point and cipher throughput; on Apple Silicon, pass `-p:IlcInstructionSet=apple-m1%2caes` for
     AES-heavy code and `-mtune=apple-m1` to clang for longer vector loops
-    ([docs/design.md](docs/design.md#vectors), [docs/programs-benchmark.md](docs/programs-benchmark.md)).
+    ([docs/design/compiler-codegen.md](docs/design/compiler-codegen.md#vectors), [docs/programs-benchmark.md](docs/programs-benchmark.md)).
 
 ### WebAssembly (WASI) and Linux kernel
 
@@ -299,7 +299,7 @@ dotnet test
 
 - **SDK & runtime.** Requires the .NET 10 SDK or later. Run tests on .NET 10.0.16+ or 11.0.1+ (earlier 10.0.0–10.0.15
   and 11.0.0 runtimes can intermittently fail with *"was called on another thread"* due to a
-  [runtime bug](docs/design.md#addresses-of-the-host)).
+  [runtime bug](docs/design/compiler-memory-and-calls.md#addresses-of-the-host)).
 - **Clang & LLVM.** Tests compile C with `clang` on `PATH` (or `RILICA_CLANG`), which must support AArch64 and
   WebAssembly targets.
   - **Linux:** the NuGet `libLLVM` requires `libz3.so.4` (`apt-get install libz3-4`).
