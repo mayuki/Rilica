@@ -3924,6 +3924,11 @@ numbers of some flags of `open`.
 
 What is not simply passed on:
 
+- **What the program has closed leaves its epolls at once.** Linux has that happen when nobody has the open file any more.
+  But a process that is started has a copy of all descriptors until it runs its program, and in one process the application and
+  other programs start some too, of which this program knows nothing. Its epoll would tell it of a connection that it has
+  closed, with a pointer to what it has freed. So the host has the epolls leave it before it closes the last descriptor of
+  one (`KernelDescriptor.Close`).
 - **The network is the caller's to give.** `LinuxSyscallHost.HasNetwork` is false for a host that a caller makes, as such
   a program has no files without a `RootDirectory`. Without it a socket of any family but `AF_UNIX`, a name of
   `AF_UNIX` that is no path (Linux's abstract names, which every process sees, and which Linux chooses for a `bind`
