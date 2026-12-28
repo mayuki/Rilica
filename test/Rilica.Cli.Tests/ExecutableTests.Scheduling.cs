@@ -37,7 +37,7 @@ public sealed partial class ExecutableTests
 
     /// <summary>
     /// A thread's number is none of the system's, which may have it for a thread of .NET's or for another process: one that is
-    /// over is nobody.
+    /// over is nobody. (It may be there for a moment after another has waited for its end, on Linux too.)
     /// </summary>
     [Fact]
     public void LeavesOthersAloneThatHaveTheNumberOfAThreadThatIsOver()
@@ -59,17 +59,23 @@ public sealed partial class ExecutableTests
                 pthread_barrier_wait(&all);
                 return 0;
             }
+            static int is_there(int number)
+            {
+                errno = 0;
+                return getpriority(PRIO_PROCESS, number) != -1 || errno != ESRCH;
+            }
             int main(void)
             {
                 pthread_t threads[COUNT];
-                int found = 0, set = 0, own = getpriority(PRIO_PROCESS, 0);
+                int found = 0, set = 0, waits = 0, own = getpriority(PRIO_PROCESS, 0);
                 pthread_barrier_init(&all, 0, COUNT);
                 for (int i = 0; i < COUNT; i++) if (pthread_create(&threads[i], 0, run, &numbers[i])) return 1;
                 for (int i = 0; i < COUNT; i++) pthread_join(threads[i], 0);
                 for (int i = 0; i < COUNT; i++)
                 {
+                    while (is_there(numbers[i]) && waits++ < 10000) usleep(1000);
+                    found += is_there(numbers[i]);
                     errno = 0;
-                    found += getpriority(PRIO_PROCESS, numbers[i]) != -1 || errno != ESRCH;
                     set += setpriority(PRIO_PROCESS, numbers[i], own) != -1 || errno != ESRCH;
                 }
                 printf("%d %d %d\n", found, set, getpriority(PRIO_PROCESS, getpid()) == own);
