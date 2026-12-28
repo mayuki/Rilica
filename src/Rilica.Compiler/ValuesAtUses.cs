@@ -20,7 +20,9 @@ namespace Rilica.Compiler;
 /// <para>A pointer that an index is added to stays, as the start of a table in a structure is. AArch64 loads from a pointer and
 /// an index or from a pointer and a constant, and not from all three: what was one instruction became four in LZ4's search for
 /// a match. x64 has such an address, and the loops of LZ4 read and write memory less there as well where the pointer is kept.
-/// </para>
+/// But it is computed at its uses, by one instruction more in each, in a loop that calls often and holds more than the ten registers
+/// that a call keeps: it would be loaded from the stack there, by one instruction too, and what the loop changes went to the stack
+/// with it. The decoder of arithmetic codes in libjpeg-turbo had nine such pointers in registers, and its counters in memory.</para>
 /// <para>The address of an element (<c>&amp;p[i]</c>) that is only loaded from and stored to, as in <c>p[i] += x</c>, is in none of the
 /// instructions if it is held: it is made by one or two of its own. Each access has the pointer and the index otherwise, and the index is
 /// held in the place of the address.</para>
@@ -89,7 +91,7 @@ internal sealed class ValuesAtUses
                     continue;
                 }
 
-                if (IsCheap(value) ? !IsIndexed(value, users) && (value.Op is not (Opcode.PtrToInt or Opcode.IntToPtr) || IsThereAnyway(value, users))
+                if (IsCheap(value) ? IsIndexed(value, users) ? IsHeldOverCalls(value, users) : value.Op is not (Opcode.PtrToInt or Opcode.IntToPtr) || IsThereAnyway(value, users)
                     : value is GetElementPtrInst element && IsPartOfAll(element, users) && LeavesRegisters(users) && IsThereAnyway(value, users))
                 {
                     CopyToUses(value, users);
@@ -259,6 +261,66 @@ internal sealed class ValuesAtUses
     {
         _held ??= CountHeld();
         return users.TrueForAll(user => _held[user.Parent.Index] <= MostHeld);
+    }
+
+    /// <summary>By the block: whether it is in a loop whose calls leave no register for the tables in structures; null for one in no loop.</summary>
+    private bool?[]? _isFull;
+
+    /// <summary>
+    /// Whether a pointer that an index is added to would be in memory over the calls of the loops that use it, and is a constant away
+    /// from one that is held there for others, or that several such pointers are computed from: one is held in the place of all then.
+    /// </summary>
+    private bool IsHeldOverCalls(Instruction address, List<Instruction> users)
+    {
+        _isFull ??= FindFullLoops();
+        return IsInFullLoop(users) && (IsThereAnyway(address, users) || _users[address.Operands[0]].Exists(other =>
+            --_left >= 0 && other != address && other is GetElementPtrInst near && IsNear(near) && _users.TryGetValue(near, out var others) && IsInFullLoop(others)));
+
+        bool IsInFullLoop(List<Instruction> users) =>
+            users.Exists(user => _isFull[user.Parent.Index] is true) && users.TrueForAll(user => _isFull[user.Parent.Index] is not false);
+    }
+
+    private bool?[] FindFullLoops()
+    {
+        int[] held = _held ??= CountHeld();
+        double[] frequencies = BlockFrequencies.Of(_function, _dominators);
+        var loops = _dominators.Loops().ToArray();
+        var around = new List<int>?[held.Length];
+        for (int loop = 0; loop < loops.Length; loop++)
+        {
+            foreach (int block in loops[loop].Blocks)
+            {
+                (around[block] ??= []).Add(loop);
+            }
+        }
+
+        // The count of what is held has no addresses that are copied to their uses, so those that would stay come to it
+        int[] tables = new int[loops.Length];
+        foreach (var address in _function.Blocks.SelectMany(static block => block.Instructions))
+        {
+            if (address is GetElementPtrInst near && IsNear(near) && _users.TryGetValue(near, out var users) && IsIndexed(near, users))
+            {
+                foreach (int loop in users.SelectMany(user => around[user.Parent.Index] ?? []).Distinct())
+                {
+                    tables[loop] += loops[loop].Blocks.Contains(near.Parent.Index) ? 0 : 1;
+                }
+            }
+        }
+
+        // (a loop comes after those around it: in one without calls, what they hold may still have a register)
+        bool?[] isFull = new bool?[held.Length];
+        for (int loop = 0; loop < loops.Length; loop++)
+        {
+            var (header, _, blocks) = loops[loop];
+            var calls = TablesBeforeLoops.CallsOf(_function, header, blocks, frequencies);
+            bool isLoopFull = calls.Any(block => held[block] + tables[loop] > TablesBeforeLoops.MostOverCalls);
+            foreach (int block in blocks)
+            {
+                isFull[block] = isLoopFull || (calls.Count > 0 && isFull[block] is true);
+            }
+        }
+
+        return isFull;
     }
 
     /// <summary>By the block: how many numbers and pointers it is entered with.</summary>
