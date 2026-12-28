@@ -824,7 +824,7 @@ public sealed class MachineCodeCallTests
             return 0;
         }
 
-        long wrong(int i) { passed = i == 0 ? (sums *)narrow : (sums *)12345; return passed(1, 2); }
+        long wrong(int i) { static u64 numbers[8]; passed = i == 0 ? (sums *)narrow : (sums *)numbers; return passed(1, 2); }
         long tail(void)
         {
             choose(0, (void *)&passed);
