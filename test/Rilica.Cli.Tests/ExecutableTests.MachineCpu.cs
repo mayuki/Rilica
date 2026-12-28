@@ -129,6 +129,6 @@ public sealed partial class ExecutableTests
     private int CompileWithAssembly(string[] options, string source = Probes, string assembly = CiphersInAssembly)
     {
         File.WriteAllBytes(At("assembly.o"), Clang.Assemble(assembly, Clang.TripleAArch64));
-        return Compile(Library.Musl, source, [At("assembly.o"), "--machine-code", "lift", .. options]);
+        return Compile(Library.Musl, source, [At("assembly.o"), .. options]);
     }
 }
