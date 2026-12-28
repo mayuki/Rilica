@@ -3019,7 +3019,8 @@ ten integers and pointers live through:
   again until it changes, and it is loaded where on some way a use is next, not where another call is. The call of a
   part (A function as several methods, below) is such a call too, unless the part hands the value back. So is what was computed for
   the one instruction before the `switch`, its number above all, where one needs it after a call.
-- **What the loop only carries along is at rest in memory**: each use loads it.
+- **What the loop only carries along is at rest in memory**: each use loads it. Another loop that goes on from such a value, once the interpreter has
+  come to its end (`for (p = buffer; p < top; p++) release(p)`), has a local of its own for it, and does not store and load it at each turn.
 
 A copy to a common local would do nothing: the JIT sees that both are the same, and drops the copy. So these places are locals whose
 address is used as a number, in a sum that nothing needs. The JIT takes such a local for one that others may know the address of,
