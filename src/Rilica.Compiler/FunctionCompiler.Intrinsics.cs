@@ -515,6 +515,19 @@ internal sealed partial class FunctionCompiler
                 EmitChecksum(name[ChecksumPrefix.Length..], arguments[0], arguments[1]);
                 break;
 
+            case CutProducts.Product:
+                EmitValue(arguments[0]);
+                EmitValue(arguments[1]);
+                _il.LoadConstant((int)((ConstantInt)arguments[2]).ZExtValue);
+                Ops("MultiplyAndCut", CilType.I4, CilType.I4, CilType.I8, CilType.I4);
+                break;
+
+            case CutProducts.Factor:
+                EmitValue(arguments[0]);
+                _il.LoadConstant((int)((ConstantInt)arguments[1]).ZExtValue);
+                Ops("FactorOfCutProduct", CilType.I8, CilType.I8, CilType.I4);
+                break;
+
             case ChecksumLoops.Turns:
                 EmitValue(arguments[0]);
                 Ops("Crc32Turns", CilType.I8, CilType.I8);
