@@ -279,7 +279,7 @@ public sealed class LinkedProgram
     /// </summary>
     public LinkedValue Evaluate(Constant constant) => _evaluator.Evaluate(constant);
 
-    /// <summary>The same, but false for a constant that is computed from an address and is none of these: code can compute it.</summary>
+    /// <summary>The same, but false for a constant that is computed from an address and is none of these: only code can compute it.</summary>
     public bool TryEvaluate(Constant constant, out LinkedValue value)
     {
         try

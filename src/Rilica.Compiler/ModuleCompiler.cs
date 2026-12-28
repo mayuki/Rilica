@@ -746,6 +746,11 @@ internal sealed partial class ModuleCompiler
                     NarrowComputations.Run(target.Function);
                     ElementSums.Run(target.Function);
                     PointLanes.Run(target.Function);
+                    if (UsesHostAddresses)
+                    {
+                        ConstantsOfAddresses.Run(Program, target.Function);
+                    }
+
                     VectorGroups.Run(target.Function);
                     VectorExpansions.Run(target.Function);
                     FunctionLowering.Lower(this, target.Function);

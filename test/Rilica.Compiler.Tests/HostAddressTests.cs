@@ -636,6 +636,34 @@ public unsafe class HostAddressTests
             define i64 @negated_twice() {
               ret i64 sub (i64 sub (i64 0, i64 ptrtoint (ptr @a to i64)), i64 ptrtoint (ptr @b to i64))
             }
+            define i8 @lowest_byte_flipped() {
+              ret i8 xor (i8 trunc (i64 ptrtoint (ptr @b to i64) to i8), i8 85)
+            }
+            define i8 @lowest_byte_of_flipped() {
+              ret i8 trunc (i64 xor (i64 ptrtoint (ptr @b to i64), i64 85) to i8)
+            }
+            define i64 @on_some_ways(i32 %of) {
+            entry:
+              switch i32 %of, label %other [ i32 0, label %join
+                                             i32 1, label %join
+                                             i32 2, label %two ]
+            two:
+              br label %join
+            other:
+              br label %join
+            join:
+              %value = phi i64 [ xor (i64 ptrtoint (ptr @a to i64), i64 7), %entry ], [ xor (i64 ptrtoint (ptr @a to i64), i64 7), %entry ], [ 5, %two ], [ xor (i64 ptrtoint (ptr @b to i64), i64 9), %other ]
+              ret i64 %value
+            }
+            define i64 @called(i64 %unflipped) {
+              %is = icmp eq i64 %unflipped, 0
+              br i1 %is, label %call, label %no
+            call:
+              %result = call i64 inttoptr (i64 xor (i64 ptrtoint (ptr @place to i64), i64 0) to ptr)(i32 1)
+              ret i64 %result
+            no:
+              ret i64 0
+            }
             """);
         const long Key = -1234567890123;
         long a = program.Call<long>("place", 0), b = program.Call<long>("place", 1), place = program.Call<long>("place_of_place");
@@ -645,6 +673,53 @@ public unsafe class HostAddressTests
         Assert.Equal((int)a ^ 77, program.Call<int>("half_flipped"));
         Assert.Equal(a + b, program.Call<long>("summed"));
         Assert.Equal(-a - b, program.Call<long>("negated_twice"));
+        Assert.Equal((byte)(b ^ 85), (byte)program.Call<int>("lowest_byte_flipped"));
+        Assert.Equal((byte)(b ^ 85), (byte)program.Call<int>("lowest_byte_of_flipped"));
+        Assert.Equal([a ^ 7, a ^ 7, 5, b ^ 9], Enumerable.Range(0, 4).Select(of => program.Call<long>("on_some_ways", of)));
+        Assert.Equal(b, program.Call<long>("called", 0L));
+    }
+
+    /// <summary>Hashes and marks of the addresses of functions and variables, which clang makes constants of in many forms.</summary>
+    [Theory]
+    [InlineData("-O1")]
+    [InlineData("-O2")]
+    [InlineData("-O3")]
+    public void AHashOfAddressesIsComputedAsFromVariables(string level)
+    {
+        const string Names = "A(f) A(g) A(&x) A(&y[3])";
+        const string Forms = """
+            F(0, (unsigned char)(p ^ 0x55)) F(1, (p ^ q) & 12) F(2, (unsigned short)(p ^ (p >> 7))) F(3, (int)(p * 31 ^ q)) F(4, (p ^ q) == 16)
+            F(5, (short)~(p | q)) F(6, (p + q) >> 3) F(7, (unsigned)p % 97) F(8, (signed char)(p ^ q ^ 0x80)) F(9, ((p >> 4) ^ (q >> 9)) & 63)
+            F(10, (p ^ 1) < (q ^ 1)) F(11, (long)(p << 33 ^ q) >> 40) F(12, p & 1 ? p : q ^ 3) F(13, (double)(unsigned char)(p ^ q)) F(14, -p ^ q)
+            """;
+        using var program = CompiledProgram.Build(
+            $$"""
+            typedef unsigned long u;
+            long f(long a) { return a + 1; }
+            long g(long a) { return a * 3; }
+            long x, y[9];
+            #define F(n, e) case n: return (u)(e);
+            static inline __attribute__((always_inline)) u of(int form, u p, u q) { switch (form) { {{Forms}} } return 0; }
+            void *volatile places[] = { f, g, &x, &y[3] };
+            u by_variables(int form, int one, int other) { return of(form, (u)places[one], (u)places[other]); }
+            u by_constants(int form, int one, int other)
+            {
+                switch (one * 4 + other)
+                {
+            #define A(n) (u)n
+            {{string.Concat(from one in Enumerable.Range(0, 4) from other in Enumerable.Range(0, 4) select $"case {(one * 4) + other}: return of(form, {Names.Split(") ")[one].TrimEnd(')')}), {Names.Split(") ")[other].TrimEnd(')')}));\n")}}
+                }
+                return 0;
+            }
+            """,
+            new CompiledProgram.Options { ClangOptions = [level], Triple = Clang.TripleAArch64, Link = static options => options.AddressModel = AddressModel.Host });
+        for (int form = 0; form < 15; form++)
+        {
+            for (int pair = 0; pair < 16; pair++)
+            {
+                Assert.Equal((form, pair, program.Call<long>("by_variables", form, pair / 4, pair % 4)), (form, pair, program.Call<long>("by_constants", form, pair / 4, pair % 4)));
+            }
+        }
     }
 
     /// <summary>
