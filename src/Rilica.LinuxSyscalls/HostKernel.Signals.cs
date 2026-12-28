@@ -72,11 +72,18 @@ internal static unsafe partial class HostKernel
     {
         // (sigset_t, which glibc has the most of)
         ulong* set = stackalloc ulong[WordsOfSignalSet];
-        if (!HasProcesses || pthread_sigmask(0, null, set) != 0)
-        {
-            return 0;
-        }
+        return !HasProcesses || pthread_sigmask(0, null, set) != 0 ? 0 : ReadSet(set);
+    }
 
+    /// <summary>What has come to the process and all of its threads block (<see cref="FindBlocked"/>), a bit for each signal.</summary>
+    public static ulong FindPending()
+    {
+        ulong* set = stackalloc ulong[WordsOfSignalSet];
+        return !HasProcesses || sigpending(set) != 0 ? 0 : ReadSet(set);
+    }
+
+    private static ulong ReadSet(ulong* set)
+    {
         if (!s_isMacOS)
         {
             return *set;
@@ -250,6 +257,21 @@ internal static unsafe partial class HostKernel
         }
     }
 
+    /// <summary>
+    /// Ends the process by a signal, as the system does where nobody has said otherwise. It returns where the system does not:
+    /// the first process of a container is not ended so.
+    /// </summary>
+    public static void EndBy(int signal)
+    {
+        int number = SystemNumberOf(signal);
+        lock (s_usedSignals)
+        {
+            SetAction(number, ActionOf(Default));
+            Unblock(SignalSet.Of(signal));
+            _ = PosixThreads.Send(PosixThreads.Self(), number);
+        }
+    }
+
     /// <summary>What the system does about a signal without a handler.</summary>
     private static byte[] ActionOf(byte handler)
     {
@@ -302,6 +324,9 @@ internal static unsafe partial class HostKernel
 #pragma warning disable IDE1006 // The names are the C library's
     [LibraryImport("libc", SetLastError = true)]
     private static partial int sigaction(int signal, void* action, void* before);
+
+    [LibraryImport("libc")]
+    private static partial int sigpending(void* set);
 
     [LibraryImport("libc")]
     private static partial int pthread_sigmask(int how, void* set, void* before);

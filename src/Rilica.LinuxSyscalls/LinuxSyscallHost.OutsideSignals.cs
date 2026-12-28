@@ -67,6 +67,8 @@ public sealed partial class LinuxSyscallHost
     /// <summary>Has signals come to the program that it blocks, or that it is about to wait for.</summary>
     private void Keep(ulong signals)
     {
+        // (one that has the program go on takes back what would stop it, if that waits)
+        signals |= (signals & SignalSet.Stops) != 0 ? SignalSet.Of(SignalSet.Continue) : 0;
         ulong others = signals & ~Volatile.Read(ref _kept);
         if (others == 0 || !(IsTheProcess || StartsProcesses) || (others &= HostKernel.SignalsToTell) == 0)
         {
@@ -156,7 +158,7 @@ public sealed partial class LinuxSyscallHost
         isBeingCollected = false;
         foreach (var (number, child) in _children)
         {
-            if (HostKernel.Wait(Process, number, AllNews, out var found) < 0)
+            if (child.IsForgotten || HostKernel.Wait(Process, number, AllNews, out var found) < 0)
             {
                 isBeingCollected = true;
                 continue;

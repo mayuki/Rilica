@@ -3991,18 +3991,20 @@ a thread is, and tells of a signal on one of its own threads (`PosixSignalRegist
 host has it come to the program, as if the program had sent it itself, and all that is said above is so for it
 (`LinuxSyscallHost.OutsideSignals.cs`, `HostKernel.Signals.cs`).
 
-- **Only what the program has said something about is taken from the system.** It has a handler for the signal, blocks it,
-  waits for it (`sigwait`) or reads it from a descriptor. About all others the process does what it did before. So a
-  program that knows nothing of signals ends by Ctrl+C at once, wherever it is. (One that has a handler for `SIGINT` goes on
-  in a loop that neither makes a system call nor reads a volatile variable: natively the handler would run there.) musl
-  blocks all signals for some instructions of its own, as a thread is started. It says so in the call
-  (`eng/musl/src/signal/block.c`), or .NET would have to tell every program with threads of all signals.
+- **Only what the program has said something about is taken from the system.** It has a handler for the signal, blocks it
+  (also only while a handler runs, by `sa_mask`, or while a call waits, by `sigsuspend` or `ppoll`), waits for it
+  (`sigwait`) or reads it from a descriptor. About all others the process does what it did before. So a program that knows
+  nothing of signals ends by Ctrl+C at once, wherever it is. (One that has a handler for `SIGINT` goes on in a loop that
+  neither makes a system call nor reads a volatile variable: natively the handler would run there.) musl blocks all signals
+  for some instructions of its own, as a thread is started. It says so in the call (`eng/musl/src/signal/block.c`), or .NET
+  would have to tell every program with threads of all signals.
 - **What the system does about a signal is set by the host itself** (`sigaction`). .NET has no way to ignore one, and does
   not put its handler in the place of what it once found ignored: a program that `nohup` has started, and that sets a
   handler for `SIGHUP`, would never have that called. The handler is .NET's own, which it has for `SIGCONT` from the start.
-- **What the program has no handler for ends it as if nobody had taken the signal**: .NET sends it to the process once more,
-  and whoever has started the program is told that a signal has ended it. Where a signal comes after the program has ended,
-  while .NET ends the process, that ends by it only if it is still there a second later.
+- **What the program has no handler for ends it as if nobody had taken the signal**: it is sent to the process once more,
+  also where it had to wait until the program did not block it any more, and whoever has started the program is told that a
+  signal has ended it. (One that the program sends itself ends it with the exit code 128 and its number.) Where a signal
+  comes after the program has ended, while .NET ends the process, that ends by it only if it is still there a second later.
 - **A program that stops itself** does so with all its threads. One that has changed the terminal has a handler for Ctrl+Z,
   puts the terminal in order there, and has the signal do then what it does without a handler (`raise(SIGTSTP)`). It goes on
   from there with `SIGCONT`.
@@ -4026,6 +4028,10 @@ What is not as natively:
   user of the program's own process.
 - **It is not there when `kill` returns in the other process.** A program that has a command send it a signal
   (`system("kill -USR1 $PPID")`) may go on a little before its handler runs.
+- **`SIGCHLD` that another process sends** by `kill` is not told to a program that has started any itself: it says nothing
+  of these. `SA_NOCLDWAIT` does nothing, and the program has to wait for those that have ended.
+- **A read of a console of Windows** that has begun before the program had a handler for anything is not ended by Ctrl+C.
+  (It is another thread that sets the handler then.) And what was typed of a line before Ctrl+C is still in it afterwards.
 - **Several that come close together may be one.** So it is with `SIGCHLD` on Linux too, and a program asks in a loop who has
   ended (`waitpid` with `WNOHANG`). What a program went through that has ended meanwhile (it was stopped, and went on) may
   not be told.

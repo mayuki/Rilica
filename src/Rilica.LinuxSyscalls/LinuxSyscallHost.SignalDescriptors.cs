@@ -109,7 +109,6 @@ public sealed partial class LinuxSyscallHost
             return Error(LinuxErrno.Invalid);
         }
 
-        Keep(asked);
         if ((int)descriptor != -1)
         {
             lock (_lock)
@@ -119,6 +118,7 @@ public sealed partial class LinuxSyscallHost
                     case null:
                         return Error(LinuxErrno.BadDescriptor);
                     case SystemDescriptor { Signals: { } queue }:
+                        Keep(asked);
                         queue.Signals = asked;
                         queue.Tell(0);
                         return descriptor;
@@ -141,6 +141,7 @@ public sealed partial class LinuxSyscallHost
             return result;
         }
 
+        Keep(asked);
         var made = new SignalQueue(this, own, CurrentSignals.Group, asked);
         ImmutableInterlocked.Update(ref _signalQueues, static (queues, queue) => queues.Add(queue), made);
         made.Tell(0);

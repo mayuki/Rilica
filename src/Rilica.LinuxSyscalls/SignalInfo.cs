@@ -23,6 +23,9 @@ internal readonly record struct SignalInfo(int Number, int Code, int Process = 0
     // (the members of siginfo_t that AArch64 and x64 have at one place: a union begins at 16)
     private const int ErrorAt = 4, CodeAt = 8, ProcessAt = 16, UserAt = 20, ValueAt = 24, AddressAt = 16;
 
+    /// <summary>Whether it has come to the process from another one, or from the system: who has sent it is not known.</summary>
+    public bool IsFromOutside => Code == ByUser && Process == 0;
+
     /// <summary>What a program sends itself with the bytes of its own (<c>rt_sigqueueinfo</c>).</summary>
     public static SignalInfo Read(int number, ReadOnlySpan<byte> from) => new(
         number,
@@ -162,6 +165,9 @@ internal static class SignalSet
     /// <summary>The first of the signals of which as many wait as were sent. Of one before it no more than one does.</summary>
     public const int FirstQueued = 32;
 
+    /// <summary>Those that stop a program: <see cref="Stop"/>, <c>SIGTSTP</c>, <c>SIGTTIN</c> and <c>SIGTTOU</c>.</summary>
+    public const ulong Stops = 1ul << (Stop - 1) | 1ul << 19 | 1ul << 20 | 1ul << 21;
+
     /// <summary>What no program keeps from itself.</summary>
     public const ulong Unblockable = 1ul << (Kill - 1) | 1ul << (Stop - 1);
 
@@ -188,6 +194,9 @@ internal sealed class PendingSignals
         Set |= bit;
         return true;
     }
+
+    /// <summary>The first one of a kind, which is there.</summary>
+    public SignalInfo Find(int number) => _signals.Find(signal => signal.Number == number);
 
     /// <summary>Takes the first one of a kind, which is there.</summary>
     public SignalInfo Take(int number)

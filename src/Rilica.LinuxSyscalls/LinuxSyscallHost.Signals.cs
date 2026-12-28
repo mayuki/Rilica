@@ -111,6 +111,7 @@ public sealed partial class LinuxSyscallHost
     /// <param name="sender">The thread that sends it, if it is one of them.</param>
     private void Raise(in SignalInfo signal, ThreadGroup group, ThreadSignals? to = null, ThreadSignals? sender = null)
     {
+        ForgetOpposite(signal.Number, group);
         ThreadSignals? taker;
         List<ThreadSignals> woken;
         bool endsProgram;
@@ -157,10 +158,47 @@ public sealed partial class LinuxSyscallHost
         {
             // (the thread that takes it may be where nothing wakes it, or compute; the one that this is may be none of the
             // program's, and goes on)
+            EndProcessBy(signal);
             EndProgram(128 + signal.Number);
         }
 
         Wake(woken);
+    }
+
+    /// <summary>
+    /// Forgets those that would stop a program that is to go on now, and the other way round. Linux does so as the signal
+    /// comes, whatever the program does about it and whoever blocks it.
+    /// </summary>
+    private void ForgetOpposite(int signal, ThreadGroup group)
+    {
+        ulong opposite = signal == SignalSet.Continue ? SignalSet.Stops : (SignalSet.Stops & SignalSet.Of(signal)) != 0 ? SignalSet.Of(SignalSet.Continue) : 0;
+        if (opposite == 0 || !HasSignals)
+        {
+            return;
+        }
+
+        lock (_signalLock)
+        {
+            for (; opposite != 0; opposite &= opposite - 1)
+            {
+                _signals -= group.Forget(BitOperations.TrailingZeroCount(opposite) + 1);
+            }
+        }
+
+        TellSignalQueues();
+    }
+
+    /// <summary>
+    /// Ends the process by a signal that another one has sent it, as if nobody had kept it from that: whoever has started it is
+    /// told so. This returns for any other signal, which ends the program with an exit code, and where the system does
+    /// not end the process by it (the first one of a container).
+    /// </summary>
+    private void EndProcessBy(in SignalInfo signal)
+    {
+        if (signal.IsFromOutside && IsTheProcess && HostKernel.HasProcesses)
+        {
+            HostKernel.EndBy(signal.Number);
+        }
     }
 
     /// <summary>Whether a signal stops the program (<c>SIGTSTP</c>, <c>SIGSTOP</c>), which is all of a process then that can be stopped.</summary>
@@ -382,6 +420,7 @@ public sealed partial class LinuxSyscallHost
                     switch (found.EffectOf(next))
                     {
                         case SignalEffect.End:
+                            EndProcessBy(pending.Find(next));
                             throw new LinuxExitException(128 + next);
                         case SignalEffect.Handler:
                             restarts = from is null ? endsWait && found.Restarts : restarts;
@@ -496,6 +535,7 @@ public sealed partial class LinuxSyscallHost
     {
         var thread = CurrentSignals;
         var call = thread.Call ?? throw new InvalidOperationException("The program asks for a handler to call, and there is none.");
+        Keep(thread.Mask);
         _memory.WriteInt64(words, call.Signal.Number);
         _memory.WriteInt64(words + 8, call.Action.Handler);
         _memory.WriteInt64(words + 16, call.Result);
@@ -515,7 +555,9 @@ public sealed partial class LinuxSyscallHost
     private long FinishHandler(long mask)
     {
         var thread = CurrentSignals;
-        ChangeMask(thread, (ulong)_memory.ReadInt64(mask));
+        ulong after = (ulong)_memory.ReadInt64(mask);
+        Keep(after & ~thread.Mask);
+        ChangeMask(thread, after);
         return HasSignals && TakeHandler(thread, endsWait: false) ? 1 : 0;
     }
 
@@ -585,6 +627,7 @@ public sealed partial class LinuxSyscallHost
 
         ulong signals = (ulong)_memory.ReadInt64(mask);
         ulong before = thread.Mask;
+        Keep(signals & ~before);
         ChangeMask(thread, signals);
         thread.MaskAfterCall = before;
         return true;
@@ -859,7 +902,9 @@ public sealed partial class LinuxSyscallHost
 
         var thread = CurrentSignals;
         Span<byte> bytes = stackalloc byte[8];
-        BinaryPrimitives.WriteUInt64LittleEndian(bytes, (thread.Pending.Set | thread.Group.Pending.Set) & thread.Mask);
+        ulong heldBack = Volatile.Read(ref _heldBack);
+        ulong come = thread.Pending.Set | thread.Group.Pending.Set | (heldBack == 0 ? 0 : HostKernel.FindPending() & heldBack);
+        BinaryPrimitives.WriteUInt64LittleEndian(bytes, come & thread.Mask);
         bytes[..(int)maskSize].CopyTo(_memory.GetWritableSpan(signals, (int)maskSize));
         return 0;
     }

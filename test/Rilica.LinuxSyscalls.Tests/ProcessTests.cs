@@ -164,6 +164,56 @@ public sealed class ProcessTests : IDisposable
         Assert.Equal("0", program.Output);
     }
 
+    /// <summary>One thread waits for a process, and another one asks for any: whichever is told of the end, the signal comes once.</summary>
+    [Fact]
+    public void TellTheProgramOfAnEndThatTwoThreadsAskFor()
+    {
+        Assert.SkipWhen(OperatingSystem.IsWindows(), HasNoProcesses);
+        using var program = Build(
+            """
+            #include <pthread.h>
+            #include <signal.h>
+            #include <spawn.h>
+            #include <stdatomic.h>
+            #include <stdio.h>
+            #include <sys/wait.h>
+            #include <unistd.h>
+            static atomic_int count, ends;
+            static void note(int signal) { count++; }
+            static void *asks(void *argument)
+            {
+                while (!ends) waitpid(-1, 0, WNOHANG);
+                return 0;
+            }
+
+            int main(void)
+            {
+                pthread_t thread;
+                signal(SIGCHLD, note);
+                pthread_create(&thread, 0, asks, 0);
+                int bad = 0;
+                for (int i = 1; i <= 300; i++)
+                {
+                    char *arguments[] = { "sh", "-c", ":", 0 }, *variables[] = { 0 };
+                    pid_t child;
+                    posix_spawn(&child, "/bin/sh", 0, 0, arguments, variables);
+                    while (waitpid(child, 0, 0) > 0) { }
+                    for (int j = 0; j < 200 && count < i; j++) usleep(1000);
+                    if (count != i) bad++;
+                    count = i;
+                }
+
+                ends = 1;
+                pthread_join(thread, 0);
+                printf("%d", bad);
+                return 0;
+            }
+            """, AddressModel.Host);
+
+        Assert.Equal(0, program.Run());
+        Assert.Equal("0", program.Output);
+    }
+
     [Theory]
     [InlineData(AddressModel.Host)]
     [InlineData(AddressModel.Isolated)]

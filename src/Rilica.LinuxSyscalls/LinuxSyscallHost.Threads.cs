@@ -87,7 +87,8 @@ public sealed partial class LinuxSyscallHost
         }
 
         // (a handler may be what changes it, if anything is that calls one)
-        if (time is null && !CurrentSignals.Group.Timer.IsSet)
+        var group = CurrentSignals.Group;
+        if (time is null && !group.Timer.IsSet && !(_hasHandlers && group.HasSenders))
         {
             throw new InvalidOperationException($"The program waits at 0x{address:x} for another thread, and there is none: it would wait forever.");
         }

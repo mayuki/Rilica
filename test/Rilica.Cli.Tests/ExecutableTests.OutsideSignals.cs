@@ -18,6 +18,7 @@ public sealed partial class ExecutableTests
         #include <errno.h>
         #include <poll.h>
         #include <pthread.h>
+        #include <semaphore.h>
         #include <signal.h>
         #include <spawn.h>
         #include <stdio.h>
@@ -147,6 +148,8 @@ public sealed partial class ExecutableTests
                 ONE(XCPU), ONE(VTALRM), ONE(PROF), ONE(WINCH), ONE(SYS), ONE(CHLD)
             };
 
+            static char **program;
+
             static void each(void)
             {
                 for (int i = 0; i < sizeof all / sizeof *all; i++)
@@ -273,10 +276,101 @@ public sealed partial class ExecutableTests
                 puts("lives");
             }
 
+            static void says(int signal) { write(1, "in\n", 3); }
+            static void takes_long(int signal)
+            {
+                ask_and_wait("TERM");
+                for (int i = 0; i < 3; i++) nap();
+                says(signal);
+            }
+
+            static void set_with_term(int signal, void (*handler)(int))
+            {
+                struct sigaction action = { .sa_handler = handler };
+                sigaddset(&action.sa_mask, SIGTERM);
+                sigaction(signal, &action, 0);
+            }
+
+            /* A handler that is not to be cut short */
+            static void holds(void)
+            {
+                set_with_term(SIGUSR2, takes_long);
+                ask("USR2");
+                for (int i = 0; i < 100; i++) nap();
+                puts("lives");
+            }
+
+            /* A wait that is not to be ended by all, and after which that is so again */
+            static void suspends(void)
+            {
+                sigset_t some;
+                sigemptyset(&some);
+                sigaddset(&some, SIGTERM);
+                set(SIGUSR2, says, 0);
+                start_script("sleep .3; kill -TERM $PPID; sleep .3; kill -USR2 $PPID");
+                sigsuspend(&some);
+                puts("lives");
+            }
+
+            static void polls(void)
+            {
+                sigset_t some;
+                sigemptyset(&some);
+                sigaddset(&some, SIGTERM);
+                set(SIGUSR2, says, 0);
+                start_script("sleep .3; kill -TERM $PPID; sleep .3; kill -USR2 $PPID");
+                ppoll(0, 0, 0, &some);
+                puts("lives");
+            }
+
+            /* Whoever has started it is told that a signal has ended it, also where that waited */
+            static void dies_late(void)
+            {
+                sigset_t pending;
+                change(SIG_BLOCK, SIGTERM);
+                start_script("kill -TERM $PPID");
+                do sigpending(&pending); while (!sigismember(&pending, SIGTERM));
+                change(SIG_UNBLOCK, SIGTERM);
+                puts("lives");
+            }
+
+            static void starts(void)
+            {
+                int found;
+                waitpid(start((char *[]) { program[0], program[1], "dies_late", 0 }, 1, 0), &found, 0);
+                printf("%d %d\n", WIFSIGNALED(found), WTERMSIG(found));
+            }
+
+            /* What is to go on does not stop any more */
+            static void goes_on(void)
+            {
+                sigset_t pending;
+                change(SIG_BLOCK, SIGTSTP);
+                ask("TSTP");
+                do sigpending(&pending); while (!sigismember(&pending, SIGTSTP));
+                ask("CONT");
+                do sigpending(&pending); while (sigismember(&pending, SIGTSTP));
+                change(SIG_UNBLOCK, SIGTSTP);
+                puts("on");
+            }
+
+            /* The one thread waits for what a handler does */
+            static sem_t semaphore;
+            static void posts(int signal) { sem_post(&semaphore); }
+            static void waits_for_handler(void)
+            {
+                sem_init(&semaphore, 0, 0);
+                set(SIGUSR2, posts, 0);
+                ask("USR2");
+                while (sem_wait(&semaphore)) { }
+                puts("posted");
+            }
+
             int main(int argc, char **argv)
             {
                 static const struct { const char *name; void (*run)(void); } ways[] = {
-                    { "each", each }, { "server", server }, { "computes", computes }, { "blocks", blocks }, { "waits", waits }, { "reads", reads },
+                    { "holds", holds }, { "suspends", suspends }, { "polls", polls }, { "starts", starts }, { "dies_late", dies_late },
+                    { "goes_on", goes_on }, { "waits_for_handler", waits_for_handler }, { "each", each }, { "server", server }, { "computes", computes }, { "blocks", blocks }, { "waits", waits }, { "reads", reads },
                     { "changes", changes }, { "once", once }, { "others", others }
                 };
 
@@ -284,6 +378,7 @@ public sealed partial class ExecutableTests
                 set(SIGINT, SIG_DFL, 0);
                 set(SIGQUIT, SIG_DFL, 0);
                 set(SIGHUP, SIG_DFL, 0);
+                program = argv + 2;
                 for (int i = 0; i < sizeof ways / sizeof *ways; i++)
                 {
                     if (!strcmp(argv[1], ways[i].name)) ways[i].run();
@@ -305,10 +400,16 @@ public sealed partial class ExecutableTests
             changes: 1, 2, {endedByUser2}
             once: 1, 130
             others: 143
+            holds: in, 143
+            suspends: in, 143
+            polls: in, 143
+            starts: 1 15, 0
+            goes_on: on, 0
+            waits_for_handler: posted, 0
             """,
             way =>
             {
-                var (code, output) = RunWithSignals(ProgramWith(way));
+                var (code, output) = RunWithSignals(ProgramWith([way, .. ProgramWith()]));
                 return $"{output.Replace("\n", ", ")}{code}";
             });
     }
@@ -541,6 +642,9 @@ public sealed partial class ExecutableTests
                 }
 
                 ask_and_wait("INT");
+                ask("TERM");
+                sigset_t pending;
+                do sigpending(&pending); while (!sigismember(&pending, SIGTERM));
                 puts("lives");
                 set(SIGINT, note, 0);
                 set(SIGTERM, note, 0);

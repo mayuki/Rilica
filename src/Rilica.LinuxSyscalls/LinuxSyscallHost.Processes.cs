@@ -37,6 +37,9 @@ public sealed partial class LinuxSyscallHost
 
         /// <summary>What a wait would tell of it that the program had the signal for (<c>CLD_EXITED</c> and those after it), or 0.</summary>
         public int Told { get; set; }
+
+        /// <summary>Whether it is not there any more, and the program asks for it as for one that it has not started.</summary>
+        public bool IsForgotten { get; set; }
     }
 
     private readonly HashSet<string> _toldOfPrograms = [];
@@ -697,11 +700,18 @@ public sealed partial class LinuxSyscallHost
         return Math.Min(result, 0);
     }
 
-    private void Forget(int child)
+    /// <summary>
+    /// Has nobody wait any more for a process that is not there. It may be that another thread has just waited for it, which
+    /// has the program be told of that yet (<see cref="NoteCollected"/>).
+    /// </summary>
+    private void Forget(int process)
     {
         lock (_children)
         {
-            _children.Remove(child);
+            if (_children.TryGetValue(process, out var child))
+            {
+                child.IsForgotten = true;
+            }
         }
     }
 
@@ -775,7 +785,7 @@ public sealed partial class LinuxSyscallHost
     {
         lock (_children)
         {
-            return _children.ContainsKey(process);
+            return _children.TryGetValue(process, out var child) && !child.IsForgotten;
         }
     }
 
@@ -785,7 +795,7 @@ public sealed partial class LinuxSyscallHost
         long asked = group == 0 ? HostKernel.GetGroup(0) : -(long)group;
         lock (_children)
         {
-            return [.. _children.Keys.ToArray().Where(child => group == -1 || GroupOf(child) == asked)];
+            return [.. _children.Where(static child => !child.Value.IsForgotten).Select(static child => child.Key).ToArray().Where(child => group == -1 || GroupOf(child) == asked)];
         }
 
         long GroupOf(int child)
@@ -801,9 +811,12 @@ public sealed partial class LinuxSyscallHost
     {
         lock (_children)
         {
-            foreach (int child in _children.Keys)
+            foreach (var (number, child) in _children)
             {
-                HostKernel.Wait(child, (int)NoHang, out _, null);
+                if (!child.IsForgotten)
+                {
+                    HostKernel.Wait(number, (int)NoHang, out _, null);
+                }
             }
 
             _children.Clear();
