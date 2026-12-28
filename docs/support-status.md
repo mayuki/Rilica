@@ -19,8 +19,8 @@ was found](#how-this-was-found) says how, so that it can be done again.
 | | | Missing |
 |---|---|---|
 | C | Yes | Atomic 128 bits; how numbers are rounded ([C, C++ and Rust](#c-c-and-rust)) |
-| C++ | Partly | **Exceptions**, so all of it is compiled with `-fno-exceptions` |
-| Rust | Partly | Unwinding: `panic=abort`, and the standard library built as bitcode |
+| C++ | Partly | Exceptions for WebAssembly. For Linux they work, but a libc++ and a libc++abi have to be built as bitcode first |
+| Rust | Partly | Unwinding is not tried yet: `panic=abort`, and the standard library built as bitcode |
 | Vectors | Yes | Those of the IR whose length a processor decides (SVE), and operations with a mask |
 | `arm_neon.h` | Yes | Four small extensions and three kinds of ciphers ([AArch64](#aarch64)) |
 | Assembly for AArch64 | Yes | 16-byte atomic operations; what the processor that a program finds does not have |
@@ -54,7 +54,7 @@ One function was compiled for each instruction, type and intrinsic. What is not 
 
 | | | On a hit | Where it comes from |
 |---|---|---|---|
-| `invoke`, `landingpad`, `resume` | No | Error | C++ with exceptions, Rust with `panic=unwind`, C's `cleanup` attribute with `-fexceptions` |
+| `invoke`, `landingpad`, `resume` | For `aarch64-*-linux-*`: [yes](design.md#exceptions-of-the-programs-language). For WebAssembly: no | Error | C++ with exceptions, Rust with `panic=unwind`, C's `cleanup` attribute with `-fexceptions` |
 | `catchswitch`, `catchpad`, `catchret`, `cleanuppad`, `cleanupret` | No | Error | C++ for WebAssembly's own exceptions, and for Windows |
 | `atomicrmw` with `uinc_wrap`, `udec_wrap`, `usub_cond`, `usub_sat` | No | Error | Hardly anything in C |
 | Atomic operations on more than 8 bytes: `cmpxchg`, `atomicrmw`, `load atomic`, `store atomic` | No | Error. The last two compile for a program that one thread runs, and in a function that nothing uses | `_Atomic __int128`, `_Atomic long double`, lists without a lock that keep a counter beside a pointer |
@@ -82,7 +82,7 @@ error with their name:
 | Integers | `sshl.sat`, `ushl.sat`, `*.fix`, `*.fix.sat`; `*.with.overflow` of vectors | `_Sat`, `_Accum` and `_Fract` of embedded C |
 | Floating point | `frexp` (but the function `frexp()` works), `sincospi`; `canonicalize` of vectors; `modf` and `sincos` of `half` and of vectors; **`is.fpclass` of vectors**; `powi` with an exponent of 64 bits | `__builtin_frexp`. The one in bold comes of plain C: a loop with `__builtin_isnormal` or `__builtin_issubnormal`, once it is vectorized. `isnormal` of `<math.h>` works |
 | How floating point behaves | `get.rounding`, `set.rounding`, `get.fpenv`, `set.fpenv`, `get.fpmode`, `set.fpmode`, `arithmetic.fence` | `__builtin_flt_rounds`, `FLT_ROUNDS`, `-fprotect-parens` |
-| Exceptions | `eh.*` | C++ |
+| Exceptions | `eh.*`, but `eh.typeid.for` for `aarch64-*-linux-*` | C++ |
 | Counters | `readcyclecounter`, `readsteadycounter` | `__builtin_readcyclecounter`. In assembly `cntvct_el0` works |
 | Registers and the stack by name | `read_register`, `write_register`, `read_volatile_register`, `sponentry` | `__arm_rsr64`, `register ... asm("sp")`, `__builtin_sponentry` |
 | Checks and marks | `type.test`, `type.checked.load`, `annotation`, `ptr.annotation`, `allow.ubsan.check`, `ptrauth.*`, `hwasan.*`, `xray.*` | `-fsanitize=cfi`, `__attribute__((annotate))` in a function, arm64e |
@@ -96,9 +96,9 @@ error with their name:
 | | | On a hit | |
 |---|---|---|---|
 | C++ without exceptions | Yes | | libc++ has to be built as bitcode. The sysroot of `eng/musl` has none, wasi-sdk's has |
-| **C++ exceptions**, and destructors that run as one passes | No | Error (`landingpad`, `resume`) | |
+| **C++ exceptions**, and destructors that run as one passes | Partly | For WebAssembly an error (`landingpad`, `resume`) | [As exceptions of .NET](design.md#exceptions-of-the-programs-language), for Linux on AArch64, with libc++abi built as bitcode. One that nothing catches destroys what it passes before `std::terminate` is called. C# gets an `UnwindException` |
 | **Rust** with `panic=abort` | Yes | | The standard library built as bitcode (`-Zbuild-std=std,panic_abort`), by a rustc with this LLVM (1.98) |
-| Rust with `panic=unwind` (`catch_unwind`) | No | Error | |
+| Rust with `panic=unwind` (`catch_unwind`) | Not tried yet | | What it is compiled to is what C++'s exceptions are |
 | `setjmp`, `longjmp` | Yes | | [As exceptions of .NET](design.md#going-back-to-a-place-setjmp-and-longjmp) |
 | Threads, `_Thread_local` | Partly | Warning, then `EAGAIN` | In a program with addresses of the host. One with a memory of its own has one thread |
 | Atomic integers, pointers and floating point up to 64 bits | Yes | | With `#pragma omp atomic` |
@@ -164,7 +164,7 @@ for libraries without sources: bitcode is smaller and faster.
 | Calls of `printf`, `open` and others with any number of arguments | Yes | |
 | `switch` by a table | Yes | Error for two rare forms, where the code does not show which table it is or where it ends. A trap for one that compilers do not write: entries of two bytes that are read at any byte (`ldrh w9, [x10, x0]`) and overlap |
 | A function of the program's own named `__stack_chk_fail`, `__cxa_throw`, `__cxa_rethrow` or `_Unwind_Resume` that comes back to machine code | No | Trap: they are taken for functions that never do |
-| `setjmp`, thread-local variables (`.tdata`), constructors (`.init_array`), templates of C++ (COMDAT) | Not planned | Error |
+| `setjmp`, thread-local variables (`.tdata`), constructors (`.init_array`), templates and landing pads of C++ (COMDAT) | Not planned | Error |
 | What gcc or clang have in a library of their own: `__int128` division, `long double`, `__clear_cache`, atomic operations out of line | Not planned | Error. The last goes with `-mno-outline-atomics` |
 | Functions of glibc alone (`__printf_chk`, which `-D_FORTIFY_SOURCE` makes) | No | Error: a name that nothing defines |
 
@@ -344,11 +344,9 @@ what their packages depend on.
 
 Nothing of this is decided. It goes by the counts above, and by what the work is taken to be.
 
-1. **C++ exceptions and Rust's unwinding.** The largest gap that nothing goes around. `invoke` and `landingpad` can be
-   a `try` and a `catch` of .NET's, as [`longjmp`](design.md#going-back-to-a-place-setjmp-and-longjmp) is an exception
-   already; the runtime of libc++abi and Rust's (`_Unwind_RaiseException`, the tables of types) needs a counterpart,
-   and the sysroot a libc++. Large. Not known is what the code within a `try` loses: variables that are used on both
-   sides of it are not in registers for the JIT.
+1. **C++ exceptions and Rust's unwinding.** The largest gap that nothing went around. The compiler has them now
+   ([how](design.md#exceptions-of-the-programs-language)). What is missing is a libc++ in the sysroot, Rust's `std` with
+   `panic=unwind`, and a look at what it costs.
 2. **Signals of other processes**: `SIGTERM`, `SIGINT`, `SIGHUP`, `SIGCHLD`, `SIGWINCH`. .NET tells of them
    (`PosixSignalRegistration`), and the handlers of a program are called already for those that it sends itself. What
    is missing is the way from the one to the other, in a program that is all of its process. Servers would end in

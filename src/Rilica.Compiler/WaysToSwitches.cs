@@ -34,14 +34,15 @@ internal static class WaysToSwitches
 
     private static void Join(Function function, BasicBlock between, BasicBlock start)
     {
-        // What comes from the block may be known only to the phis at the start, and none of its ways may lead there already
+        // What comes from the block may be known only to the phis at the start, and none of its ways may lead there already. (One to a
+        // landing pad keeps its block: WaysToPads)
         var before = new HashSet<BasicBlock>(ReferenceEqualityComparer.Instance);
         foreach (var block in function.Blocks)
         {
             var targets = Dominators.SuccessorsOf(block.Terminator).ToHashSet<BasicBlock>(ReferenceEqualityComparer.Instance);
             if (targets.Contains(between))
             {
-                if (targets.Contains(start) || block.Terminator is IndirectBrInst)
+                if (targets.Contains(start) || block.Terminator is IndirectBrInst or BranchInst { IsOfLanding: true })
                 {
                     return;
                 }
