@@ -3315,7 +3315,8 @@ a `LinuxSyscallHost.Run` that returns the exit code.
   after the end, and 50,000 threads one after the other leave the process as large as 20,000 did.
 - **Files** are under one directory of the host (`RootDirectory`), which is the program's `/`; without it there are
   none. A path is followed by its text, and one that leaves the root is refused (`EACCES`), also where Linux would
-  stay at the root (`/..`). As with WASI a symbolic link of the host is followed wherever it leads: this is no
+  stay at the root (`/..`). Only where the system's own root is the program's (`FileSystemRoot`) does it stay there as
+  on Linux. As with WASI a symbolic link of the host is followed wherever it leads: this is no
   sandbox against a directory that has links out of it. A descriptor of a directory is its path as well: where the
   directory is given another name, or a link is put in its place, what is opened by the descriptor (`openat`) is what
   has the path then.
@@ -3371,12 +3372,18 @@ a `LinuxSyscallHost.Run` that returns the exit code.
   later, that directory itself among them. `readlink` tells the path of what is open, as Linux does, also on macOS,
   which has no links there, and of `/dev/stdout`, which on Linux leads to `/proc/self/fd/1`. Where the root is another
   directory than the system's, there is nothing of this but what is in it.
-    - A link to one of these is known where it is opened: images of containers have a server's `access.log` lead to
-      `/dev/stdout`. That is one more question to the system for each file that is opened (0.8 µs of 3.2). `stat` of
-      such a link tells of the process's.
-    - By any other way there the system finds the process's: a link to the directory (`ln -s /proc/self/fd here`,
-      `here/5`) or `/proc/self/root/proc/self/fd/5`. A name in the middle of a path would have to be looked up for
-      itself each time. So is all else in `/proc/self` the process's (`cwd`, `exe`).
+    - A link to one of these (`FollowToDescriptor`) leads there for every call that follows links: images of containers
+      have a server's `access.log` lead to `/dev/stdout`. The system would follow it to what the process has by the
+      number, and a `truncate` would cut off a file of .NET's or the memory of its compiled code. That is one more
+      question to the system for each path of such a call (a `stat` takes 1.6 times as long: 0.9 µs for 0.6). A link that
+      cannot be followed to its end is an error (`ELOOP` after 40), and never left to the system.
+    - So does a link to their directory (`ln -s /proc/self/fd here`, `here/5`; `/proc/self/root/proc/self/fd/5`,
+      `TakeDescriptorBehindLink`). Only a name of digits can be one of them, so other paths need not be asked about:
+      with one it takes another question, which is whether the directory before it is in `/proc` at all.
+    - By a link to a directory's number with a name behind it (`ln -s /proc/self/fd/5 here`, `here/name`) the system
+      still finds the process's own, which is hardly ever a directory (`ENOTDIR`). Every name in the middle of every
+      path would have to be asked about. `openat` and `chdir` of `here` work. So is all else in `/proc/self` the
+      process's (`cwd`, `exe`).
     - What a program has started with `posix_spawn` opens by such a path is what the program itself has by the number,
       not what an action before has put there (`adddup2`).
     - On macOS the host asks for what is open by its number and not by the path (`HostKernel.DescriptorAt`). All
@@ -3388,7 +3395,7 @@ a `LinuxSyscallHost.Run` that returns the exit code.
   every system and also where the root is a directory without it. Libraries look there for what the processor has
   (libdeflate, for its CRC-32 and Adler-32), and Linux's own file would tell them of the host's: the bits of x64's
   `cpuid`, taken for AArch64's, or an Arm processor with instructions that Rilica does not compile. It is opened by this
-  name, by those of the process's and the thread's number, and by a link to one of these; `stat` and a list of the directory
+  name, by those of the process's and the thread's number, and by links to these or to their directory; `stat` and a list of the directory
   know nothing of it. Beneath is a file without a name (`memfd_create`, elsewhere a temporary one that is deleted at once),
   which is the program's to read alone.
 - **A path as Windows writes it** (`C:\data`, `..\x`) is what a user has, and who calls a library. But the same text

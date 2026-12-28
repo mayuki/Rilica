@@ -141,6 +141,142 @@ public sealed class DescriptorPathTests : IDisposable
     }
 
     /// <summary>
+    /// A link to such a path leads to what the program has too. The system would follow it to what the process has by the
+    /// number, and cut off or change that: a file of .NET's own, or its memory.
+    /// </summary>
+    [Theory]
+    [InlineData(AddressModel.Isolated)]
+    [InlineData(AddressModel.Host)]
+    public void AreFollowedToFromALink(AddressModel model)
+    {
+        Assert.SkipWhen(OperatingSystem.IsWindows(), "What Windows' files have of this is tried with their paths.");
+        using var program = LinuxProgram.BuildWithLibc(
+            """
+            #define _GNU_SOURCE
+            #include <errno.h>
+            #include <fcntl.h>
+            #include <stdio.h>
+            #include <stdlib.h>
+            #include <string.h>
+            #include <sys/stat.h>
+            #include <unistd.h>
+
+            enum { Files = 20 };
+            static char name[64], text[4096];
+
+            static const char *of(const char *what, int number)
+            {
+                sprintf(name, "%s%d", what, number);
+                return name;
+            }
+
+            static int is(int result, const char *path, int fd)
+            {
+                struct stat one, other;
+                return result ? -errno : !stat(path, &one) && !fstat(fd, &other) && one.st_ino == other.st_ino;
+            }
+
+            int main(int count, char **arguments)
+            {
+                int files[Files];
+                struct stat status, before;
+                for (int i = 0; i < Files; i++) {
+                    files[i] = open(of("file", i), O_RDWR | O_CREAT, 0600);
+                    write(files[i], "0123456789", 10);
+                    sprintf(text, "/dev/fd/%d", files[i]);
+                    symlink(text, of("link", i));
+                }
+                mkdir("folder", 0700), close(open("folder/inner", O_RDWR | O_CREAT, 0600));
+                int folder = open("folder", O_RDONLY);
+                sprintf(text, "/dev/fd/%d", folder), symlink(text, "to folder"), symlink("link7", "to link"), symlink("/dev/fd/99", "to nothing");
+                symlink("/dev/fd", "to all");
+                for (text[0] = 0; strlen(text) < 300;) strcat(text, "../");
+                strcat(text, of("dev/fd/", files[10])), symlink(text, "past the root");
+                sprintf(text, "/dev/fd/%d/", files[11]), symlink(text, "to no folder");
+                symlink("/dev", "devices"), symlink(of("to all/", files[12]), "to one of all");
+                sprintf(text, "/dev/fd/%d", files[13]), symlink(text, "folder/linked"), sprintf(text, "/dev/fd/%d/linked", folder), symlink(text, "to linked");
+                sprintf(text, "/dev/fd/%d/inner", folder), symlink(text, "to inner"), sprintf(text, "to all/%d/inner", folder), symlink(text, "to all and inner");
+                mkdir("deep", 0700), mkdir("deep/er", 0700), symlink("deep/er", "short"), symlink("../../link14", "deep/er/up");
+                symlink("to itself", "to itself"), symlink("/dev/fd", "folder/all"), mkdir("deep/5", 0700), close(open("deep/5/6", O_RDWR | O_CREAT, 0600));
+
+                // Each is what the program has by the number, for every call that follows a link
+                int same = 0;
+                for (int i = 0; i < Files; i++) same += is(0, of("link", i), files[i]) == 1;
+                printf("%d %d\n", same, is(0, "to link", files[7]));
+                printf("%d", is(chmod("link3", 0640), "file3", files[3])), fstat(files[3], &status), printf(" %o\n", status.st_mode & 07777);
+                printf("%d", is(utimensat(AT_FDCWD, "link4", (struct timespec[2]) { { 1000 }, { 2000 } }, 0), "file4", files[4]));
+                fstat(files[4], &status), printf(" %d\n", (int)status.st_mtime);
+                printf("%d", truncate("link5", 5)), fstat(files[5], &status), printf(" %d\n", (int)status.st_size);
+                printf("%d", chown("link6", -1, getgid())), printf(" %d", access("link6", R_OK | W_OK)), printf(" %d", access("link6", X_OK)), printf(" %d\n", errno == EACCES);
+                if (count > 1) printf("%d", linkat(AT_FDCWD, "to link", AT_FDCWD, "one more", AT_SYMLINK_FOLLOW)), printf(" %d\n", is(0, "one more", files[7]));
+                int changed = 0;
+                for (int i = 0; i < Files; i++) {
+                    stat(of("file", i), &status);
+                    changed += status.st_size != 10 || (status.st_mode & 07777) != 0600 || status.st_mtime == 2000;
+                }
+                printf("%d\n", changed);
+
+                // The link itself is meant by the others
+                printf("%d", lstat("link8", &before)), printf(" %d", S_ISLNK(before.st_mode)), printf(" %d", (int)readlink("link8", text, sizeof text) > 8 && !strncmp(text, "/dev/fd/", 8));
+                printf(" %d", utimensat(AT_FDCWD, "link8", (struct timespec[2]) { { 1000 }, { 2000 } }, AT_SYMLINK_NOFOLLOW)), fstat(files[8], &status), printf(" %d", status.st_mtime != 2000);
+                lstat("link8", &status), printf(" %d\n", (int)status.st_mtime);
+                printf("%d", open("link8", O_RDONLY | O_NOFOLLOW)), printf(" %d", errno == ELOOP), printf(" %d", open("link8", O_RDWR | O_CREAT | O_NOFOLLOW, 0600)), printf(" %d", errno == ELOOP);
+                printf(" %d", open("link8", O_RDWR | O_CREAT | O_EXCL, 0600)), printf(" %d", errno == EEXIST);
+                printf(" %d", rename("link8", "moved")), printf(" %d", unlink("moved")), printf(" %d\n", access("file8", F_OK));
+
+                // One to a directory, or to what is not open
+                printf("%d", stat("to folder", &status)), printf(" %d", S_ISDIR(status.st_mode)), printf(" %d", stat("to folder/", &status)), printf(" %d", stat("to folder/.", &status));
+                printf(" %d", stat("link9/", &status)), printf(" %d", errno == ENOTDIR), printf(" %d", stat("link9/.", &status)), printf(" %d", errno == ENOTDIR);
+                printf(" %d", stat("to nothing", &status)), printf(" %d", errno == ENOENT), printf(" %d", truncate("to nothing", 0)), printf(" %d\n", errno == ENOENT);
+                printf("%d", is(0, "past the root", files[10])), printf(" %d", stat("to no folder", &status)), printf(" %d\n", errno == ENOTDIR);
+
+                // By a link before the last name, or by several, one of which is where another link is
+                printf("%d", is(0, of("to all/", files[12]), files[12])), printf(" %d", is(0, of("devices/fd/", files[12]), files[12]));
+                printf(" %d", is(0, "to one of all", files[12])), printf(" %d", is(0, "to linked", files[13])), printf(" %d", is(0, "short/up", files[14]));
+                printf(" %d", truncate(of("to all/", files[12]), 3)), fstat(files[12], &status), printf(" %d", (int)status.st_size);
+                printf(" %d", stat("to all/99", &status)), printf(" %d", errno == ENOENT), printf(" %d", stat("to itself", &status)), printf(" %d\n", errno == ELOOP);
+                sprintf(text, "to all/%d/inner", folder), printf("%d", stat(text, &status)), sprintf(text, "to all/%d/linked", folder), printf(" %d", is(0, text, files[13]));
+                sprintf(text, "to all/%d/all/%d", folder, files[15]), printf(" %d", is(0, text, files[15]));
+                sprintf(text, "to all/%d/none", files[15]), printf(" %d", stat(text, &status)), printf(" %d", errno == ENOTDIR);
+                printf(" %d", stat("to inner", &status)), printf(" %d", truncate("to all and inner", 7)), stat("folder/inner", &status), printf(" %d", (int)status.st_size);
+                printf(" %d", stat("deep/5/6", &status)), printf(" %d", stat("deep/5/7", &status)), printf(" %d\n", errno == ENOENT);
+                printf("%d", stat("to all/", &status)), printf(" %d", S_ISDIR(status.st_mode));
+                printf(" %d", chdir("to folder")), printf(" %d", access("inner", F_OK)), printf(" %s\n", strrchr(getcwd(text, sizeof text), '/'));
+                return 0;
+            }
+
+            """,
+            model);
+        program.Host.RootDirectory = LinuxSyscallHost.FileSystemRoot;
+        program.Host.CurrentDirectory = _directory;
+        if (OperatingSystem.IsLinux())
+        {
+            // (macOS makes no other name of what is open)
+            program.Host.Arguments.Add("link");
+        }
+
+        int code = program.Run();
+        string expected =
+            $"""
+            20 1
+            1 640
+            1 2000
+            0 5
+            0 0 -1 1
+            {(OperatingSystem.IsLinux() ? "0 1\n" : "")}3
+            0 1 1 0 1 2000
+            -1 1 -1 1 -1 1 0 0 0
+            0 1 0 0 -1 1 -1 1 -1 1 -1 1
+            1 -1 1
+            1 1 1 1 1 0 3 -1 1 -1 1
+            0 1 1 -1 1 0 0 7 0 -1 1
+            0 1 0 0 /folder
+
+            """;
+        Assert.Equal((expected, "", 0), (program.Output, program.Error, code));
+    }
+
+    /// <summary>
     /// macOS answers for <c>/dev/fd/5</c> now and then with the kind of another process's 5, or with an error, if both ask
     /// at the same time.
     /// </summary>
@@ -368,7 +504,7 @@ public sealed class DescriptorPathTests : IDisposable
                 sprintf(path, "/proc/%d/auxv", getpid());
                 sprintf(thread, "/proc/self/task/%ld/auxv", syscall(SYS_gettid));
                 printf("%d %d %d %d", look("/proc/self/auxv"), look("/proc/../proc/self/auxv"), look(path), look(thread));
-                printf(" %d", argc > 1 ? look(argv[1]) : 1);
+                printf(" %d %d", argc > 1 ? look(argv[1]) : 1, argc > 1 ? look(argv[2]) : 1);
                 printf(" %d", fails("/proc/self/auxv/", O_RDONLY));
 
                 int file = open("/proc/self/auxv", O_RDONLY);
@@ -384,12 +520,15 @@ public sealed class DescriptorPathTests : IDisposable
         program.Host.RootDirectory = hasAllFiles ? LinuxSyscallHost.FileSystemRoot : _directory;
         if (hasAllFiles && !OperatingSystem.IsWindows())
         {
-            string link = Path.Join(_directory, "link");
+            // (a link to the file, and one to the directory that it is in)
+            string link = Path.Join(_directory, "link"), self = Path.Join(_directory, "self");
             File.CreateSymbolicLink(link, "/proc/self/auxv");
+            File.CreateSymbolicLink(self, "/proc/self");
             program.Host.Arguments.Add(link);
+            program.Host.Arguments.Add(self + "/auxv");
         }
 
         int code = program.Run();
-        Assert.Equal(("1 1 1 1 1 20 13 13 20 17\n", "", 0), (program.Output, program.Error, code));
+        Assert.Equal(("1 1 1 1 1 1 20 13 13 20 17\n", "", 0), (program.Output, program.Error, code));
     }
 }
