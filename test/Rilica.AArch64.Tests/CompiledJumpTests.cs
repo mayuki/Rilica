@@ -1,4 +1,5 @@
 using System.Reflection;
+using Rilica.IR;
 using Rilica.Linker;
 using Rilica.TestSupport;
 using static Rilica.AArch64.Tests.MachineCodeProgram;
@@ -752,6 +753,88 @@ public sealed class CompiledJumpTests
         }
         """,
         model);
+
+    [Fact]
+    public void AnotherThreadMayWriteTheNumberBeforeItIsLoaded()
+    {
+        using var program = Build(
+            """
+                .globl shared
+            shared:
+                // atomic_int k = x & 1; switch (atomic_load(&k))
+                sub sp, sp, #16
+                add x9, sp, #12
+                and w8, w0, #1
+                stlr w8, [x9]
+                ldar w8, [x9]
+                add sp, sp, #16
+                cmp w8, #3
+                b.hi 9f
+                adrp x9, .Ltable
+                add x9, x9, :lo12:.Ltable
+                ldrb w10, [x9, x8]
+                adr x11, 1f
+                add x10, x11, w10, uxtb #2
+                br x10
+            1:  mov x0, #10
+                ret
+            2:  mov x0, #11
+                ret
+            3:  mov x0, #12
+                ret
+            4:  mov x0, #13
+                ret
+            9:  mov x0, #-1
+                ret
+                .section .rodata, "a"
+            .Ltable: .byte 0, 2, 4, 6, 2, 4
+            """,
+            ["long shared(long); long run(long x) { return shared(x); }"]);
+        Assert.Equal(11, program.Call<long>("run", 1L));
+        var jumps = program.Linked.Modules.SelectMany(static module => module.Functions).SelectMany(static function => function.Blocks).SelectMany(static block => block.Instructions).OfType<SwitchInst>();
+        Assert.Equal(4, jumps.Max(static jump => jump.Cases.Length));
+    }
+
+    // Each step has two ways to the one before, or two parts, which are not to be gone one by one
+    [Theory]
+    [InlineData("csel x10, x8, x9, eq\ncsel x9, x9, x8, eq\nmov x8, x10")]
+    [InlineData("add x8, x8, x9\nadd x9, x9, x8")]
+    public void ANumberMayComeFromALongChain(string step) => Check(
+        $"""
+            .globl chosen
+        chosen:
+            cmp x0, x1
+            mov x8, x0
+            mov x9, x1
+            .rept 40
+        {step}
+            .endr
+            add x8, x8, x9
+            cmp x8, #1
+            b.hi 9f
+            adrp x9, .Ltable
+            add x9, x9, :lo12:.Ltable
+            ldrb w10, [x9, x8]
+            adr x11, 1f
+            add x10, x11, w10, uxtb #2
+            br x10
+        1:  mov x0, #10
+            ret
+        2:  mov x0, #11
+            ret
+        9:  mov x0, #-1
+            ret
+            .section .rodata, "a"
+        .Ltable: .byte 0, 2
+        """,
+        """
+        long chosen(long, long);
+        int check(void)
+        {
+            CHECK(chosen(0, 0) == 10 && chosen(2, 3) == -1);
+            return 0;
+        }
+        """);
 
     [Theory]
     [MemberData(nameof(Models), MemberType = typeof(MachineCodeProgram))]
