@@ -2482,8 +2482,10 @@ the table of functions), and passes everybody else's pads. So do the other excep
 program or of a thread, a trap, and what a method of the host's throws. Nothing is destroyed on their way, as nothing is
 by a `longjmp` or by `exit`; a mutex that a `std::lock_guard` holds stays held, if the program is called again.
 
-**Where nothing takes an exception** it gets to where the host has called the program, and does not leave it. The linker puts
-a landing pad around that function (`EntryGuards`), so all that has been said is so there too, in every host.
+**Where nothing takes an exception** it gets to where the host has called the program, and does not leave it. What the host calls
+there is a function that the linker makes, which calls the program's own and has a landing pad for what comes out of it
+(`EntryGuards`), so all that has been said is so there too, in every host. The program's own calls and pointers, and so those of
+`FunctionPointers`, are to the function itself: an exception goes through it to whoever has called it.
 
 - The start of a program or of a library, and the first function of a thread, end the program: `std::terminate` is called with the
   exception as the one that is handled, so a handler of the program's (`std::set_terminate`) is asked and libc++abi says

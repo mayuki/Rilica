@@ -5,7 +5,8 @@ namespace Rilica.TestSupport;
 /// <summary>
 /// The little of a C++ runtime that <c>throw</c> and <c>catch</c> need, written for the tests from what the Itanium C++ ABI says:
 /// libc++abi's functions above those that the linker makes. A type is caught by exactly itself, since the bases of a class are
-/// nothing that Rilica has a part in. It needs no C library.
+/// nothing that Rilica has a part in, and what catches a pointer gets the address of the pointer that was thrown. It needs no C
+/// library.
 /// </summary>
 public static class ExceptionRuntime
 {

@@ -53,6 +53,9 @@ public sealed class UnwindingTests
         from optimization in (string[])["-O0", "-O2"]
         select (model, optimization));
 
+    /// <summary>A null pointer, as an export takes it.</summary>
+    private static object NullOf(AddressModel model) => model == AddressModel.Host ? (object)(nint)0 : 0L;
+
     private static int[] Notes(CompiledProgram program) =>
         [.. Enumerable.Range(0, 64).Select(i => program.Call<int>("noted", i)).TakeWhile(static what => what >= 0)];
 
@@ -543,17 +546,85 @@ public sealed class UnwindingTests
         // (the frames that an exception has passed are cleaned up by then, which natively they are not: C++ leaves it open)
         string source = Terminate +
             """
-            extern "C" NOINLINE void START(int *kind) { Cleaned c(1); note(thrower(*kind, 7)); }
-            extern "C" int through(int kind) { START(&kind); return 5; }
+            static int kind;
+            extern "C" void choose(int k) { kind = k; }
+            extern "C" NOINLINE void START(void *) { Cleaned c(1); note(thrower(kind, 7)); }
+            extern "C" int around(int k) { kind = k; try { START(0); } catch (int e) { return e; } return 5; }
             """;
         foreach (string start in (string[])["_start_c", "_initialize"])
         {
             using var program = Build(source.Replace("START", start), model, optimization);
-            Assert.Equal(5, program.Call<int>("through", 0));
+            program.Call(start, NullOf(model));
             Assert.Equal([14, 1], Notes(program));
-            Assert.Throws<TrapException>(() => program.Call("through", 1));
+            program.Call("choose", 1);
+            Assert.Throws<TrapException>(() => program.Call(start, NullOf(model)));
             Assert.Equal([14, 1, 1, 90, 7], Notes(program));
+
+            // The program's own calls of it are calls as any
+            Assert.Equal((5, 7), (program.Call<int>("around", 0), program.Call<int>("around", 1)));
         }
+    }
+
+    [Theory]
+    [InlineData("-O0")]
+    [InlineData("-O2")]
+    public unsafe void AFunctionThatTheHostIsGivenEndsTheProgramWhereTheHostCallsIt(string optimization)
+    {
+        using var program = Build(
+            Terminate +
+            """
+            long method_of(void (*function)(void *)) __asm__("rilica.method.address");
+            static NOINLINE void body(void *kind) { Cleaned c(1); note(thrower(*(int *)kind, 7)); }
+            extern "C" long method() { return method_of(body); }
+            extern "C" int around(int kind) { try { body(&kind); } catch (int e) { return e; } return 5; }
+            """,
+            AddressModel.Host, optimization);
+        var method = (delegate*<long, void>)program.Call<long>("method");
+        int* kinds = stackalloc int[] { 0, 1 };
+        long nothing = (long)&kinds[0], number = (long)&kinds[1];
+        method(nothing);
+        Assert.Equal([14, 1], Notes(program));
+        Assert.Equal((5, 7), (program.Call<int>("around", 0), program.Call<int>("around", 1)));
+        Assert.Equal([14, 1, 14, 1, 1], Notes(program));
+        Assert.Throws<TrapException>(() => method(number));
+        Assert.Equal([14, 1, 14, 1, 1, 1, 90, 7], Notes(program));
+    }
+
+    [Theory]
+    [InlineData("-O0")]
+    [InlineData("-O2")]
+    public void ThePointerToAnExportIsTheOneThatTheProgramHas(string optimization)
+    {
+        using var program = Build(
+            """
+            typedef int function(int);
+            extern "C" int fail(int value) { Cleaned c(1); return thrower(value > 9, value); }
+            extern "C" int fail_too(int value) { Cleaned c(2); return thrower(value > 9 ? 2 : 0, value); }
+            extern "C" function *address() { return fail; }
+            extern "C" int apply(function *f, int value) { try { return f(value); } catch (int e) { return 1000 + e; } catch (const Error &e) { return 2000 + e.code; } }
+            """,
+            AddressModel.Host, optimization);
+        var user = program.LoadUser(
+            """
+            using Rilica.Test.Program;
+            public static unsafe class User
+            {
+                public static string Everything()
+                {
+                    void* fail = FunctionPointers.fail(), other = FunctionPointers.fail_too();
+                    return $"{fail == Exports.address()} {Exports.apply(fail, 4)} {Exports.apply(fail, 40)} {Exports.apply(other, 5)} {Exports.apply(other, 50)}";
+                }
+
+                public static int Export() => Exports.fail(11);
+            }
+            """);
+        Assert.Equal("True 8 1040 10 2050", user.GetType("User")!.GetMethod("Everything")!.Invoke(null, null));
+        Assert.Equal([1, 1, 2, 2], Notes(program));
+
+        // What the export itself lets out is as before one of .NET's, with nothing left of the program's
+        var thrown = Assert.Throws<TargetInvocationException>(() => user.GetType("User")!.GetMethod("Export")!.Invoke(null, null));
+        Assert.Equal(0L, Assert.IsType<UnwindException>(thrown.InnerException).Object);
+        Assert.Equal(0, program.Call<int>("exceptions_alive"));
     }
 
     [Theory]
@@ -593,8 +664,9 @@ public sealed class UnwindingTests
             """
             extern "C" void other(int);
             extern "C" void ask(int);
-            extern "C" NOINLINE void _start_c(int *what) { Cleaned c(1); ask(*what & 1); other(*what); }
-            extern "C" void start(int what) { _start_c(&what); }
+            static int what;
+            extern "C" void choose(int w) { what = w; }
+            extern "C" NOINLINE void _start_c(void *) { Cleaned c(1); ask(what & 1); other(what); }
             extern "C" void throws(int kind) { thrower(kind >> 1, 8); }
             """,
             model);
@@ -603,13 +675,19 @@ public sealed class UnwindingTests
         program.BindImport("env", "other", typeof(UnwindingTests).GetMethod(nameof(CallOther), BindingFlags.NonPublic | BindingFlags.Static)!);
         try
         {
+            void Start(int what)
+            {
+                program.Call("choose", what);
+                program.Call("_start_c", NullOf(model));
+            }
+
             s_called.Value = second;
-            Assert.Throws<InvalidOperationException>(() => program.Call("start", 1));
-            Assert.Throws<UnwindException>(() => program.Call("start", 2));
+            Assert.Throws<InvalidOperationException>(() => Start(1));
+            Assert.Throws<UnwindException>(() => Start(2));
             Assert.Empty(Notes(program));
 
             s_called.Value = program;
-            Assert.Throws<TrapException>(() => program.Call("start", 2));
+            Assert.Throws<TrapException>(() => Start(2));
             Assert.Equal([1, 90, 8], Notes(program));
         }
         finally

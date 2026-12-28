@@ -3,8 +3,8 @@ using Rilica.IR;
 namespace Rilica.Linker;
 
 /// <summary>
-/// Has no exception of the program's language leave the program: each function by which a host enters one that throws has a
-/// landing pad around all of it, for what no function in it has caught.
+/// Has no exception of the program's language leave the program: what a host calls in the place of a function of one that throws is
+/// another, which calls that and has a landing pad for what no function has caught.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -20,6 +20,10 @@ namespace Rilica.Linker;
 /// All of it is code of the program, as if the landing pads had been written in it, and nothing that a host has a part in. So it is
 /// the same in every host, and what comes here of another program's exceptions goes on.
 /// </para>
+/// <para>
+/// The program's own calls, and its pointers, are to the function itself: an exception that comes out of that is one for whoever
+/// has called it.
+/// </para>
 /// </remarks>
 internal sealed class EntryGuards
 {
@@ -27,77 +31,36 @@ internal sealed class EntryGuards
     private const string BeginCatch = "__cxa_begin_catch", EndCatch = "__cxa_end_catch", CaughtType = "__cxa_current_exception_type",
         Terminate = "_ZSt9terminatev", Abort = "abort";
 
+    // The function by which code reads the stack pointer of a program with a stack of its own (Function.IsRegisterAccessor)
+    private const string StackPointer = "rilica.global.get.__stack_pointer";
+
     private readonly PointerType _pointer;
     private readonly Module _module;
+    private readonly bool _hasStack;
     private readonly Func<string, Function?> _find;
-    private readonly Dictionary<Function, Function> _exports = new(ReferenceEqualityComparer.Instance);
+    private readonly Dictionary<Function, Function> _starts = new(ReferenceEqualityComparer.Instance), _exports = new(ReferenceEqualityComparer.Instance);
     private Function? _uncaught, _left;
 
     /// <param name="module">Where the functions are put that are made.</param>
+    /// <param name="hasStack">Whether the program has a stack of its own, and not that of the thread that runs it.</param>
     /// <param name="find">
     /// Finds a function of the program's by its name, or none. (What ends an exception is not looked for in archives: a program that
     /// has no part of its language's runtime which does it, throws none of that language.)
     /// </param>
-    public EntryGuards(Module module, Func<string, Function?> find) => (_module, _pointer, _find) = (module, module.PointerType, find);
+    public EntryGuards(Module module, bool hasStack, Func<string, Function?> find) =>
+        (_module, _pointer, _hasStack, _find) = (module, module.PointerType, hasStack, find);
 
     /// <summary>
-    /// Has an exception end the program that comes out of a function which only the host calls: the start of the program, of a library
-    /// or of a thread. What the function does is another's from now on, which it calls.
+    /// What the host calls for a function that a program, a library or a thread starts with: an exception that comes out of it ends
+    /// the program.
     /// </summary>
-    public void EndProgramAt(Function function)
-    {
-        if (!CanBeCalledWithItsArguments(function) || function.Parent == _module)
-        {
-            return;
-        }
+    public Function StartOf(Function function) => _starts.GetValueOrDefault(function) ?? Guard(function, ".start", _starts, _uncaught ??= MakeUncaught());
 
-        var body = Make(function, function.Name + ".body", function.IsNoInline, function.IsCold, function.Arguments, function.Parent);
-        body.Location = function.Location;
-        body.SetBlocks([.. function.Blocks]);
-        function.Blocks.Clear();
-        function.Arguments = ArgumentsAs(function);
-        Guard(function, body, _uncaught ??= MakeUncaught());
-    }
-
-    /// <summary>
-    /// What is exported of a function that the host calls beside the program: a function that calls it, and has an exception that comes
-    /// out of it end. (The program's own calls go to the function itself, and the exception through it.)
-    /// </summary>
-    public void EndExceptionsAt(Function function)
-    {
-        if (!_exports.ContainsKey(function) && CanBeCalledWithItsArguments(function) && function.Parent != _module)
-        {
-            var export = Make(function, function.Name + ".export", isNoInline: false, isCold: false, ArgumentsAs(function), _module);
-            Guard(export, function, _left ??= MakeLeft());
-            _exports.Add(function, export);
-        }
-    }
-
-    /// <summary>What is exported in the place of a function.</summary>
-    public Function ExportOf(Function function) => _exports.GetValueOrDefault(function, function);
+    /// <summary>What the host calls for a function that is exported: an exception that comes out of it ends, and the host has one of its own.</summary>
+    public Function ExportOf(Function function) => _exports.GetValueOrDefault(function) ?? Guard(function, ".export", _exports, _left ??= MakeLeft());
 
     // (one with variable arguments cannot hand them on, and one that was machine code is called with registers)
     private static bool CanBeCalledWithItsArguments(Function function) => !function.FunctionType.IsVarArg && !function.TakesRegisters;
-
-    private static Argument[] ArgumentsAs(Function function) =>
-        [.. function.Arguments.Select(static argument => new Argument { Type = argument.Type, Name = argument.Name, Index = argument.Index, Attributes = argument.Attributes })];
-
-    /// <summary>A function of the type of another, and with nothing in it yet.</summary>
-    private Function Make(Function like, string name, bool isNoInline, bool isCold, Argument[] arguments, Module module) => Add(
-        new Function
-        {
-            Type = _pointer,
-            Name = name,
-            FunctionType = like.FunctionType,
-            Linkage = Linkage.Internal,
-            IsNoReturn = like.IsNoReturn,
-            IsNoInline = isNoInline,
-            IsCold = isCold,
-            SourceFile = like.SourceFile,
-            ReturnAttributes = like.ReturnAttributes,
-            Arguments = arguments,
-        },
-        module);
 
     private static Function Add(Function function, Module module)
     {
@@ -106,12 +69,36 @@ internal sealed class EntryGuards
         return function;
     }
 
-    /// <summary>Has a function call another with its own arguments, and a third one with the exception that comes out of that.</summary>
-    private void Guard(Function function, Function called, Function handler)
+    /// <summary>Makes a function that calls another with its own arguments, and a third one with the exception that comes out of that.</summary>
+    private Function Guard(Function called, string suffix, Dictionary<Function, Function> made, Function handler)
     {
+        if (!CanBeCalledWithItsArguments(called) || called.Parent == _module)
+        {
+            return called;
+        }
+
+        var function = Add(
+            new Function
+            {
+                Type = _pointer,
+                Name = called.Name + suffix,
+                FunctionType = called.FunctionType,
+                Linkage = Linkage.Internal,
+                IsNoReturn = called.IsNoReturn,
+                SourceFile = called.SourceFile,
+                ReturnAttributes = called.ReturnAttributes,
+                Arguments =
+                [
+                    .. called.Arguments.Select(static argument =>
+                        new Argument { Type = argument.Type, Name = argument.Name, Index = argument.Index, Attributes = argument.Attributes }),
+                ],
+            },
+            _module);
+        made.Add(called, function);
+
         BasicBlock start = AddBlock(function), returned = AddBlock(function), pad = AddBlock(function);
         var code = new BlockWriter(_pointer, start);
-        var kept = code.Allocate(Unwinder.KeptForPads(_pointer));
+        var kept = PlaceForException(code);
         code.Call(Unwinding.Begin, BlockWriter.Nothing);
         var result = code.Call(called, function.Arguments, Array.ConvertAll(function.Arguments, static argument => argument.Attributes));
         code.Branch(code.Call(Unwinding.Landed, BlockWriter.Bit, kept), pad, returned);
@@ -121,6 +108,20 @@ internal sealed class EntryGuards
         code = new BlockWriter(_pointer, pad);
         code.Call(handler, BlockWriter.Nothing, code.Load(_pointer, kept));
         code.Unreachable();
+        return function;
+    }
+
+    /// <summary>
+    /// Where the pad finds the exception. In a program with a stack of its own that is behind the end of the stack: a frame there
+    /// would be given back when the called function returns, and with it what that one has taken from the stack for the host. Nothing
+    /// else is written there after the exception has passed the functions that it left, until the pad has read it.
+    /// </summary>
+    private Value PlaceForException(BlockWriter code)
+    {
+        var type = Unwinder.KeptForPads(_pointer);
+        return _hasStack
+            ? code.Offset(code.Call(StackPointer, _pointer), BlockWriter.Number(BlockWriter.Long, -type.Size))
+            : code.Allocate(type);
     }
 
     private static BasicBlock AddBlock(Function function) => function.AddBlock(new BasicBlock { Type = new LabelType() });

@@ -119,4 +119,30 @@ public sealed class StackAfterExceptionTests
         Assert.Equal(top - 64, program.Call<long>("top"));
         Assert.Equal(top, program.Call<long>("stack_take", -64L));
     }
+
+    [Theory]
+    [InlineData(StateMode.Static)]
+    [InlineData(StateMode.Instance)]
+    public void SoDoesOneOfAProgramThatThrows(StateMode state)
+    {
+        // (its exports have a landing pad around them, which is not to have the stack pointer back where nothing was thrown)
+        using var program = CompiledProgram.Build(
+            ExceptionRuntime.Modules(
+                """
+                long stack(void) __asm__("rilica.global.get.__stack_pointer");
+                void set_stack(long) __asm__("rilica.global.set.__stack_pointer");
+                extern "C" long stack_take(long size) { set_stack(stack() - size); return stack(); }
+                extern "C" long top(void) { return stack(); }
+                __attribute__((noinline)) static void fill(volatile char *p, long n) { for (long i = 0; i < n; i++) p[i] = (char)n; }
+                extern "C" long fail(long n) { volatile char room[4096]; fill(room, sizeof room); if (n == 0) throw 1; return fail(n - 1) + room[n]; }
+                """),
+            new() { Compile = options => options.StateMode = state });
+        long top = program.Call<long>("top");
+        Assert.Equal(top - 64, program.Call<long>("stack_take", 64L));
+        Assert.Equal(top - 64, program.Call<long>("top"));
+        Assert.Throws<UnwindException>(() => program.Call("fail", 3L));
+        Assert.Equal(top - 64, program.Call<long>("top"));
+        Assert.Equal(top, program.Call<long>("stack_take", -64L));
+        Assert.Equal(top, program.Call<long>("top"));
+    }
 }

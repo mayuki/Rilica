@@ -130,9 +130,9 @@ public sealed class Linker
     /// <summary>The first module that has functions with landing pads, or null.</summary>
     private Module? _landing;
 
-    /// <summary>Whether the program throws exceptions of its language, and what its exports are then.</summary>
+    /// <summary>Whether the program throws exceptions of its language, and what the host calls in the place of its exports then.</summary>
     private bool _throws;
-    private EntryGuards? _guards;
+    private readonly Dictionary<Function, Function> _entries = new(ReferenceEqualityComparer.Instance);
 
     /// <summary>What was named since the archives were last looked through for it (<see cref="ExtractArchiveMembers"/>).</summary>
     private readonly HashSet<string> _named = new(StringComparer.Ordinal);
@@ -839,7 +839,7 @@ public sealed class Linker
     }
 
     /// <summary>
-    /// Has no exception get out of a program that throws any, by a landing pad around each function that the host calls
+    /// Has no exception get out of a program that throws any: the host calls functions that have a landing pad
     /// (<see cref="EntryGuards"/>). Once it is known what every name is.
     /// </summary>
     private void GuardEntries(ProgramTarget target, Dictionary<string, GlobalValue> definitions)
@@ -849,55 +849,33 @@ public sealed class Linker
             return;
         }
 
-        _guards = new EntryGuards(_modules.Find(static module => module.Name == Unwinder.ModuleName)!, name => FunctionOf(definitions.GetValueOrDefault(name)));
-        HashSet<Function> entered = new(ReferenceEqualityComparer.Instance), exported = new(ReferenceEqualityComparer.Instance);
+        var guards = new EntryGuards(
+            _modules.Find(static module => module.Name == Unwinder.ModuleName)!,
+            hasStack: _options.AddressModel != AddressModel.Host,
+            name => FunctionOf(definitions.GetValueOrDefault(name)));
 
-        // The start of a program and that of a library, and the first function of each thread, which the host is given the address of
-        foreach (string name in (string[])[ProgramTargets.StartOf(target), ProgramTargets.StartOfLibrary])
-        {
-            Note(entered, definitions.GetValueOrDefault(name));
-        }
-
+        // The first function of each thread, which the host is given the address of
         foreach (var module in _modules.Where(static module => module.Functions.Exists(static function => function.IsMethodAddress)))
         {
             foreach (var call in module.Functions.SelectMany(static function => function.Blocks).SelectMany(static block => block.Instructions).OfType<CallInst>())
             {
-                if (call is { Callee: Function { IsMethodAddress: true }, Operands: [Function first] })
+                if (call is { Callee: Function { IsMethodAddress: true }, Operands: [Function first] } && FunctionOf(first.Resolved) is { IsDeclaration: false } function)
                 {
-                    Note(entered, first.Resolved);
+                    call.Operands[0] = guards.StartOf(function);
                 }
             }
         }
 
-        foreach (string name in _options.Exports.Concat(_options.ExportsIfDefined))
+        // The exports, of which one starts the program or the library
+        var exported = new HashSet<Function>(ReferenceEqualityComparer.Instance);
+        exported.UnionWith(
+            _options.Exports.Concat(_options.ExportsIfDefined).Select(name => FunctionOf(definitions.GetValueOrDefault(name)))
+                .Concat(_modules.SelectMany(static module => module.Functions).Where(function => ExportedNameOf(function) is not null))
+                .OfType<Function>().Where(static function => !function.IsDeclaration));
+        Function?[] starts = [.. ((string[])[ProgramTargets.StartOf(target), ProgramTargets.StartOfLibrary]).Select(name => FunctionOf(definitions.GetValueOrDefault(name)))];
+        foreach (var function in exported)
         {
-            Note(exported, definitions.GetValueOrDefault(name));
-        }
-
-        foreach (var function in _modules.SelectMany(static module => module.Functions))
-        {
-            if (ExportedNameOf(function) is not null)
-            {
-                Note(exported, function);
-            }
-        }
-
-        foreach (var function in entered)
-        {
-            _guards.EndProgramAt(function);
-        }
-
-        foreach (var function in exported.Except(entered))
-        {
-            _guards.EndExceptionsAt(function);
-        }
-
-        static void Note(HashSet<Function> functions, GlobalValue? value)
-        {
-            if (FunctionOf(value) is { IsDeclaration: false } function)
-            {
-                functions.Add(function);
-            }
+            _entries.Add(function, starts.Contains(function) ? guards.StartOf(function) : guards.ExportOf(function));
         }
     }
 
@@ -1596,9 +1574,9 @@ public sealed class Linker
 
         void ExportFunction(string name, Function function)
         {
-            if (program.ResolveFunction(_guards?.ExportOf(function) ?? function) is { } target && seen.Add(name))
+            if (program.ResolveFunction(function) is { } itself && seen.Add(name))
             {
-                functions.Add(new FunctionExport(name, target));
+                functions.Add(new FunctionExport(name, _entries.TryGetValue(function, out var entry) ? program.ResolveFunction(entry)! : itself) { Function = itself });
             }
         }
 
