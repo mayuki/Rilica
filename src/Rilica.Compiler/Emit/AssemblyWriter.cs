@@ -440,13 +440,18 @@ internal sealed class AssemblyWriter
                     new BlobWriter(encoded.Instructions).WriteBytes(body.Code);
                     foreach (var region in body.Regions)
                     {
-                        if (region.IsFinally)
+                        int tryLength = region.TryEnd - region.Try, handlerLength = region.End - region.Handler;
+                        if (region.CatchType != 0)
                         {
-                            encoded.ExceptionRegions.AddFinally(region.Try, region.TryEnd - region.Try, region.Handler, region.End - region.Handler);
+                            encoded.ExceptionRegions.AddCatch(region.Try, tryLength, region.Handler, handlerLength, MetadataTokens.EntityHandle(region.CatchType));
+                        }
+                        else if (region.Filter >= 0)
+                        {
+                            encoded.ExceptionRegions.AddFilter(region.Try, tryLength, region.Handler, handlerLength, region.Filter);
                         }
                         else
                         {
-                            encoded.ExceptionRegions.AddFilter(region.Try, region.TryEnd - region.Try, region.Handler, region.End - region.Handler, region.Filter);
+                            encoded.ExceptionRegions.AddFinally(region.Try, tryLength, region.Handler, handlerLength);
                         }
                     }
 
