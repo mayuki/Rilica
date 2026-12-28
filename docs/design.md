@@ -582,15 +582,18 @@ it for a process, and the auxiliary vector and the machine code both ask there.
   that was built for a processor with SHA-2 and never asks needs `+sha2` on x64, and with it runs there step by step.
 
 **The instructions** are methods of `Ops` (`Ops.Ciphers.cs`), to which the intrinsics of `arm_neon.h` go as well
-(`FunctionLowering.Ciphers.cs`): the translation of machine code makes the same calls of LLVM's intrinsics. On Arm64 each
-is itself. x64's rounds of AES add the key at the end and AArch64's at the start, so `aese` is x64's last round with the key
-added before and zero for its own, and `aese` with an `aesmc` after it, which is what every other round consists of, is
-one instruction too (`FusedOperations.WholeRound`). Of the products of 64 bits x64 has one instruction for any halves, so
-that the halves which C takes out of vectors first stay where they are. Where the processor has nothing, `SoftCiphers`
-computes the same without a table and without a branch on what it computes on, since the time that these take would tell of
-the key. (That holds where the processor has vectors for .NET at all, as all of x64 and Arm64 have. Without them .NET
-compares element by element, and may branch.) It is slow (12 MB of AES in a second, 90 MB of SHA-256), and no library comes
-to it that asks before.
+(`FunctionLowering.Ciphers.cs`): the translation of machine code makes the same calls of LLVM's intrinsics. On Arm64
+each is itself. x64's rounds of AES add the key at the end and AArch64's at the start, so `aese` is x64's last round
+with the key added before and zero for its own, and `aese` with an `aesmc` after it, which is what every other round
+consists of, is one instruction too (`FusedOperations.WholeRound`). Where one round follows another in a block, or
+something is added to the last one, that key (or what is added) is what x64's round adds (`CipherRounds`): then there is
+neither a zero nor an instruction for the key, but for the first round. What goes from round to round is the state with
+the key of the next one on x64 and the state alone on Arm64, and only the methods of `Ops` know which. Of the products
+of 64 bits x64 has one instruction for any halves, so that the halves which C takes out of vectors first stay where they
+are. Where the processor has nothing, `SoftCiphers` computes the same without a table and without a branch on what it
+computes on, since the time that these take would tell of the key. (That holds where the processor has vectors for .NET
+at all, as all of x64 and Arm64 have. Without them .NET compares element by element, and may branch.) It is slow (12 MB
+of AES in a second, 90 MB of SHA-256), and no library comes to it that asks before.
 
 **Before the first of them** in a function (`FunctionLifter.Ciphers.cs`) it is checked that they are there, and not again on
 the ways on which it was. The check is a call of a small function, so that the code around it stays one block, and what
@@ -1209,6 +1212,8 @@ without looking (a load, a comparison, an extension) is not extended again, and 
 known to have zeros above their width (`FindZeroExtendedPhis`). A loop's phi takes its own value back over others, so all
 are taken to be such first, and those that take a value that is not are struck out until none is left that does. A loop
 that carries a byte it has loaded, as zlib's search for a match has two, extended it at every turn before.
+A condition is 0 or 1, so all bits of it (`sext i1`, which every choice without a jump is made with) are its negative: two instructions
+less on Arm64 than shifts up and down and a widening.
 
 **An integer that no processor loads.** clang reads the bit fields that lie next to each other at once: those of a DNS
 header, 12 bytes, are an `i96`. Such an integer is loaded and stored by just its bytes, since those behind it may be
@@ -2696,6 +2701,17 @@ A method should have few locals: the JIT tracks a limited number and optimizes t
   numbers and pointers than there are registers for (`MostHeld`): LZ4's best compression ran 3% more instructions with 35 to
   42 of them. On Arm64 progressive JPEG runs 3.2% fewer to decode, Zstandard and Brotli 1 to 2%, OpenJPEG 1.2%; Zstandard's
   loop that counts bytes takes 0.86 of them.
+- **Before the loop.** The address of a table of the program that a loop looks numbers up in (`TablesBeforeLoops`, with addresses of the
+  host): `crc_table[k][byte]` is at a constant distance from where the program's data begins, which a method has in a register. x64
+  loads `[data + 4 * index + distance]`. Arm64 has no such address and adds the distance first, which the JIT does not take out of the
+  loop, since it puts the distance behind the index (`fgMorphSmpOp`). So the address is a value that is computed at the end of the last
+  block that every way into the loop leads through, on Arm64 alone: elsewhere it would only take a register. One assembly is for all
+  processors, so the code of each look-up has both, the held address times `AdvSimd.IsSupported` and the computed one times its
+  opposite. The JIT knows the question's answer as it reads the code, and leaves the product with 0 out. That is done while the blocks
+  of the loop are entered with at most 26 numbers and pointers, these addresses among them (with 29 xz ran 4% more instructions), and
+  those with calls with at most 10, if the loop calls often. On an Apple M4 zlib's CRC-32 takes 0.76 of the time, xz's 0.89, and WebP's
+  encoder 0.99; LAME runs 1 to 5% fewer instructions. The machine code for x64 is the same as without it but for a few methods.
+  Where the JIT does not optimize (tier 0, and methods past its limits), both products are computed at each look-up.
 - **In the branch that uses it.** What only one way behind a jump uses is computed on that way (`ValuesInBranches`, with
   addresses of the host): the last block that all its uses are behind, unless that is in a loop that the value is not in, or
   one that every way leads through. The optimizer computes ahead what is cheap, to join two conditions or for both ways, and
@@ -3799,9 +3815,10 @@ block it: one that waits for just that signal (`sigwait`), or else the oldest of
 it. That one is woken, and the others leave the signal to it (`ThreadGroup.LeaveTo`), as they may end a system call
 before it is awake. A first thread that waits to be told to end (`while (!got) pause();`) would wait on if the handler
 ran on the sender's thread. Where none waits that can be woken (all compute, or are in a stream that the caller has
-set), the first that looks takes it. A thread that has taken one and does not take the others any more (it waited for
-one with `sigwait`, or its handler blocks them) leaves them to the other threads. A signal below 32 that comes twice
-before it is taken comes once, those from 32 on are queued. While a handler runs its signal is blocked and what
+set), the first that looks takes it, and the next wait of each ends for it: one of them may have looked just before,
+and be about to wait, which nobody sees yet. A thread that has taken one and does not take the others any more (it
+waited for one with `sigwait`, or its handler blocks them) leaves them to the other threads. A signal below 32 that comes
+twice before it is taken comes once, those from 32 on are queued. While a handler runs its signal is blocked and what
 `sa_mask` says, `SA_NODEFER`, `SA_RESETHAND` and `SA_SIGINFO` do what they do, and what the handler leaves in
 `uc_sigmask` is the mask afterwards. Of several that come at once the handler of the highest runs first, as Linux puts
 one on top of the other. The calls that wait with a mask of their own (`ppoll`, `pselect`, `epoll_pwait`, `sigsuspend`)

@@ -84,7 +84,7 @@ public class CallByRegistersTests
             void of(long pointer) { call((void *)pointer, 0); }
             void of_many(void) { call(ANY(many), 0); }
             void of_wide(void) { call(ANY(wide), 0); }
-            void into(int bytes) { call((char *)ANY(many) + bytes, 0); }
+            void into(int bytes) { call((void *)((char *)ANY(many) + bytes), 0); }
             """,
             model, mode, triple);
 

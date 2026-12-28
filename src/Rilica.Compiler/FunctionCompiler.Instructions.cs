@@ -112,6 +112,12 @@ internal sealed partial class FunctionCompiler
                 EmitFloatCast(instruction);
                 break;
 
+            case Opcode.Freeze when instruction is TableAddress table:
+                EmitPlaceOfTable(table);
+                EmitWhere(isArm: true);
+                _il.Emit(ILOpCode.Conv_u8);
+                break;
+
             case Opcode.Freeze:
                 // An undefined value is zero here, so there is nothing to freeze
                 EmitValue(instruction.Operands[0]);
@@ -466,6 +472,15 @@ internal sealed partial class FunctionCompiler
         // A pointer is an unsigned offset: widening one, or an integer to one, fills with zeros
         bool signed = cast.Op == Opcode.SExt;
         bool widens = cast.Type.IntegerBits > source.Type.IntegerBits;
+        if (signed && source is not Constant && source.Type.IntegerBits == 1 && to is CilType.I4 or CilType.I8 && KnownExtension(source, 0) == Extension.Zero)
+        {
+            // All bits of a condition, which is 0 or 1: two instructions, and no widening by the sign
+            EmitValue(source);
+            EmitConvert(from, to, signed: false);
+            _il.Emit(ILOpCode.Neg);
+            return;
+        }
+
         EmitValue(source, !widens ? Extension.Any : signed ? Extension.Sign : Extension.Zero);
         EmitConvert(from, to, signed);
     }
@@ -876,8 +891,8 @@ internal sealed partial class FunctionCompiler
     private void EmitGetElementPtr(GetElementPtrInst gep)
     {
         // The constant indices add up to one offset; an index that is a value is multiplied by its element's size
-        EmitValue(gep.Operands[0]);
-        bool hasConstant = OffsetOf(gep).Constant != 0 || gep.Operands[0] is Constant || (gep.Operands[0] is GetElementPtrInst from && IsInlined(from) && OffsetOf(from) is (not 0, false));
+        EmitBaseOfElement(gep);
+        bool hasConstant = OffsetOf(gep).Constant != 0 || gep.Operands[0] is Constant or TableAddress || (gep.Operands[0] is GetElementPtrInst from && IsInlined(from) && OffsetOf(from) is (not 0, false));
         IRType type = gep.SourceElementType;
         for (int i = 1; i < gep.Operands.Length; i++)
         {
@@ -927,6 +942,47 @@ internal sealed partial class FunctionCompiler
             EmitPointerConstant(constant);
             _il.Emit(ILOpCode.Add);
         }
+    }
+
+    /// <summary>
+    /// Pushes what a getelementptr adds its indices to. Of a table whose address was computed before the loop, that is this address
+    /// on Arm64, and elsewhere it is computed here as without it (<see cref="TablesBeforeLoops"/>).
+    /// </summary>
+    private void EmitBaseOfElement(GetElementPtrInst gep)
+    {
+        EmitValue(gep.Operands[0]);
+        if (gep.Operands[0] is TableAddress table)
+        {
+            _il.Emit(ILOpCode.Conv_u);
+            EmitWhere(isArm: true);
+            EmitPlaceOfTable(table);
+            EmitWhere(isArm: false);
+            _il.Emit(ILOpCode.Add);
+            _il.Emit(ILOpCode.Conv_u8);
+        }
+    }
+
+    private void EmitPlaceOfTable(TableAddress table)
+    {
+        _il.LoadLocal(MemoryLocal);
+        EmitAddToAddress(table.Offset);
+        _il.Emit(ILOpCode.Conv_u);
+    }
+
+    /// <summary>
+    /// Keeps the number on the stack on Arm64, or on every other processor, and makes it zero elsewhere. The JIT knows as it reads
+    /// the code which it is: of a product with one it takes the other factor, and one with zero is gone with what it is of.
+    /// </summary>
+    private void EmitWhere(bool isArm)
+    {
+        _il.EmitToken(ILOpCode.Call, _module.ArmMethod(null), 0, 1);
+        if (!isArm)
+        {
+            _il.LoadConstant(1);
+            _il.Emit(ILOpCode.Xor);
+        }
+
+        _il.Emit(ILOpCode.Mul);
     }
 
     /// <summary>

@@ -773,6 +773,7 @@ internal sealed partial class ModuleCompiler
 
                     ShuffleCombining.Run(target.Function);
                     FusedOperations.Run(target.Function);
+                    CipherRounds.Run(target.Function);
                     SubtractionPacking.Run(this, target.Function);
                     ChecksumSums.Run(target.Function);
                     ChecksumLoops.Run(this, target.Function);
@@ -784,6 +785,7 @@ internal sealed partial class ModuleCompiler
                     LateNumbersLast.Run(target.Function);
                     ChoicesWithoutJumps.Run(this, target.Function);
                     ValuesAtUses.Run(this, target.Function);
+                    TablesBeforeLoops.Run(this, target.Function);
                     ValuesInBranches.Run(this, target.Function);
                     JumpTargets.Run(this, target.Function);
 
