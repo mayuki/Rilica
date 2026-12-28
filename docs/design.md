@@ -33,6 +33,22 @@ structure's elements).
   one project. A reader of bitcode written in C# could take its place without anything else changing.
 - **Layout comes with the type.** The reader asks LLVM's data layout for every size and offset once, so nothing
   later has to know the data layout string.
+- **A block ends with a branch,** and nothing but a branch, a `switch` or a return ends one. LLVM's `invoke`, a call
+  that an exception may come out of, is both: it gives a value and goes to one of two blocks. It is read as the call
+  between two marks and an ordinary branch (`Unwinding`), all in the block of the `invoke`:
+
+  ```llvm
+  call void @llvm.rilica.unwind.begin()
+  %result = call i32 @callee(i32 %x)
+  %landed = call i1 @llvm.rilica.unwind.landed()
+  br i1 %landed, label %pad, label %normal
+  ```
+
+  No pass over the IR needs to know of exceptions so: the block with the landing pad is reached by a branch as any
+  other, and a value it uses is live to the end of the block of the call. `landed` computes nothing. A pass knows
+  neither mark, and takes both for calls that read and write memory, so it moves nothing over them that matters.
+  `landingpad` (`LandingPadInst`) and `resume` are instructions of the model, which the compiler does not compile yet: a
+  function with one is [reported](#what-is-not-compiled).
 - **Which libLLVM.** The version of the library must be at least that of the clang that wrote the bitcode. It is
   pinned to 22.1.8, the clang that builds Rulidot's kernel (`Directory.Packages.props`); the package of 23 needs a
   libxml2 that current LTS distributions lack. On macOS the package's library does not load: it names Homebrew's z3 by
