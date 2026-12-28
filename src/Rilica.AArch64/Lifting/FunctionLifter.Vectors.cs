@@ -151,6 +151,14 @@ internal sealed partial class FunctionLifter
             case A64Encoding.INS_asimdins_IR_r:
                 WriteVector(instruction.Rd, _build.Insert(ReadVector(instruction.Rd, whole), _build.Truncate(Read64(instruction.Rn), element), index));
                 break;
+            case A64Encoding.INS_asimdins_IV_v when element.Bits == 64:
+            {
+                // (one half of each: between general registers and those for vectors it would be a long way)
+                int from = whole.Count + ((int)instruction.imm4 >> scale);
+                WriteVector(instruction.Rd, _build.Shuffle(ReadVector(instruction.Rd, whole), ReadVector(instruction.Rn, whole), index == 0 ? [from, 1] : [0, from]));
+                break;
+            }
+
             case A64Encoding.INS_asimdins_IV_v:
                 WriteVector(instruction.Rd, _build.Insert(
                     ReadVector(instruction.Rd, whole), _build.Extract(ReadVector(instruction.Rn, whole), (int)instruction.imm4 >> scale), index));

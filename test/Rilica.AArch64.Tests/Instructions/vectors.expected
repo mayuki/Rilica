@@ -1111,3 +1111,7 @@ ab94016df6a8c1d5 sub sp, sp, #64; st4 {v0.16b, v1.16b, v2.16b, v3.16b}, [sp]; ld
 e1674e09a622d962 fmov d0, d1
 0fded8311c926210 fmov s0, s1
 59c867db51d5f5f6 fmov d0, d0; fmov s1, s1
+67c94ea17cee6c41 ins v0.d[0], v1.d[0]
+afbbacbb5bb06a9e ins v0.d[1], v1.d[1]
+13ab626511980189 ins v0.d[0], v0.d[1]; ins v1.d[1], v1.d[0]; ins v2.d[1], v2.d[1]
+f6f7f7175372cdd9 ins v0.d[0], v1.d[1]; ins v0.d[1], v2.d[1]; ins v3.d[1], v0.d[0]; ins v3.d[0], v1.d[0]

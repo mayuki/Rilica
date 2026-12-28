@@ -1,5 +1,6 @@
 using Rilica.Compiler;
 using Rilica.Linker;
+using Rilica.TestSupport;
 using static Rilica.AArch64.Tests.MachineCodeProgram;
 
 namespace Rilica.AArch64.Tests;
@@ -487,4 +488,26 @@ public sealed class MachineCodeVectorTests
         }
         """,
         model);
+
+    /// <summary>
+    /// What the kernels of AES-GCM multiply, the sum of both halves of a vector, is computed in lower halves of registers. It stays in the registers
+    /// for vectors, however it is computed (<c>Instructions/CipherInstructions.cs</c> has what comes out).
+    /// </summary>
+    [Theory]
+    [InlineData("mov d2, v0.d[1]\neor v2.8b, v2.8b, v0.8b\nmov d3, v1.d[1]\neor v3.8b, v1.8b, v3.8b\npmull v0.1q, v2.1d, v3.1d")]
+    [InlineData("ext v2.16b, v0.16b, v0.16b, #8\neor v2.8b, v2.8b, v0.8b\neor v2.8b, v2.8b, v1.8b\npmull v0.1q, v1.1d, v2.1d")]
+    [InlineData("eor v0.8b, v0.8b, v1.8b\npmull v2.1q, v0.1d, v1.1d\nmov v0.d[1], v2.d[1]\nmov v0.d[0], v2.d[0]")]
+    public void HalvesAreMultipliedInVectorRegisters(string body)
+    {
+        using var program = MachineCodeProgram.Build(
+            [
+                MachineCodeObject.Read(Clang.Run($".arch armv8-a+crypto\n.globl product\nproduct:\n{body}\nret", "input.S", [], Clang.TripleAArch64), "test.o"),
+                Clang.CompileToModule(MachineCodeProgram.Head + Types + "bytes product(bytes, bytes); bytes use(bytes a, bytes b) { return product(a, b); }", Clang.TripleAArch64, []),
+            ],
+            link: static options => options.ExportAllFunctions = true);
+        string[] calls = MethodCode.CallsOf(program, "product");
+
+        Assert.Single(calls, static name => name.StartsWith("MultiplyWithoutCarry", StringComparison.Ordinal));
+        Assert.DoesNotContain(calls, static name => name is "GetElement" or "WithElement" or "ToScalar" or "VectorFirst" || name.StartsWith("CreateScalar", StringComparison.Ordinal));
+    }
 }
