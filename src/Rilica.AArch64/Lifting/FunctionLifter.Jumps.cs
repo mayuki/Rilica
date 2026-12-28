@@ -34,6 +34,9 @@ internal sealed partial class FunctionLifter
     /// <summary>What a table may have at most: more is no table.</summary>
     private const int MostElements = 1 << 14;
 
+    /// <summary>How many places are looked at for what the number of an element is compared with.</summary>
+    private const int MostAsked = 500;
+
     private const string ReturnOrJump = "a return of machine code to a place that is one of the function's own, or its caller's";
     private const string ReturnToUnknown = "a return of machine code by a register of which it is not known that it has the way back";
 
@@ -424,69 +427,95 @@ internal sealed partial class FunctionLifter
 
     private Dictionary<Value, (RegisterAt, Value)> FindLoadsOfAddresses()
     {
-        var stores = new Dictionary<BasicBlock, List<(int At, long Offset, long End, Value Value)>>(ReferenceEqualityComparer.Instance);
-        var withAddresses = new HashSet<long>();
+        var result = new Dictionary<Value, (RegisterAt, Value)>(ReferenceEqualityComparer.Instance);
+        var withAddresses = StoresInFrame.Values.SelectMany(static stores => stores).Where(store => ReferenceOf(store.Value) is not null).Select(static store => store.Offset).ToHashSet();
+        foreach (var (at, load) in _loads)
+        {
+            if (OffsetInFrame(load.Operands[0]) is { } offset && withAddresses.Contains(offset) && StoredBefore(load) is { } stored && ReferenceOf(stored) is not null)
+            {
+                result.Add(load, (at, stored));
+            }
+        }
+
+        return result;
+    }
+
+    /// <summary>What each block stores in the frame, by the places of the stores in it.</summary>
+    private Dictionary<BasicBlock, List<(int At, long Offset, long End, Value Value)>> StoresInFrame => _storesInFrame ??= FindStoresInFrame();
+
+    private Dictionary<BasicBlock, List<(int At, long Offset, long End, Value Value)>>? _storesInFrame;
+
+    private Dictionary<BasicBlock, List<(int At, long Offset, long End, Value Value)>> FindStoresInFrame()
+    {
+        var result = new Dictionary<BasicBlock, List<(int At, long Offset, long End, Value Value)>>(ReferenceEqualityComparer.Instance);
         foreach (var block in _function.Blocks)
         {
             for (int i = 0; i < block.Instructions.Count; i++)
             {
                 if (block.Instructions[i] is StoreInst { Operands: [var value, var place] } && OffsetInFrame(place) is { } offset)
                 {
-                    if (!stores.TryGetValue(block, out var ofBlock))
+                    if (!result.TryGetValue(block, out var stores))
                     {
-                        stores.Add(block, ofBlock = []);
+                        result.Add(block, stores = []);
                     }
 
-                    ofBlock.Add((i, offset, offset + value.Type.Size, value = Known(value)));
-                    if (ReferenceOf(value) is not null)
-                    {
-                        withAddresses.Add(offset);
-                    }
+                    stores.Add((i, offset, offset + value.Type.Size, Known(value)));
                 }
-            }
-        }
-
-        var result = new Dictionary<Value, (RegisterAt, Value)>(ReferenceEqualityComparer.Instance);
-        foreach (var (at, load) in _loads)
-        {
-            if (OffsetInFrame(load.Operands[0]) is { } offset && withAddresses.Contains(offset) && AddressStoredBefore(load, offset) is { } address)
-            {
-                result.Add(load, (at, address));
             }
         }
 
         return result;
+    }
 
-        // The one address that was stored last on all ways to a load. (A compiler has several variables in one place, one after
-        // the other)
-        Value? AddressStoredBefore(LoadInst load, long offset)
+    /// <summary>
+    /// The one value that was stored last on all ways to a load from the frame, in the place that it is from; null if there
+    /// are several, or the load is from elsewhere. (A compiler has several variables in one place, one after the other.)
+    /// </summary>
+    private Value? StoredBefore(LoadInst load)
+    {
+        if (!_storedBefore.TryGetValue(load, out var stored))
         {
-            Value? address = null;
-            var seen = new HashSet<BasicBlock>(ReferenceEqualityComparer.Instance);
-            var pending = new Stack<(BasicBlock Block, int End)>([(load.Parent, load.Parent.Instructions.IndexOf(load))]);
-            while (pending.TryPop(out var next))
+            _storedBefore.Add(load, stored = FindStoredBefore(load));
+        }
+
+        return stored;
+    }
+
+    private readonly Dictionary<LoadInst, Value?> _storedBefore = new(ReferenceEqualityComparer.Instance);
+
+    private Value? FindStoredBefore(LoadInst load)
+    {
+        if (OffsetInFrame(load.Operands[0]) is not { } offset)
+        {
+            return null;
+        }
+
+        long end = offset + load.Type.Size;
+        Value? result = null;
+        var seen = new HashSet<BasicBlock>(ReferenceEqualityComparer.Instance);
+        var pending = new Stack<(BasicBlock Block, int End)>([(load.Parent, load.Parent.Instructions.IndexOf(load))]);
+        while (pending.TryPop(out var next))
+        {
+            if (StoresInFrame.GetValueOrDefault(next.Block)?.FindLast(store => store.At < next.End && store.Offset < end && offset < store.End) is { Value: { } stored } last)
             {
-                if (stores.GetValueOrDefault(next.Block)?.FindLast(store => store.At < next.End && store.Offset < offset + load.Type.Size && offset < store.End) is { Value: { } stored } last)
+                if (last.Offset != offset || last.End != end || !Registers.AreSame(result ??= stored, stored))
                 {
-                    if (last.Offset != offset || ReferenceOf(stored) is null || !Registers.AreSame(address ??= stored, stored))
-                    {
-                        return null;
-                    }
-
-                    continue;
+                    return null;
                 }
 
-                foreach (var before in _registers.Before(next.Block))
-                {
-                    if (seen.Add(before))
-                    {
-                        pending.Push((before, before.Instructions.Count));
-                    }
-                }
+                continue;
             }
 
-            return address;
+            foreach (var before in _registers.Before(next.Block))
+            {
+                if (seen.Add(before))
+                {
+                    pending.Push((before, before.Instructions.Count));
+                }
+            }
         }
+
+        return result;
     }
 
     /// <summary>How far an address is from where the stack was when the function began, if that is a number and calls leave the stack where it is.</summary>
@@ -823,8 +852,9 @@ internal sealed partial class FunctionLifter
         }
 
         // Where a table ends that has no name shows in nothing but what comes after it, unless the number of the element is
-        // compared with something before. What is there may be a place of the code as well, which something else has the address of: after a 0, or from where something else refers to on, an
-        // element is taken for one of the table, since it may be one, but the program finds in it what it has
+        // compared with something before. What comes there may be a place of the code as well, which something else has the
+        // address of: after a 0, or from where something else refers to on, an element is taken for one of the table, since it
+        // may be one, but the program finds in it what it has
         bool isCertain = true;
         for (long i = 0; i <= largest && PlaceOfElement(i) + size <= end; i += each)
         {
@@ -894,51 +924,99 @@ internal sealed partial class FunctionLifter
 
     /// <summary>
     /// The largest that a number is in a block, as far as the ways there say it: a compiler compares what a <c>switch</c> goes
-    /// by with the last of its cases, and goes elsewhere with what is larger.
+    /// by with the last of its cases, and goes elsewhere with what is larger. It may do so in several places, from which it goes
+    /// on to one jump.
     /// </summary>
-    private long LargestOf(Value number, BasicBlock? block)
+    private long LargestOf(Value number, BasicBlock block)
     {
-        number = Unextended(number);
-        long largest = number is Instruction { Op: Opcode.And, Operands: [_, ConstantInt { Bits: <= 64 } mask] } ? LargestWith(mask.Value) : long.MaxValue;
-        while (block is not null && _registers.Before(block) is [var before])
+        int asked = 0;
+        var path = new HashSet<(BasicBlock, Value)>();
+        return Largest(number, block, long.MaxValue);
+
+        long Largest(Value number, BasicBlock block, long largest)
         {
-            if (before.Instructions is [.., BranchInst { IsConditional: true, Operands: [var condition] } branch] && branch.TrueTarget != branch.FalseTarget &&
-                Known(condition) is ICmpInst { Operands: [var compared, var other] } comparison && Known(other) is ConstantInt { Bits: <= 64 } limit &&
-                AreEqual(Unextended(compared), number))
+            number = Original(number);
+            if (++asked > MostAsked)
             {
-                bool isSo = branch.TrueTarget == block;
-                largest = Math.Min(largest, (comparison.Predicate, isSo) switch
+                return largest;
+            }
+
+            // (a way that comes back to here with the same number has nothing to say but what the others do)
+            if (!path.Add((block, number)))
+            {
+                return -1;
+            }
+
+            if (number is Instruction { Op: Opcode.And, Operands: [_, ConstantInt { Bits: <= 64 } mask] })
+            {
+                largest = Math.Min(largest, LargestWith(mask.Value));
+            }
+
+            var ways = _registers.Before(block);
+            if (ways is [var before])
+            {
+                largest = Largest(number, before, Math.Min(largest, LargestOnWay(number, before, block)));
+            }
+            else if (largest == long.MaxValue && ways.Length > 0)
+            {
+                largest = ways.Max(way =>
                 {
-                    (IntPredicate.Ule or IntPredicate.Sle or IntPredicate.Eq, true) or (IntPredicate.Ugt or IntPredicate.Sgt or IntPredicate.Ne, false) => LargestWith(limit.Value),
-                    (IntPredicate.Ult or IntPredicate.Slt, true) or (IntPredicate.Uge or IntPredicate.Sge, false) => LargestWith(limit.Value) - 1,
-                    _ => long.MaxValue,
+                    var onWay = Original(number is PhiInst phi && phi.Parent == block ? phi.Operands[Array.IndexOf(phi.IncomingBlocks, way)] : number);
+                    long there = LargestOnWay(onWay, way, block);
+                    return there < long.MaxValue ? there : Largest(onWay, way, there);
                 });
             }
 
-            block = before;
+            path.Remove((block, number));
+            return largest;
         }
 
-        return largest;
+        // What the branch at the end of a block says of a number where it leads to another
+        long LargestOnWay(Value number, BasicBlock from, BasicBlock to)
+        {
+            if (from.Instructions is not [.., BranchInst { IsConditional: true, Operands: [var condition] } branch] || branch.TrueTarget == branch.FalseTarget ||
+                Known(condition) is not ICmpInst { Operands: [var compared, var other] } comparison || Known(other) is not ConstantInt { Bits: <= 64 } limit ||
+                !AreEqual(Original(compared), number))
+            {
+                return long.MaxValue;
+            }
+
+            return (comparison.Predicate, branch.TrueTarget == to) switch
+            {
+                (IntPredicate.Ule or IntPredicate.Sle or IntPredicate.Eq, true) or (IntPredicate.Ugt or IntPredicate.Sgt or IntPredicate.Ne, false) => LargestWith(limit.Value),
+                (IntPredicate.Ult or IntPredicate.Slt, true) or (IntPredicate.Uge or IntPredicate.Sge, false) => LargestWith(limit.Value) - 1,
+                _ => long.MaxValue,
+            };
+        }
 
         // (one that has the sign says nothing)
         static long LargestWith(UInt128 value) => value <= long.MaxValue ? (long)value : long.MaxValue;
 
-        // The value of which another has some of the lower bits. (A jump by what is cut off would be a trap)
-        Value Unextended(Value value)
+        // The value of which another has some of the lower bits, or which was put into the frame and is loaded again, as code
+        // does that is not optimized. (A jump by what is cut off, or by something else that is there, would be a trap)
+        Value Original(Value value)
         {
-            while (Known(value) is Instruction { Op: Opcode.ZExt or Opcode.SExt or Opcode.Trunc, Operands: [var same] })
+            while (true)
             {
-                value = same;
+                switch (value = Known(value))
+                {
+                    case Instruction { Op: Opcode.ZExt or Opcode.SExt or Opcode.Trunc, Operands: [var same] }:
+                        value = same;
+                        break;
+                    case LoadInst load when StoredBefore(load) is { } stored:
+                        value = stored;
+                        break;
+                    default:
+                        return value;
+                }
             }
-
-            return Known(value);
         }
 
         bool AreEqual(Value one, Value other) =>
             Registers.AreSame(one, other) ||
             (one is Instruction { Op: Opcode.Add or Opcode.Sub or Opcode.And, Operands: [var left, ConstantInt by] } first &&
                 other is Instruction { Operands: [var right, ConstantInt byAsMuch] } second && first.Op == second.Op && by.Value == byAsMuch.Value &&
-                AreEqual(Unextended(left), Unextended(right)));
+                AreEqual(Original(left), Original(right)));
     }
 
     private CodePlace? PlaceOf(Address? address) =>

@@ -1,0 +1,218 @@
+# All tests on Windows, as docs/Guidelines.md says ("Tests on GitHub's machines"): each configuration and each version of
+# .NET on machines of its own at the same time. The job "Results" tells the numbers of all of them, and what failed.
+name: Windows tests
+
+on:
+  # (where only documentation changes there is no check at all: one that the repository requires would be waited for)
+  pull_request:
+    paths-ignore: ['docs/**', README.md, AGENTS.md]
+  push:
+    branches: [main]
+    paths-ignore: ['docs/**', README.md, AGENTS.md]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  # (of a pull request nobody waits for any but the newest commit. Of main a run that has begun comes to its end)
+  group: windows-tests-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  DOTNET_NOLOGO: 'true'
+  DOTNET_CLI_TELEMETRY_OPTOUT: 'true'
+
+jobs:
+  # On Windows, where a process takes long to start, this would take two to three minutes in each of the jobs
+  musl:
+    name: musl
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build musl
+        run: eng/musl/build.sh
+        env:
+          # (the version that the image of Windows has)
+          RILICA_CLANG: clang-20
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: musl-sysroot
+          path: artifacts/musl-sysroot/aarch64
+          if-no-files-found: error
+          # (as long as the results: a job that is run again needs it)
+          retention-days: 14
+
+  test:
+    name: ${{ matrix.tests }} (${{ matrix.run.configuration }}, .NET ${{ matrix.run.dotnet }})
+    needs: musl
+    runs-on: windows-2025
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        run:
+          - { configuration: Debug, dotnet: 11 }
+          - { configuration: Release, dotnet: 11 }
+          - { configuration: Release, dotnet: 10 }
+        # Two projects take as long as all others together
+        tests: [Compiler, LinuxSyscalls, Others]
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: |
+            10.0.x
+            11.0.x
+
+      - name: Find the tests
+        env:
+          TESTS: ${{ matrix.tests }}
+        run: |
+          # (what is a project with tests: test/Directory.Build.props)
+          $alone = 'Rilica.Compiler.Tests', 'Rilica.LinuxSyscalls.Tests'
+          $names = (Get-ChildItem test -Directory -Filter *.Tests).Name |
+            Where-Object { $env:TESTS -eq 'Others' ? $_ -notin $alone : $_ -eq "Rilica.$env:TESTS.Tests" }
+          "TESTS=$names" >> $env:GITHUB_ENV
+          "$names"
+
+          # What the results may depend on
+          clang --version
+          (Get-CimInstance Win32_Processor).Name
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: musl-sysroot
+          path: artifacts/musl-sysroot/aarch64
+
+      - name: Fetch wasi-libc
+        shell: bash
+        run: eng/wasi/fetch-sysroot.sh
+
+      - name: Build
+        run: |
+          foreach ($name in $env:TESTS.Split()) {
+            dotnet build test/$name -c ${{ matrix.run.configuration }}
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
+
+      - name: Test
+        timeout-minutes: 20
+        env:
+          # (for the programs that the tests start as well)
+          DOTNET_ROLL_FORWARD: ${{ matrix.run.dotnet == 10 && 'LatestMinor' || 'LatestMajor' }}
+        run: |
+          New-Item results -ItemType Directory | Out-Null
+          $failed = $false
+          foreach ($name in $env:TESTS.Split()) {
+            # Not by `dotnet test`, which does not tell which test it is that never ends
+            dotnet exec test/$name/bin/${{ matrix.run.configuration }}/net10.0/win-x64/$name.dll `
+              -noColor -longRunning 60 -result-trx results/$name.trx -result-markdown results/$name.md |
+              Tee-Object results/$name.log
+            if ($LASTEXITCODE) { $failed = $true }
+
+            if (Test-Path results/$name.md) {
+              "## $name", (Get-Content results/$name.md -Raw) >> $env:GITHUB_STEP_SUMMARY
+            }
+
+            # A program that runs no test, or that something ends before its time, may say that all is well
+            $total = (Test-Path results/$name.trx) ? [int]([xml](Get-Content results/$name.trx -Raw)).TestRun.ResultSummary.Counters.total : 0
+            if (!$total) {
+              "::error::$name did not come to its end, or ran no test"
+              $failed = $true
+            }
+
+            if (!(Select-String '\.NET ${{ matrix.run.dotnet }}\.' results/$name.log -Quiet)) {
+              "::error::$name did not run on .NET ${{ matrix.run.dotnet }}"
+              $failed = $true
+            }
+          }
+
+          if ($failed) { exit 1 }
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: ${{ matrix.run.configuration }}-${{ matrix.run.dotnet }}-${{ matrix.tests }}
+          path: results
+          retention-days: 14
+
+  results:
+    name: Results
+    needs: test
+    # (also when tests failed, but not for a commit that a newer one has taken the place of, which would be told as failed)
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: '*-*-*'
+          path: results
+
+      - name: Tell the results
+        shell: pwsh
+        env:
+          OUTCOME: ${{ needs.test.result }}
+        run: |
+          $messages = @()
+          $skipped = @()
+          $counts = foreach ($file in Get-ChildItem results -Recurse -Filter *.trx) {
+            $configuration, $dotnet, $null = $file.Directory.Name.Split('-')
+            $name = "$configuration, .NET $dotnet"
+            $run = ([xml](Get-Content $file -Raw)).TestRun
+
+            foreach ($test in $run.Results.UnitTestResult) {
+              if ($test.outcome -eq 'Failed') {
+                $messages += "Failed ($name): $($test.testName)"
+              }
+              elseif ($test.outcome -eq 'NotExecuted') {
+                $reason = $test.InnerText.Trim()
+                $skipped += [pscustomobject]@{ Name = $name; Reason = $reason }
+
+                # The tests take a missing C library for one that is not wanted, and pass
+                if ($reason -match 'sysroot') {
+                  $messages += "Without its C library ($name): $($test.testName)"
+                }
+              }
+            }
+
+            $counters = $run.ResultSummary.Counters
+            [pscustomobject]@{
+              Name = $name
+              Total = [int]$counters.total
+              Failed = [int]$counters.failed
+              Skipped = [int]$counters.notExecuted
+            }
+          }
+
+          $lines = '| | Total | Failed | Skipped |', '|---|---|---|---|'
+          foreach ($run in $counts | Group-Object Name) {
+            $sums = 'Total', 'Failed', 'Skipped' | ForEach-Object { ($run.Group | Measure-Object $_ -Sum).Sum }
+            $lines += "| $($run.Name) | $($sums -join ' | ') |"
+          }
+
+          $lines += '', "The jobs with the tests: $env:OUTCOME", ''
+          $lines += $messages | ForEach-Object { "- $_" }
+
+          $names = $counts.Name | Sort-Object -Unique
+          $lines += '', "| Skipped because | $($names -join ' | ') |", "|---$('|---' * $names.Count)|"
+          foreach ($reason in $skipped | Group-Object Reason | Sort-Object Count -Descending) {
+            $numbers = $names | ForEach-Object { @($reason.Group | Where-Object Name -eq $_).Count }
+            $lines += "| $($reason.Name) | $($numbers -join ' | ') |"
+          }
+
+          $lines | Tee-Object $env:GITHUB_STEP_SUMMARY
+
+          if ($messages -or $env:OUTCOME -ne 'success') { exit 1 }
