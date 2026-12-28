@@ -15,10 +15,11 @@ and `Makefile` are not run; for the C files they only generate three headers and
 Files under `eng/musl/arch` and `eng/musl/src` replace musl's AArch64 assembly files of the same name with C
 implementations:
 
-- **System calls** (`syscall_arch.h`) invoke `__rilica_syscall(n, a, b, c, d, e, f)`, an undefined imported function
-  and the library's only host import unless it uses the host's `malloc` (below). All library calls first go through
-  `__rilica_call_host` (which lifted machine code can also call by name and signature): it attaches threads new to the
-  library and dispatches [signal](#signals) handlers.
+- **System calls** (`syscall_arch.h`) invoke `__rilica_syscall(n, a, b, c, d, e, f)`, an undefined imported function and
+  the library's only host import unless it uses the host's `malloc`
+  ([A `malloc` that is .NET's](#a-malloc-that-is-nets)). All library calls first go through `__rilica_call_host` (which
+  lifted machine code can also call by name and signature): it attaches threads new to the library and dispatches
+  [signal](#signals) handlers.
 - **Signals** (`sigaction.c`, `pthread_cancel.c`, `syscall_cp.c`) use musl's implementations except that the library
   itself invokes handlers when the host indicates one in a syscall result. When musl briefly blocks all signals for
   internal use (`block.c`), it marks the call so the host does not treat it as a request by the program.
@@ -76,17 +77,18 @@ fail to compile with Clang, and `vfork` (predeclared by Clang in C mode) is decl
 function to check which ones work.
 
 Where musl has both C and assembly versions (`sqrt`, `fma`), the C version is compiled, except for `memcpy`, `memmove`,
-`memset`, and `memcmp`: the first three use .NET's block operations, just as Clang lowers calls in user code (Blocks,
-above). Because musl is compiled without Clang recognizing standard library functions, `fwrite` and similar routines
-call musl's own; musl's C `memcpy` takes about 38 instructions for short copies with poorly predicted branches.
-`memcmp` (whose C version compares byte by byte) calls `rilica.memory.compare`, lowered by the compiler to
-`Ops.CompareBlocks`: it compares the first byte inline, then up to 15 bytes without data- or length-dependent branches
-(since comparison branches in sorts are as unpredictable as the input order), then 16 bytes at a time, and uses .NET
-SIMD vectors for 64 bytes or more. Programs linked against this library therefore require a Rilica version that
-recognizes that name. The entire library compiles without warnings; only `setjmp` and `longjmp` remain undefined (musl
-implements them in assembly, and
+`memset`, and `memcmp`: the first three use .NET's block operations, just as Clang lowers calls in user code
+([Memory](compiler-memory-and-calls.md#memory), "Block operations"). Because musl is compiled without Clang recognizing
+standard library functions, `fwrite` and similar routines call musl's own; musl's C `memcpy` takes about 38 instructions
+for short copies with poorly predicted branches. `memcmp` (whose C version compares byte by byte) calls
+`rilica.memory.compare`, lowered by the compiler to `Ops.CompareBlocks`: it compares the first byte inline, then up to
+15 bytes without data- or length-dependent branches (since comparison branches in sorts are as unpredictable as the
+input order), then 16 bytes at a time, and uses .NET SIMD vectors for 64 bytes or more. Programs linked against this
+library therefore require a Rilica version that recognizes that name. The entire library compiles without warnings; only
+`setjmp` and `longjmp` remain undefined (musl implements them in assembly, and
 [the linker makes](compiler-memory-and-calls.md#going-back-to-a-place-setjmp-and-longjmp) them). `long double` is
-128-bit, and musl's `printf` and `strtod` compute every number in software 128-bit arithmetic (Values, above):
+128-bit, and musl's `printf` and `strtod` compute every number in software 128-bit arithmetic
+([Values](compiler-codegen.md#values)):
 formatting a `double` takes 0.2 µs and parsing one 0.6–1 µs, versus 0.15 µs and 0.06–0.08 µs with glibc on the same x64
 CPU. `sinl` and `sqrtl` compute all 113 bits; `expl`, `logl`, and `powl` delegate to the `double` versions, as in
 wasi-libc.
@@ -257,18 +259,41 @@ current thread, and `LinuxSyscallHost.Run` returning the exit code.
   [One assembly with all that it uses](compiler-packaging.md#one-assembly-with-all-that-it-uses).) A thread's active
   host (`Run`, `Enter`) takes precedence over `Default`, so calling a self-starting library from a callback invoked by a
   program running on another host requires entering `LinuxSyscallHost.Default.Enter()` for that call.
-- **Memory** is managed via `ProgramMemory`, with one implementation per address model. For linear-memory programs, it
-  uses `LinearMemory` above the linker layout (`Module.MemoryMinimum`), growing up to `Maximum`. The `brk` heap has
-  1 MiB to grow into, followed by `mmap` pages: the first sufficiently long free run (zeroed) or new pages at the end.
-  For host-addressed programs (`new LinuxSyscallHost()`), pages come from the OS and are returned to the OS only once
-  the entire allocation is unmapped; partial unmaps are only recorded because Windows cannot release partial ranges and
-  OS pages may exceed the 4 KiB page size reported to the program. There is no `brk` heap, as a single break would be
-  shared across all libraries in the host and each library's C runtime would claim it; musl's allocator falls back to
-  `mmap` when `brk` fails. Both models support private and shared pages, refuse mappings at a program-specified address,
-  and refuse huge pages (`MAP_HUGETLB` returns `ENOMEM`, as on a system with none reserved). `mprotect` takes effect on
-  OS-backed file or shared mappings; on all other mappings—and on anonymous shared mappings on Windows—it succeeds as a
-  no-op. In host-addressed mode it detects unmapped holes (`ENOMEM`) only within a single OS allocation. `mremap` returns
-  `ENOMEM`, causing musl to fall back to copying.
+- **Concurrency:** Multiple threads may issue syscalls on one host, since libraries share a host across arbitrary caller
+  threads and programs spawn threads. Operations touching host state (descriptor tables, mappings) are serialized.
+  Blocking calls run concurrently outside the host lock: sleeps, `sched_yield`, futexes, file locks, all reads and
+  writes, and all socket and pipe operations ([Sockets, and what waits for them](#sockets-and-what-waits-for-them)).
+  Clocks (queried frequently) and filesystem/path calls (`stat`, `open`, `close`, `unlink`, `fsync`) also run unlocked.
+  On Windows those filesystem calls are slow and .NET locks are not fair: threads repeatedly issuing filesystem calls
+  starved the host lock, delaying `getppid` by up to 1.8 s alongside six such threads. Only calls targeting a descriptor
+  path (`/dev/fd/5`) hold the lock until completion (except blocking `open`), preventing the descriptor number from
+  being reassigned mid-call.
+
+### Memory
+
+- **Memory** is managed via `ProgramMemory`, with one implementation per address model:
+  - **Linear-memory programs** use `LinearMemory` above the linker layout (`Module.MemoryMinimum`), growing up to
+    `Maximum`. The `brk` heap has 1 MiB to grow into, followed by `mmap` pages: the first sufficiently long free run
+    (zeroed) or new pages at the end.
+  - **Host-addressed programs** (`new LinuxSyscallHost()`) get pages from the OS, returned to it only once the entire
+    allocation is unmapped; partial unmaps are only recorded because Windows cannot release partial ranges and OS pages
+    may exceed the 4 KiB page size reported to the program. There is no `brk` heap, as a single break would be shared
+    across all libraries in the host and each library's C runtime would claim it; musl's allocator falls back to `mmap`
+    when `brk` fails.
+  - **Both** support private and shared pages, refuse mappings at a program-specified address, and refuse huge pages
+    (`MAP_HUGETLB` returns `ENOMEM`, as on a system with none reserved). `mremap` returns `ENOMEM`, causing musl to fall
+    back to copying.
+  - **`mprotect`** takes effect on OS-backed file or shared mappings; on all other mappings—and on anonymous shared
+    mappings on Windows—it succeeds as a no-op. In host-addressed mode it detects unmapped holes (`ENOMEM`) only within
+    a single OS allocation.
+- **Invalid pointers** passed to syscalls return `EFAULT` when outside program memory. In host-addressed mode, only
+  near-null pointers (below 64 KiB) are caught up front, plus any faults the OS reports during reads or writes; other
+  pointers are read and written directly just like program code. In both models the host tracks read/write permissions
+  of OS-backed mappings (`mmap`, `mprotect`): touching a protected page in host code would crash the process, so each
+  syscall declares read (`ProgramMemory.GetSpan`) or write (`GetWritableSpan`) access and returns `EFAULT` accordingly.
+  Partial-transfer calls transfer up to a protected page (`CountAccessible`), including reads from pipes and sockets
+  (where Linux may return `EFAULT` and leave data unread). The host does not know which pages lie past a mapped file's
+  EOF, so accessing them in host code terminates the process where Linux returns `EFAULT`.
 - **Anonymous shared pages** (`mmap` with `MAP_SHARED | MAP_ANONYMOUS`) are for sharing with child processes; on Linux
   (x64 and Arm64) and Apple-silicon macOS they use real OS shared pages so child processes share them. Linear-memory
   programs overlay them onto their linear memory (`MAP_FIXED`) and restore the original memory pages once the entire
@@ -314,84 +339,13 @@ current thread, and `LinuxSyscallHost.Run` returning the exit code.
   past EOF map from the last valid 64 KiB offset onward. Three limitations remain: private mappings and mappings of
   read-only descriptors cannot extend past the current file size and return `EINVAL` if starting beyond it; mapping an
   empty file returns `EINVAL`; and truncating a file shorter while any process has it mapped fails with `EBUSY`.
-- **File space allocation and range syncing** are native only on Linux. `fallocate` allocates disk space on Linux so
-  subsequent writes succeed; elsewhere it only extends the file size (all a program observes until the disk fills), and
-  other flags (`FALLOC_FL_PUNCH_HOLE`, etc.) return `EOPNOTSUPP`, as on filesystems without support. `sync_file_range`
-  starts range writeback on Linux; elsewhere it is a no-op unless the caller waits for completion, in which case the
-  entire file is flushed.
-- **Invalid pointers** passed to syscalls return `EFAULT` when outside program memory. In host-addressed mode, only
-  near-null pointers (below 64 KiB) are caught up front, plus any faults the OS reports during reads or writes; other
-  pointers are read and written directly just like program code. In both models the host tracks read/write permissions
-  of OS-backed mappings (`mmap`, `mprotect`): touching a protected page in host code would crash the process, so each
-  syscall declares read (`ProgramMemory.GetSpan`) or write (`GetWritableSpan`) access and returns `EFAULT` accordingly.
-  Partial-transfer calls transfer up to a protected page (`CountAccessible`), including reads from pipes and sockets
-  (where Linux may return `EFAULT` and leave data unread). The host does not know which pages lie past a mapped file's
-  EOF, so accessing them in host code terminates the process where Linux returns `EFAULT`.
-- **Concurrency:** Multiple threads may issue syscalls on one host, since libraries share a host across arbitrary caller
-  threads and programs spawn threads. Operations touching host state (descriptor tables, mappings) are serialized.
-  Blocking calls run concurrently outside the host lock: sleeps, `sched_yield`, futexes, file locks, all reads and
-  writes, and all socket and pipe operations ([Sockets, and what waits for them](#sockets-and-what-waits-for-them)).
-  Clocks (queried frequently) and filesystem/path calls (`stat`, `open`, `close`, `unlink`, `fsync`) also run unlocked.
-  On Windows those filesystem calls are slow and .NET locks are not fair: threads repeatedly issuing filesystem calls
-  starved the host lock, delaying `getppid` by up to 1.8 s alongside six such threads. Only calls targeting a descriptor
-  path (`/dev/fd/5`) hold the lock until completion (except blocking `open`), preventing the descriptor number from being
-  reassigned mid-call.
-- **Concurrent name-mutating calls** (`mkdir`, `unlink`, `rename`, `link`, `symlink`) are serialized across all programs
-  in the process so only one thread succeeds on the same path. Linux and macOS guarantee this natively. Windows opens a
-  file before renaming or deleting it, allowing two threads to both succeed (other processes on Windows can still
-  observe this). Non-mutating calls do not wait on this lock.
-- **Atomic replacement (`rename`)** never leaves the path missing for programs in this process. Windows briefly leaves
-  neither file present—sometimes for 15 ms—even during single-step file replacement, and cannot atomically replace
-  directories at all (requiring two steps). Therefore, on Windows, any lookup returning not-found while a `rename` is
-  active waits for in-flight renames to finish and retries once; only other renames wait on it. Other processes may
-  still observe a brief gap.
-- **Open file offset and `O_APPEND`** are managed by the OS: the host uses OS calls that maintain them directly rather
-  than tracking an offset itself. They are therefore shared across all holders of the open file, including other
-  processes (such as shell commands sharing redirected output: `{ a; b; } > file`). Windows also maintains a file
-  offset, but has no open flag combining append-on-write with arbitrary-position reads; there the host tracks `O_APPEND`
-  and requests append positioning on each write. `pread` and `pwrite` on Windows move the file pointer and restore it
-  afterward; threads in this process never see the move, though another process sharing the open file may. `pwrite` on
-  an `O_APPEND` file appends to EOF regardless of offset, matching Linux; because Windows and macOS would write at the
-  given offset instead, the host writes via `write` and restores the offset. On macOS, another thread concurrently using
-  that file's offset may observe the moved offset or have its `read`, `write`, or `lseek` update undone. Named pipes
-  (`mkfifo`) use OS FIFOs with `O_NONBLOCK` support; `open` blocks waiting for the peer end while other threads in the
-  program can open it.
-- **Standard streams backed by files** (`program < file > other`) appear as regular files with length, device/inode
-  numbers, and seek offset (`lseek`), and can be mapped and locked whenever the process's own stream is a file.
-  Caller-supplied streams (`StandardInput`, etc.) are sequential byte streams only. Process standard descriptors remain
-  open when the program closes them. `stdout` and `stderr` redirected to the same open file (`> out 2>&1`) share offset
-  and `O_APPEND`, including on Windows where the host checks whether both handles refer to one open file. For terminals
-  and pipes, `fstat` reports OS metadata (on Windows, only identifying which of the two it is).
-- **Duplicated descriptors** (`dup`, `dup2`, `dup3`, `fcntl` `F_DUPFD`) map multiple descriptor numbers to one host
-  object, sharing file offset and `O_APPEND` over a single OS descriptor closed with the last reference. Standard
-  streams use the same model, letting programs (such as shells) redirect `stdout` to a file and restore it. Closing any
-  duplicate releases the process's POSIX locks on that file, per POSIX. Descriptors marked `FD_CLOEXEC` are omitted when
-  spawning child programs ([Other programs](#other-programs)). Programs get Linux's maximum descriptor limit and may
-  adjust `RLIMIT_NOFILE`.
-- **`sendfile` and `copy_file_range`:** `sendfile` transfers through a host buffer to any descriptor type—provided for
-  programs that require it (such as nginx's default configuration), saving a syscall though not a copy.
-  `copy_file_range` delegates to Linux's native syscall when both descriptors support it (allowing block sharing on
-  supporting filesystems) and falls back to buffered copying otherwise.
 - **Anonymous memory files (`memfd_create`)** use Linux's native syscall with seals on Linux. Elsewhere they use an
   unlinked temporary file, where seal operations fail with `EINVAL` (matching Linux on non-memory files, since nothing
   prevents external access). Newer flags such as `MFD_EXEC` are also rejected there, which programs handle for older
   kernels.
-- **Filesystem statistics** (`statfs`, backing `statvfs` and `df`) report OS values. Linux identifies filesystem types
-  by number while other OSes use names, so the host maps names to Linux's magic numbers (or 0). Windows queries
-  `NtQueryVolumeInformationFile` directly because higher-level APIs require a volume path or mishandle network shares;
-  it does not report total file counts, which are reported as 0 (as on some Linux filesystems). Pipes, sockets, and
-  synthetic host descriptors report zero-capacity filesystems, matching Linux.
-- **Futexes** back musl's locks: `FUTEX_WAIT` returns when woken, on timeout, or immediately if the word differs from
-  the expected value, without missing wakes between check and wait (`AtomicWaiters`, keyed by address and also used by
-  WebAssembly threads). `FUTEX_REQUEUE` (used by `pthread_cond_broadcast`) wakes threads instead so they recheck and
-  wait on the target address. In linear-memory programs, wakes affect no one, and an untimed wait throws an exception
-  rather than hanging forever. Rust's standard library locks wait via `FUTEX_WAIT_BITSET` with an absolute clock
-  deadline. The remaining duration is computed once at wait start, so wall-clock adjustments (`FUTEX_CLOCK_REALTIME`) do
-  not shift an in-progress wait as they would on Linux.
-- **Per-thread library storage (`RILICA_THREAD_AREA`)** uses native memory: 240 bytes, plus 1 KiB in libraries using
-  `pthread_key_create`. Because .NET provides no thread-exit notification, a thread-static slot holds an object whose
-  finalizer frees the memory once the thread exits and GC collects it; running 50,000 sequential threads keeps memory
-  usage at the same level as 20,000.
+
+### Files and paths
+
 - **Files** live under `RootDirectory` (the program's `/`); without it, no files exist. Paths are resolved lexically,
   and any path escaping the root returns `EACCES`—including `/..`, where Linux stays at `/`. Only when the root is
   `FileSystemRoot` does `/..` stay at `/` as on Linux. As with WASI, host symlinks are followed wherever they point:
@@ -415,47 +369,37 @@ current thread, and `LinuxSyscallHost.Run` returning the exit code.
   applied via a subsequent `chmod`. Windows tracks only the read-only attribute via `chmod` (not at creation time), and
   read-only files can still be renamed, replaced, and deleted here as on Linux. `access` delegates to the OS (checking
   only the read-only attribute on Windows). Extended attributes are unsupported (`ENOTSUP`).
-- **Users.** Standalone executables and self-starting libraries run as the process's user on Linux and macOS (`getuid`,
-  `getgroups`, `stat`, and `chown` delegate to the OS) and report the real process ID via `getpid` (on Windows too).
-  Isolated programs and all Windows runs use a single non-root user (1000) who owns everything: `chown` to 1000
-  succeeds, any other ID returns `EPERM`, and `getpid` returns 1. No program can change its user (`setuid` fails).
-- **Priority and scheduling** (`nice`, `setpriority`, `pthread_setschedparam`). On Linux both apply per-thread despite
-  documentation describing process scope, so standalone executables and self-starting libraries pass them to the OS
-  using the OS thread ID (programs identify threads by .NET IDs, and each thread records its OS thread ID on entry).
-  macOS sets priority process-wide with a lowest value of 20 (exposed as 19 to the program), so only standalone
-  executables update the OS; libraries only store the value so other code in the process is not slowed down. Windows
-  has six priority classes and no numeric scale: a standalone executable maps its value to the nearest class except the
-  highest (which can starve user interaction) and reports back the stored value. On both Windows and macOS only normal
-  scheduling is available; real-time policies return `EPERM`, as for an unprivileged user on Linux.
-  `sched_setscheduler` and its three companion calls fail in musl itself (`ENOSYS`), since they would apply per-thread,
-  and are marked unsupported.
-- **Machine memory** (`sysinfo`, backing `sysconf(_SC_PHYS_PAGES)`) reports OS memory including container limits, as
-  Linux does. Linear-memory programs see no more than their maximum memory size, since programs size buffers from total
-  memory. Programs without the process environment do not see machine load or process counts.
-- **Core dump limit (`RLIMIT_CORE`).** Servers and secret managers (`ssh-agent`, `gpg-agent`) set this to 0 at startup
-  and some abort if refused. Standalone executables update the OS limit (inherited by child processes); other programs
-  store it in the host. Other limits (memory, CPU time) would also constrain .NET and return `EPERM` unless set to
-  their current values.
-- **Process-wide memory barrier (`membarrier`)** calls .NET's `Interlocked.MemoryBarrierProcessWide`. musl's fallback
-  signals every thread and waits for all to handle it, which a compute-bound thread here only does at its next syscall.
-- **Hostname** (`gethostname`, `uname`) returns the OS hostname for programs sharing the process environment and
-  `rilica` otherwise. Because external DNS does not know `rilica` while servers resolve their own hostname at startup,
-  the host resolves it locally to `127.0.0.1` (`::1` when only IPv6 is requested), even without networking.
+- **File metadata (`stat`).** On Linux, `stat` uses `statx` (substituting the program's user as owner), preserving real
+  device and inode numbers so programs detect hard links and identical files, and `lstat` identifies symlinks.
+  Apple-silicon macOS (`stat`) and Windows (`GetFileInformationByHandleEx`) behave the same. Elsewhere—and with glibc
+  before 2.28—inode numbers are synthesized from the path and symlinks are not distinguished.
 - **File timestamps** (`utimensat`, backing `utimes` and `touch`) are set at the filesystem's native granularity
   (100 nanoseconds on Windows).
-- **Windows filesystem layout.** Windows has no single root directory, so programs given full filesystem access (such
-  as self-starting libraries) use `LinuxSyscallHost.FileSystemRoot`. `/` lists drives, and `C:\Users\x` appears as
-  `/C:/Users/x` (as returned by `getcwd`, `realpath`, and `readlink`). `/UNC/server/share` addresses network shares,
-  `/tmp` (expected by C libraries) maps to the temporary directory (`TMP`, snapshotted on first lookup), and `/dev`
-  provides standard device entries; nothing else exists at `/` (`/etc/passwd` is not found). Case sensitivity follows
-  the filesystem. None of these virtual paths exist under a custom `RootDirectory`.
-- **`/dev` on Windows** provides `null` (discarding writes) and `stdin`, `stdout`, and `stderr` (also as `fd/0`–`fd/2`).
-  Opening any of the three duplicates (`dup`) the existing descriptor, as on macOS: `access_log /dev/stdout` writes
-  after existing output, and open flags (`O_TRUNC`, `O_APPEND`, `O_NONBLOCK`) do not alter the existing descriptor.
-  (Linux opens the underlying file anew and overwrites from offset 0.) `stat` reports the same metadata as `fstat`, and
-  none of these entries can be created, renamed, or deleted. Other descriptors have no paths, since a descriptor may be
-  someone else's connection and must not be reachable by path. There is no `/dev/tty`, `/dev/urandom` (use `getrandom`),
-  or `/proc` (except one virtual file below).
+- **Open file offset and `O_APPEND`** are managed by the OS: the host uses OS calls that maintain them directly rather
+  than tracking an offset itself. They are therefore shared across all holders of the open file, including other
+  processes (such as shell commands sharing redirected output: `{ a; b; } > file`).
+  - **Appending on Windows:** Windows also maintains a file offset, but has no open flag combining append-on-write with
+    arbitrary-position reads, so the host tracks `O_APPEND` and requests append positioning on each write.
+  - **`pread` and `pwrite` on Windows** move the file pointer and restore it afterward; threads in this process never
+    see the move, though another process sharing the open file may.
+  - **`pwrite` on an `O_APPEND` file** appends to EOF regardless of offset, matching Linux; because Windows and macOS
+    would write at the given offset instead, the host writes via `write` and restores the offset. On macOS, another
+    thread concurrently using that file's offset may observe the moved offset or have its `read`, `write`, or `lseek`
+    update undone.
+- **Named pipes** (`mkfifo`) use OS FIFOs with `O_NONBLOCK` support; `open` blocks waiting for the peer end while other
+  threads in the program can open it.
+- **Standard streams backed by files** (`program < file > other`) appear as regular files with length, device/inode
+  numbers, and seek offset (`lseek`), and can be mapped and locked whenever the process's own stream is a file.
+  Caller-supplied streams (`StandardInput`, etc.) are sequential byte streams only. Process standard descriptors remain
+  open when the program closes them. `stdout` and `stderr` redirected to the same open file (`> out 2>&1`) share offset
+  and `O_APPEND`, including on Windows where the host checks whether both handles refer to one open file. For terminals
+  and pipes, `fstat` reports OS metadata (on Windows, only identifying which of the two it is).
+- **Duplicated descriptors** (`dup`, `dup2`, `dup3`, `fcntl` `F_DUPFD`) map multiple descriptor numbers to one host
+  object, sharing file offset and `O_APPEND` over a single OS descriptor closed with the last reference. Standard
+  streams use the same model, letting programs (such as shells) redirect `stdout` to a file and restore it. Closing any
+  duplicate releases the process's POSIX locks on that file, per POSIX. Descriptors marked `FD_CLOEXEC` are omitted when
+  spawning child programs ([Other programs](#other-programs)). Programs get Linux's maximum descriptor limit and may
+  adjust `RLIMIT_NOFILE`.
 - **`/dev` on Linux and macOS** uses the OS directory, but OS descriptor numbers belong to the host process rather than
   the program (OS `/dev/fd/5` may be an internal .NET file). Therefore `/dev/stdin`, `/dev/stdout`, `/dev/stderr`,
   `/dev/fd/N`, and (on Linux) `/proc/self/fd/N` resolve to the program's descriptor `N`, including after `dup2` or when
@@ -484,13 +428,88 @@ current thread, and `LinuxSyscallHost.Run` returning the exit code.
       occasionally reports another process's file type or not-found (3–5% of calls across 12 processes). Querying by
       descriptor also returns the file's real mode (as on Linux) rather than only open flags, and makes `truncate` work
       on writable descriptors where macOS refuses it by path.
-- **`/proc/self/auxv`** exposes the program's startup auxiliary vector (matching `getauxval`) on every OS, even under a
-  custom `RootDirectory` without `/proc`. Libraries read it for CPU features (e.g., libdeflate for CRC-32 and Adler-32),
-  whereas Linux's real file would expose the host CPU (x64 `cpuid` bits misread as AArch64, or an Arm CPU with
-  instructions Rilica does not compile). It is accessible as `/proc/self/auxv`, via PID/TID paths, and through symlinks
-  to those files or their parent directory (on Linux; elsewhere such symlinks are dangling); `stat` and directory
-  listings omit it. Underneath is an anonymous read-only file (`memfd_create` on Linux, or an immediately deleted
-  temporary file elsewhere).
+- **Concurrent name-mutating calls** (`mkdir`, `unlink`, `rename`, `link`, `symlink`) are serialized across all programs
+  in the process so only one thread succeeds on the same path. Linux and macOS guarantee this natively. Windows opens a
+  file before renaming or deleting it, allowing two threads to both succeed (other processes on Windows can still
+  observe this). Non-mutating calls do not wait on this lock.
+- **Atomic replacement (`rename`)** never leaves the path missing for programs in this process. Windows briefly leaves
+  neither file present—sometimes for 15 ms—even during single-step file replacement, and cannot atomically replace
+  directories at all (requiring two steps). Therefore, on Windows, any lookup returning not-found while a `rename` is
+  active waits for in-flight renames to finish and retries once; only other renames wait on it. Other processes may
+  still observe a brief gap.
+- **Replacing an open file (`rename`)**, as used by atomic rewrite patterns, works on Windows too: existing holders of
+  the old file keep it. Because .NET's `File.Move` rejects this, the host calls the OS directly.
+- **Replacing an empty directory (`rename`)** also works (which .NET's `Directory.Move` rejects). Linux and macOS call
+  the OS directly. On Windows, the host temporarily renames the empty target directory before moving the source into
+  place and deleting the temporary (`HostDirectory`), first confirming the target is neither the source itself nor
+  inside it: because case (`inner` vs `INNER`), short names, and symlinks defeat path-string checks, identity is
+  compared via filesystem file IDs (`GetFileInformationByHandleEx`), falling back to case-insensitive names only when
+  IDs are unavailable. Case-only directory renames therefore work regardless of contents. If Windows rejects the move
+  (e.g., an open file inside the directory), the empty directory's name is restored. Replacing a symlink with another
+  symlink or file uses the same flow.
+- **File space allocation and range syncing** are native only on Linux. `fallocate` allocates disk space on Linux so
+  subsequent writes succeed; elsewhere it only extends the file size (all a program observes until the disk fills), and
+  other flags (`FALLOC_FL_PUNCH_HOLE`, etc.) return `EOPNOTSUPP`, as on filesystems without support. `sync_file_range`
+  starts range writeback on Linux; elsewhere it is a no-op unless the caller waits for completion, in which case the
+  entire file is flushed.
+- **`sendfile` and `copy_file_range`:** `sendfile` transfers through a host buffer to any descriptor type—provided for
+  programs that require it (such as nginx's default configuration), saving a syscall though not a copy.
+  `copy_file_range` delegates to Linux's native syscall when both descriptors support it (allowing block sharing on
+  supporting filesystems) and falls back to buffered copying otherwise.
+- **Filesystem statistics** (`statfs`, backing `statvfs` and `df`) report OS values. Linux identifies filesystem types
+  by number while other OSes use names, so the host maps names to Linux's magic numbers (or 0). Windows queries
+  `NtQueryVolumeInformationFile` directly because higher-level APIs require a volume path or mishandle network shares;
+  it does not report total file counts, which are reported as 0 (as on some Linux filesystems). Pipes, sockets, and
+  synthetic host descriptors report zero-capacity filesystems, matching Linux.
+
+### File locks
+
+- **POSIX file locks** (`fcntl` `F_SETLK`, `F_SETLKW`, `F_GETLK`, and open-file-description locks `F_OFD_SETLK`, etc.)
+  use OS locks on Linux (x64 and Arm64), macOS (Arm64), and Windows against all other processes, in both address models.
+  A SQLite database can thus be written concurrently by Rilica programs and native SQLite in both rollback-journal and
+  write-ahead-log modes. Waiting for a lock does not block other threads, since another thread may need to release it.
+  Locks follow POSIX rules: they belong to the whole process (so two SQLite instances in one process—one native, or two
+  separate libraries—do not block each other) and are released when any descriptor for that file is closed in the
+  process. SQLite handles its own descriptors and the host opens no extras, but C# code opening and closing the database
+  file while in use (`File.ReadAllBytes`) drops SQLite's locks, just as with native SQLite. On other platforms every
+  lock succeeds and none is reported held, which is valid only without concurrent external writers. Hosted programs get
+  isolated per-run locks ([A program inside of an application](#a-program-inside-of-an-application)).
+- **Whole-file locks (`flock`)** bind to the open file description (shared across all its descriptors) and are
+  independent of `fcntl` locks. On Linux and macOS they delegate to the OS; on macOS the two lock types conflict, so
+  taking both on one file fails the second with `EAGAIN`. Windows has no `flock`: Rilica programs emulate it across
+  processes using a byte lock at offset 2<sup>63</sup> (past any real file), briefly releasing a read lock when
+  upgrading to write as Linux does.
+- **Windows lock differences.** Locks are taken at the exact file offsets requested so native Windows programs see them
+  and SQLite locks identical ranges on both OSes. Because Windows locks belong to a handle and unlock only in exact
+  matching ranges, the host tracks process-wide POSIX ranges and translates updates to OS locks. Remaining differences:
+  reading or writing a range write-locked by another process—or writing a read-locked range—returns `EBUSY`; upgrading a
+  read lock to write or partially unlocking a write lock briefly drops the lock, and if another process grabs it in that
+  gap the call blocks until released (other threads keep running their locks meanwhile, and requests for the same range
+  return `EAGAIN`); and `F_GETLK` on another process's lock reports the queried range with `l_pid = -1`. Blocking waits
+  retry every 1 ms after a few initial attempts. Within the process, code opening the file outside the host (C# code or
+  native SQLite) acts like an external process: it is blocked by host locks and does not release them on close.
+- **.NET's internal file lock.** .NET takes an `flock` lock on every file it opens, which would block `flock`-using
+  programs from locking files the program merely has open and prevent opening files locked by other processes. The host
+  therefore opens files directly via the OS on Linux and macOS (`HostKernel.Open`). C# code holding a file open
+  concurrently (with any `FileShare`) still blocks the program's `flock(LOCK_EX)` across processes and fails to open an
+  `flock`-locked file. On macOS, where `flock` and `fcntl` conflict (unlike Linux), C# code opening an active database
+  file interferes with `fcntl` locks too.
+
+### Windows paths and console
+
+- **Windows filesystem layout.** Windows has no single root directory, so programs given full filesystem access (such as
+  self-starting libraries) use `LinuxSyscallHost.FileSystemRoot`. `/` lists drives, and `C:\Users\x` appears as
+  `/C:/Users/x` (as returned by `getcwd`, `realpath`, and `readlink`). `/UNC/server/share` addresses network shares,
+  `/tmp` (expected by C libraries) maps to the temporary directory (`TMP`, snapshotted on first lookup), and `/dev`
+  provides standard device entries; nothing else exists at `/` (`/etc/passwd` is not found). Case sensitivity follows
+  the filesystem. None of these virtual paths exist under a custom `RootDirectory`.
+- **`/dev` on Windows** provides `null` (discarding writes) and `stdin`, `stdout`, and `stderr` (also as `fd/0`–`fd/2`).
+  Opening any of the three duplicates (`dup`) the existing descriptor, as on macOS: `access_log /dev/stdout` writes
+  after existing output, and open flags (`O_TRUNC`, `O_APPEND`, `O_NONBLOCK`) do not alter the existing descriptor.
+  (Linux opens the underlying file anew and overwrites from offset 0.) `stat` reports the same metadata as `fstat`, and
+  none of these entries can be created, renamed, or deleted. Other descriptors have no paths, since a descriptor may be
+  someone else's connection and must not be reachable by path. There is no `/dev/tty`, `/dev/urandom` (use `getrandom`),
+  or `/proc` (except `/proc/self/auxv`, see [Process information](#process-information)).
 - **Windows-style paths** (`C:\data`, `..\x`) come from users and library callers, but untrusted input can carry the
   same text (a server appending a request path after checking for `..`, or `tar` extracting archive names). To a Linux
   program, `C:` and `..\x` are ordinary names. Windows syntax is therefore parsed only when its origin is known;
@@ -547,50 +566,6 @@ current thread, and `LinuxSyscallHost.Run` returning the exit code.
   it is a device), since other Windows programs could not even delete them. The host queries `Path.GetFullPath` because
   reserved names vary by Windows version: Windows 11 allows `con` and `con.txt` as ordinary files, though not `nul`.
   Exact `nul` from a user or C# caller maps to `/dev/null`.
-- **File metadata (`stat`).** On Linux, `stat` uses `statx` (substituting the program's user as owner), preserving real
-  device and inode numbers so programs detect hard links and identical files, and `lstat` identifies symlinks.
-  Apple-silicon macOS (`stat`) and Windows (`GetFileInformationByHandleEx`) behave the same. Elsewhere—and with glibc
-  before 2.28—inode numbers are synthesized from the path and symlinks are not distinguished.
-- **POSIX file locks** (`fcntl` `F_SETLK`, `F_SETLKW`, `F_GETLK`, and open-file-description locks `F_OFD_SETLK`, etc.)
-  use OS locks on Linux (x64 and Arm64), macOS (Arm64), and Windows against all other processes, in both address models.
-  A SQLite database can thus be written concurrently by Rilica programs and native SQLite in both rollback-journal and
-  write-ahead-log modes. Waiting for a lock does not block other threads, since another thread may need to release it.
-  Locks follow POSIX rules: they belong to the whole process (so two SQLite instances in one process—one native, or two
-  separate libraries—do not block each other) and are released when any descriptor for that file is closed in the
-  process. SQLite handles its own descriptors and the host opens no extras, but C# code opening and closing the database
-  file while in use (`File.ReadAllBytes`) drops SQLite's locks, just as with native SQLite. On other platforms every
-  lock succeeds and none is reported held, which is valid only without concurrent external writers. Hosted programs get
-  isolated per-run locks ([A program inside of an application](#a-program-inside-of-an-application)).
-- **Whole-file locks (`flock`)** bind to the open file description (shared across all its descriptors) and are
-  independent of `fcntl` locks. On Linux and macOS they delegate to the OS; on macOS the two lock types conflict, so
-  taking both on one file fails the second with `EAGAIN`. Windows has no `flock`: Rilica programs emulate it across
-  processes using a byte lock at offset 2<sup>63</sup> (past any real file), briefly releasing a read lock when
-  upgrading to write as Linux does.
-- **Windows lock differences.** Locks are taken at the exact file offsets requested so native Windows programs see them
-  and SQLite locks identical ranges on both OSes. Because Windows locks belong to a handle and unlock only in exact
-  matching ranges, the host tracks process-wide POSIX ranges and translates updates to OS locks. Remaining differences:
-  reading or writing a range write-locked by another process—or writing a read-locked range—returns `EBUSY`; upgrading
-  a read lock to write or partially unlocking a write lock briefly drops the lock, and if another process grabs it in
-  that gap the call blocks until released (other threads keep running their locks meanwhile, and requests for the same
-  range return `EAGAIN`); and `F_GETLK` on another process's lock reports the queried range with `l_pid = -1`. Blocking
-  waits retry every 1 ms after a few initial attempts. Within the process, code opening the file outside the host (C#
-  code or native SQLite) acts like an external process: it is blocked by host locks and does not release them on close.
-- **Replacing an open file (`rename`)**, as used by atomic rewrite patterns, works on Windows too: existing holders of
-  the old file keep it. Because .NET's `File.Move` rejects this, the host calls the OS directly.
-- **Replacing an empty directory (`rename`)** also works (which .NET's `Directory.Move` rejects). Linux and macOS call
-  the OS directly. On Windows, the host temporarily renames the empty target directory before moving the source into
-  place and deleting the temporary (`HostDirectory`), first confirming the target is neither the source itself nor
-  inside it: because case (`inner` vs `INNER`), short names, and symlinks defeat path-string checks, identity is
-  compared via filesystem file IDs (`GetFileInformationByHandleEx`), falling back to case-insensitive names only when
-  IDs are unavailable. Case-only directory renames therefore work regardless of contents. If Windows rejects the move
-  (e.g., an open file inside the directory), the empty directory's name is restored. Replacing a symlink with another
-  symlink or file uses the same flow.
-- **.NET's internal file lock.** .NET takes an `flock` lock on every file it opens, which would block `flock`-using
-  programs from locking files the program merely has open and prevent opening files locked by other processes. The host
-  therefore opens files directly via the OS on Linux and macOS (`HostKernel.Open`). C# code holding a file open
-  concurrently (with any `FileShare`) still blocks the program's `flock(LOCK_EX)` across processes and fails to open an
-  `flock`-locked file. On macOS, where `flock` and `fcntl` conflict (unlike Linux), C# code opening an active database
-  file interferes with `fcntl` locks too.
 - **Windows console encoding.** Windows consoles use UTF-16 while byte streams default to a non-UTF-8 code page. The
   host reads and writes console text directly (`ConsoleStream`) so UTF-8 works regardless of code page and lines end
   with LF as on a terminal. Changing the console code page would be simpler, but it affects every program in the console
@@ -607,6 +582,40 @@ current thread, and `LinuxSyscallHost.Run` returning the exit code.
   host (`--main`) keeping the process alive on Ctrl+C must register its handler when `ProgramStart` supplies the host;
   handlers registered earlier run after console restoration, leaving later sequences raw. Consoles older than Windows 10
   lack the setting and print raw characters.
+
+### Process information
+
+- **Users.** Standalone executables and self-starting libraries run as the process's user on Linux and macOS (`getuid`,
+  `getgroups`, `stat`, and `chown` delegate to the OS) and report the real process ID via `getpid` (on Windows too).
+  Isolated programs and all Windows runs use a single non-root user (1000) who owns everything: `chown` to 1000
+  succeeds, any other ID returns `EPERM`, and `getpid` returns 1. No program can change its user (`setuid` fails).
+- **Priority and scheduling** (`nice`, `setpriority`, `pthread_setschedparam`). On Linux both apply per-thread despite
+  documentation describing process scope, so standalone executables and self-starting libraries pass them to the OS
+  using the OS thread ID (programs identify threads by .NET IDs, and each thread records its OS thread ID on entry).
+  macOS sets priority process-wide with a lowest value of 20 (exposed as 19 to the program), so only standalone
+  executables update the OS; libraries only store the value so other code in the process is not slowed down. Windows has
+  six priority classes and no numeric scale: a standalone executable maps its value to the nearest class except the
+  highest (which can starve user interaction) and reports back the stored value. On both Windows and macOS only normal
+  scheduling is available; real-time policies return `EPERM`, as for an unprivileged user on Linux. `sched_setscheduler`
+  and its three companion calls fail in musl itself (`ENOSYS`), since they would apply per-thread, and are marked
+  unsupported.
+- **Machine memory** (`sysinfo`, backing `sysconf(_SC_PHYS_PAGES)`) reports OS memory including container limits, as
+  Linux does. Linear-memory programs see no more than their maximum memory size, since programs size buffers from total
+  memory. Programs without the process environment do not see machine load or process counts.
+- **Core dump limit (`RLIMIT_CORE`).** Servers and secret managers (`ssh-agent`, `gpg-agent`) set this to 0 at startup
+  and some abort if refused. Standalone executables update the OS limit (inherited by child processes); other programs
+  store it in the host. Other limits (memory, CPU time) would also constrain .NET and return `EPERM` unless set to their
+  current values.
+- **Hostname** (`gethostname`, `uname`) returns the OS hostname for programs sharing the process environment and
+  `rilica` otherwise. Because external DNS does not know `rilica` while servers resolve their own hostname at startup,
+  the host resolves it locally to `127.0.0.1` (`::1` when only IPv6 is requested), even without networking.
+- **`/proc/self/auxv`** exposes the program's startup auxiliary vector (matching `getauxval`) on every OS, even under a
+  custom `RootDirectory` without `/proc`. Libraries read it for CPU features (e.g., libdeflate for CRC-32 and Adler-32),
+  whereas Linux's real file would expose the host CPU (x64 `cpuid` bits misread as AArch64, or an Arm CPU with
+  instructions Rilica does not compile). It is accessible as `/proc/self/auxv`, via PID/TID paths, and through symlinks
+  to those files or their parent directory (on Linux; elsewhere such symlinks are dangling); `stat` and directory
+  listings omit it. Underneath is an anonymous read-only file (`memfd_create` on Linux, or an immediately deleted
+  temporary file elsewhere).
 - **Standard streams, clocks, random bytes, and sleep** default to the host process until overridden. A standard stream
   appears as a terminal when the process's stream is a terminal (enabling line buffering in musl) and reports window
   size (`TIOCGWINSZ`); no other terminal queries or settings are supported. Writing to a broken pipe returns `EPIPE`, or
@@ -617,6 +626,96 @@ current thread, and `LinuxSyscallHost.Run` returning the exit code.
   the process. Windows reports only peak memory and page faults (using process totals for threads too) and nothing for
   children. On macOS, all thread CPU time is reported as user time. When a `TimeProvider` is set, CPU time comes from it
   and the remaining metrics are 0 for deterministic runs.
+
+### Threads
+
+How a program starts them is described under
+[Threads that the program starts](compiler-memory-and-calls.md#threads-that-the-program-starts).
+
+**Stack size.** Each thread gets at least 8 MiB; otherwise `min(32 * requested, 256 MiB)`, or `requested` if larger.
+musl defaults to 128 KiB and programs request as little as 16 KiB based on native code, whereas managed method frames
+are larger (especially before tier-1 optimization) and the JIT itself uses the same stack. Unused stack pages consume
+virtual address space rather than physical memory. Under a virtual memory limit (`ulimit -v`), each thread receives
+`max(requested, 8 MiB)`: larger stacks would restrict thread count and eventually exhaust address space for .NET itself,
+terminating the process. Deeply recursive threads may overflow there where native threads would not. If a larger stack
+is refused for another reason — such as Linux `vm.overcommit_memory = 2`, which accounts unused pages — thread creation
+retries once with `max(requested, 8 MiB)`; fewer threads can run than natively because earlier threads already hold
+large stacks. Caller-allocated stacks (`pthread_attr_setstack`) are ignored except for their size.
+
+**Linux distribution .NET builds.** On Linux distributions that build .NET against the system's libunwind (such as
+Ubuntu 26.04; Microsoft's official build bundles its own copy), the process can crash with
+`Internal CLR error. (0x80131506)` shortly after starting its first threads. This is not a program bug: libunwind 1.8
+has a first-use initialization race triggered by the CLR when handling exceptions or performing on-stack replacement in
+loops. To avoid it, the host throws and catches one exception before spawning the first thread
+(`LinuxSyscallHost.UnwindOnce`), just as `rilica` does for itself. Without this workaround, 26 of 2,000 runs starting 16
+threads simultaneously crashed; with it, none did. It takes about 1 ms and is skipped by single-threaded programs. In a
+library, it is not guaranteed to prevent the race if application threads already exist (they can hit the same path
+regardless of calling the library); applications running on affected builds that spawn many threads at once can throw
+and catch an exception up front.
+
+**Thread exit.** A thread finishes when its start function returns or `pthread_exit` is called at any depth. It runs
+cleanup handlers and TLS key destructors, removes itself from musl's list, and wakes joiners. `pthread_exit` unwinds
+using a .NET exception (`LinuxExitException`), as `exit` does in a non-process-owning program, so intervening C#
+`finally` blocks run. If a caller-owned thread invokes `pthread_exit` inside a library, that exception propagates to the
+caller and the thread keeps running.
+
+**Program exit (hosted).** Calling `exit` on any thread, or returning from `main`, terminates the program and causes
+`Run` to return the exit code. If the initial thread calls `pthread_exit`, other threads continue and the program exits
+when the last thread finishes. .NET threads cannot be killed externally: threads waiting on another thread or a timer
+wake and exit immediately, while others exit at their next syscall or [signal](#signals) check. A thread blocked in a
+read or accept exits once that completes, and a pure compute loop never exits; program resources stay alive until the
+last thread finishes (`LinuxSyscallHost._users`), even after the host is disposed. Unhandled faults on a thread (traps,
+null dereferences) surface as exceptions from `Run`.
+
+**Program exit (standalone process, `--executable`, `--main`).** Linux terminates all threads simultaneously, so native
+threads may safely access `main`'s stack until exit without joining before `main` calls `exit`. Under .NET, compute
+threads continue running for several milliseconds during process shutdown. Therefore no thread unwinds or exits: the
+exiting thread and any thread making a subsequent syscall park in place (`HostProcess.Stay`), while the process's
+initial thread — which waits exclusively for this — resumes with the exit code (`HostProcess.End`). `ProgramStart.Run`
+returns that exit code regardless of which thread or signal ended the program, allowing custom hosts to run post-exit
+code (errors flushing host streams on shutdown throw there). (Parked threads and their stack reservations persist for
+the lifetime of the process, even if a custom host continues running.) Intervening C# callbacks that call into `exit` do
+not run `finally` blocks, matching `Environment.Exit`. A fault on any thread terminates the process immediately with
+that thread's stack trace.
+
+**Library threads.** Threads spawned by a library do not belong to any export call: they continue running after the
+export returns, as natively, until they exit on their own or the host is disposed. They are background threads and do
+not keep the process alive. Calling `exit` or faulting on them raises an unhandled exception and terminates the process.
+
+**Thread cancellation** (`pthread_cancel`) uses musl's own [signal](#signals) (`SIGCANCEL`) to interrupt blocking waits.
+Natively, musl's handler inspects the instruction pointer to determine whether the thread is at a POSIX cancellation
+point; here, `syscall_cp.c` calls the handler directly and passes a flag instead of an address. Non-cancellation calls
+(such as `fread`, or any call while cancellation is disabled) and calls that have already returned partial data continue
+so read data is not lost; the next cancellation point terminates the thread. Asynchronous cancellation
+(`PTHREAD_CANCEL_ASYNCHRONOUS`) takes effect at the next signal check, since a managed method cannot be asynchronously
+interrupted.
+
+**Thread identity and scheduling.** `gettid` derives from .NET's `ManagedThreadId`; the initial thread of a standalone
+process uses the process PID, matching programs that check for the main thread that way. Setting the calling thread's
+name (`prctl`, `pthread_setname_np`) also sets the .NET thread's name for debuggers; naming another thread relies on
+`/proc`, which is not available. Available CPU count (`sched_getaffinity`, `sysconf`, `nproc`) matches what .NET
+reports. The current CPU can be queried but not pinned, and scheduling is [left to the OS](#process-information). Each
+thread inherits its parent's [signal](#signals) mask.
+
+CPython's `threading`, `queue`, and thread-local test suites pass as natively except for tests calling `fork` or
+`setrlimit`. So do the FFmpeg CLI with threads, llama.cpp, Valkey with four I/O threads, and libuv's thread pool.
+[Threads and locks](../programs-benchmark.md#threads-and-locks) has measurements.
+
+How the host supports musl's threads:
+
+- **Futexes** back musl's locks: `FUTEX_WAIT` returns when woken, on timeout, or immediately if the word differs from
+  the expected value, without missing wakes between check and wait (`AtomicWaiters`, keyed by address and also used by
+  WebAssembly threads). `FUTEX_REQUEUE` (used by `pthread_cond_broadcast`) wakes threads instead so they recheck and
+  wait on the target address. In linear-memory programs, wakes affect no one, and an untimed wait throws an exception
+  rather than hanging forever. Rust's standard library locks wait via `FUTEX_WAIT_BITSET` with an absolute clock
+  deadline. The remaining duration is computed once at wait start, so wall-clock adjustments (`FUTEX_CLOCK_REALTIME`) do
+  not shift an in-progress wait as they would on Linux.
+- **Per-thread library storage (`RILICA_THREAD_AREA`)** uses native memory: 240 bytes, plus 1 KiB in libraries using
+  `pthread_key_create`. Because .NET provides no thread-exit notification, a thread-static slot holds an object whose
+  finalizer frees the memory once the thread exits and GC collects it; running 50,000 sequential threads keeps memory
+  usage at the same level as 20,000.
+- **Process-wide memory barrier (`membarrier`)** calls .NET's `Interlocked.MemoryBarrierProcessWide`. musl's fallback
+  signals every thread and waits for all to handle it, which a compute-bound thread here only does at its next syscall.
 
 ### Signals
 
@@ -667,25 +766,29 @@ handlers run too. Handlers from callers without this support fail with `ENOSYS`:
 `sigaction` anywhere enables it; it is not linked unconditionally with `syscall` because enabling it adds signal checks
 to every volatile and atomic read.
 
-**Linux-compatible semantics.** Each thread has its own signal mask and directed pending signals. Process-directed
-signals go to one unblocked thread: one waiting specifically for that signal (`sigwait`), otherwise the oldest waiting
-thread, or the sender. That thread is woken and other threads leave the signal for it (`ThreadGroup.LeaveTo`) in case
-they finish a syscall before it wakes (otherwise a main thread waiting in `while (!got) pause();` would stay blocked if
-the sender ran the handler). If no wakeable thread is waiting (all are computing or blocked in a caller-supplied
-stream), the first thread to check takes it, and any thread about to wait wakes immediately (closing the race where a
-thread checked just before blocking). A thread that consumes one signal and stops accepting others (via `sigwait` or its
-handler's mask) leaves remaining signals to other threads. Signals below 32 coalesce if delivered twice before handling;
-signals 32 and above queue. While a handler runs, its own signal and `sa_mask` are blocked; `SA_NODEFER`,
-`SA_RESETHAND`, and `SA_SIGINFO` behave as specified, and changes to `uc_sigmask` become the mask on return. When
-multiple signals are pending, the highest-numbered handler runs first, matching Linux's nested handler order. Calls with
-temporary masks (`ppoll`, `pselect`, `epoll_pwait`, `sigsuspend`) apply them only for the wait. Interrupted calls that
-transferred partial data return the byte count; otherwise they return `EINTR`, or restart under `SA_RESTART` where Linux
-restarts them (reads, writes, connects, file locks, named-pipe `open`, `wait*`, and untimed futexes restart; `poll`,
-`select`, `epoll`, sleeps, and timed sockets with `SO_RCVTIMEO`—or `SO_SNDTIMEO` for sends and connects—do not).
-Unhandled self-sent fatal signals terminate the program with `128 + signal` (even while computing in a standalone
-process); those from other processes are described [below](#signals-of-other-processes). Stop signals (`SIGTSTP`,
-`SIGSTOP`, `SIGTTIN`, `SIGTTOU`) stop the whole process of a standalone executable on Linux and Arm64 macOS, and are
-rejected elsewhere.
+**Linux-compatible semantics.** Each thread has its own signal mask and directed pending signals.
+
+- **Choice of thread.** Process-directed signals go to one unblocked thread: one waiting specifically for that signal
+  (`sigwait`), otherwise the oldest waiting thread, or the sender. That thread is woken and other threads leave the
+  signal for it (`ThreadGroup.LeaveTo`) in case they finish a syscall before it wakes (otherwise a main thread waiting
+  in `while (!got) pause();` would stay blocked if the sender ran the handler). If no wakeable thread is waiting (all
+  are computing or blocked in a caller-supplied stream), the first thread to check takes it, and any thread about to
+  wait wakes immediately (closing the race where a thread checked just before blocking). A thread that consumes one
+  signal and stops accepting others (via `sigwait` or its handler's mask) leaves remaining signals to other threads.
+- **Queueing and order.** Signals below 32 coalesce if delivered twice before handling; signals 32 and above queue. When
+  multiple signals are pending, the highest-numbered handler runs first, matching Linux's nested handler order.
+- **Masks.** While a handler runs, its own signal and `sa_mask` are blocked; `SA_NODEFER`, `SA_RESETHAND`, and
+  `SA_SIGINFO` behave as specified, and changes to `uc_sigmask` become the mask on return. Calls with temporary masks
+  (`ppoll`, `pselect`, `epoll_pwait`, `sigsuspend`) apply them only for the wait.
+- **Interrupted calls** that transferred partial data return the byte count; otherwise they return `EINTR`, or restart
+  under `SA_RESTART` where Linux restarts them (reads, writes, connects, file locks, named-pipe `open`, `wait*`, and
+  untimed futexes restart; `poll`, `select`, `epoll`, sleeps, and timed sockets with `SO_RCVTIMEO`—or `SO_SNDTIMEO` for
+  sends and connects—do not).
+- **Unhandled fatal signals** that the program sends to itself terminate it with `128 + signal` (even while computing in
+  a standalone process); those from other processes are described under
+  [Signals of other processes](#signals-of-other-processes).
+- **Stop signals** (`SIGTSTP`, `SIGSTOP`, `SIGTTIN`, `SIGTTOU`) stop the whole process of a standalone executable on
+  Linux and Arm64 macOS, and are rejected elsewhere.
 
 **Interrupting OS waits** (`SystemWait`, `WaitInterruption`). Managed waits (futexes, sleeps, emulated host descriptors)
 wake directly; blocking OS calls (`read`, `poll`, `flock` on OS descriptors on Linux and macOS) require an OS signal to
@@ -765,11 +868,11 @@ behavior: `kill` and Ctrl+C terminate it without running a handler.
   never have it called. The host installs .NET's own handler, copied from `SIGCONT`, where it is always present. That
   .NET uses one handler for all signals is an implementation detail of .NET 10 and 11; a test fails if a later version
   changes it.
-- **Signals blocked at startup** stay blocked by the OS until the program unblocks, handles, or waits for them. OS
-  signal masks are per-thread, so the host unblocks these signals on a dedicated thread that lives as long as the
-  process. If a program thread unblocked them and later exited, every remaining thread would still block them. On
-  macOS, a signal that all threads block is queued on the process's main thread only. The program runs on another
-  thread, so the host unblocks such signals as soon as the program starts.
+- **Signals blocked at startup** stay blocked by the OS until the program unblocks them or expresses interest in them.
+  OS signal masks are per-thread, so the host unblocks these signals on a dedicated thread that lives as long as the
+  process. If a program thread unblocked them and later exited, every remaining thread would still block them. On macOS,
+  a signal that all threads block is queued on the process's main thread only. The program runs on another thread, so
+  the host unblocks such signals as soon as the program starts.
 - **Unhandled fatal signals terminate the process by the signal itself**, even if the signal was blocked and pending
   first, so the parent process sees which signal ended the program. (Self-sent signals exit with `128 + signal`.) A
   signal arriving after the program has ended, while .NET shuts down, terminates the process only if it is still
@@ -815,7 +918,7 @@ Differences from native behavior:
 Sockets, pipes, counters (`eventfd`), `poll`, `select`, and `epoll` are supported on Linux, Windows, and macOS (Arm64)
 in both address models. On Linux they use native OS descriptors; on Windows and macOS the host emulates Linux semantics
 over OS primitives ([Where the system is not Linux](#where-the-system-is-not-linux)). A hosted program can also use
-[a network that is not the system's](#a-network-inside-of-an-application).
+[an in-process network](#a-network-inside-of-an-application).
 
 **On Linux** (x64 and Arm64), calls pass straight through. Unlike regular files (where one .NET object backs all
 duplicated descriptors), each socket, pipe, `eventfd`, or `epoll` descriptor maps directly to an OS descriptor—including
@@ -912,9 +1015,9 @@ parent can wait on them (`wait4`, `waitid`), send signals (`kill`), and query th
 
 **Why not `fork`.** The process belongs to .NET, and forking copies only the calling thread—leaving behind GC threads,
 JIT threads, and any thread holding a runtime lock. `fork`, `vfork`, and functions built on them (`daemon`) therefore
-remain unsupported, along with programs spawning children via `fork` and `execve`: shell pipelines (`a | b`) and
-command substitution (`$(a)`), `git merge`, and CPython's `subprocess`. Standalone `execve` without a prior `fork` works
-([below](#another-program-in-the-place-of-this-one)).
+remain unsupported, along with programs spawning children via `fork` and `execve`: shell pipelines (`a | b`) and command
+substitution (`$(a)`), `git merge`, and CPython's `subprocess`. Standalone `execve` without a prior `fork` works
+([Another program in the place of this one](#another-program-in-the-place-of-this-one)).
 
 **How it works.** musl's `posix_spawn` spawns a memory-sharing helper process to execute setup syscalls sequentially
 before `exec`, which cannot work here either. Instead, `eng/musl/src/process/posix_spawn.c` sends the path, arguments,
@@ -1008,10 +1111,10 @@ Differences from native behavior:
 
 - **`fcntl` locks** are lost across `execve` because the replacement uses a different descriptor table.
 - **`/proc/self/exe`** is `dotnet` when launched as `dotnet program.dll`. Self-re-executing programs must be packaged as
-  [a file that the system starts](compiler-packaging.md#files-that-the-system-starts).
+  [a native executable](compiler-packaging.md#files-that-the-system-starts).
 - **`fexecve`** works on Linux only.
-- **Pending blocked signals** are not passed to the new program, except, on Linux, those that were already blocked at
-  startup and that the program never handled, waited for, or unblocked.
+- **Pending blocked signals** are not passed to the new program, except, on Linux, those blocked at startup that the
+  program never unblocked or [expressed interest in](#signals-of-other-processes).
 - **Full descriptor tables** fail with `EMFILE` because preparation requires temporary descriptors.
 - **Debuggers** locate .NET processes via diagnostic files (`/tmp/clr-debug-pipe-*`, `/tmp/dotnet-diagnostic-*`), which
   are removed before `execve`; if `execve` fails, debuggers can no longer attach.
@@ -1025,9 +1128,9 @@ like `LinuxSyscallHost.Run` except as follows:
 
 - **Environment:** Inherits what a child process would—process files by their own paths, environment variables, current
   directory, and network—configurable via `ProgramOptions` (which can also attach
-  [a network inside of the application](#a-network-inside-of-an-application)). Environment variables and working
-  directory remain isolated to the run regardless of changes. Two differences from a child process: `stdin` defaults to
-  empty unless provided (the console belongs to the application), and child spawning requires `StartsProcesses`.
+  [an in-process network](#a-network-inside-of-an-application)). Environment variables and working directory remain
+  isolated to the run regardless of changes. Two differences from a child process: `stdin` defaults to empty unless
+  provided (the console belongs to the application), and child spawning requires `StartsProcesses`.
 - **Dedicated thread:** Runs on its own thread with a 256 MiB stack (matching standalone executables, or 8 MiB if the OS
   refuses). `Completion` never resumes continuations on that thread, so subsequent application work cannot retain the
   program's stack.
@@ -1089,23 +1192,17 @@ Limitations compared to OS processes:
 
 A hosted server should not expose OS ports merely by listening, two instances should be able to listen on port 80
 simultaneously, and the application needs no OS port to reach an in-process server. With `ProgramNetwork`
-(`ProgramOptions.Network`), programs share an isolated loopback network, like a container with no published ports:
+(`ProgramOptions.Network`), programs share an isolated loopback network, like a container with no published ports.
+Connections are made as follows:
 
-```csharp
-var network = new ProgramNetwork();
-await using var nginx = Nginx.Server.Start(new ProgramOptions { Arguments = [...], Network = network });
-using var client = new HttpClient(new SocketsHttpHandler
-{
-    ConnectCallback = (context, cancellationToken) => nginx.ConnectAsync(context.DnsEndPoint.Port, cancellationToken),
-});
-string page = await client.GetStringAsync("http://localhost/");
-```
+- **From the application:** `ConnectAsync` returns a `Stream` and waits until a listener is ready, which avoids retry
+  loops during server startup.
+- **Between programs** that share a `ProgramNetwork`: a normal `connect` to `localhost`. It fails if no listener is
+  ready yet; `WaitForListenerAsync` signals when one is.
+- **From a program to the application:** the same, to a port of `ProgramNetwork.Listen`.
 
-| Who | Connects how |
-|---|---|
-| The application to a program | `RunningProgram.ConnectAsync(port)`, or `ProgramNetwork.ConnectAsync(port)` for any listener on that port. Both return a `Stream` and wait until a listener is ready, avoiding retry loops during server startup |
-| A program to another program | Normally (`connect` to `localhost`) when both share the same `ProgramNetwork`. Fails if no listener is ready yet; `WaitForListenerAsync` signals when one is |
-| A program to the application | The same. The application listens via `ProgramNetwork.Listen(port)`, whose `AcceptAsync` returns a `Stream` |
+[In-process networking](../usage.md#in-process-networking-programnetwork) in the usage guide has the API and an example.
+How it behaves:
 
 - **No OS ports are opened** unless listed in `ProgramNetwork.SystemPorts`—omitting a port keeps servers private by
   default. Listed ports use the OS network exclusively for both listening and local connections.
@@ -1136,14 +1233,14 @@ operations wake another's waits.
 
 Measured with nginx 1.30 and `HttpClient` in one process (Linux x64, 4 CPUs), for a 17-byte page and a 24 MB file:
 
-| | Inside of the application | By a port of the system's, without a `ProgramNetwork` | By one of `SystemPorts` |
+| | In-process | OS port, without `ProgramNetwork` | OS port in `SystemPorts` |
 |---|---|---|---|
-| 1 request at a time | 40 to 47 µs | 89 µs | 90 µs |
+| 1 request at a time | 40 to 47 µs a request | 89 µs | 90 µs |
 | 16 at a time | 11 to 13 µs a request | 28 µs | 28 to 30 µs |
 | 256 at a time | 11 to 12 µs a request | 24 µs | 22 µs |
-| 1 at a time, beside 1,000 connections that do nothing | 116 to 121 µs | 91 µs | 464 µs |
-| The same beside 3,000 | 488 to 497 µs | 103 µs | 1,152 µs |
-| The file | 2.1 to 2.3 GB/s | 2.4 GB/s | 2.3 to 2.5 GB/s |
+| 1 at a time, with 1,000 idle connections | 116 to 121 µs | 91 µs | 464 µs |
+| 1 at a time, with 3,000 idle connections | 488 to 497 µs | 103 µs | 1,152 µs |
+| The 24 MB file | 2.1 to 2.3 GB/s | 2.4 GB/s | 2.3 to 2.5 GB/s |
 
 Servers holding thousands of idle external connections are better off using the OS network directly: emulated `epoll`
 scans every watched descriptor on each wait.
@@ -1179,8 +1276,8 @@ verifies identical behavior.
 
 Windows and macOS provide sockets but lack Linux's `epoll` and `eventfd`, and Windows pipes cannot be polled alongside
 sockets at all. The host therefore uses emulated .NET descriptor objects (`EmulatedDescriptors`) implementing Linux
-semantics. On Linux, programs configured with
-[a network inside of the application](#a-network-inside-of-an-application) use the same implementation.
+semantics. On Linux, programs configured with [an in-process network](#a-network-inside-of-an-application) use the same
+implementation.
 
 - **`eventfd`, `socketpair` endpoints, and Windows pipes are pure .NET objects.** The OS knows nothing of them and no
   other process can inherit them. macOS pipes use real OS pipes so [other programs](#other-programs) can inherit them,

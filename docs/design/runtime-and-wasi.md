@@ -20,12 +20,12 @@
   `CopyBlock`, and `FillBlock` support host-addressed programs.
 - `ProgramLock`: lock held by exports of a host-addressed program when execution is serialized to one thread at a time.
 - `LongJumpException`: thrown by `longjmp` until caught by the matching `setjmp`
-  ([above](compiler-memory-and-calls.md#going-back-to-a-place-setjmp-and-longjmp)). Callers see it only if that frame
-  is no longer active.
+  ([`setjmp` and `longjmp`](compiler-memory-and-calls.md#going-back-to-a-place-setjmp-and-longjmp)). Callers see it only
+  if that frame is no longer active.
 - `UnwindException`: carries a C++ exception or Rust panic through or out of the program
-  ([above](compiler-memory-and-calls.md#exceptions-of-the-programs-language)).
+  ([Exceptions of the program's language](compiler-memory-and-calls.md#exceptions-of-the-programs-language)).
 - `MachineCpu`: exposes optional AArch64 CPU features visible to the program
-  ([above](aarch64.md#the-processor-that-a-program-finds)).
+  ([The processor that a program finds](aarch64.md#the-processor-that-a-program-finds)).
 - `TrapException`, `AtomicWaiters`.
 
 ## The host of WASI (`Rilica.Wasi`)
@@ -43,8 +43,8 @@ the rest). `Rilica.Wasi` implements those imports.
 - **Files.** Accessible paths live under host-opened `Preopen` directories, matched by longest prefix in `wasi-libc`.
   Paths are resolved component by component and traversal outside the directory fails with `ENOTCAPABLE`. Existing host
   symlinks are followed regardless of target, and creating symlinks is disallowed—the host does not sandbox directories
-  containing outward symlinks. Directory `path_rename` matches the Linux host
-  ([there](linux-syscalls.md#the-host-of-linux-system-calls-rilicalinuxsyscalls)).
+  containing outward symlinks. Directory `path_rename` matches the
+  [host of Linux system calls](linux-syscalls.md#files-and-paths).
 - **Errors.** Host failures (missing files, out-of-bounds pointers) return `WasiErrno`. Sockets and signals return
   `ENOTSUP`.
 - **Exit.** `proc_exit` throws `WasiExitException`, which `WasiHost.Run` converts into the returned exit code without
@@ -53,10 +53,10 @@ the rest). `Rilica.Wasi` implements those imports.
 Libraries without `main` link with `crt1-reactor.o`; the host calls `_initialize` once and then exports inside
 `WasiHost.Enter`.
 
-`long double` is 128-bit IEEE quad precision (Values, above). `wasi-libc`'s `printf` and `scanf` convert `long double`
-only when `libc-printscan-long-double.a` is linked before `libc.a` (a `wasi-libc` convention, not Rilica's). `sinl`,
-`cosl`, and `sqrtl` compute all 113 significand bits; `expl`, `logl`, and `powl` alias the `double` versions on all
-runtimes.
+`long double` is 128-bit IEEE quad precision ([Values](compiler-codegen.md#values)). `wasi-libc`'s `printf` and `scanf`
+convert `long double` only when `libc-printscan-long-double.a` is linked before `libc.a` (a `wasi-libc` convention, not
+Rilica's). `sinl`, `cosl`, and `sqrtl` compute all 113 significand bits; `expl`, `logl`, and `powl` alias the `double`
+versions on all runtimes.
 
 `wasi-sdk`'s `libc.a` includes one non-bitcode member, `atexit.o`—intentionally kept out of LTO because LLVM's
 WebAssembly backend emits `__cxa_atexit` calls after LTO. Rilica reads it as a WebAssembly object (`Rilica.Wasm`), so
@@ -64,4 +64,5 @@ WebAssembly backend emits `__cxa_atexit` calls after LTO. Rilica reads it as a W
 
 C++ programs link `libc++.a` and `libc++abi.a` before `libc.a` and compile with `-fno-exceptions` (matching the
 sysroot): containers, strings, streams, virtual dispatch, and static objects work. Exceptions are supported only for
-Linux programs ([above](compiler-memory-and-calls.md#exceptions-of-the-programs-language)).
+Linux programs
+([Exceptions of the program's language](compiler-memory-and-calls.md#exceptions-of-the-programs-language)).

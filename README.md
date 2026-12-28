@@ -72,6 +72,9 @@ Full support matrix and limitations: [docs/support-status.md](docs/support-statu
 
 ## Usage
 
+The sections below show what Rilica can do. [docs/usage.md](docs/usage.md) describes each use in more detail and lists
+the [CLI options](docs/usage.md#common-cli-options).
+
 ### 1. Build the musl sysroot
 
 Build the AArch64 musl bitcode sysroot once before compiling Arm64 Linux targets:
@@ -116,7 +119,7 @@ beside it, and runs on Linux, Windows, and macOS with the host process's argumen
 exit code. Pointers default to the host address model (pass `--address-model isolated` for isolated linear memory). Use
 `--main TYPE,ASSEMBLY` for a custom entry point; see
 [A program that starts by itself](docs/design/compiler-packaging.md#a-program-that-starts-by-itself) and
-[Windows path rules](docs/design/linux-syscalls.md#where-the-system-is-not-linux).
+[Windows path rules](docs/design/linux-syscalls.md#windows-paths-and-console).
 
 Publish as a standalone native binary with no .NET runtime:
 
@@ -251,7 +254,7 @@ isolated libraries, export `_initialize` and use `LinuxSyscallHost.Initialize` /
   - `--unsupported-calls error|warn|ignore` controls reporting of unsupported API calls (such as `fork`).
 - **CPU features and Native AOT tuning.**
   - Pass `-march=armv8-a+crc` to clang so libraries like zlib use hardware CRC32 on Arm64 and folded equivalents on x64;
-    override runtime CPU feature reporting with `--machine-cpu`
+    override runtime CPU feature reporting with `--machine-cpu` (together with `--executable` or `--main`)
     ([docs/design/aarch64.md](docs/design/aarch64.md#the-processor-that-a-program-finds)).
   - For assemblies built **only** for Native AOT, pass `--whole-functions` and `--widest-vector 128` to
     `rilica compile`. On x64 Native AOT, `-p:IlcInstructionSet=x86-64-v3` (or `x86-64-v3%2caes` for AES-heavy code)
@@ -266,6 +269,10 @@ isolated libraries, export `_initialize` and use `LinuxSyscallHost.Initialize` /
 (`lib/wasm32-wasip1/llvm-lto/<version>`):
 
 ```sh
+eng/wasi/fetch-sysroot.sh                       # once
+SYSROOT=artifacts/wasi-sysroot/wasi-sysroot-25.0
+LTO="$(echo "$SYSROOT"/lib/wasm32-wasip1/llvm-lto/*)"
+
 clang --target=wasm32-wasip1 --sysroot="$SYSROOT" -O2 -c -emit-llvm hello.c -o hello.bc
 rilica compile hello.bc "$LTO/crt1-command.o" "$LTO/libc.a" --executable -o hello.dll
 
@@ -284,7 +291,7 @@ Rulidot's `wasm64` Linux kernel (`rilica ld`, `rilica compile --host rulidot`, `
 
 | Document | Topic |
 |---|---|
-| [docs/usage.md](docs/usage.md) | Practical usage guide: CLI options, `--executable`, `--hosted` (`ProgramOptions`, `RunningProgram`, `ProgramNetwork`), and C# library hosting |
+| [docs/usage.md](docs/usage.md) | Usage guide: CLI options, `--executable`, Rust, `--hosted` (`ProgramOptions`, `RunningProgram`, `ProgramNetwork`), C libraries called from C#, assembly, performance options, and WASI |
 | [docs/support-status.md](docs/support-status.md) | Supported and unsupported IR, C/C++/Rust features, AArch64 NEON/assembly, prebuilt `.a` libraries, and system calls |
 | [docs/design.md](docs/design.md) | Architecture and internals of the IR model, AArch64 lifter, linker, CIL compiler, runtime, and syscall hosts |
 | [docs/programs-benchmark.md](docs/programs-benchmark.md) | Benchmarks across 11 C programs (AArch64 musl, WASI, JIT, ReadyToRun, Native AOT, x64, and Arm64) |

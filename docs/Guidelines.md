@@ -3,42 +3,54 @@ The projects are in `src` and `test` under the repository root.
 
 - repository root
 	- .gitignore
-	- .github/workflows: what GitHub's machines run for a pull request (see "Tests on GitHub's machines" below)
+	- .github/workflows: the Windows tests that run for every pull request (see
+   [Tests on GitHub's machines](#tests-on-githubs-machines))
 	- Rilica.slnx
 	- Directory.Build.props, Directory.Packages.props
-	- THIRD-PARTY-NOTICES.md: the notices of what Rilica has of others
+	- THIRD-PARTY-NOTICES.md: notices for third-party code and data in Rilica
 	- eng
-		- aarch64: the script that writes the table of the AArch64 instructions from Arm's description of them (`encodings.sh`), the program that it runs, and what that description leaves out (`encodings/omitted.txt`)
-		- bench: a micro-benchmark of a kernel's own work, for the guest, the script that runs it on Rulidot's host, and what counts the host's instructions for it; the script that runs Rulidot's own benchmark suite on Rulidot's kernel and on one of Rilica's in turns; and the script that times programs other than a kernel
-			- rulidot: what Rulidot needs changed for that, as patches
-			- programs: the drivers of the libraries that are timed as programs (zlib, Zstandard, LZ4, bzip2, SQLite), what they share, and the hosts that run them
-		- executable: the project that has the .NET SDK make a file that the system starts of a program that `rilica compile --executable` wrote. It is not in Rilica.slnx, since it builds only with such a program named
-		- kbuild: the tools a kernel's build runs for Rilica
+		- aarch64: the script that generates the AArch64 instruction table from Arm's machine-readable specification
+    (`encodings.sh`), the generator program, and the list of omitted instructions (`encodings/omitted.txt`)
+		- bench: benchmark scripts: a micro-benchmark of a kernel's own work inside the guest, with a script that runs it on
+    Rulidot's host and a counter for the host's instructions (`kbench.sh`); Rulidot's own benchmark suite run
+    alternately on Rulidot's kernel and on Rilica's (`suite.sh`); and the timing of programs other than kernels
+    (`programs.sh`)
+			- rulidot: the patches that Rulidot needs for this
+			- programs: the drivers of the libraries that are timed as programs (zlib, Zstandard, LZ4, bzip2, SQLite, libwebp, Lua, QuickJS, Opus),
+     their shared code, and the hosts that run them
+		- executable: the project that turns the output of `rilica compile --executable` into an executable file with the .NET
+    SDK. It is not in Rilica.slnx, because it only builds when given such a program
+		- kbuild: the tools that a kernel's build runs for Rilica
 		- libcxx: the script that builds LLVM's libc++ as bitcode into the musl sysroot
-		- musl: the script that builds musl as bitcode for Linux on AArch64, the files that take the place of its assembly, and the list of the functions that do not work, which its headers warn of
+		- musl: the script that builds musl as bitcode for AArch64 Linux, the files that replace its assembly, and the list of
+    unsupported functions that its headers warn about
 		- rust: the linker wrapper script for rustc, which calls `rilica compile`
+		- wasi: the script that fetches wasi-sdk's sysroot
 		- kernel: the script that builds a kernel
-			- rulidot: the build of the kernels that Rulidot's host starts, and the C that goes into them for it
+			- rulidot: the build of the kernels that Rulidot's host starts, and the C code added to them for it
 	- docs
 	- samples
 		- KernelBoot: a host that boots a compiled kernel
-		- ZlibFromCSharp: a C# program that calls zlib, a library of C for Linux on AArch64, like any other library. It is not in Rilica.slnx, since it builds only after its `build.sh` has made the assembly of zlib
+		- ZlibFromCSharp: a C# program that calls zlib, an AArch64 Linux C library, like any other library. It is not in
+    Rilica.slnx, because it only builds after its `build.sh` has created the zlib assembly
 	- src
-		- Rilica.IR: the model of LLVM IR that everything else works on
+		- Rilica.IR: the LLVM IR model that everything else works on
 		- Rilica.Llvm: reads bitcode into that model (libLLVM)
-		- Rilica.Wasm: reads objects of WebAssembly (files of assembly, a library's member that is no bitcode)
-		- Rilica.AArch64: reads ELF objects for AArch64 as modules, decodes their instructions and translates them to IR (`Lifting`) when the program is linked
+		- Rilica.Wasm: reads WebAssembly objects (assembly files and non-bitcode library members)
+		- Rilica.AArch64: reads AArch64 ELF objects as modules, decodes their instructions, and translates them to IR
+    (`Lifting`) when the program is linked
 		- Rilica.Linker: symbols, linker scripts, layout, the data image
 		- Rilica.Compiler: IR to CIL
 		- Rilica.Runtime: what the generated code calls and runs in
-		- Rilica.LinuxSyscalls: what a program built for Linux on AArch64 asks of its kernel (musl's system calls)
-		- Rilica.Wasi: what a program built for WASI asks of its host (wasi-libc's files, clocks, arguments)
+		- Rilica.LinuxSyscalls: the Linux system calls of AArch64 Linux programs (musl's)
+		- Rilica.Wasi: the WASI host (files, clocks, and arguments for wasi-libc)
 		- Rilica.Cli: the `rilica` command
 	- test
 		- Rilica.*.Tests
-		- Rilica.TestSupport: what the tests share (clang, a compiled program, a program started as Rulidot's host starts one, a compiled library of C#)
-		- Rulidot.Runtime.Double: a stand-in for the types of Rulidot.Runtime that an assembly for Rulidot's host refers to
-		- Rulidot.Kernel.Modules.Double: a stand-in for the assembly that libraries of C# for a kernel are written against
+		- Rilica.TestSupport: code shared by the tests (clang, a compiled program, a program started as Rulidot's host starts
+    one, a compiled C# library)
+		- Rulidot.Runtime.Double: a stand-in for the types of Rulidot.Runtime that an assembly for Rulidot's host references
+		- Rulidot.Kernel.Modules.Double: a stand-in for the assembly that C# libraries for a kernel are written against
 		- Rilica.Compiler.Tests/Programs: the C programs of the conformance tests
 
 ## Project rules
@@ -59,14 +71,18 @@ The projects are in `src` and `test` under the repository root.
   docs
 - Before committing, review whether anything new needs to be specified and write
   it into the docs
-- [usage.md](usage.md) covers user-facing CLI options and hosting APIs (`--executable`, `--hosted`, `ProgramOptions`,
-  `ProgramNetwork`, and C# library calls), [design.md](design.md) (and its topic files under `docs/design/`) explains
-  how the toolkit is built and why,
-  [kernel.md](kernel.md) how a kernel is built with it and what was measured, [programs-benchmark.md](programs-benchmark.md)
-  how the benchmark of programs other than a kernel is run and what it measured,
-  [support-status.md](support-status.md) what is supported and what is not (a change that adds something of it, or takes
-  it away, changes its row there);
-  [kernel-direct-cil.md](kernel-direct-cil.md) is the study it started from
+- Each document has one purpose. Put a fact in the document that it belongs to and link to it from the others:
+
+  | Document | Content |
+  |---|---|
+  | [README.md](../README.md) | What Rilica is and what it can do, with a short example of each use. It repeats parts of `usage.md` on purpose: a reader should see at a glance what is possible, so do not reduce its "Usage" section to links |
+  | [usage.md](usage.md) | How to use the CLI and the hosting APIs (`--executable`, `--hosted`, `ProgramOptions`, `ProgramNetwork`, and C# library calls) |
+  | [support-status.md](support-status.md) | What is supported and what is not. A change that adds or removes a feature updates its row there |
+  | [design.md](design.md) and `docs/design/` | How the toolkit is built and why |
+  | [kernel.md](kernel.md) | How to build a kernel, and what was measured |
+  | [programs-benchmark.md](programs-benchmark.md) | How to run the benchmark of programs other than kernels, and its results |
+  | [native-aot-comparison.md](native-aot-comparison.md) | Native AOT compared with clang on one x86-64 host |
+  | [kernel-direct-cil.md](kernel-direct-cil.md) | The study that Rilica started from |
 
 ### Writing style
 - **Use clear, concise, standard technical English.** Avoid roundabout, archaic, or overly literary phrasing:
@@ -85,14 +101,14 @@ The projects are in `src` and `test` under the repository root.
 
 ## Coding rules
 - Practice test-driven development (always Red → Green)
-  - A change of the compiler is a C program in `Programs` first: the conformance tests run each
-    natively and through Rilica, for WebAssembly with pointers of 64 and of 32 bits and for Linux on
-    AArch64, and compare. A program there writes `long long` for 64 bits and depends on no pointer's
-    size. What the programs emit that not every host's C can build (`NAME.expected`) is recorded: the
-    hosts other than Linux compare with the record, which a test on Linux compares with the native
-    program. A change of such a program needs a new record, for which that test shows the values
-  - After a change of the linker or the compiler, build a kernel and boot it where one is at hand
-    ([kernel.md](kernel.md)): it is the largest test there is
+  - Start a compiler change with a C program in `Programs`. The conformance tests run each program natively and through
+    Rilica (WebAssembly with 64-bit and 32-bit pointers, and AArch64 Linux) and compare the output. Such a program uses
+    `long long` for 64 bits and does not depend on the size of a pointer
+  - If not every host's C compiler can build a program, its output is recorded (`NAME.expected`). Hosts other than Linux
+    compare with the record, and a test on Linux compares the record with the native program. Changing such a program
+    requires a new record; that test prints the values
+  - After changing the linker or the compiler, build and boot a kernel if one is available ([kernel.md](kernel.md)): it
+    is the largest test there is
 - Code says How, tests say What, commit logs say Why, and code comments say Why not
 - Always confirm that the build and the tests pass after a change
   - This may be skipped for docs-only changes
@@ -106,74 +122,74 @@ The projects are in `src` and `test` under the repository root.
 dotnet build
 dotnet test
 ```
-The tests compile C with the host's clang (`clang` on PATH, or `RILICA_CLANG`), for the
-targets `wasm64-unknown-unknown`, `wasm32-unknown-unknown` and `aarch64-unknown-linux-musl`. On Linux the libLLVM of NuGet needs `libz3.so.4`
-(`apt-get install libz3-4`).
+- **.NET:** building requires the .NET 10 SDK or later. Run the tests on .NET 10.0.16 or later, or on 11.0.1 or later.
+  On 10.0.0 to 10.0.15 and on 11.0.0 they can fail intermittently with "was called on another thread", because of a
+  [runtime bug](design/compiler-memory-and-calls.md#addresses-of-the-host).
+- **clang:** the tests compile C with the host's clang (`clang` on `PATH`, or `RILICA_CLANG`) for the targets
+  `wasm64-unknown-unknown`, `wasm32-unknown-unknown`, and `aarch64-unknown-linux-musl`.
+- **Linux:** NuGet's libLLVM needs `libz3.so.4` (`apt-get install libz3-4`).
+- **macOS:** NuGet's libLLVM does not load, and Apple's clang has no WebAssembly target. Homebrew's LLVM provides both
+  (`brew install llvm@22`, the major version that `Directory.Packages.props` pins). It is not on `PATH`, so set
+  `RILICA_CLANG=/opt/homebrew/opt/llvm@22/bin/clang`. Xcode or its command line tools are also required, for the headers
+  of the programs that the tests compile for the host.
+- **Windows:** the tests need a clang that finds Visual Studio's C library, as LLVM's own does. Run the scripts of `eng`
+  and `samples` in Git Bash. Tests of Linux-only behavior (page faults) are skipped. Files are checked out with LF line
+  endings regardless of `core.autocrlf` (`.gitattributes`), because the C and the IR in the tests are compared with what
+  the compiler prints.
 
-On macOS that libLLVM does not load, and Apple's clang has no target for WebAssembly. Homebrew's LLVM is both
-(`brew install llvm@22`, the major version that `Directory.Packages.props` pins); it is not on PATH, so its clang is to
-be named: `RILICA_CLANG=/opt/homebrew/opt/llvm@22/bin/clang`. Xcode or its command line tools are needed as well, for
-the headers of the programs that the tests compile for the host.
+### Sysroots and toolchains
 
-The tests of whole C programs (`Rilica.Wasi.Tests`) link wasi-libc as wasi-sdk ships it for LTO, which is no part
-of the repository: `eng/wasi/fetch-sysroot.sh` fetches the sysroot to `artifacts/wasi-sysroot` (or
-`RILICA_WASI_SYSROOT` names one). Without it those tests are skipped, so fetch it before a change that could
-matter to a C library.
+Tests of whole programs need libraries that are not part of the repository. Without them the tests are skipped, so
+install them before a change that could affect a C library:
 
-Those of programs for Linux on AArch64 (`Rilica.LinuxSyscalls.Tests`) link musl, which `eng/musl/build.sh` builds as
-bitcode in `artifacts/musl-sysroot` (or `RILICA_MUSL_SYSROOT` names a sysroot it built). It takes half a minute,
-fetches musl's sources unless `RILICA_MUSL_SOURCE` names them, and is skipped like the other: build it as well
-before such a change, and again after a change of `eng/musl`. Those of C++ (`CxxLibraryTests`) link LLVM's libc++, which
-`eng/libcxx/build.sh` adds to that sysroot, and has to add again each time that `eng/musl/build.sh` has made it anew. It
-takes the version of the clang that is used, 18 to 22, and fetches all of LLVM's sources for it once (130 to 170 MB, of
-which 60 MB stay), unless `RILICA_LLVM_SOURCE` names them; the build itself takes 10 seconds.
+| Tests | Needs | Script | Environment variable for another location |
+|---|---|---|---|
+| WASI programs (`Rilica.Wasi.Tests`) | wasi-libc as wasi-sdk ships it for LTO | `eng/wasi/fetch-sysroot.sh` downloads it to `artifacts/wasi-sysroot` | `RILICA_WASI_SYSROOT` |
+| AArch64 Linux programs (`Rilica.LinuxSyscalls.Tests`) | musl as bitcode | `eng/musl/build.sh` builds it in `artifacts/musl-sysroot` in 30 seconds. Run it again after changing `eng/musl` | `RILICA_MUSL_SYSROOT` (a sysroot built by the script), `RILICA_MUSL_SOURCE` (musl's sources; downloaded if not set) |
+| C++ programs (`CxxLibraryTests`) | LLVM's libc++ as bitcode | `eng/libcxx/build.sh` adds it to the musl sysroot. Run it again each time `eng/musl/build.sh` has rebuilt the sysroot | `RILICA_LLVM_SOURCE` (LLVM's sources) |
+| Rust programs (`RustTests`) | A rustc whose LLVM is not newer than Rilica's, with the sources of its standard library | `rustup toolchain install 1.98.0 --component rust-src` | `RUSTUP_TOOLCHAIN=1.98.0`, if it is not the default toolchain |
 
-The Rust tests (`RustTests`) also need a rustc whose LLVM is not newer than Rilica's, with the sources of its standard
-library: run `rustup toolchain install 1.98.0 --component rust-src`, and set `RUSTUP_TOOLCHAIN=1.98.0` if it is not the
-default toolchain. The first run compiles the standard library to `artifacts/rust-tests` (30 seconds). Nothing is
-downloaded.
+- **libc++** is built from the version of the clang in use (18 to 22). The script downloads all of LLVM's sources for
+  that version once (130 to 170 MB, of which 60 MB are kept); the build itself takes 10 seconds.
+- **Rust:** the first test run compiles the standard library to `artifacts/rust-tests` (30 seconds). Nothing is
+  downloaded.
+- **Publishing tests** (`ExecutableTests.Publish.cs`): the .NET SDK downloads what it needs for single-file and Native
+  AOT publishing from NuGet the first time. Until then they fail without a network (NU1301).
 
-`src/Rilica.AArch64/A64Encodings.g.cs` is written by `eng/aarch64/encodings.sh`: run it after a change of
-`eng/aarch64/encodings` and commit what it writes, never a change made by hand. It fetches Arm's description of the
-instructions (118 MB, to `artifacts/aarchmrs`) unless `RILICA_AARCHMRS` names its `Instructions.json`.
+### Generated files
 
-What a processor does for the instructions of machine code is recorded in
-`test/Rilica.AArch64.Tests/Instructions/*.expected`, which the hosts compare with that cannot run code for AArch64.
-After a change of the pieces (`IntegerInstructions.cs`, `VectorInstructions.cs` and the others there) write the record
-again: run `InstructionTests` with `RILICA_RECORD` set to that directory, on Linux with `aarch64-linux-gnu-gcc` and
-`qemu-aarch64-static` (`apt-get install gcc-aarch64-linux-gnu qemu-user-static`) or on a host with such a processor, which
-needs the sums of products of bytes (I8MM: an Apple M2 has them, an M1 has not). A test that runs where it can compares
-the record with it.
-
-The tests that publish a program (`ExecutableTests.Publish.cs`) have the .NET SDK fetch what it needs for a single file and
-for Native AOT from NuGet the first time, and fail without a network until it has done so (NU1301).
-
-On Windows the tests need a clang that finds Visual Studio's C library, as LLVM's own does, and the scripts of `eng`
-and `samples` are run in Git Bash. What a test checks that only Linux has (faults of pages) is skipped there. A
-checkout has LF at the ends of its lines, whatever `core.autocrlf` says (`.gitattributes`): the C and the IR in the
-tests are compared with what the compiler prints.
+- **Instruction table:** `eng/aarch64/encodings.sh` writes `src/Rilica.AArch64/A64Encodings.g.cs`. Run it after changing
+  `eng/aarch64/encodings` and commit the result; never edit the file by hand. The script downloads Arm's specification
+  (118 MB, to `artifacts/aarchmrs`) unless `RILICA_AARCHMRS` names its `Instructions.json`.
+- **Recorded instruction results:** `test/Rilica.AArch64.Tests/Instructions/*.expected` records what a processor
+  computes for each machine-code instruction, for hosts that cannot run AArch64 code. Where the tests can run such code,
+  they compare the record with it. Update the record after changing the test pieces (`IntegerInstructions.cs`,
+  `VectorInstructions.cs`, and the others there): run `InstructionTests` with `RILICA_RECORD` set to that directory,
+  either on Linux with `aarch64-linux-gnu-gcc` and `qemu-aarch64-static`
+  (`apt-get install gcc-aarch64-linux-gnu qemu-user-static`), or on an AArch64 host with I8MM (an Apple M2 has it, an M1
+  does not).
 
 ### Tests on GitHub's machines
-`.github/workflows/windows-tests.yml` runs all tests on Windows for every pull request, and for `main` after a merge,
-unless nothing but documentation has changed: in Debug and in Release on .NET 11, and in Release on .NET 10. A newer
-commit of a pull request ends the run of the one before it. What is run is the pull request merged into `main`, not its
-newest commit alone, so one that conflicts with `main` is not run. Of several merges in a short time, the commits between are
-not run: only the newest waits for the run that has begun.
 
-Documentation is what is in `docs`, and every `.md` elsewhere. Commits that change nothing else, added to a pull request
-that changes code too, are not tested either if the commit before them passed: the job "Changes" names the run that did,
-which was with the `main` of its time, and the others are skipped. Pushed while that run is still going, they end it, and
-all tests start again.
+`.github/workflows/windows-tests.yml` runs all tests on Windows, in three configurations: Debug and Release on .NET 11,
+and Release on .NET 10.
 
-- The job "Results" tells how many tests ran, failed and were skipped in each of the three, which failed, and why how many
-  were skipped. It fails if any test did, if a job did not come to its end, if a project ran no test, and if tests were
-  skipped because a C library was missing. Of a job that was run again it counts the last results, and names what failed
-  before. Without a browser:
-  `gh api repos/mayuki/Rilica/actions/jobs/ID/logs`. The files of the results (`.trx`, `.md`, `.log`) are the run's
-  artifacts for 14 days.
-- A test that takes longer than a minute is named in the log of its job once a minute, so that one which never ends can be
+- **When:** for every pull request and for `main` after a merge, unless only documentation changed.
+- **What:** the pull request merged into `main`, not its newest commit alone. A pull request that conflicts with `main`
+  is not run.
+- **Newer commits:** a new commit in a pull request cancels the previous run. On `main` a run that has started finishes
+  first, and of several merges in the meantime only the newest is run.
+- **Documentation** means `docs` and every `.md` file elsewhere. If the new commits of a pull request change only
+  documentation and the commit before them passed, the tests are skipped: the job "Changes" names the run that passed,
+  which used the `main` of its time. If that run is still going, the push cancels it and all tests start again.
+- **Results:** the job "Results" reports for each configuration how many tests ran, failed, and were skipped, which
+  failed, and the reasons for skipping. It fails if a test failed, a job did not finish, a project ran no tests, or
+  tests were skipped because a C library was missing. For a job that was run again it counts the last results and names
+  the earlier failures. To read the results without a browser, run `gh api repos/mayuki/Rilica/actions/jobs/ID/logs`.
+  The result files (`.trx`, `.md`, `.log`) are kept as artifacts of the run for 14 days.
+- **Slow tests:** the log names any test that takes longer than a minute, once a minute, so that a hanging test can be
   found when the job is stopped after 20 minutes.
-- The clang is the one that comes with GitHub's image of Windows (20.1.8 in December 2026), and musl and libc++ are built
-  once, on Linux, by the same version.
-- The machines are shared ones of four processors, of more than one kind: not all have the same vectors, and none is one
-  to measure speed on.
+- **Toolchain:** clang is the one in GitHub's Windows image (20.1.8 in December 2026). musl and libc++ are built once,
+  on Linux, by the same version.
+- **Speed:** the machines are shared, have four processors of varying models, and do not all support the same vector
+  instructions. Do not use them for benchmarks.

@@ -8,13 +8,13 @@
 
 | Type | |
 |---|---|
-| `State` | Program memory, base address and mask, function table, and register globals — stored in static fields or an instance object (below). In host-addressed mode, `Memory` holds the program's data address, there is no memory object or mask, and the C library's thread pointer is a per-thread field |
+| `State` | Program memory, base address and mask, function table, and register globals — stored in static fields or an instance object ([The state](#the-state)). In host-addressed mode, `Memory` holds the program's data address, there is no memory object or mask, and the C library's thread pointer is a per-thread field |
 | `F0`, `F1`, ... | Compiled functions as static methods named after their symbols, 2,048 per class |
 | `Imports` | For each import not bound to a host type: a function pointer set by the host and a method that calls it |
 | `Exports` | Exported functions under their exported names and exported addresses as constants. In host-addressed mode, pointers use `void*`, each exported address is a method returning it, and the first call initializes the program. The entry point of a [standalone executable](#a-program-that-starts-by-itself) is not public |
 | `Program` | `Main` in a standalone executable |
-| `Callbacks` | `Create` (wraps a .NET method as a function pointer for the program, one overload per signature the program calls indirectly) and `Free` ([Callbacks](compiler-memory-and-calls.md#callbacks)). Generated in host-addressed mode (except in standalone executables), and in linear-memory mode when `--callback-slots` is specified |
-| `FunctionPointers` | For each exported function the program can call indirectly, a method of the same name returning its pointer ([Pointers to exported functions](compiler-memory-and-calls.md#pointers-to-exported-functions)). Generated whenever `Callbacks` is |
+| `Callbacks` | `Create` (wraps a .NET method as a function pointer for the program, one overload per signature the program calls indirectly) and `Free` ([Callbacks](compiler-memory-and-calls.md#callbacks)). Generated in host-addressed mode (except in standalone executables and hosted programs), and in linear-memory mode when `--callback-slots` is specified |
+| `FunctionPointers` | For each exported function the program can call indirectly, a method of the same name returning its pointer ([Pointers to exported functions](compiler-memory-and-calls.md#pointers-to-exported-functions)). Not generated in hosted programs, nor in linear-memory mode without `--callback-slots` |
 | `Module` | `Initialize(LinearMemory)` (sets state, populates the function table, copies the data image), `MemoryMinimum`, and `TableSize`. In host-addressed mode: `Initialize()`, `Base`, `ImageSize`, and `TableSize` |
 
 ## The state
@@ -127,10 +127,10 @@ dotnet program.dll ARGUMENTS
 ```
 
 - **Output files.** `program.dll` — statically linked with the parts of the runtime and host it uses
-  ([above](#one-assembly-with-all-that-it-uses)) and marked as an executable rather than a DLL in its PE header — and
-  `program.runtimeconfig.json`, which `dotnet` requires to run an assembly. The runtime config targets .NET 10 or later
-  and disables the background GC thread and globalization data, which C programs do not use and would otherwise wait on
-  at startup.
+  ([One assembly with all that it uses](#one-assembly-with-all-that-it-uses)) and marked as an executable rather than a
+  DLL in its PE header — and `program.runtimeconfig.json`, which `dotnet` requires to run an assembly. The runtime
+  config targets .NET 10 or later and disables the background GC thread and globalization data, which C programs do not
+  use and would otherwise wait on at startup.
 - **`Main`** (`CompilerOptions.Main`, `ModuleCompiler.Main.cs`) is only a few instructions: it passes command-line
   arguments and function pointers for the program to `ProgramStart.Run` in the host assembly, and returns its exit code.
 
@@ -171,9 +171,8 @@ dotnet program.dll ARGUMENTS
     always reads `argv[0]` from there. On Windows, arguments come from .NET. Host filesystem calls still treat filenames
     as text, so files with non-UTF-8 names cannot be found through them.
   - ANSI escape sequences (colors, bold text) work on the Windows console, which is restored to its prior mode on exit
-    ([The host of Linux system calls](linux-syscalls.md#the-host-of-linux-system-calls-rilicalinuxsyscalls)).
-  - On Linux, the user, groups, PID, file ownership
-    ([The host of Linux system calls](linux-syscalls.md#the-host-of-linux-system-calls-rilicalinuxsyscalls)), and
+    ([Windows paths and console](linux-syscalls.md#windows-paths-and-console)).
+  - On Linux, the user, groups, PID, file ownership ([Process information](linux-syscalls.md#process-information)), and
     terminal size come from the OS.
 - **Address model.** Linux executables default to host addressing
   ([Addresses of the host](compiler-memory-and-calls.md#addresses-of-the-host)) unless `--address-model isolated` is
@@ -187,25 +186,10 @@ dotnet program.dll ARGUMENTS
   native, and 15 times what it uses of the 8 MiB linear-memory stack. Unused stack pages consume no memory.
   `getrlimit(RLIMIT_STACK)` reports 256 MiB in host-addressed mode (since the program measures stack usage via host
   addresses), and 8 MiB in linear-memory mode regardless of `--stack-size`.
-- **Custom host.** `--main TYPE,ASSEMBLY` specifies an alternate type whose `Run` method is called instead. It takes the
-  same parameters as above and can delegate to `ProgramStart.Run`, which accepts a configuration callback as an extra
-  argument:
-
-  ```csharp
-  namespace Own;
-
-  public static unsafe class Host
-  {
-      public static int Run(string[] arguments, delegate*<void*, void> start) =>
-          Rilica.LinuxSyscalls.ProgramStart.Run(arguments, start, static host => host.RootDirectory = "/srv/data");
-  }
-  ```
-
-  ```sh
-  rilica compile program.bc $MUSL/lib/crt1.o $MUSL/lib/libc.a --main Own.Host,Own --reference Own.dll -o program.dll
-  ```
-
-  That host assembly is also merged into the output assembly.
+- **Custom host.** `--main TYPE,ASSEMBLY` specifies an alternate type whose `Run` method is called instead
+  ([example](../usage.md#custom-entry-point---main)). It takes the same parameters as above and can delegate to
+  `ProgramStart.Run`, which accepts a configuration callback as an extra argument. That host assembly is also merged
+  into the output assembly.
 - **Rejected configurations**: programs without their C library's entry point, self-initializing libraries (`--start`),
   programs with instance state, and programs for Rulidot's host (which launches them itself).
 
@@ -269,30 +253,13 @@ All other publishing modes require the SDK anyway.
 
 Normally, a .NET application launches a CLI tool such as `ffmpeg` as a child process, communicates over pipes, and reads
 its exit code. `rilica compile --hosted NAMESPACE.CLASS` compiles such a program into a class that runs inside the
-application's own process, repeatedly and concurrently:
+application's own process, repeatedly and concurrently.
+[In-process hosted programs](../usage.md#in-process-hosted-programs---hosted) in the usage guide has the command, the
+API, and examples.
 
-```sh
-rilica compile program.bc $MUSL/lib/crt1.o $MUSL/lib/libc.a --hosted Media.Tool -o Media.Tool.dll
-```
-
-```csharp
-int exitCode = await Media.Tool.RunAsync(["-i", "in.wav", "out.flac"], cancellationToken);
-```
-
-- **Generated API.** Output is a single assembly exposing one static class and nothing else:
-
-  ```csharp
-  public static class Tool
-  {
-      public static HostedProgram Program { get; }
-      public static Task<int> RunAsync(IReadOnlyList<string> arguments, CancellationToken cancellationToken = default);
-      public static Task<int> RunAsync(ProgramOptions options, CancellationToken cancellationToken = default);
-      public static RunningProgram Start(ProgramOptions options);
-  }
-  ```
-
-  These methods mirror `HostedProgram`, allowing an application to pass around a hosted program without naming its
-  concrete type. All implementation is C# in `Rilica.LinuxSyscalls`
+- **Generated API.** Output is a single assembly exposing one static class and nothing else (`Program`, `RunAsync`, and
+  `Start`). Its methods mirror `HostedProgram`, allowing an application to pass around a hosted program without naming
+  its concrete type. All implementation is C# in `Rilica.LinuxSyscalls`
   ([A program inside of an application](linux-syscalls.md#a-program-inside-of-an-application)); none of it is generated
   IL, just as with [standalone executables](#a-program-that-starts-by-itself).
 - **Per-run state.** Each run has its own instance state (`StateMode.Instance`) holding its data image and function
@@ -324,7 +291,8 @@ int exitCode = await Media.Tool.RunAsync(["-i", "in.wav", "out.flac"], cancellat
 identically for either host; only the surrounding scaffolding adapts to host conventions. Rulidot's host loads
 assemblies matching the layout its own WebAssembly compiler produces and requires nothing beyond that layout, so an
 assembly of that shape with an embedded program description boots directly as a kernel
-([the study](../kernel-direct-cil.md), *The conventions of the generated code*). Rulidot itself needs no changes.
+([The conventions of the generated code](../kernel-direct-cil.md#the-conventions-of-the-generated-code-todays-at-first)
+in the original study). Rulidot itself needs no changes.
 
 | | |
 |---|---|
@@ -354,7 +322,7 @@ assembly of that shape with an embedded program description boots directly as a 
   those libraries with `System.Reflection.Metadata`, numbers hooks identically to Rulidot's linker, and writes two small
   provider assemblies using its own writer: one whose `Open()` returns Rulidot's hooks object populated with delegates,
   and one whose `Open()` returns Rulidot's input object wrapping the library's driver. On the kernel side, a C file
-  linked into the kernel receives the hooks list ([kernel.md](../kernel.md), *Libraries of C#*).
+  linked into the kernel receives the hooks list ([Libraries of C#](../kernel.md#libraries-of-c)).
 - **Post-compile merging.** The output assembly is merged afterwards with `ILRepack` (matching Rulidot's own pipeline)
   together with provider assemblies and `Rilica.Runtime`: Rulidot resolves provider types from the kernel assembly, and
   its load context resolves no external assemblies for the kernel other than its own runtime.
