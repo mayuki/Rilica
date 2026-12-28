@@ -324,6 +324,7 @@ If the program is only for x64 processors with AVX2 and FMA, `-p:IlcInstructionS
 `dotnet publish`, most of all for sound and other work with floating point ([what it gives](docs/programs-benchmark.md#sound)).
 One that encrypts wants `-p:IlcInstructionSet=x86-64-v3%2caes`: otherwise the SDK's code asks before each round of AES whether
 the processor has it (AES-128-GCM of BoringSSL takes 1.9 µs for 1,350 bytes by default, 0.7 with the first and 0.4 with both).
+For Apple's processors it is `apple-m1%2caes`, for the same reason (0.18 µs in place of 0.42 on an M4; `apple-m1` alone changes nothing).
 On Arm64, whose vectors have 128 bits, `--widest-vector 128` is for the JIT as well.
 For Apple's processors `-mtune=apple-m1` is worth giving to clang: its loops of vectors are longer then, and the code runs
 everywhere as before ([what it gives](docs/programs-benchmark.md#images-on-arm64)).
