@@ -292,15 +292,17 @@ public sealed partial class ExecutableTests
                 return 0;
             }
             """);
+        // (SIGUSR2 has another number on macOS, which whoever has started the program is told)
+        int endedByUser2 = 128 + (OperatingSystem.IsMacOS() ? 31 : 12);
         CheckWays(
-            """
+            $"""
             each: all, 0
             server: -1 1 15, closed, 0
             computes: 2, 0
             blocks: whole, 143
             waits: 0 15, 20 20 1, 0
             reads: 1 1 15, 17 1 7, 0
-            changes: 1, 2, 140
+            changes: 1, 2, {endedByUser2}
             once: 1, 130
             others: 143
             """,
