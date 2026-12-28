@@ -1073,12 +1073,21 @@ public sealed class ProgramNetworkTests(ProgramNetworkTests.SocketsProgram socke
         Assert.Throws<ArgumentOutOfRangeException>(() => new ProgramNetwork { SystemPorts = [0] });
     }
 
-    [Fact]
-    public async Task IsOneThingForSeveralThreads()
+    [Theory]
+    [InlineData(Systems.This)]
+    [InlineData(Systems.MacOS)]
+    [InlineData(Systems.Windows)]
+    public async Task IsOneThingForSeveralThreads(Systems system)
     {
         int port = FindFreePort(), free = FindFreePort();
         using var error = new MemoryStream();
-        var options = new ProgramOptions { Arguments = ["races", $"{port}", $"{free}"], StandardError = error, Network = new ProgramNetwork { SystemPorts = [port, free] } };
+        var options = new ProgramOptions
+        {
+            Arguments = ["races", $"{port}", $"{free}"],
+            StandardError = error,
+            Network = new ProgramNetwork { SystemPorts = [port, free] },
+            SystemSockets = SocketsOf(system),
+        };
         int exitCode = await _program.RunAsync(options, Cancellation).WaitAsync(s_patience, Cancellation);
         Assert.Equal((0, ""), (exitCode, TextOf(error)));
     }
