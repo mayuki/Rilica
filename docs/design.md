@@ -3570,18 +3570,22 @@ answer, and one that has musl but not `sigaction` has nothing that would call th
 enough for that. It is not put into every program with `syscall`, since each read of a volatile or atomic variable looks
 for signals where it is.
 
-**What is as on Linux.** Each thread has a mask and what was sent to it alone; the rest is for the first thread that
-takes it. A thread that has taken one and does not take the others any more (it waited for one with `sigwait`, or its
-handler blocks them) leaves them to the other threads. A signal below 32 that comes twice before it is taken comes once,
-those from 32 on are queued. While a handler runs its signal is blocked and what `sa_mask` says, `SA_NODEFER`,
-`SA_RESETHAND` and `SA_SIGINFO` do what they do, and what the handler leaves in `uc_sigmask` is the mask afterwards. Of
-several that come at once the handler of the highest runs first, as Linux puts one on top of the other. The calls that
-wait with a mask of their own (`ppoll`, `pselect`, `epoll_pwait`, `sigsuspend`) have it for just as long. A call that
-has moved some bytes says how many; one that has not ends with `EINTR`, or begins anew with `SA_RESTART` where Linux
-does that: reads, writes, connections, locks of files, the `open` of a pipe that has a name, waits for other programs and
-futexes without a time do, `poll`, `select`, `epoll`, sleeping and a socket with `SO_RCVTIMEO` do not. A signal without
-a handler ends the program with 128 and its number, in a process of its own also while it computes; those that would stop
-it are refused.
+**What is as on Linux.** Each thread has a mask and what was sent to it alone. The rest is for one thread that does not
+block it: one that waits for just that signal (`sigwait`), or else the oldest of those that wait and the one that sends
+it. That one is woken, and the others leave the signal to it (`ThreadGroup.LeaveTo`), as they may end a system call
+before it is awake. A first thread that waits to be told to end (`while (!got) pause();`) would wait on if the handler
+ran on the sender's thread. Where none waits that can be woken (all compute, or are in a stream that the caller has
+set), the first that looks takes it. A thread that has taken one and does not take the others any more (it waited for
+one with `sigwait`, or its handler blocks them) leaves them to the other threads. A signal below 32 that comes twice
+before it is taken comes once, those from 32 on are queued. While a handler runs its signal is blocked and what
+`sa_mask` says, `SA_NODEFER`, `SA_RESETHAND` and `SA_SIGINFO` do what they do, and what the handler leaves in
+`uc_sigmask` is the mask afterwards. Of several that come at once the handler of the highest runs first, as Linux puts
+one on top of the other. The calls that wait with a mask of their own (`ppoll`, `pselect`, `epoll_pwait`, `sigsuspend`)
+have it for just as long. A call that has moved some bytes says how many; one that has not ends with `EINTR`, or begins
+anew with `SA_RESTART` where Linux does that: reads, writes, connections, locks of files, the `open` of a pipe that has
+a name, waits for other programs and futexes without a time do, `poll`, `select`, `epoll`, sleeping and a socket with
+`SO_RCVTIMEO` do not. A signal without a handler ends the program with 128 and its number, in a process of its own also
+while it computes; those that would stop it are refused.
 
 **Ending a wait** (`SystemWait`, `WaitInterruption`). What a thread waits in is .NET's own (a futex, a sleep, the host's
 own descriptors), which is woken as any other, or a call of the system's (`read`, `poll`, `flock` of a descriptor of the
