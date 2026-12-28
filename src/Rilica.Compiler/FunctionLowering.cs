@@ -78,6 +78,12 @@ internal sealed partial class FunctionLowering
         }
 
         var lowering = new FunctionLowering(module, function);
+        if (module.HasAtomics)
+        {
+            // (before a value that is wider than what a processor has becomes several accesses, which are not known for one)
+            lowering.RefuseWideAtomicAccesses();
+        }
+
         HalfPromotion.Run(lowering);
         if (lowering.IsNeeded())
         {
@@ -85,6 +91,56 @@ internal sealed partial class FunctionLowering
         }
 
         function.IsLowered = true;
+    }
+
+    /// <summary>
+    /// Reports the atomic loads and stores of more than 8 bytes. The code made of one would be several accesses, between
+    /// which another thread may write: the value can then be half of one and half of another, and nothing says so.
+    /// (<c>cmpxchg</c> and <c>atomicrmw</c> of such values are refused where they are compiled.)
+    /// </summary>
+    /// <remarks>
+    /// Not those of a function that nothing uses. Rust's library has one that prints an atomic number of 128 bits, in an object
+    /// that every program takes others from. Such a function ends the program in place of the access.
+    /// </remarks>
+    private void RefuseWideAtomicAccesses()
+    {
+        foreach (var block in _function.Blocks)
+        {
+            for (int i = 0; i < block.Instructions.Count; i++)
+            {
+                var instruction = block.Instructions[i];
+                var (type, access) = instruction switch
+                {
+                    LoadInst { Ordering: not AtomicOrdering.NotAtomic } => (instruction.Type, "load"),
+                    StoreInst { Ordering: not AtomicOrdering.NotAtomic } => (instruction.Operands[0].Type, "store"),
+                    _ => default,
+                };
+                if (type is null || type.StoreSize <= FunctionCompiler.WidestAtomic)
+                {
+                    continue;
+                }
+
+                if (_module.IsReferredTo(_function))
+                {
+                    string forOneThread = (_module.UsesHostAddresses, _module.Options.Atomics) switch
+                    {
+                        (true, true) => "with --address-model isolated and without --atomics",
+                        (true, false) => "with --address-model isolated",
+                        _ => "without --atomics",
+                    };
+                    _module.Report(
+                        _function,
+                        $"an atomic {access} of {type} is not supported{FunctionCompiler.WhyNotAtomic(type)}, and a program that one thread runs is compiled {forOneThread}",
+                        instruction.Line);
+                }
+                else
+                {
+                    var trap = At(instruction, Intrinsic("llvm.trap", _void, []));
+                    trap.Parent = block;
+                    block.Instructions.Insert(i++, trap);
+                }
+            }
+        }
     }
 
     // ---- What is rewritten ----
