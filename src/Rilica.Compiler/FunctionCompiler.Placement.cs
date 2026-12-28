@@ -328,7 +328,7 @@ internal sealed partial class FunctionCompiler
                         return accessor.Name!.StartsWith(ModuleCompiler.GlobalGetPrefix, StringComparison.Ordinal) ? Effects.Reads : Effects.Writes;
 
                     case Function { IsMethodAddress: true }
-                        or Function { Name: MachineCodeFunctions.EnterStack or MachineCodeFunctions.Shape or MachineCodeFunctions.HasAes or MachineCodeFunctions.HasSha2 }:
+                        or Function { Name: MachineCodeFunctions.EnterStack or MachineCodeFunctions.Shape or MachineCodeFunctions.List or MachineCodeFunctions.HasAes or MachineCodeFunctions.HasSha2 }:
                         return Effects.None;
 
                     case Function { IsMemoryComparison: true } or Function { Name: MachineCodeFunctions.Stack }:

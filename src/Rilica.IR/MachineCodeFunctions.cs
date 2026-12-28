@@ -34,6 +34,14 @@ public static class MachineCodeFunctions
     public const string Shape = Prefix + "shape";
 
     /// <summary>
+    /// <c>ptr rilica.machine.list(ptr)</c>: what a function gets for its variable arguments (<see cref="CallInst.HasList"/>)
+    /// from machine code, which has them in registers and on the stack: they are where a <c>va_list</c> of the platform says.
+    /// In a program with a call of this, <c>va_start</c> looks which of the two it has: that, or the address of arguments that
+    /// all are on the stack, as C passes them.
+    /// </summary>
+    public const string List = Prefix + "list";
+
+    /// <summary>
     /// <c>i1 rilica.machine.has.aes()</c>: whether the processor that the program finds has the instructions for AES and the
     /// products of polynomials of 64 bits (<c>Rilica.Runtime.MachineCpu</c>).
     /// </summary>

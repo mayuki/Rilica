@@ -26,6 +26,12 @@ namespace Rilica.Compiler;
 /// </remarks>
 internal sealed partial class FunctionCompiler
 {
+    /// <summary>
+    /// What is added to the address of a <c>va_list</c> that a function gets for its variable arguments, so that it can tell
+    /// it from that of the arguments themselves, which are at multiples of 8 (<see cref="MachineCodeFunctions.List"/>).
+    /// </summary>
+    internal const int ListMark = 1;
+
     private bool _entersMachineStack;
     private int _machineStackLocal = -1;
     private ILLabel _machineStackReturn;
@@ -158,6 +164,13 @@ internal sealed partial class FunctionCompiler
                 EmitLoadState(_module.FunctionsField);
                 EmitValue(call.Operands[0]);
                 _il.EmitToken(ILOpCode.Callvirt, _module.ShapeOfTable, 2, 1);
+                StoreResult(call);
+                break;
+
+            case MachineCodeFunctions.List:
+                EmitValue(call.Operands[0]);
+                EmitPointerConstant(ListMark);
+                _il.Emit(ILOpCode.Add);
                 StoreResult(call);
                 break;
 

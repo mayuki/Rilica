@@ -282,6 +282,8 @@ internal sealed partial class FunctionLifter
     {
         string? problem = s_returnTwice.Contains(callee.Function.Name!)
             ? "a call from machine code of a function that returns twice"
+            : callee is { Type.IsVarArg: true, Function.IsDeclaration: true }
+            ? "a call from machine code of a function of the host that takes any number of arguments"
             : CallingConvention.ProblemOf(callee.Type, callee.Attributes);
         if (problem is not null)
         {
@@ -292,12 +294,13 @@ internal sealed partial class FunctionLifter
 
         SetStack();
         List<(int Register, Value Value)> results;
-        if (_function.TakesRegisters && callee.Type.Return.IsAggregate)
+        if (callee.Type.IsVarArg || (_function.TakesRegisters && callee.Type.Return.IsAggregate))
         {
-            // C returns such a value in memory, of which this function has none
+            // C returns such a value in memory, of which this function has none. Variable arguments are where the function
+            // that has them would have saved the registers, and maybe on the stack
             var block = Block();
             var bridge = _context.BridgeTo(callee);
-            CallingConvention.Arguments(callee.Type, callee.Attributes, out long stackSize, out _);
+            long stackSize = callee.Type.IsVarArg ? long.MaxValue : CallingConvention.Arguments(callee.Type, callee.Attributes).StackSize;
             foreach (int register in CallingConvention.RegistersOf(callee.Type, callee.Attributes))
             {
                 Pass(block, register);

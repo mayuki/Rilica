@@ -267,6 +267,12 @@ all that was computed for it (flags, mostly). A function that a pointer may lead
 - **A function of C** gets its arguments from the registers and the stack as its type says, and what it need not keep
   (`x0` to `x18`, `v0` to `v7`, `v16` to `v31`, the flags) is lost after it. The type is that of its definition, or of a
   declaration in C if it is the host's. A name that nothing defines and no C declares is an error.
+- **A function of C with variable arguments** (`printf`, `open`) has them in the registers that its type leaves and on the
+  stack, and only it knows of which type they are. So they cannot be put one after the other, as C passes them here
+  ([Aggregates](#aggregates-and-the-calling-convention-of-aarch64)). The function gets the address of a `va_list` instead, of
+  the kind that it would make itself of registers that it has saved: the block of registers has them in just that order. The
+  address has its lowest bit set, by which `va_start` tells it from that of arguments on the stack, and copies the list. That
+  look is only in programs in which machine code calls such a function.
 - **A branch to another function** is a call and a return. A tail call it is not, but the machine's stack does not grow
   by it.
 - **A call through a register** (`blr`) of an address that is known is a call of that function, and one by a table of
@@ -342,7 +348,9 @@ element that is neither a place in the code nor 0, which may stand for what ther
   in the code as well, of another `switch` or another function. Its end is what the code before the jump says of the
   element's number: a comparison on each way there, or a mask. (Code that is not optimized puts the number into the frame
   before it compares it, and takes it from there for the jump. That is the same number only if no call, and no store through
-  a pointer, comes in between.) A comparison counts only if it is of all the bits that the number is of:
+  a pointer, comes in between. A plain load does not say that C reads a `volatile` or relaxed atomic variable: where another
+  thread writes one in the frame just between a store and a load of the same function, and a `switch` goes by it, the
+  program may end.) A comparison counts only if it is of all the bits that the number is of:
   `if ((signed char)x > 5) return;` before a `switch (x)` says nothing of the cases above 255. Where nothing is said, what
   is after the end only makes the function larger.
 - **The table's address may be older than a call**, since compilers compute it once before a loop, and have it in a register
@@ -465,7 +473,8 @@ Some of it is as it is because of what a program here is:
 
 - C cannot call a function of machine code that it does not declare as one that takes any number of arguments. Such a call
   ends the program.
-- Machine code cannot call functions of C that take any number of arguments, or return twice (`setjmp`, `vfork`).
+- Machine code cannot call functions of C that return twice (`setjmp`, `vfork`), or functions of the host that take any number
+  of arguments, of which `Rilica.LinuxSyscalls` has none. A call of the latter through a pointer ends the program.
 - Of `v8` to `v15` a function of C keeps the lower halves for its caller, and nobody may count on the upper ones. Here they
   stay as they were.
 - `ABS32` and `ABS16` relocations of an address take its lower bits without a check, which an ELF linker makes: the
@@ -4122,10 +4131,10 @@ What is not as on Linux there:
   of what is not there ([Calls that cannot work](#calls-that-cannot-work)). Functions that C marks `destructor` are not
   called at the end, which the linker warns of; those of `atexit` are.
 
-- **For a library that is compiled already**: calls of C's functions with any number of arguments (`printf`, `open`, `fcntl`)
-  and of `setjmp` from machine code, which most such libraries have somewhere, constructors in `.init_array`, variables of
-  each thread (`.tdata`), sections of which the linker takes one of several (C++), and the functions that compilers call
-  by themselves (`__udivti3`, `__clear_cache`).
+- **For a library that is compiled already**: calls of `setjmp` from machine code, constructors in `.init_array`, variables
+  of each thread (`.tdata`), sections of which the linker takes one of several (C++), and the functions that compilers call
+  by themselves (`__udivti3`, `__floatditf`, `__clear_cache`, `__aarch64_ldadd8_rel`). What was compiled with the headers
+  of glibc also calls functions that musl does not have, such as `__printf_chk`.
 
 - **For a program that starts by itself**: the settings of its terminal (`tcgetattr`), so that no program reads keys
   as they are pressed, and names of files that are not UTF-8.

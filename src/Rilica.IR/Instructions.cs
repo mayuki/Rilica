@@ -259,6 +259,12 @@ public sealed class CallInst : Instruction
     public bool IsMustTail { get; init; }
 
     /// <summary>
+    /// The one argument that is not in the type is no variable argument, but what the function gets for all of them
+    /// (<see cref="MachineCodeFunctions.List"/>).
+    /// </summary>
+    public bool HasList { get; init; }
+
+    /// <summary>
     /// What a call through a pointer calls if the pointer is of a function that takes the registers of a machine
     /// (<see cref="Function.TakesRegisters"/>), and that no type fits therefore: a function with the arguments of this call, and
     /// the pointer as a number after them. Null in a program that has no pointer to such a function.

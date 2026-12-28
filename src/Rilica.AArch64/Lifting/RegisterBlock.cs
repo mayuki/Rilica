@@ -26,7 +26,11 @@ internal static class RegisterBlock
     /// <param name="entry">The function's first block, which begins with it then.</param>
     public static Value Allocate(BasicBlock entry) => InstructionBuilder.Allocate(entry, Type, Align);
 
-    private static int OffsetOf(int register) => register switch
+    /// <summary>
+    /// Where a register is in the block: each kind one after the other, 8 bytes and 16 for each, as the <c>va_list</c> of
+    /// AAPCS64 has those that hold arguments.
+    /// </summary>
+    public static int OffsetOf(int register) => register switch
     {
         >= Registers.FirstVector => Vectors + ((register - Registers.FirstVector) * 16),
         >= Registers.Negative => Flags + (register - Registers.Negative),
