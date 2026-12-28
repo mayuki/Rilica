@@ -2797,7 +2797,9 @@ A method should have few locals: the JIT tracks a limited number and optimizes t
   each took a register, or went to the stack and back where the JIT had none left. LLVM's back ends do the same before they allocate
   registers (CodeGenPrepare). A value that is called stays, and so does a pointer that an index is added to, as the start of a table
   in a structure is: AArch64 has no address of a pointer, an index and a constant, and one load of LZ4's tables had become
-  four instructions. What several phis take from one block is computed there once. bzip2 runs a ninth fewer instructions to
+  four instructions. It is computed at each use all the same in a loop that calls often and holds more than the ten registers that a
+  call keeps, if the structure's pointer is held there for something else or for several of its tables: it would be loaded from the stack, by one instruction too,
+  and the loop's variables lay there because of it. The two functions of libjpeg-turbo that code numbers arithmetically run 0.85 of the instructions so. What several phis take from one block is computed there once. bzip2 runs a ninth fewer instructions to
   compress, Zstandard and SQLite 2 to 6%, zlib as many. In a memory of the program's own it is not done: an address that
   several accesses are near of is masked once for all of them there.
 - **In each access.** The address of an element (`&p[i]`) that is loaded and stored, as `count[symbol]++` does, is made there
@@ -2965,8 +2967,8 @@ several methods (`MethodPlan`, `CompilerOptions.MethodLimits`; `--whole-function
   lead to (the end of an outer loop, what handles an error) is a part as well, since a part is entered at one place. FFmpeg's
   Fourier transforms are such functions, with the code for every size in one. Where no choice makes every method fit (a
   function that is one long block), the function stays one method.
-- **Every method has the function's locals**, and a value has the same local in each. A part's method takes the arguments of the
-  function that its code reads and, after them, the locals that hold something where it is entered and that it may read, or hand back,
+- **A value has the same local in every method** while the function is compiled, and a part's method has only those of the locals that its code
+  names. It takes the arguments of the function that its code reads and, after them, the locals that hold something where it is entered and that it may read, or hand back,
   before it has written them. It returns a number: 0 where the function returned, and otherwise in which way it did. A way is a block
   outside it that the code goes on at, with the locals that the part wrote before it came there and that hold something at that
   block. It writes those to a place in the function's frame (so the value the function returns), and the function's method reads
@@ -2984,7 +2986,17 @@ several methods (`MethodPlan`, `CompilerOptions.MethodLimits`; `--whole-function
   single instruction writes and reads never is.
 - **The methods are measured** once they are made, and where one is still past a limit the function is planned
   again with smaller methods, by as much as that one was too large, and at last left whole. The parts are methods of the
-  assembly's last class, named as the function with `$` and a number, and are not inlined.
+  assembly's last class, named as the function with `$` and a number.
+- **The JIT puts the likeliest parts back.** It looks at its limits before it inlines, so a method that is just below them may become a larger one
+  that is optimized all the same. The parts that run most often are marked `AggressiveInlining`, as many as make the function three times the limits
+  (`MethodLimits.InlinedParts`), and the others `NoInlining`. The JIT inlines in the order of the code until the method has about 920 locals, so the calls
+  are in the order in which the parts are likely to run. What is inlined needs no call and hands nothing over in memory, and the JIT takes longer for it the
+  first time: PCRE2's `match`, 2.5 times the limits, takes 0.62 to 0.95 of the time on x64 and 0.84 to 0.97 on an Apple M4, and its first call 0.12 s instead of 0.06 s.
+  A function that calls itself, or something that comes to call it (`ModuleCompiler.IsRecursive`), has fewer and larger parts, and none of them put back
+  (`MethodCostOfRecursive`): it is entered as often as it does something, and each entry pays for the registers and the frame of all its code. Each level of the
+  recursion has that frame as well, which was 2,700 bytes instead of 500 in two functions with 37 and 104 parts put back: a parser would come to the end of the
+  stack in a fifth of the depth. (A recursion through a pointer is not seen.) QuickJS's calls took 1.10 to 1.13 of the time with them on the M4. (Some 0.06 of that is chance:
+  the same program with stores that never run at the begin of `JS_CallInternal` takes 0.94 to 1.03, whichever way it is divided.)
 
 A frame whose size is known only when the function runs (a variable-length array, `alloca`) is split as any other where the
 stack is in the program's memory: the stack pointer is the program's, and a part may move it. With addresses of the host such
@@ -3425,6 +3437,25 @@ reading one 0.6 to 1, against 0.15 and 0.06 to 0.08 with glibc's on the same x64
 Its `sinl` and `sqrtl` compute all 113 bits; its `expl`, `logl` and `powl` are the functions of a `double`, as in
 wasi-libc.
 
+### The library of C++ (`eng/libcxx`)
+
+`eng/libcxx/build.sh` adds LLVM's libc++ and libc++abi to that sysroot: `libc++.a` and `libc++abi.a` as archives of bitcode, and
+the headers in `include/c++/v1`. The sources are fetched as musl's are, and LLVM's CMake files are not run either: what they
+do for these two libraries is to write one header (`__config_site`, what the library has) and to compile each file.
+
+- **The version is that of the clang.** libc++ is written for the clang of its own version and the two before it: libc++ 22 is not
+  compiled by clang 18. So the script asks the clang which it is and takes the last release of that version. It knows 18 to 22.
+- **Nothing of it is changed.** What a file of it includes that is of the system's kernel is one header with two numbers
+  (`linux/futex.h`), which is here. All else is musl's.
+- **No unwinder is built**: its functions are those that [the linker makes](#exceptions-of-the-programs-language).
+- **What is not in it**: the parts that LLVM calls experimental, which have a library of their own and are not declared by the
+  headers then. They are the algorithms that take `std::execution::par`, the time zones of `<chrono>`, `std::osyncstream`, and in the
+  versions 18 and 19 `std::jthread` with `std::stop_token`. Nor are there modules (`import std`). 18 and 19 do not have
+  `std::from_chars` for numbers of floating point yet.
+
+A program is linked with `libc++.a`, `libc++abi.a` and `libc.a`, in this order. `std::thread` throws a `std::system_error` in a
+program with a memory of its own, where [no thread starts](#threads-that-the-program-starts).
+
 ### A `malloc` that is .NET's
 
 A program whose pointers are addresses of the host (`--address-model host`) has its memory from .NET's `NativeMemory`,
@@ -3681,7 +3712,9 @@ a `LinuxSyscallHost.Run` that returns the exit code.
   (`AtomicWaiters`, which has the threads that wait by the address, and is the wait of WebAssembly's threads as well). A
   thread that is to be moved to another address (`FUTEX_REQUEUE`, for `pthread_cond_broadcast`) is woken instead, looks
   at what it waits for and waits there. In a program with a memory of its own a wake wakes nobody, and a wait without a
-  time would never end, and is an exception instead.
+  time would never end, and is an exception instead. The locks of Rust's standard library wait by `FUTEX_WAIT_BITSET`, whose
+  time is one of a clock. How long that is from now is computed once: a clock of the day that is set meanwhile
+  (`FUTEX_CLOCK_REALTIME`) changes nothing for a thread that waits already, as it would on Linux.
 - **What a library has for a thread** (`RILICA_THREAD_AREA`) is native memory: 240 bytes, and 1 KiB more in a library
   that makes keys (`pthread_key_create`). Nothing says that a thread of .NET's ended; its thread-static variables are
   then nobody's, and one of them holds an object whose finalizer frees the memory. So it is given back at a collection
@@ -4573,9 +4606,9 @@ What is not as on Linux there:
 ## What is not there yet
 
 - **For a program of Linux on AArch64**: threads in a program with a memory of its own (`pthread_create` fails with
-  `EAGAIN`), `fork`, [other programs](#other-programs) on Windows, `timerfd` and `inotify`, dynamic loading, a libc++
-  that comes with the sysroot, and most functions in assembly: of their machine code only a part is translated ([What
-  is translated of it](#what-is-translated-of-it)). The compiler tells a call of what is not there ([Calls that cannot
+  `EAGAIN`), `fork`, [other programs](#other-programs) on Windows, `timerfd` and `inotify`, dynamic loading, and
+  most functions in assembly: of their machine code only a part is translated ([What is translated of
+  it](#what-is-translated-of-it)). The compiler tells a call of what is not there ([Calls that cannot
   work](#calls-that-cannot-work)). Functions that C marks `destructor` are not called at the end, which the linker
   warns of; those of `atexit` are.
 

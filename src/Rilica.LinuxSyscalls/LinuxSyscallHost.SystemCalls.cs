@@ -29,7 +29,7 @@ public sealed partial class LinuxSyscallHost
             case 94 when CurrentThread?.Group is { } group && group == _program: // exit_group
                 return EndProcess((int)(a & 0xff));
             case 98: // futex
-                return Futex(a, b, c, d);
+                return Futex(a, b, (int)c, d, e, (uint)f);
             case 101: // nanosleep
                 return SleepFor(clock: 1, flags: 0, a, b);
             case 113: // clock_gettime
