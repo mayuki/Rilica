@@ -3808,9 +3808,9 @@ twice before it is taken comes once, those from 32 on are queued. While a handle
 one on top of the other. The calls that wait with a mask of their own (`ppoll`, `pselect`, `epoll_pwait`, `sigsuspend`)
 have it for just as long. A call that has moved some bytes says how many; one that has not ends with `EINTR`, or begins
 anew with `SA_RESTART` where Linux does that: reads, writes, connections, locks of files, the `open` of a pipe that has
-a name, waits for other programs and futexes without a time do, `poll`, `select`, `epoll`, sleeping and a socket with
-`SO_RCVTIMEO` do not. A signal without a handler ends the program with 128 and its number, in a process of its own also
-while it computes; those that would stop it are refused.
+a name, waits for other programs and futexes without a time do, `poll`, `select`, `epoll`, sleeping and a socket with a
+time (`SO_RCVTIMEO`, or `SO_SNDTIMEO` for what sends and connects) do not. A signal without a handler ends the program
+with 128 and its number, in a process of its own also while it computes; those that would stop it are refused.
 
 **Ending a wait** (`SystemWait`, `WaitInterruption`). What a thread waits in is .NET's own (a futex, a sleep, the host's
 own descriptors), which is woken as any other, or a call of the system's (`read`, `poll`, `flock` of a descriptor of the
