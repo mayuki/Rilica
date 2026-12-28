@@ -15,7 +15,9 @@ internal sealed partial class FunctionCompiler
 
     /// <summary>What is said behind the name of an atomic operation that is not compiled, where its width is the reason.</summary>
     internal static string WhyNotAtomic(IRType type) =>
-        type.StoreSize > WidestAtomic ? $": .NET has nothing that reads or changes {type.StoreSize} bytes in one step" : "";
+        type.StoreSize > WidestAtomic
+            ? $": .NET has nothing that reads or changes {type.StoreSize} bytes in one step. A lock in the program can guard such a value"
+            : "";
 
     private int _addressLocal = -1;
 

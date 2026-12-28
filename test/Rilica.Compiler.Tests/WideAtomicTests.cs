@@ -65,6 +65,10 @@ public class WideAtomicTests
             var problem = Assert.Single(error.Problems, problem => problem.Function == function.Name);
             Assert.StartsWith(function.Says + " is not supported", problem.Message);
             Assert.Contains(".NET has nothing", problem.Message);
+            Assert.Contains("A lock in the program", problem.Message);
+
+            // (those that read and write are refused for one thread as well)
+            Assert.Equal(function.Says.StartsWith("an atomic"), problem.Message.EndsWith(model == AddressModel.Host ? "with --address-model isolated" : "without --atomics"));
         });
         Assert.Equal(functions.Length, error.Problems.Count);
     }

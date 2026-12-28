@@ -100,6 +100,7 @@ internal sealed partial class FunctionLowering
     /// </summary>
     private static void ReportWideAtomicAccesses(ModuleCompiler module, Function function)
     {
+        string forOneThread = $", and a program that one thread runs is compiled {(module.UsesHostAddresses ? "with --address-model isolated" : "without --atomics")}";
         foreach (var block in function.Blocks)
         {
             foreach (var instruction in block.Instructions)
@@ -114,7 +115,7 @@ internal sealed partial class FunctionLowering
                 {
                     module.Report(
                         function,
-                        $"an atomic {access} of {type} is not supported{FunctionCompiler.WhyNotAtomic(type)}",
+                        $"an atomic {access} of {type} is not supported{FunctionCompiler.WhyNotAtomic(type)}{forOneThread}",
                         instruction.Line);
                 }
             }

@@ -2584,10 +2584,15 @@ after it (`StoreResult`).
 
 **More than 8 bytes** (`_Atomic __int128`, a structure of a pointer and a counter, `_Atomic long double`) are not compiled where
 several threads run the program: .NET 10 and 11 have nothing that reads, writes or changes so many in one step, and a load in two
-halves can be half of what one thread wrote and half of what another did. A lock would not do either. Programs read or change one
-half of such a value alone, with a counter beside a pointer for instance, and another library in the process may have the
-value as well: none of them would ask for the lock, and nothing would say so. For one thread a load and a store are those of any
-number.
+halves can be half of what one thread wrote and half of what another did. A lock of the runtime's would not do either. Programs read or
+change one half of such a value alone, with a counter beside a pointer for instance, and another library in the process may have
+the value as well: none of them would ask for the lock, and nothing would say so. For one thread a load and a store are those of
+any number.
+
+The same goes for machine code, whose `ldxp` and `casp` are refused. But clang writes a load of `_Atomic __int128` as `ldp` for
+processors from Armv8.4 on (`-march=armv8.4-a`), where one of 16 aligned bytes is one access. That is the instruction for any two
+registers, so nothing tells it from others, and it is two accesses here. Such an object has to be compiled for an older
+processor, or to bitcode, to be refused.
 
 `Interlocked.MemoryBarrier()` is not used for the first: its operation is on the top of the thread's stack, where
 the return address is, and measured 10 ns there.
