@@ -337,6 +337,7 @@ public sealed partial class LinuxSyscallHost : IDisposable
         first.Signals.Mask = _blockedAtStart;
         first.Group.Add(first);
         t_thread = first;
+        first.SystemNumber = HostKernel.NumberOfThread;
         if (IsTheProcess)
         {
             // (the program's memory is there until the process ends, as its threads are)
@@ -811,10 +812,11 @@ public sealed partial class LinuxSyscallHost : IDisposable
     }
 
     /// <summary>
-    /// The limits of the process: none but that of the stack, and none can be set but that on descriptors. A program that
-    /// recurses asks for that of the stack to know how far the addresses of its variables may come from where it began. With
-    /// addresses of the host that is the stack of the thread that asks. In a memory of its own it is what the linker gave
-    /// it, which the host does not know: it is told what an executable has, and Linux gives a process.
+    /// The limits of the process: none but that of the stack, and none can be set but that on descriptors and that on what is
+    /// left of a process that a signal ends (<c>RLIMIT_CORE</c>); any may be set to what it is. A program that recurses asks
+    /// for that of the stack to know how far the addresses of its variables may come from where it began. With addresses of
+    /// the host that is the stack of the thread that asks. In a memory of its own it is what the linker gave it, which the
+    /// host does not know: it is told what an executable has, and Linux gives a process.
     /// </summary>
     private long Limits(long process, long resource, long changed, long previous)
     {
@@ -828,10 +830,12 @@ public sealed partial class LinuxSyscallHost : IDisposable
             return Error(LinuxErrno.Invalid);
         }
 
-        const long Stack = 3, Descriptors = 7;
+        const long Stack = 3, Core = 4, Descriptors = 7;
+        bool isOfTheSystem = resource == Core && IsTheProcess && HostKernel.HasLimits;
         var (limit, highest) = resource switch
         {
             Stack => (TakesHostAddresses && HostKernel.GetStackBounds() is var (low, high) ? (ulong)(high - low) : 8 << 20, ulong.MaxValue),
+            Core => isOfTheSystem ? HostKernel.GetLimitOfCore() : _limitOfCore,
             Descriptors => (_descriptorLimit, _highestDescriptorLimit),
             _ => (ulong.MaxValue, ulong.MaxValue),
         };
@@ -843,12 +847,29 @@ public sealed partial class LinuxSyscallHost : IDisposable
                 return Error(LinuxErrno.Invalid);
             }
 
-            if (resource != Descriptors || newHighest > highest)
+            if (isOfTheSystem)
             {
-                return Error(LinuxErrno.NotPermitted);
+                if (HostKernel.SetLimitOfCore(newLimit, newHighest) is < 0 and var error)
+                {
+                    return error;
+                }
             }
+            else if ((newLimit, newHighest) != (limit, highest))
+            {
+                if (resource is not (Core or Descriptors) || newHighest > highest)
+                {
+                    return Error(LinuxErrno.NotPermitted);
+                }
 
-            (_descriptorLimit, _highestDescriptorLimit) = (newLimit, newHighest);
+                if (resource == Core)
+                {
+                    _limitOfCore = (newLimit, newHighest);
+                }
+                else
+                {
+                    (_descriptorLimit, _highestDescriptorLimit) = (newLimit, newHighest);
+                }
+            }
         }
 
         if (previous != 0)
