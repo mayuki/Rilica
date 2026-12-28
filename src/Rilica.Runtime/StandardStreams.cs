@@ -161,7 +161,12 @@ internal static unsafe partial class StandardStreams
         }
     }
 
-    private static IOException LastError() => new(Marshal.GetLastPInvokeErrorMessage(), Marshal.GetHRForLastWin32Error());
+    private static IOException LastError()
+    {
+        // (to ask for the message takes the last error away)
+        int error = Marshal.GetHRForLastWin32Error();
+        return new(Marshal.GetPInvokeErrorMessage(error & 0xffff), error);
+    }
 
     [LibraryImport("kernel32")]
     private static partial nint GetStdHandle(int kind);

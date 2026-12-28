@@ -99,6 +99,7 @@ internal static class WaysToSwitches
             {
                 Type = @switch.Type, Op = @switch.Op, Operands = @switch.Operands,
                 DefaultTarget = Now(@switch.DefaultTarget), Cases = Array.ConvertAll(@switch.Cases, way => (way.Value, Now(way.Target))),
+                IsAlwaysACase = @switch.IsAlwaysACase,
             },
             _ => throw new InvalidOperationException($"{terminator} leads to no block that can be another"),
         };

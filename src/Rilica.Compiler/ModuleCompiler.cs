@@ -190,6 +190,9 @@ internal sealed partial class ModuleCompiler
     /// </summary>
     public bool UsesHostAddresses => Program.AddressModel == AddressModel.Host;
 
+    /// <summary>The C library's function that looks for signals, and the variable that says whether there is one (<see cref="SignalLooks"/>).</summary>
+    public (Function Look, GlobalVariable Number)? SignalLook { get; private set; }
+
     /// <summary>
     /// Whether atomic operations are compiled as such: where the options say that several threads run the program, and
     /// where nothing keeps them from it (<see cref="HoldsLock"/>).
@@ -818,7 +821,7 @@ internal sealed partial class ModuleCompiler
         CheckCalls();
         CheckImports();
         CallKnownPointers();
-        SignalLooks.Run(DefinedFunctions());
+        SignalLook = SignalLooks.Run(DefinedFunctions());
         var stateConstructor = DefineState();
 
         MemoryField = AddStateField("Memory", SigType.NativeInt);
