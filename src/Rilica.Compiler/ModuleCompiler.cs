@@ -750,7 +750,6 @@ internal sealed partial class ModuleCompiler
                 try
                 {
                     _compiling = _inlining[_inliningPositions[target.Function]].Facts;
-                    constants.Run(target.Function);
                     ShortComparisons.Run(target.Function);
                     BytesAsNumbers.Run(target.Function);
                     VectorNarrowing.Run(target.Function);
@@ -765,6 +764,7 @@ internal sealed partial class ModuleCompiler
                     VectorGroups.Run(target.Function);
                     VectorExpansions.Run(target.Function);
                     FunctionLowering.Lower(this, target.Function);
+                    constants.Run(target.Function);
                     IntegersOfTwoWords.Run(target.Function);
                     VectorDivisions.Run(target.Function);
                     VectorIdioms.Run(target.Function);
