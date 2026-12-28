@@ -127,6 +127,13 @@ public sealed class Linker
     /// <summary>The declarations that have a definition of their own (<see cref="BoundMachineCode.Declarations"/>).</summary>
     private IReadOnlyDictionary<Function, Function> _bound = new Dictionary<Function, Function>();
 
+    /// <summary>The first module that has functions with landing pads, or null.</summary>
+    private Module? _landing;
+
+    /// <summary>Whether the program throws exceptions of its language, and what the host calls in the place of its exports then.</summary>
+    private bool _throws;
+    private readonly Dictionary<Function, Function> _entries = new(ReferenceEqualityComparer.Instance);
+
     /// <summary>What was named since the archives were last looked through for it (<see cref="ExtractArchiveMembers"/>).</summary>
     private readonly HashSet<string> _named = new(StringComparer.Ordinal);
 
@@ -157,6 +164,11 @@ public sealed class Linker
         {
             throw new LinkException(
                 $"{module.Name} is for a program that is linked with --address-model {ModelOf(module).ToString()!.ToLowerInvariant()}, and this one is not");
+        }
+
+        if (ProgramTargets.Of(module.TargetTriple) == ProgramTarget.AArch64Linux && Landings.Run(module))
+        {
+            _landing ??= module;
         }
 
         AddAssemblyAliases(module);
@@ -256,6 +268,7 @@ public sealed class Linker
         ExtractArchiveMembers();
         var target = Target();
         AddJumps();
+        AddUnwinder(target);
         AddConstructors();
         var definitions = Resolve();
         if (BindMachineCode())
@@ -263,6 +276,7 @@ public sealed class Linker
             definitions = Resolve();
         }
 
+        GuardEntries(target, definitions);
         var targets = ResolveFunctions(out var imports);
 
         var chunks = CollectChunks();
@@ -773,6 +787,98 @@ public sealed class Linker
         }
     }
 
+    // ---- Exceptions ----
+
+    /// <summary>
+    /// Makes the functions by which exceptions of the program's language are thrown and taken (<see cref="Unwinder"/>): those
+    /// that the program refers to, not only weakly, and that nothing of it defines.
+    /// </summary>
+    private void AddUnwinder(ProgramTarget target)
+    {
+        // (elsewhere the registers that a pad is entered with have other numbers, or none: nothing is compiled there that throws)
+        if (target != ProgramTarget.AArch64Linux)
+        {
+            return;
+        }
+
+        Module? made = null;
+        foreach (string name in Unwinder.Names)
+        {
+            if (!_symbols.TryGetValue(name, out var symbol))
+            {
+                continue;
+            }
+
+            if (symbol.Definition is not null)
+            {
+                // One that walks the frames of a machine's stack finds none here, and would say of each exception that nobody
+                // takes it
+                if (_landing is not null)
+                {
+                    throw new LinkException(
+                        $"{symbol.Definition.Parent.Name} defines '{name}', and functions of {_landing.Name} catch exceptions, for which Rilica makes that function: "
+                        + "the library that has it (libunwind, libgcc_eh) is to be left out of the link");
+                }
+
+                continue;
+            }
+
+            if (symbol.IsNeeded)
+            {
+                var first = _modules[0];
+                made ??= new Module { Name = Unwinder.ModuleName, TargetTriple = first.TargetTriple, DataLayout = first.DataLayout, PointerType = first.PointerType };
+                made.Add(Unwinder.Make(name, first.PointerType));
+                _throws |= Unwinder.Throws(name);
+            }
+        }
+
+        if (made is not null)
+        {
+            Add(made);
+        }
+    }
+
+    /// <summary>
+    /// Has no exception get out of a program that throws any: the host calls functions that have a landing pad
+    /// (<see cref="EntryGuards"/>). Once it is known what every name is.
+    /// </summary>
+    private void GuardEntries(ProgramTarget target, Dictionary<string, GlobalValue> definitions)
+    {
+        if (!_throws)
+        {
+            return;
+        }
+
+        var guards = new EntryGuards(
+            _modules.Find(static module => module.Name == Unwinder.ModuleName)!,
+            hasStack: _options.AddressModel != AddressModel.Host,
+            name => FunctionOf(definitions.GetValueOrDefault(name)));
+
+        // The first function of each thread, which the host is given the address of
+        foreach (var module in _modules.Where(static module => module.Functions.Exists(static function => function.IsMethodAddress)))
+        {
+            foreach (var call in module.Functions.SelectMany(static function => function.Blocks).SelectMany(static block => block.Instructions).OfType<CallInst>())
+            {
+                if (call is { Callee: Function { IsMethodAddress: true }, Operands: [Function first] } && FunctionOf(first.Resolved) is { IsDeclaration: false } function)
+                {
+                    call.Operands[0] = guards.StartOf(function);
+                }
+            }
+        }
+
+        // The exports, of which one starts the program or the library
+        var exported = new HashSet<Function>(ReferenceEqualityComparer.Instance);
+        exported.UnionWith(
+            _options.Exports.Concat(_options.ExportsIfDefined).Select(name => FunctionOf(definitions.GetValueOrDefault(name)))
+                .Concat(_modules.SelectMany(static module => module.Functions).Where(function => ExportedNameOf(function) is not null))
+                .OfType<Function>().Where(static function => !function.IsDeclaration));
+        Function?[] starts = [.. ((string[])[ProgramTargets.StartOf(target), ProgramTargets.StartOfLibrary]).Select(name => FunctionOf(definitions.GetValueOrDefault(name)))];
+        foreach (var function in exported)
+        {
+            _entries.Add(function, starts.Contains(function) ? guards.StartOf(function) : guards.ExportOf(function));
+        }
+    }
+
     // ---- Machine code ----
 
     /// <summary>
@@ -930,6 +1036,17 @@ public sealed class Linker
         }
 
         return aliasee is GlobalValue value ? value.Resolved : null;
+    }
+
+    /// <summary>The function that a symbol stands for, through aliases, or null for one that is no function.</summary>
+    private static Function? FunctionOf(GlobalValue? value)
+    {
+        for (int depth = 0; value is GlobalAlias alias && depth < 16; depth++)
+        {
+            value = AliasTarget(alias);
+        }
+
+        return value as Function;
     }
 
     // ---- Layout ----
@@ -1457,9 +1574,9 @@ public sealed class Linker
 
         void ExportFunction(string name, Function function)
         {
-            if (program.ResolveFunction(function) is { } target && seen.Add(name))
+            if (program.ResolveFunction(function) is { } itself && seen.Add(name))
             {
-                functions.Add(new FunctionExport(name, target));
+                functions.Add(new FunctionExport(name, _entries.TryGetValue(function, out var entry) ? program.ResolveFunction(entry)! : itself) { Function = itself });
             }
         }
 
@@ -1467,13 +1584,7 @@ public sealed class Linker
         {
             if (definitions.TryGetValue(name, out var definition))
             {
-                GlobalValue? resolved = definition;
-                for (int depth = 0; resolved is GlobalAlias alias && depth < 16; depth++)
-                {
-                    resolved = AliasTarget(alias);
-                }
-
-                if (resolved is Function function)
+                if (FunctionOf(definition) is { } function)
                 {
                     ExportFunction(name, function);
                     return true;
@@ -1506,30 +1617,25 @@ public sealed class Linker
             ExportSymbol(name);
         }
 
-        // A function that says by its attribute under which name the host knows it
-        foreach (var module in _modules)
+        foreach (var function in _modules.SelectMany(static module => module.Functions))
         {
-            foreach (var function in module.Functions)
+            if (ExportedNameOf(function) is { } name)
             {
-                if (function.IsDeclaration || function.Resolved != function)
-                {
-                    continue;
-                }
-
-                if (function.GetAttribute("wasm-export-name") is { } exportName)
-                {
-                    ExportFunction(exportName, function);
-                }
-                else if (_options.ExportAllFunctions && !function.IsLocal)
-                {
-                    ExportFunction(function.Name!, function);
-                }
+                ExportFunction(name, function);
             }
         }
 
         program.FunctionExports = functions;
         program.AddressExports = addresses;
     }
+
+    /// <summary>
+    /// The name that the host knows a function by which the options do not name: a function may say it by its attribute, and all may
+    /// be asked for.
+    /// </summary>
+    private string? ExportedNameOf(Function function) =>
+        function.IsDeclaration || function.Resolved != function ? null :
+        function.GetAttribute("wasm-export-name") ?? (_options.ExportAllFunctions && !function.IsLocal ? function.Name : null);
 
     /// <summary>A variable that nothing defines cannot be an import: its address would have to be known.</summary>
     private void CheckUndefinedData(LinkedProgram program)

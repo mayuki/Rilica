@@ -56,7 +56,15 @@ public sealed record PlacedChunk(Module Module, string Section, string Output, l
 public sealed record OutputSectionRange(string Name, long Address, long Size);
 
 /// <summary>A function made known to the host under a name.</summary>
-public sealed record FunctionExport(string Name, FunctionTarget Target);
+/// <param name="Target">What the host calls by that name.</param>
+public sealed record FunctionExport(string Name, FunctionTarget Target)
+{
+    /// <summary>
+    /// The function that has the name in the program, and that a pointer to it is one to: another than <see cref="Target"/> where the
+    /// host is to have no exception of the program's (<see cref="EntryGuards"/>).
+    /// </summary>
+    public FunctionTarget Function { get; init; } = Target;
+}
 
 /// <summary>An address made known to the host under a name.</summary>
 public sealed record AddressExport(string Name, long Address)

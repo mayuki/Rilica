@@ -169,6 +169,9 @@ internal sealed partial class ModuleCompiler
 
     public TypeReferenceHandle ObjectType { get; }
     public TypeReferenceHandle ExceptionType { get; }
+
+    /// <summary>The exception of the runtime's that carries one of the program's language.</summary>
+    public TypeReferenceHandle UnwindExceptionType => Writer.GetTypeReference(_runtime, "Rilica.Runtime", "UnwindException");
     public TypeReferenceHandle UInt128Type { get; }
     public TypeReferenceHandle MathType { get; }
     public TypeReferenceHandle OpsType { get; }
@@ -326,6 +329,7 @@ internal sealed partial class ModuleCompiler
         CilType.R8 => SigType.Double,
         CilType.I128 => SigType.ValueType(UInt128Type),
         CilType.Ptr => SigType.NativeInt,
+        CilType.Exception => SigType.Class(UnwindExceptionType),
         _ when CilTypes.IsVector(type) => VectorSig(CilTypes.WidthOf(type), LaneSig(CilTypes.LaneOf(type))),
         _ => throw new ArgumentOutOfRangeException(nameof(type)),
     };
@@ -750,6 +754,7 @@ internal sealed partial class ModuleCompiler
                 try
                 {
                     _compiling = _inlining[_inliningPositions[target.Function]].Facts;
+                    var waysToPads = WaysToPads.Divide(target.Function);
                     ShortComparisons.Run(target.Function);
                     BytesAsNumbers.Run(target.Function);
                     VectorNarrowing.Run(target.Function);
@@ -795,6 +800,7 @@ internal sealed partial class ModuleCompiler
                     CutProducts.Run(target.Function);
                     TablesBeforeLoops.Run(this, target.Function);
                     ValuesInBranches.Run(this, target.Function);
+                    waysToPads?.Join();
                     JumpTargets.Run(this, target.Function);
 
                     // Again where the method has more locals than are good for it, and where it is past what the JIT

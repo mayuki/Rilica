@@ -444,6 +444,16 @@ public sealed class Function : GlobalValue
         return block;
     }
 
+    /// <summary>Gives the function other blocks, or the same ones in another order. The first is the one that it begins with.</summary>
+    public void SetBlocks(IReadOnlyList<BasicBlock> blocks)
+    {
+        Blocks.Clear();
+        foreach (var block in blocks)
+        {
+            AddBlock(block);
+        }
+    }
+
     /// <summary>Takes a block out of the function that nothing leads to any more: those after it are one place less far.</summary>
     public void RemoveBlock(BasicBlock block)
     {
