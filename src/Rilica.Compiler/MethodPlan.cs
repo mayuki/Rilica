@@ -71,7 +71,7 @@ internal sealed class MethodPlan
     /// <summary>
     /// The same for a function that calls itself, none of whose parts is inlined again. An interpreter that does so for each call of its program is
     /// entered about as often as it runs an instruction, and pays each time for the registers and the frame of all its code: QuickJS's calls took
-    /// 1.07 of the time on an Apple M4 with the smaller parts, and 1.13 with them inlined, though they ran none of them.
+    /// 1.10 of the time on an Apple M4 with the smaller parts, and 1.13 with them inlined, though they ran none of them.
     /// </summary>
     private const double MethodCostOfRecursive = 0.001;
 
