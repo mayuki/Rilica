@@ -54,6 +54,8 @@ internal sealed partial class FunctionCompiler
     private readonly Dictionary<Instruction, int[]> _slots = new(ReferenceEqualityComparer.Instance);
     private readonly Dictionary<AllocaInst, long> _frameOffsets = new(ReferenceEqualityComparer.Instance);
     private readonly int[] _uses;
+    // By the block: where its code begins in that of its method, before the prologue is put in front
+    private int[] _blockStarts = [];
     private ILLabel[] _labels = [];
 
     // Locals of the prologue; -1 until the function needs them
@@ -129,7 +131,7 @@ internal sealed partial class FunctionCompiler
         // The object comes before the value on the stack, and the value is there already
         if (!_stateTemporaries.TryGetValue(type, out int temporary))
         {
-            _stateTemporaries[type] = temporary = NewLocal(type);
+            _stateTemporaries[type] = temporary = NewScratch(type);
         }
 
         il.StoreLocal(temporary);
@@ -171,7 +173,7 @@ internal sealed partial class FunctionCompiler
         BeginParts();
         BeginJumps();
         BeginMachineStack();
-        var blockStarts = IsSplit ? null : new int[_labels.Length];
+        _blockStarts = new int[_labels.Length];
         bool failed = false;
 
         // The code begins as that of the line the function is defined at, which the prologue is of
@@ -182,17 +184,16 @@ internal sealed partial class FunctionCompiler
             {
                 EnterPart(_plan!.PartOf[block.Index]);
             }
-            else
-            {
-                blockStarts![block.Index] = _il.Count;
-            }
 
+            _blockStarts[block.Index] = _il.Count;
             _il.MarkLabel(_labels[block.Index]);
             BeginKeptOffsets(block, isChecked: !failed);
             BeginThreadLocals(block);
             bool atBlockStart = true;
             foreach (var instruction in block.Instructions)
             {
+                BeginSteps(instruction);
+
                 // A value kept on the stack is emitted where it is used
                 if (_inlined[instruction.Id] || IsDead(instruction))
                 {
@@ -274,7 +275,7 @@ internal sealed partial class FunctionCompiler
             definition.LocalCount = isPart && _frameVariable >= 0 ? _locals.Count - 1 : _locals.Count;
         }
 
-        PlanNext(method, blockStarts, blocksEnd, moved);
+        PlanNext(method, blocksEnd, moved);
     }
 
     // ---- What is not compiled ----
@@ -480,6 +481,7 @@ internal sealed partial class FunctionCompiler
             }
         }
 
+        PlanSteps();
         if (_module.Options.ShareLocals)
         {
             AssignLocals();
@@ -503,7 +505,7 @@ internal sealed partial class FunctionCompiler
         return _locals.Count - 1;
     }
 
-    // Locals that hold a value while one instruction is emitted, by their type: those that are free now
+    // Locals that hold a value while one instruction is emitted, by their type: those that are free now, and all of them
     private readonly Dictionary<CilType, Stack<int>> _freeScratch = [];
     private readonly HashSet<int> _scratchLocals = [];
 
@@ -518,6 +520,15 @@ internal sealed partial class FunctionCompiler
             return free.Pop();
         }
 
+        return NewScratch(type);
+    }
+
+    /// <summary>
+    /// A local of its own for a value that is written and read again within the code of one instruction: the same one for several
+    /// instructions would make the JIT keep them in one register.
+    /// </summary>
+    private int NewScratch(CilType type)
+    {
         int local = NewLocal(type);
         _scratchLocals.Add(local);
         return local;
@@ -645,6 +656,8 @@ internal sealed partial class FunctionCompiler
             prologue.StoreLocal(_maskLocal);
         }
 
+        // (before the frame, which is the last local: a part has all but that)
+        EmitPlacesInMemory(prologue);
         EmitNoJump(prologue);
         EmitEnterMachineStack(prologue);
         if (_module.UsesHostAddresses)
@@ -1576,14 +1589,14 @@ internal sealed partial class FunctionCompiler
         {
             // The true target is the block that follows: one jump, to the other target where the condition does not
             // hold, in place of a jump over a jump. The true target's phis are assigned on the way that falls into it
-            EmitJumpIf(branch.Operands[0], false, LabelOf(branch.FalseTarget!));
+            EmitJumpIf(branch.Operands[0], false, LabelOf(block, branch.FalseTarget!));
             EmitEdge(block, branch.TrueTarget);
             return;
         }
 
         if (!HasPhis(branch.TrueTarget))
         {
-            EmitJumpIf(branch.Operands[0], true, LabelOf(branch.TrueTarget));
+            EmitJumpIf(branch.Operands[0], true, LabelOf(block, branch.TrueTarget));
             EmitEdge(block, branch.FalseTarget!);
             return;
         }
@@ -1785,10 +1798,27 @@ internal sealed partial class FunctionCompiler
     /// </summary>
     private void EmitEdge(BasicBlock from, BasicBlock to, bool alwaysJump = false)
     {
-        EmitPhiCopies(from, to);
+        var copies = CopiesOf(from, to);
+        if (IsLeft(to))
+        {
+            // What the function's method has too is assigned there, where the part has returned: unless what the part assigns takes
+            // the local of such a value, since all that an edge assigns are the values of before
+            var here = copies.FindAll(static copy => !copy.IsThere);
+            var left = copies.FindAll(static copy => copy.IsThere);
+            if (left.Exists(copy => copy.Source is Instruction source && here.Exists(own => own.Target == _slots[source][copy.SourceLeaf])))
+            {
+                (here, left) = (copies, []);
+            }
+
+            EmitCopies(here);
+            _il.Branch(ILOpCode.Br, ExitTo(from, to, left));
+            return;
+        }
+
+        EmitCopies(copies);
         if (alwaysJump || !Follows(from, to))
         {
-            _il.Branch(ILOpCode.Br, LabelOf(to));
+            _il.Branch(ILOpCode.Br, LabelOf(from, to));
         }
     }
 
@@ -1797,7 +1827,12 @@ internal sealed partial class FunctionCompiler
     {
         if (!HasPhis(to))
         {
-            return LabelOf(to);
+            return LabelOf(from, to);
+        }
+
+        if (IsLeft(to) && CopiesOf(from, to) is var copies && copies.TrueForAll(static copy => copy.IsThere))
+        {
+            return ExitTo(from, to, copies);
         }
 
         foreach (var (label, target) in stubs)
@@ -1822,10 +1857,16 @@ internal sealed partial class FunctionCompiler
         }
     }
 
-    private void EmitPhiCopies(BasicBlock from, BasicBlock to)
+    /// <summary>
+    /// An assignment of an edge: a value to the local of a phi. In a part, whether the function's method can do it as well: it has the
+    /// value, which is a constant or one that was there before the part was called.
+    /// </summary>
+    private readonly record struct Copy(Value Source, int SourceLeaf, int Target, PhiInst Phi, bool IsThere);
+
+    /// <summary>What the edge from a block to a successor assigns to the successor's phis.</summary>
+    private List<Copy> CopiesOf(BasicBlock from, BasicBlock to)
     {
-        // The copies of an edge happen at once: a phi may be the value of another phi of the same block
-        var copies = new List<(Value Source, int SourceLeaf, int Target, PhiInst Phi)>();
+        var copies = new List<Copy>();
         foreach (var instruction in to.Instructions)
         {
             if (instruction is not PhiInst phi)
@@ -1854,15 +1895,16 @@ internal sealed partial class FunctionCompiler
                     continue;
                 }
 
-                copies.Add((source, leaf, slots[leaf], phi));
+                copies.Add(new Copy(source, leaf, slots[leaf], phi, IsInFunctionsMethod(source)));
             }
         }
 
-        if (copies.Count == 0)
-        {
-            return;
-        }
+        return copies;
+    }
 
+    /// <summary>Does the copies of an edge, all at once: a phi may be the value of another phi of the same block.</summary>
+    private void EmitCopies(List<Copy> copies)
+    {
         // When a copy writes a local that a later copy reads (a phi that is the value of another, or two values that
         // share a local), every source is read before any target is written
         bool interferes = false;
@@ -1886,7 +1928,7 @@ internal sealed partial class FunctionCompiler
 
         if (!interferes)
         {
-            foreach (var (source, leaf, target, phi) in copies)
+            foreach (var (source, leaf, target, phi, _) in copies)
             {
                 EmitCopySource(source, leaf, phi);
                 _il.StoreLocal(target);
@@ -1895,7 +1937,7 @@ internal sealed partial class FunctionCompiler
             return;
         }
 
-        foreach (var (source, leaf, _, phi) in copies)
+        foreach (var (source, leaf, _, phi, _) in copies)
         {
             EmitCopySource(source, leaf, phi);
         }
@@ -1934,7 +1976,7 @@ internal sealed partial class FunctionCompiler
         }
 
         // The value is compared zero-extended, as the cases' constants are
-        int scrutinee = NewLocal(type);
+        int scrutinee = NewScratch(type);
         EmitValue(value, Extension.Zero);
         _il.StoreLocal(scrutinee);
 
@@ -1980,7 +2022,7 @@ internal sealed partial class FunctionCompiler
             if (type == CilType.I8)
             {
                 // The table is indexed by 32 bits: a value far outside it must not wrap into it
-                int index = NewLocal(CilType.I8);
+                int index = NewScratch(CilType.I8);
                 var outside = _il.DefineLabel();
                 _il.StoreLocal(index);
                 _il.LoadLocal(index);

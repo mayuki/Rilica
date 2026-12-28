@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Measures programs other than a kernel: libraries of C (zlib, Zstandard, LZ4, bzip2, SQLite, libwebp, Lua, QuickJS), each
-# with a driver that times paths of it, and loops that are a driver's own, over arrays (vector) and over the points of an image
-# (image), compiled in several ways and run in turns (eng/bench/programs/*.c; bench.h says how).
+# Measures programs other than a kernel: libraries of C (zlib, Zstandard, LZ4, bzip2, SQLite, libwebp, Lua, QuickJS, Opus),
+# each with a driver that times paths of it, and loops that are a driver's own, over arrays (vector) and over the points of an
+# image (image), compiled in several ways and run in turns (eng/bench/programs/*.c; bench.h says how).
 #
 #   eng/bench/programs.sh [--runs N] [--programs NAME,NAME...] [--warm-up MILLISECONDS] [--time MILLISECONDS]
 #                         [--passes N] [--values FILE] [--work DIRECTORY] [--clang CLANG] [--clean] [SUBJECT ...]
@@ -60,7 +60,8 @@
 #
 # What a path made is compared as well (a number of it, bench.h). rilica, r2r, aot, wasmtime and node run the same
 # program of 32 bits: if one of them made something else than another, that is said and the script fails. Where musl or the host
-# made something else, that is said only: a library may do its work in another way on a machine of 64 bits (LZ4 does).
+# made something else, that is said only: a library may do its work in another way on a machine of 64 bits (LZ4 does), or
+# with other code for a processor (Opus has sums in another order with NEON).
 #
 # The libraries are fetched as their releases (checked by SHA-256) and the C library as wasi-sdk's sysroot
 # (eng/wasi/fetch-sysroot.sh), once, into the work directory (artifacts/bench/programs), where what clang made of
@@ -78,7 +79,7 @@ here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 root="$(cd "$here/../.." && pwd)"
 processors="$(getconf _NPROCESSORS_ONLN)"
 runs=5 warm=1000 time=500 passes=5 values='' clean='' clang="${CLANG:-clang}" work="$root/artifacts/bench/programs"
-programs=(zlib zstd lz4 bzip2 sqlite webp lua quickjs vector image)
+programs=(zlib zstd lz4 bzip2 sqlite webp lua quickjs opus vector image)
 subjects=()
 # (not realpath -m, which macOS's has not: the file or the directory need not be there yet)
 absolute() { if [[ "$1" == /* ]]; then echo "$1"; else echo "$PWD/$1"; fi; }
@@ -222,9 +223,20 @@ program() {
       sources=("$at"/{quickjs,cutils,libbf,libregexp,libunicode}.c)
       # (Its header, which the driver includes, has parameters that it does not use)
       options=(-I"$here/programs/quickjs" -isystem "$at" -fwrapv -D_GNU_SOURCE -DCONFIG_BIGNUM '-DCONFIG_VERSION="2024-01-13"') ;;
+    opus)
+      fetch opus https://downloads.xiph.org/releases/opus/opus-1.5.2.tar.gz \
+        65c1d2f78b9f2fb20082c38cbe47c951ad5839345876e46941612ee87f9a7ce1
+      at="$work/src/opus/opus-1.5.2"
+      sources=()
+      for file in "$at"/{celt,silk,silk/float,src}/*.c "$here/programs/opus/neon.c"; do
+        [[ "$file" == *_demo.c || "$file" == */opus_compare.c ]] || sources+=("$file")
+      done
+      # (A product and a sum as one operation rounds once, which AArch64 has and WebAssembly has not: they would encode the
+      # same sound to other bytes)
+      options=(-DHAVE_CONFIG_H -ffp-contract=off -I"$here/programs/opus" -I"$at" -I"$at"/{include,celt,silk,silk/float}) ;;
     # (no library: the loops are the driver's)
     vector|image) sources=() options=() ;;
-    *) echo "unknown program: $1 (zlib, zstd, lz4, bzip2, sqlite, webp, lua, quickjs, vector, image)" >&2; exit 2 ;;
+    *) echo "unknown program: $1 (zlib, zstd, lz4, bzip2, sqlite, webp, lua, quickjs, opus, vector, image)" >&2; exit 2 ;;
   esac
 }
 
@@ -426,7 +438,10 @@ echo "clang     $("$clang" --version | head -n 1)"
 processor="$(sysctl -n machdep.cpu.brand_string 2> /dev/null || awk -F ': *' '/^model name/ { print $2; exit }' /proc/cpuinfo 2> /dev/null)" || true
 echo "processor $processor, $processors of them"
 
-awk -v labels="${labels[*]}" -v kinds="${kinds[*]}" -v runs="$runs" '
+# (what a library computes by floating point with other code on AArch64 is only the same where the host is one)
+otherwise=opus.music
+[[ "$(uname -m)" != aarch64 && "$(uname -m)" != arm64 ]] || otherwise=''
+awk -v labels="${labels[*]}" -v kinds="${kinds[*]}" -v runs="$runs" -v otherwise="$otherwise" '
   # The values of a column for a subject and a path, least first, into sorted
   function load(column, subject, name,    key, i, j, t) {
     key = subject SUBSEP name
@@ -522,12 +537,15 @@ awk -v labels="${labels[*]}" -v kinds="${kinds[*]}" -v runs="$runs" '
         key = label[s] SUBSEP order[i]
         if (!(key in made)) continue
         group = kind[s] == "native" || kind[s] == "musl" ? "native" : "wasm32"
+        if (kind[s] == "musl" && otherwise != "" && index(order[i], otherwise) == 1) group = "musl"
         if (!(group in reference)) { reference[group] = made[key]; of[group] = label[s] }
         if (made[key] == reference[group] && made[key] != "several numbers") continue
         wrong = wrong sprintf("%s: %s made %s, %s %s\n", order[i], label[s], made[key], of[group], reference[group])
       }
       if (("native" in reference) && ("wasm32" in reference) && reference["native"] != reference["wasm32"])
         notes = notes sprintf("%s: the host made something else than the programs of 32 bits\n", order[i])
+      if (("native" in reference) && ("musl" in reference) && reference["native"] != reference["musl"])
+        notes = notes sprintf("%s: the host made something else than the programs for AArch64\n", order[i])
     }
     if (notes != "") printf "\n%s", notes
     if (wrong != "") printf "\n%s", wrong

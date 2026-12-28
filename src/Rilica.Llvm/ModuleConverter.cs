@@ -28,6 +28,9 @@ internal sealed class ModuleConverter
     private readonly uint _cold = AttributeKind("cold");
     private readonly uint _align = AttributeKind("align");
 
+    /// <summary>The number of the metadata <c>!prof</c>.</summary>
+    private readonly uint _profile;
+
     private MetadataValue? _metadata;
 
     /// <summary>The inline assembly of which no machine code could be made, with why.</summary>
@@ -42,6 +45,7 @@ internal sealed class ModuleConverter
         _module = module;
         _layout = module.DataLayoutObject;
         _name = name;
+        _profile = module.Context.GetMDKindID("prof", 4);
     }
 
     private static uint AttributeKind(string name) => LLVMContextRef.GetEnumAttributeKindForName(name);
@@ -663,13 +667,19 @@ internal sealed class ModuleConverter
             case (LLVMOpcode)2:
             case (LLVMOpcode)70:
             case (LLVMOpcode)71:
+            {
+                bool isConditional = i.SuccessorsCount == 2;
+                var (weight, otherWeight) = isConditional ? WeightsOf(i) : default;
                 return new BranchInst
                 {
                     Type = type,
                     Op = Opcode.Br,
                     TrueTarget = Block(i.GetSuccessor(0)),
-                    FalseTarget = i.SuccessorsCount == 2 ? Block(i.GetSuccessor(1)) : null,
+                    FalseTarget = isConditional ? Block(i.GetSuccessor(1)) : null,
+                    TrueWeight = weight,
+                    FalseWeight = otherWeight,
                 };
+            }
 
             case LLVMOpcode.LLVMSwitch when ConvertType(i.GetOperand(0).TypeOf) is IntType { Bits: > 128 } wide:
                 return new UnsupportedInst { Type = type, Op = Opcode.Unsupported, Description = $"switch {wide}" };
@@ -832,6 +842,25 @@ internal sealed class ModuleConverter
         }
 
         return result;
+    }
+
+    /// <summary>
+    /// The weights that a branch with two targets has (<c>!prof !{!"branch_weights", i32 1, i32 2000}</c>, from
+    /// <c>__builtin_expect</c> or a profile; the first of them may come after <c>!"expected"</c>), or zeros.
+    /// </summary>
+    private unsafe (uint True, uint False) WeightsOf(LLVMValueRef branch)
+    {
+        if (branch.GetMetadata(_profile) is not { Handle: not 0 } node || LLVM.GetMDNodeNumOperands(node) is var count && count is not (3 or 4))
+        {
+            return default;
+        }
+
+        var operands = stackalloc LLVMOpaqueValue*[4];
+        LLVM.GetMDNodeOperands(node, operands);
+        LLVMValueRef first = operands[count - 2], second = operands[count - 1];
+        return TextOf(operands[0]) == "branch_weights" && first.Kind == LLVMValueKind.LLVMConstantIntValueKind && second.Kind == LLVMValueKind.LLVMConstantIntValueKind
+            ? ((uint)first.ConstIntZExt, (uint)second.ConstIntZExt)
+            : default;
     }
 
     private void FillOperands(LLVMValueRef i, Instruction instruction)

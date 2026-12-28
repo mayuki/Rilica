@@ -1,5 +1,6 @@
 using System.Buffers;
 using System.IO.Pipelines;
+using System.Runtime.InteropServices;
 using System.Text;
 using Rilica.TestSupport;
 
@@ -249,9 +250,12 @@ public sealed class HostedProgramTests(HostedProgramTests.CommandsProgram comman
 
                 if (!strcmp(command, "compute"))
                 {
-                    puts("computes");
+                    /* from 1 until the application, which has the same memory, writes 2: no system call is made in between */
+                    static int state;
+                    printf("%ld\n", (long)&state);
                     fflush(stdout);
-                    for (volatile long i = 0; i < 700000000; i++);
+                    state = 1;
+                    while (state != 2) __asm__ volatile("" : : : "memory");
                     puts("has computed");
                     fflush(stdout);
                     return 0;
@@ -290,7 +294,7 @@ public sealed class HostedProgramTests(HostedProgramTests.CommandsProgram comman
     {
         var output = new Pipe();
         var heard = new StreamReader(output.Reader.AsStream());
-        var program = _program.Start(new ProgramOptions { Arguments = [command], StandardOutput = output.Writer.AsStream(), StandardError = Stream.Null, KillTimeout = TimeSpan.FromMilliseconds(100), StopTimeout = stopTimeout ?? s_patience });
+        var program = _program.Start(new ProgramOptions { Arguments = [command], StandardOutput = output.Writer.AsStream(), StandardError = Stream.Null, KillTimeout = s_patience, StopTimeout = stopTimeout ?? s_patience });
         await HearAsync(heard);
         return (program, heard);
     }
@@ -702,10 +706,21 @@ public sealed class HostedProgramTests(HostedProgramTests.CommandsProgram comman
     [Fact]
     public async Task AProgramThatCannotBeStoppedKeepsWhatItHasUntilItEnds()
     {
-        await using var program = await StartAsync("compute", TimeSpan.FromMilliseconds(50));
+        var output = new Pipe();
+        var soon = TimeSpan.FromMilliseconds(50);
+        await using var program = _program.Start(new ProgramOptions { Arguments = ["compute"], StandardOutput = output.Writer.AsStream(), KillTimeout = soon, StopTimeout = soon });
+        nint state = nint.Parse((await HearAsync(new StreamReader(output.Reader.AsStream())))!);
+
+        // (its words are here before the system call that wrote them is over, at whose end it would take a signal)
+        while (Marshal.ReadInt32(state) != 1)
+        {
+            await Task.Delay(1, Cancellation);
+        }
+
         var timeout = await Assert.ThrowsAsync<TimeoutException>(program.StopAsync);
         Assert.Contains(_program.Name, timeout.Message);
         Assert.False(program.Completion.IsCompleted);
+        Marshal.WriteInt32(state, 2);
         Assert.Equal(137, await program.Completion.WaitAsync(s_patience, Cancellation));
     }
 

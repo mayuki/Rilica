@@ -117,16 +117,32 @@ same register globals serve that: C code can call `rilica.global.get.NAME` by an
 ## Machine code for AArch64 (`Rilica.AArch64`)
 
 Libraries of C have functions in assembly for AArch64: FFmpeg, dav1d and OpenSSL do for whole inner loops. Their builds
-make ELF objects of it, beside the bitcode of the C. A link leaves these objects out unless it is told to translate them
-(`rilica compile --machine-code lift`, and the same option of `rilica ld`): it says of each how many functions it has,
-and a function that is only there is undefined. **What is translated so far is code that calculates with integers, in general
-registers and in vectors, and the instructions for ciphers** ([What is translated](#what-is-translated-of-it)), which is why
-it has to be asked for.
+make ELF objects of it, beside the bitcode of the C. They are linked like the rest, and what the program uses of them is
+translated: code that calculates, with integers and floating point, in general registers and in vectors, the
+instructions for ciphers, and those for other threads and the system ([What is translated](#what-is-translated-of-it)).
+
+**A program can be linked without them** (`rilica compile --machine-code skip`, and the same option of `rilica ld`). The link
+says of each object how many functions it has, and a function that is only there is undefined, which matters only to a program
+that calls it. That is for programs that the objects keep from being linked, such as one whose C defines a name that an object
+has too. Where a function has an instruction that is not translated, `--machine-code-missing trap` is the smaller step: the
+rest of the objects is in the program then. An error that is of machine code alone names the option that helps.
+
+An object counts as much as a module of C, as with any linker, and nothing is said of what that decides: its definition is
+taken before a weak one of C, a member of machine code that comes first in the archives before a later one of C, and a weak
+reference finds it (`if (fast) fast();`).
+
+Left out in any case, and told of:
+
+- objects for AArch64 among those of a program for WebAssembly, and any object for another processor
+- the objects that a C compiler puts at the start and the end of a link by itself (`crti.o`, `crtbegin.o`, `crtend.o`, `crtn.o`
+  and the variants of them), which are known by their names. They have the beginnings and the ends of functions that a linker
+  puts together, for a start in machine code; the start of a program here is its C library's, which calls the constructors
+  itself.
+
 `rilica inspect` counts the instructions of such objects by the names of their encodings, and the features that they need,
 so that one can see what a library asks for.
 
-Assembly that is written into C goes the same way, and nobody has to ask for it
-([Assembly in C](#assembly-in-c)).
+Assembly that is written into C goes the same way ([Assembly in C](#assembly-in-c)).
 
 What is read is the machine code and not the text of the assembly: that comes in several dialects, and its macros and
 conditions are the assembler's work, which a build has done already.
@@ -270,12 +286,16 @@ all that was computed for it (flags, mostly). A function that a pointer may lead
 **The stack** (`FunctionLifter.Stack.cs`). A function that uses the stack finds what others left there, takes as much as
 it computes, and gives addresses of it away. So it is one piece of memory for all functions of machine code, and the
 stack pointer is a value like the other registers. In the isolated model it is the program's own stack, below the frame
-of the function that C called. With host addresses it is 8 MiB for each thread, which is made when a function needs it
-(`Rilica.Runtime.MachineStack`) and takes memory only for what is used, with pages before and behind it that nobody may
-touch. A page above the first position may be read, as the frame of a caller is there on a processor. Windows takes the
-whole 8 MiB as promised to the program: 100 threads that use it at once count as 800 MiB of the memory that all programs
-together may have there, whatever they touch.
+of the function that C called. With host addresses it is one for each thread, which is made when a function needs it
+(`Rilica.Runtime.MachineStack`), with addresses before and behind it that nobody may touch. A page above the first position may be
+read, as the frame of a caller is there on a processor.
 
+- **It has 8 MiB, and 1 MiB on Windows.** Linux and macOS take memory only for what is used of it. Windows counts all of it
+  as used, among what all programs together may have: 100 threads with 8 MiB each would be 800 MiB there. Only what was
+  machine code is on it, and the most that was met in a library is some tens of KB: all checks of FFmpeg pass with 64 KiB.
+  The setting `Rilica.MachineStackSize` of the process says otherwise, in bytes: a `RuntimeHostConfigurationOption` of the
+  program, or `AppContext.SetData` before the first call. A function that needs more than there is ends the process: the
+  64 MiB below are addresses that nobody may touch, since it takes all of it in one step and may store at the far end first.
 - Four functions that only the compiler knows stand for it in the IR (`MachineCodeFunctions`): one that begins to use
   it, one that says up to where it is used, one that sets this, and one that calls by a number of the table. The last
   position is written only before something is called that may ask for it.
@@ -362,9 +382,10 @@ A module of IR has assembly in three forms. LLVM's own assembler makes machine c
 - **`asm goto`** may go on at a label of the C. Its function gives the number of the place, and what calls it goes there
   by a `switch`.
 - **A function that is nothing but assembly** (`naked`) is taken as it is, with the returns that it has in it.
-- **Assembly between the functions of a file** (`asm` at the top) defines names, as a file of assembly does. It is
-  linked only with `--machine-code lift`, like such a file. Without that it is passed over, but for the `.set` that the linker
-  reads itself ([The linker](#the-linker-rilicalinker)).
+- **Assembly between the functions of a file** (`asm` at the top) defines names, as a file of assembly does, and is
+  linked like such a file. With `--machine-code skip` it is passed over, but for the `.set` that the linker reads itself
+  ([The linker](#the-linker-rilicalinker)). The versions of a shared library's functions (`.symver`) are passed over always:
+  they mean nothing in a program that is linked as a whole.
 
 Names that only the file knows are in both of its halves. The object that LLVM makes asks for the IR's as for any that
 is defined elsewhere, and no other file is to see them: they get names of their own in the link, which end with a part of
@@ -1181,9 +1202,16 @@ the others gain.
 
 **A subtraction that stops at zero** (`llvm.usub.sat`, what a compiler makes of `a > b ? a - b : 0`) of fewer than
 64 bits is the difference of the two as numbers of 64 bits, cleared by its own sign (`d & ~(d >> 63)`), and of 64
-bits a helper that has no jump either. Here the jump was one that data decides: zlib moves every entry of its
+bits it is cleared by a comparison (`d & ((a < b) - 1)`). Here a jump was one that data decided: zlib moves every entry of its
 table of positions by such a subtraction when its window moves, and `deflate` at level 1 takes 0.80 of its time
-without it.
+without it. A sum without a sign that stops at the greatest number (`llvm.uadd.sat`) is made in the same way, with all bits set.
+
+**With a sign** (`llvm.sadd.sat`, `llvm.ssub.sat`, which a compiler makes of a limit to 32 bits in C, and of `vqaddq_s32`'s
+relatives for one number) there is a jump, over the furthest number: `s == (long)(int)s ? s : (s >> 63) ^ int.MaxValue`, where `s`
+is the sum in 64 bits. A number that does not fit is the exception, so a processor predicts the jump. A sum of 64 bits does not fit
+where its sign is that of neither number. These were calls of a helper that computed with .NET's `Int128`, some 30 instructions:
+of what Opus ran to encode speech, a seventh was that. `llvm.fptosi.sat` and `llvm.fptoui.sat` to 32 or 64 bits are .NET's own
+conversions (`conv.i4` and so on), which give the furthest number and 0 for NaN since .NET 9.
 
 **Such subtractions of neighbors in memory are one of a vector.** A loop over a table of unsigned shorts
 (`*p = *p > by ? *p - by : 0`, as zlib has it) has several of them in a turn where clang unrolled it. The target it was
@@ -1320,7 +1348,9 @@ of more than 128 bits as well where the source has the types or the vectorizer i
   `ConditionalSelect` and the processor want; `PlanMaskLanes` decides the width for each such value before any
   code (a comparison and a truncation by their operands; `and`, `or`, `xor`, a phi and a `select` by theirs), and
   where a mask is used at another width it is widened or narrowed with its sign. As an integer (`bitcast` to
-  `i16`) it is `ExtractMostSignificantBits`.
+  `i16`) it is `ExtractMostSignificantBits`. An element is all ones or all zeros, whatever its width: what counts,
+  shifts, saturates or divides integers of one bit (`llvm.ctpop.v16i1`) is the logic that it comes to, not the operation
+  of the elements, and a sum of all is whether the number of those that hold is odd.
 - **Elements of any other width** come from C as well: clang reads a structure of three `uint16_t` as one `i48`, and a
   loop over such, a lookup of colours, has vectors of them, as one over `_BitInt(12)` has `<8 x i12>`. An operation of
   these is one for each element. The loop is no slower than without vectors where only some of its values are such, and
@@ -1398,8 +1428,29 @@ of more than 128 bits as well where the source has the types or the vectorizer i
   too (`Ops.VectorSignedShifts.cs`). x64 shifts to one side, and leaves nothing of an element where the count is more than
   its bits: so it is two shifts, one of which leaves nothing, and no limits for the counts. It has a shift of all elements by
   one count for each size, which is taken where the counts are seen to be the same.
-  (.NET 11.0.1 compiles `AdvSimd.AddWideningLower` of two `Vector64` that `GetLower` makes as `uaddw` for `uaddl`. The
+  (.NET 11.0.0 and 11.0.1 compile `AdvSimd.AddWideningLower` of two `Vector64` that `GetLower` makes as `uaddw` for `uaddl`. The
   helper widens the first by itself.)
+- **What only NEON has** (`FusedOperations.OnArm.cs`, `ArmInstructions`, `FunctionCompiler.OnArm.cs`). A product by one element of a
+  vector (`mla v0.8h, v1.8h, v2.h[3]`), a rounded shift that is added (`ursra`), a choice of bits (`bsl`), elements that are cut into
+  the upper half of a register (`xtn2`, `addhn2`, `sqrshrun2`), `rev64`, `uzp1` and `ins`, or the shifts that saturate are
+  two to twenty steps elsewhere, and too many different ones for a helper of each. For them the code asks where it stands which of
+  the two it is:
+
+  ```
+  call AdvSimd.get_IsSupported; brtrue arm
+  ...the steps, as for any other processor...; stloc result; br end
+  arm: ...the operands...; call AdvSimd.ShiftRightLogicalRoundedAdd; stloc result
+  end:
+  ```
+
+  The JIT and Native AOT know the answer and compile one of the two. In the IR it is an intrinsic of the compiler's own,
+  `llvm.rilica.vector.arm.u.ShiftRightLogicalRoundedAdd`, with the operands of the method of .NET and, last, the value of the steps.
+  The method is found by its name and the types of the operands in `System.Runtime.Intrinsics.Arm`, so there is no list of
+  them. What only computes the steps stands behind the question too (`PlanSteps`): the JIT would drop most of it on Arm64 by
+  itself, but no call that it does not inline. Each such place has three blocks, and the JIT optimizes no method with more than
+  2,000, so a block of the program of which no parts can be made has a sixth as many of them at most, and computes the rest by the steps.
+  Of the 3,512 functions of `arm_neon.h` that take and give vectors, each by itself, Arm64 runs 7,423 instructions for 14,204
+  before, and 3,921 in machine code.
 - **What is asked of all elements** (`Ops.VectorTests.cs`): whether each is other than zero, or has a bit in common with
   another's (`cmtst`), and the least and the greatest of them (`umaxv`), are one instruction on Arm64 as well.
 - **Points of three or four elements** (`VectorGroups`, before the lowering, while the vectors are whole). A loop over an
@@ -1445,18 +1496,25 @@ of more than 128 bits as well where the source has the types or the vectorizer i
   memory (`Ops.VectorElement`) of a larger one. The index is kept within the vector: LLVM lets it be anything where the
   result is not used, and an exception would be seen.
 - **By the processor's instructions, in the runtime** (`Ops.VectorElements.cs`): shifts whose counts differ by element,
-  and the counts of bits (`ctpop`, `ctlz`, `cttz`). .NET has no operation on `Vector128<T>` for them, so a helper that
+  the counts of bits (`ctpop`, `ctlz`, `cttz`), their opposite order (`bitreverse`), and the nearest integer where a half goes away
+  from zero (`round`). .NET has no operation on `Vector128<T>` for them, so a helper that
   is generic in the element takes the instructions of AVX2, AVX-512 or Arm64 where the machine has them, and computes
   the same by operations on the whole vector where it has not. An x64 processor without AVX2, which is what Native AOT
   compiles for unless it is told, shifts all elements by one count: 32 and 64 bits are shifted by the count of each
   element in turn, and the elements put together. A shift by the width or more gives 0, or the sign (LLVM's result is then
   poison, and an operator of .NET's takes the count modulo).
-- **By elements, in the runtime** (`Ops.Vector*`, which take the addresses of locals): division and remainder by what is
-  not such a constant, `bitreverse`, `round`, and the sums of floating point in order. The C library's functions on vectors
-  (`llvm.pow.v2f64`), which clang makes of a loop that calls them, are a call for each element. None of them is in a
-  loop of the programs that are measured.
+- **By elements** (`FunctionLowering`): what no processor does with all of a vector at once is computed of one element after
+  the other, each taken out of its vector, and the results are put into one. These are division and remainder by what is not such a
+  constant, `frem`, integers of 64 bits that become floats (a way through a double would round twice), and the functions of the C
+  library (`llvm.pow.v2f64`), which clang makes of a loop that calls them. A sum or a product of floating point
+  (`llvm.vector.reduce.fadd`) is rounded after each element, in their order, so it is a chain of them as well; clang makes
+  such of each loop that adds up. The runtime had loops for all of these before, which took the vectors by their addresses. An assembly that was
+  compiled then still calls them (`Ops.Vectors.cs`), but no program is compiled so any more: a sum of four products was
+  a call and a loop with a switch in it, some 40 instructions for 4.
 - **A reduction of integers** (`llvm.vector.reduce.*`) of as many elements as are a power of two folds the vector's
-  upper half onto its lower until one element is left; a sum is `Vector128.Sum`.
+  upper half onto its lower until one element is left; a sum is `Vector128.Sum`. The least and the greatest of floating
+  point are found in the same way, by the runtime's operations on vectors, and of any other number of elements the last ones
+  are taken one by one.
 - **Where a vector is held** is as for other values: a local of its type, or the stack of CIL between the
   instruction that makes it and the one that uses it. A function may take and return vectors; one that is
   called by the host of Rulidot may not (its description of a signature has no such type).
@@ -1533,6 +1591,32 @@ See [Zstandard level 9](native-aot-comparison.md#zstandard-level-9-and-prefetch)
 **Blocks.** A block that is filled or copied (`llvm.memset`, `llvm.memcpy`, `llvm.memmove`) is `initblk` or `cpblk`
 where its length is a constant and its ranges cannot overlap, and a call of the runtime's (`Ops.MemoryFill`,
 `Ops.MemoryCopy`) where not.
+
+**A few bytes as one number.** `p[0] << 24 | p[1] << 16 | p[2] << 8 | p[3]` is how C reads a number that is
+big-endian or at any address. LLVM leaves it in the IR as it is written, and its back ends make one load of it with
+the instruction that turns the bytes round. The JIT compiles what it is given, so `BytesAsNumbers` does that here,
+before a function is lowered: loads of one block with nothing between them that writes, whose places follow each
+other as the bits do that they become, or the other way round, are one load, and `bswap` where they are the other
+way round. What is only a part of such a number (two bytes of flags, one of another place) is put to the rest by `|`
+as before. A number that is stored byte by byte is one store in the same way, also where LLVM has made a vector of
+the shifts (`trunc <4 x i32> (lshr (splat x), <24, 16, 8, 0>)`). Loads and stores that are volatile or atomic stay
+as they are. SQLite reads the numbers of its pages in this way at some 200 places.
+
+A number of 16 or 32 bits that goes into a wider one is turned round as a number of all bits, and one shift takes it
+to its place (`rev; lsr`): of `bswap.i16` the JIT makes a `rev16` and cuts its result twice.
+
+**A comparison of a few bytes.** A call of `memcmp` or `bcmp` with a constant length is a comparison of numbers
+where it is (`ShortComparisons`), which LLVM's back ends do too, after the last pass that shows in the IR. Where the
+program only asks whether the bytes are equal, up to 32 are compared, by eight at a time, of which the last may
+overlap those before it (7 bytes are two numbers of four): `(a ^ b) | (c ^ d)` is zero or not, without a jump but
+the program's own. Which one is less is asked of up to 8 bytes, as one number with the first byte highest. What more
+bytes there are is the runtime's ([The library](#the-host-of-linux-system-calls-rilicalinuxsyscalls)). The bytes of
+a string literal are constants of the code. The function is known by what it does, `rilica.memory.compare` or a
+function that only hands its three arguments on to that, so a `memcmp` that the program has itself stays a call of
+it.
+
+SQLite runs 1.3% fewer instructions for both on Arm64 with the JIT, and SHA-512 of libsodium, which reads its
+message as big-endian numbers of 64 bits, 6%.
 
 **The first byte of a long block is written before the block.** .NET checks the address of a block that it hands
 to the C library by reading the destination's first byte: a clear of more than 1,024 bytes, and a copy of more
@@ -2508,7 +2592,11 @@ A method should have few locals: the JIT tracks a limited number and optimizes t
   of two numbers stay jumps: with 65535 it had LZ4's best compression run 1.7% longer. So do two pointers that both change,
   which took 0.8% there.
 - **Shared locals.** Values whose lifetimes do not overlap share a local. A lifetime is one stretch of the
-  function's code, found by liveness over the blocks; locals are given out in one pass.
+  function's code, found by liveness over the blocks; locals are given out in one pass. A value is followed from the blocks that
+  read it back to the one that defines it, and what is kept is the stretches of blocks that are entered with it (`Liveness`): most values
+  of a long function are gone after a block or two, and those that stay are in thousands of blocks one after another. A function of
+  32,000 branches takes 5 seconds so, and took 3 minutes with a bit for each value in each block. A value with a gap at each of
+  thousands of early returns has bits all the same.
 - **A local for each value** instead, with addresses of the host. A local that several values share is written at several
   places, and the JIT treats it as one thing: it has one weight, whichever value is in it, and where the JIT takes its
   register away it stores it, also in a loop that only reads it. What is written at one place it stores there, once, if it
@@ -2532,7 +2620,8 @@ A method should have few locals: the JIT tracks a limited number and optimizes t
   exactly where one is live at the place the other is defined, and a phi is defined where its block begins (an
   edge writes it after the block's last instruction has read, on the way to the phi's block alone); that is told
   by what the blocks carry in and out and where a block reads a value last, not by the one stretch that the
-  sharing takes for a lifetime. The values a loop carries around are united first. A function that carries
+  sharing takes for a lifetime. Only values in the same block can be in each other's way, so where both locals hold many values
+  only those that share a block are asked. The values a loop carries around are united first. A function that carries
   thirty variables through hundreds of blocks was copies for the most part before: bzip2's decoder, which can
   stop and go on at every read of its input, was 105,029 bytes of CIL with 2,086 locals and is 21,295 with 88.
 
@@ -2549,38 +2638,47 @@ bytes of CIL, 20,000 instructions, 2,000 blocks, 8,000 instructions that name a 
 several methods (`MethodPlan`, `CompilerOptions.MethodLimits`; `--whole-functions` leaves it one):
 
 - **A part is what one block dominates**: the blocks that every way reaches through that block, the part's
-  entry. So a part is entered at one place, and it is a method that the function's method calls there. Of the
-  blocks whose parts fit a method (three quarters of each limit), those that no larger such part contains are
-  taken, the largest first, until what is left fits as well; a part of fewer than 96 instructions is not worth
-  its call. An interpreter keeps its loop and its short instructions, and the long ones are methods.
-- **A chain of blocks**, each of which leads to all the rest, has no such parts but its last blocks, and is taken apart
+  entry. So a part is entered at one place, and it is a method that the function's method calls there. An interpreter keeps its loop
+  and what is short or likely, and what is long and less likely are methods.
+- **A part costs a call as often as it runs**, and takes its size off the function's method. How often is estimated from the function
+  alone (`BlockFrequencies`): a branch goes each way half of the time, one that leaves a loop does that an eighth as often as it stays, one to
+  where the program only ends never, a `switch` goes to each case as often as to another, and `__builtin_expect` or a profile says more
+  (`!prof`). Then size is given a worth, the least at which what is left fits (19 twentieths of each limit): of a block's part and of
+  the parts in it together those are taken that are worth more, for their size less what they cost. So where a likely
+  instruction of an interpreter has an unlikely way, that way is the part and not the instruction. A part of fewer than 96
+  instructions is not worth its call, and those that turn out to be needless stay in the function's method, the likeliest first.
+- **A chain of blocks**, each of which leads to all the rest, has no parts that fit but its last blocks, and is taken apart
   from there: the largest part is taken out, then the largest that there is without it, and so on. What several of these
   lead to (the end of an outer loop, what handles an error) is a part as well, since a part is entered at one place. FFmpeg's
   Fourier transforms are such functions, with the code for every size in one. Where no choice makes every method fit (a
   function that is one long block), the function stays one method.
-- **Every method has the function's locals**, and a value has the same local in each. A part's method takes the
-  function's arguments and, after them, the locals that its code touches and that hold something where it is
-  entered. It returns a number: 0 where the function returned, and otherwise which block outside it the code goes
-  on at. Before it returns it writes the locals that it wrote, and that hold something at that block, to a place
-  in the function's frame (so the value the function returns), and the function's method reads them after the
-  call and jumps to the block, or calls the part that the block is the entry of. Nothing is in memory but on the
-  way between two methods: inside a method a local is a register wherever the JIT has one. The places follow each other without
-  gaps, so that the frame has room for all of them. `__builtin_frame_address(0)` is such a place as well in a function that is split:
-  a part's own memory is gone when the part returns.
+- **Every method has the function's locals**, and a value has the same local in each. A part's method takes the arguments of the
+  function that its code reads and, after them, the locals that hold something where it is entered and that it may read, or hand back,
+  before it has written them. It returns a number: 0 where the function returned, and otherwise in which way it did. A way is a block
+  outside it that the code goes on at, with the locals that the part wrote before it came there and that hold something at that
+  block. It writes those to a place in the function's frame (so the value the function returns), and the function's method reads
+  them after the call and jumps to the block, or calls the part that the block is the entry of. The phis of that block whose values the
+  function's method has too, constants and values from before the call, are assigned there, and not handed over. Where the
+  code leaves for one block in more than three ways, the two likeliest stay as they are, and the others are one, which hands over what
+  any of them wrote. The likeliest way of all is asked for first, by a comparison, and the others by a `switch`. Nothing is in memory
+  but on the way between two methods: inside a method a local is a register wherever the JIT has one. The places follow each other
+  without gaps, so that the frame has room for all of them. `__builtin_frame_address(0)` is such a place as well in a function that is
+  split: a part's own memory is gone when the part returns.
 - **What a local holds at a block** is known of the locals that values share (the values live into the block, and
   its phis), and of the offsets that are kept (those that the code of a block reads again, whatever takes the address: a load,
   an atomic instruction, `memset`). Of any other local (the frame's address, a
-  temporary) it is not, and such a one is handed over wherever it is touched.
+  temporary) it is not, and such a one is handed over wherever it was written or may be read; but one that only the code of a
+  single instruction writes and reads never is.
 - **The methods are measured** once they are made, and where one is still past a limit the function is planned
-  again with smaller methods, and at last left whole. The parts are methods of the assembly's last class, named
-  as the function with `$` and a number, and are not inlined.
+  again with smaller methods, by as much as that one was too large, and at last left whole. The parts are methods of the
+  assembly's last class, named as the function with `$` and a number, and are not inlined.
 
 A frame whose size is known only when the function runs (a variable-length array, `alloca`) is split as any other where the
 stack is in the program's memory: the stack pointer is the program's, and a part may move it. With addresses of the host such
 memory is the method's own (`localloc`) and gone when that returns, while the function may go on to use it. So a block that
 allocates, and each block that dominates one, stays in the function's method. The loop of QuickJS's interpreter needs this
-(`JS_CallInternal`, whose stack is an `alloca` at its start): it is one method of 15,954 instructions and 37 parts, and a script of
-calls runs 2.2 times the instructions of native code on Arm64, not 26 times as many, together with
+(`JS_CallInternal`, whose stack is an `alloca` at its start): without its parts a script of calls runs 26 times the instructions of
+native code on Arm64, and 1.7 times with them, together with
 [what is done for an interpreter's loop](#from-one-instruction-of-an-interpreter-to-the-next).
 
 A function that [calls `setjmp`](#going-back-to-a-place-setjmp-and-longjmp) is not split, and neither is any function of an
@@ -2661,6 +2759,31 @@ a function is compiled:
 
 What stays more than native is the JIT's own: a `switch` compares its index with the length of the table, though the mask says
 that it is less, and its table has offsets that are added to an address: 10 instructions on Arm64 where native code has 5.
+
+### The registers of an interpreter's loop
+
+The JIT gives a local one interval for the whole method. What an interpreter carries from one instruction to the next, its
+program counter and its stack pointer, is needed after the calls that the long instructions make, so it wants one of the registers that
+calls keep (ten on Arm64, five to seven on x64), and so does everything that the loop only carries along: the context, the frame, the
+constants. With more of them than there are registers, the JIT puts what does not fit into memory and back in each
+instruction, and in QuickJS's `JS_CallInternal` those were the two that every instruction uses. LLVM splits the interval around the
+calls. `FunctionCompiler.Interpreters.cs` gives the JIT the same in CIL, for a `switch` of 16 ways or more in a loop that more than
+ten integers and pointers live through:
+
+- **What changes with each instruction is set aside around calls**: it is stored to a place in memory before a call, and loaded
+  from there after it. The local itself is needed after no call then, and may be in any register. It is not stored
+  again until it changes, and it is loaded where on some way a use is next, not where another call is. The call of a
+  part (A function as several methods, below) is such a call too, unless the part hands the value back. So is what was computed for
+  the one instruction before the `switch`, its number above all, where one needs it after a call.
+- **What the loop only carries along is at rest in memory**: each use loads it.
+
+A copy to a common local would do nothing: the JIT sees that both are the same, and drops the copy. So these places are locals whose
+address is used as a number, in a sum that nothing needs. The JIT takes such a local for one that others may know the address of,
+keeps it in memory, and leaves nothing of the sum in the code.
+
+Loops with fewer values stay as they are (Lua's has seven, which the JIT keeps in registers), and so do those in which more than four
+change with each instruction: SQLite's has eight, nearly all of its instructions call something, and the copies were 8%
+more instructions in its function.
 
 ### A branch on two conditions
 
@@ -3134,10 +3257,24 @@ a `LinuxSyscallHost.Run` that returns the exit code.
   reads, of a pipe or a socket too, where Linux may say `EFAULT` and keep what there is to read. It does not know which
   pages are after a mapped file's end: what the host does there itself ends the process, where Linux says `EFAULT`.
 - **Several threads** may make system calls of one host, since libraries share it and each is called on whichever
-  thread, and since a program starts some. The host answers one at a time what is about its own state: opening and
-  closing, paths, mappings. What may have to wait is answered beside the others: a sleep, `sched_yield`, a futex, a lock
+  thread, and since a program starts some. The host answers one at a time what is about its own state: which descriptors
+  there are, mappings. What may have to wait is answered beside the others: a sleep, `sched_yield`, a futex, a lock
   on a file, all reads and writes, and all that is done with a socket or a pipe
-  ([Sockets, and what waits for them](#sockets-and-what-waits-for-them)). So are the clocks, which threads ask often.
+  ([Sockets, and what waits for them](#sockets-and-what-waits-for-them)). So are the clocks, which threads ask often,
+  and all that the system is asked about files and their paths (`stat`, `open`, `close`, `unlink`, `fsync`). That
+  takes Windows long, and .NET does not have a lock go to whoever waited longest for it: threads that asked for files
+  again and again kept the host's to themselves so, and `getppid` beside six of them took up to 1.8 s there.
+  Only a call whose path is of a descriptor (`/dev/fd/5`) keeps the lock to its end, but for an `open` that waits,
+  since the number may be another's otherwise.
+- **Threads that change the same name** (`mkdir`, `unlink`, `rename`, `link`, `symlink`) do so one after the other, in
+  all programs that the process runs, and one of them is told that it did. Linux and macOS see to that themselves.
+  Windows opens a file and renames or deletes what it has opened, so that two threads can both have done it: other
+  processes there may still be told so. What does not change a name does not wait for it.
+- **A name that is replaced** (`rename`) is there all the time for the programs that the process runs. Windows has
+  moments without either file, some of 15 ms, also where one takes the place of another in one step, and puts no
+  directory in the place of another at all, which are two steps then. So a call there that finds nothing while a thread
+  renames, whatever that is, asks once more when none does, for which it waits for what is under way, and only other
+  renames wait for it. Other processes may still find nothing for a moment.
 - **The place in an open file**, and whether it is written behind its end (`O_APPEND`), are the operating system's: the
   host reads and writes by calls that use them, and counts none of its own. So they are common to all that have the same
   open file, among them other processes, as a shell's commands have that share one output (`{ a; b; } > file`). Windows
@@ -3238,7 +3375,7 @@ a `LinuxSyscallHost.Run` that returns the exit code.
     - A link to one of these (`FollowToDescriptor`) leads there for every call that follows links: images of containers
       have a server's `access.log` lead to `/dev/stdout`. The system would follow it to what the process has by the
       number, and a `truncate` would cut off a file of .NET's or the memory of its compiled code. That is one more
-      question to the system for each path of such a call (0.3 µs: a `stat` takes 0.9 in place of 0.6). A link that
+      question to the system for each path of such a call (a `stat` takes 1.6 times as long: 0.9 µs for 0.6). A link that
       cannot be followed to its end is an error (`ELOOP` after 40), and never left to the system.
     - So does a link to their directory (`ln -s /proc/self/fd here`, `here/5`; `/proc/self/root/proc/self/fd/5`,
       `TakeDescriptorBehindLink`). Only a name of digits can be one of them, so other paths need not be asked about:
@@ -3249,6 +3386,11 @@ a `LinuxSyscallHost.Run` that returns the exit code.
       process's (`cwd`, `exe`).
     - What a program has started with `posix_spawn` opens by such a path is what the program itself has by the number,
       not what an action before has put there (`adddup2`).
+    - On macOS the host asks for what is open by its number and not by the path (`HostKernel.DescriptorAt`). All
+      processes have one node of a number there: while two ask for `/dev/fd/1` at once, each for its own, `stat` tells
+      one of them now and then of the other's kind, or that there is nothing (3 to 5 of 100 times with 12 processes).
+      What it tells is then also the mode of the file, as on Linux, and not only what the descriptor is open for. And
+      `truncate`, which macOS refuses there, works where the descriptor is open to write.
 - **A path as Windows writes it** (`C:\data`, `..\x`) is what a user has, and who calls a library. But the same text
   may come from anybody: a server puts what it is asked for behind the name of its directory, once it has seen that no
   `..` leaves that, and `tar` does so with the names in an archive. To a program for Linux `C:` and `..\x` are names
@@ -3428,9 +3570,12 @@ that is new to a library does not look before its first system call: it has no s
 functions behind such numbers are known to the compiler alone. So the host answers the system call with a number that is
 no answer (`RILICA_SIGNAL`), and musl's side (`eng/musl/src/signal/sigaction.c`) asks which handler it is, calls it with
 `rilica.call.by.registers`, says that it has returned, and then answers what the system call gave, or makes it once more.
-A program that never names `sigaction` has nothing of this but one comparison in each system call. The library says in
-`rt_sigaction` that it can do this (a fifth argument): a program that makes its system calls without musl never gets that
-answer, and a signal that it has a handler for is refused (`ENOSYS`).
+A program that never names `sigaction` has nothing of this but two comparisons in each system call. The library says in
+`rt_sigaction` that it can do this (a fifth argument), also where a program makes that call itself (`syscall`, `svc`), so
+its handler is called as well. The host takes a handler from nobody else (`ENOSYS`): a program without musl never gets that
+answer, and one that has musl but not `sigaction` has nothing that would call the handler. Naming `sigaction` anywhere is
+enough for that. It is not put into every program with `syscall`, since each read of a volatile or atomic variable looks
+for signals where it is.
 
 **What is as on Linux.** Each thread has a mask and what was sent to it alone; the rest is for the first thread that
 takes it. A thread that has taken one and does not take the others any more (it waited for one with `sigwait`, or its
@@ -3858,7 +4003,8 @@ What is not as on Linux there:
 - **A kernel for Rulidot's host that needs no merge**, and one for a checked memory. See [kernel.md](kernel.md).
 - **Debug information beyond the lines.** A PDB says which line code is from ([The lines of the
   source](#the-lines-of-the-source)); the variables and types of C are not read.
-- **Branch weights.** `!prof` metadata is not read; blocks are emitted in the IR's order.
+- **Branch weights.** `!prof` metadata of branches says which part of a large function is a method of its own ([A function as several methods](#a-function-as-several-methods))
+  and nothing else; blocks are emitted in the IR's order.
 - **Parallel compilation.** Reading is parallel; code generation is one thread (4 seconds for the kernel).
 - **A thread-local variable for each thread in a program with a memory of its own**, or with its state in an object. It
   is compiled as one variable, which all threads have. (Those of a program that an application runs, whose state is an
