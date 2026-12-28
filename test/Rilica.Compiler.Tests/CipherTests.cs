@@ -3,6 +3,7 @@ using System.Numerics;
 using System.Runtime.InteropServices;
 using System.Runtime.Intrinsics;
 using System.Security.Cryptography;
+using System.Text;
 using Rilica.Linker;
 using Rilica.Llvm;
 using Rilica.Runtime;
@@ -330,6 +331,53 @@ public class CipherTests
         Vector128<byte> Of(string function) => Vector128.Create(Change(program, function, Bytes([state]), Bytes(k)));
         static Vector128<byte> E(Vector128<byte> state, Vector128<byte> key) => Ops.AesEncrypt(state, key);
         static Vector128<byte> L(Vector128<byte> state, Vector128<byte> key) => Ops.AesEncryptLast(state, key);
+    }
+
+    // What C makes of these casts is gone after LLVM's passes. A round goes to where the key of the next one is loaded, behind them
+    [Theory]
+    [InlineData("i128")]
+    [InlineData("<1 x i128>")]
+    [InlineData("fp128")]
+    [InlineData("<2 x i64>")]
+    public unsafe void RoundsAreFoundBehindCastsThroughOtherTypes(string type)
+    {
+        using var program = CompiledProgram.Build(
+            [ModuleLoader.Load(Encoding.UTF8.GetBytes($$"""
+            target datalayout = "e-m:e-p270:32:32-p271:32:32-p272:64:64-i8:8:32-i16:16:32-i64:64-i128:128-n32:64-S128-Fn32"
+            target triple = "aarch64-unknown-linux-musl"
+            declare <16 x i8> @llvm.aarch64.crypto.aese(<16 x i8>, <16 x i8>)
+            declare <16 x i8> @llvm.aarch64.crypto.aesmc(<16 x i8>)
+            define void @run(ptr %to, ptr %keys) {
+              %s = load <16 x i8>, ptr %to
+              %k0 = load <16 x i8>, ptr %keys
+              %s0 = call <16 x i8> @llvm.aarch64.crypto.aese(<16 x i8> %s, <16 x i8> %k0)
+              %m0 = call <16 x i8> @llvm.aarch64.crypto.aesmc(<16 x i8> %s0)
+              %c0 = bitcast <16 x i8> %m0 to {{type}}
+              %d0 = bitcast {{type}} %c0 to <16 x i8>
+              %at1 = getelementptr i8, ptr %keys, i64 16
+              %k1 = load <16 x i8>, ptr %at1
+              %s1 = call <16 x i8> @llvm.aarch64.crypto.aese(<16 x i8> %d0, <16 x i8> %k1)
+              %c1 = bitcast <16 x i8> %s1 to {{type}}
+              %d1 = bitcast {{type}} %c1 to <4 x i32>
+              %at2 = getelementptr i8, ptr %keys, i64 32
+              %k2 = load <4 x i32>, ptr %at2
+              %sum = xor <4 x i32> %k2, %d1
+              store <4 x i32> %sum, ptr %to
+              ret void
+            }
+            """), "casts.ll")],
+            new CompiledProgram.Options { Link = static options => options.AddressModel = AddressModel.Host });
+        var (state, k) = StateAndKeys();
+        var result = state;
+        fixed (Vector128<byte>* keys = k)
+        {
+            program.Call("run", (nint)(&result), (nint)keys);
+        }
+
+        Assert.Equal(Ops.AesEncryptLast(Ops.AesEncrypt(state, k[0]), k[1]) ^ k[2], result);
+        Assert.Equal(
+            ["AesKeyed", "AesEncryptKeyedToNext", "AesEncryptLastKeyedAndAdd"],
+            MethodCode.CallsOf(program, "run").Where(static name => name.StartsWith("Aes", StringComparison.Ordinal)));
     }
 
     private static (Vector128<byte> State, Vector128<byte>[] Keys) StateAndKeys()

@@ -98,7 +98,12 @@ internal sealed class CipherRounds : FunctionRewriting
                 }
 
                 var round = new Round(name, state, key) { Previous = previous };
-                previous?.Next = round;
+                if (previous is not null)
+                {
+                    previous.Next = round;
+                    DropCasts(state);
+                }
+
                 _rounds.Add(instruction, round);
             }
             else if (instruction is { Op: Opcode.Xor, Type: VectorType { Size: 16 }, Operands: [var left, var right] })
@@ -107,11 +112,13 @@ internal sealed class CipherRounds : FunctionRewriting
                 {
                     (first.Sum, first.Added) = (instruction, right);
                     _sums.Add(instruction, first);
+                    DropCasts(left);
                 }
                 else if (RoundOf(right, instruction) is { } second)
                 {
                     (second.Sum, second.Added) = (instruction, left);
                     _sums.Add(instruction, second);
+                    DropCasts(right);
                 }
             }
         }
@@ -131,6 +138,18 @@ internal sealed class CipherRounds : FunctionRewriting
         }
 
         return value is Instruction round && round.Parent == user.Parent && _uses[round] == 1 ? _rounds.GetValueOrDefault(round) : null;
+    }
+
+    /// <summary>
+    /// Takes out the casts between a round and what takes it, whatever type they go through: the round may go to where that is,
+    /// which is behind them.
+    /// </summary>
+    private void DropCasts(Value value)
+    {
+        for (; value is Instruction { Op: Opcode.BitCast } cast; value = cast.Operands[0])
+        {
+            Drop(cast);
+        }
     }
 
     private Value? Replace(Instruction instruction, List<Instruction> code)
