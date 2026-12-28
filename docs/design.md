@@ -1299,10 +1299,10 @@ to print a `u128`). Before its function is compiled (`FunctionLowering`), such a
 for each word. A bitcast takes the words out of the bits of a vector or puts them there; a shift is of whole words and
 then of the bits that are left, by a count that is no constant in steps of 1, 2, 4 and so on words; an addition and a
 comparison go from word to word (`WordArithmetic`, which an integer of 128 bits has as well); a product is computed as
-by hand, each word by each, but for those that are known to be zero, as the upper half of a number is that was made
-wider. The result is cut to a few words as a rule, and what computes the others is dropped. A constant is its bytes
-(`ConstantBytes`). Divisions, conversions from and to floating point, a `switch` and the intrinsics of such integers
-are reported as not compiled: nothing was seen to make them.
+by hand, each word by each, but for those that are known to be zero, as most of a constant are and the upper half of a
+number that was made wider. The result is cut to a few words as a rule, and what computes the others is dropped. A
+constant is its bytes (`ConstantBytes`). Divisions, conversions from and to floating point, a `switch` and the
+intrinsics of such integers are reported as not compiled: nothing was seen to make them.
 
 **A number of 128 bits.** CIL has no binary128 and .NET no type for it, so an `fp128` is its 128 bits and every
 operation on it is a call of the runtime (`SoftFloat`): the exact result as an integer of any length and an exponent,

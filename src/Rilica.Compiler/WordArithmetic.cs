@@ -117,15 +117,21 @@ internal static class WordArithmetic
 
     /// <summary>
     /// The words of a product, as it is computed by hand: each word of the one by all of the other, added to what is there.
-    /// Nothing is computed for a word that is known to be zero, which the upper half of a number is that was made wider.
+    /// Nothing is computed for a word of the one that is known to be zero, so the one is the operand that has more of them: a
+    /// constant (which LLVM has on the right), or a number that was made wider.
     /// </summary>
     public static Value[] Product(List<Instruction> code, Instruction at, Value[] first, Value[] second)
     {
+        if (second.Count(IsZero) > first.Count(IsZero))
+        {
+            (first, second) = (second, first);
+        }
+
         var made = new Value[first.Length];
         Array.Fill(made, Word(0));
         for (int i = 0; i < made.Length; i++)
         {
-            if (first[i] is ConstantInt { ZExtValue: 0 })
+            if (IsZero(first[i]))
             {
                 continue;
             }
@@ -145,12 +151,12 @@ internal static class WordArithmetic
         // (a product of two words and two words more are never more than two words hold)
         (Value Low, Value High) Step(Value a, Value b, Value there, Value carry)
         {
-            Value? sum = b is ConstantInt { ZExtValue: 0 }
+            Value? sum = IsZero(b)
                 ? null
                 : FunctionLowering.Append(code, at, new Instruction { Type = s_twoWords, Op = Opcode.Mul, Operands = [Wide(a), Wide(b)] });
             foreach (var more in (Value[])[there, carry])
             {
-                if (more is not ConstantInt { ZExtValue: 0 })
+                if (!IsZero(more))
                 {
                     sum = sum is null
                         ? Wide(more)
@@ -173,6 +179,8 @@ internal static class WordArithmetic
         }
 
         Value Wide(Value word) => Resize(code, at, word, s_twoWords, isSigned: false);
+
+        static bool IsZero(Value word) => word is ConstantInt { ZExtValue: 0 };
     }
 
     /// <summary>

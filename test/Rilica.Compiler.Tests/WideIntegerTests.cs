@@ -340,6 +340,36 @@ public abstract unsafe class WideIntegerTests(int widest)
         }
     }
 
+    /// <summary>A constant has few words other than zero: a product with it is short, on whichever side LLVM has it.</summary>
+    [Fact]
+    public void MultipliesByAConstantOnEitherSide()
+    {
+        using var program = Build(
+            """
+            define void @on_the_right(ptr %to, ptr %p) {
+              %a = load i1024, ptr %p, align 1
+              %c = mul i1024 %a, 10000000000000000000000000
+              store i1024 %c, ptr %to, align 1
+              ret void
+            }
+
+            define void @on_the_left(ptr %to, ptr %p) {
+              %a = load i1024, ptr %p, align 1
+              %c = mul i1024 10000000000000000000000000, %a
+              store i1024 %c, ptr %to, align 1
+              ret void
+            }
+            """);
+        int SizeOf(string function) => program.Type("F0").GetMethod(function)!.GetMethodBody()!.GetILAsByteArray()!.Length;
+        Assert.Equal(SizeOf("on_the_left"), SizeOf("on_the_right"));
+        foreach (var a in Numbers(1024))
+        {
+            byte[] product = BytesOf(a * BigInteger.Pow(10, 25), 1024);
+            Assert.Equal(product, Made(program, "on_the_right", 128, BytesOf(a, 1024)));
+            Assert.Equal(product, Made(program, "on_the_left", 128, BytesOf(a, 1024)));
+        }
+    }
+
     /// <summary>What LLVM has intrinsics for: clang makes them of plain C (a number that is read byte by byte), at any width.</summary>
     [Theory]
     [InlineData(8)]
