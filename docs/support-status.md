@@ -59,7 +59,6 @@ One function was compiled for each instruction, type and intrinsic. What is not 
 | `atomicrmw` with `uinc_wrap`, `udec_wrap`, `usub_cond`, `usub_sat` | No | Error | Hardly anything in C |
 | Atomic operations on more than 8 bytes: `cmpxchg`, `atomicrmw`, `load atomic`, `store atomic` | No | Error. The last two compile for a program that one thread runs, and in a function that nothing uses | `_Atomic __int128`, `_Atomic long double`, lists without a lock that keep a counter beside a pointer |
 | Integers of more than 128 bits: `udiv`, `sdiv`, `urem`, `srem`, `switch`, conversions from and to floating point, and all intrinsics (`ctpop`, `ctlz`, `bswap`, `abs`, `smax`, `fshl`, `uadd.sat`, `umul.with.overflow` ...) | No | Error | `_BitInt(256)`, which clang allows with `-Xclang -fexperimental-max-bitint-width=256` alone; `--lto` makes such integers, but none of these were met |
-| `switch` of more than 64 bits | No | Error | `switch` of an `__int128` |
 | `va_arg` | No | Error | Nothing: clang writes its own code for it, which works |
 | `bfloat` | No | Error | `__bf16`, and what of `arm_neon.h` has it |
 | Vectors of any length (`<vscale x 4 x i32>`) | No | Error | `arm_sve.h`, `-march=...+sve` |
@@ -81,7 +80,7 @@ error with their name:
 | Vectors with a mask or a length | `masked.load`, `masked.store`, `masked.gather`, `masked.scatter`, `masked.expandload`, `masked.compressstore`, all `vp.*`, `get.active.lane.mask`, `vscale`, `stepvector` | The vectorizer, for processors that have such instructions; not for plain ARMv8 or WebAssembly |
 | Moves of vectors | `vector.reverse`, `vector.splice`, `vector.insert`, `vector.extract`, `vector.interleaveN`, `vector.deinterleaveN`, `vector.compress`, `matrix.*` | The same. For vectors of a known length clang writes `shufflevector`, which is there |
 | Integers | `sshl.sat`, `ushl.sat`, `*.fix`, `*.fix.sat`; `*.with.overflow` of vectors | `_Sat`, `_Accum` and `_Fract` of embedded C |
-| Floating point | `frexp` (but the function `frexp()` works), `sincospi`; `canonicalize`, `minimumnum`, `maximumnum` of vectors; `modf` and `sincos` of `half` and of vectors; **`is.fpclass` of vectors**; `powi` with an exponent of 64 bits | `__builtin_frexp`. The one in bold comes of plain C: a loop with `__builtin_isnormal` or `__builtin_issubnormal`, once it is vectorized. `isnormal` of `<math.h>` works |
+| Floating point | `frexp` (but the function `frexp()` works), `sincospi`; `canonicalize` of vectors; `modf` and `sincos` of `half` and of vectors; **`is.fpclass` of vectors**; `powi` with an exponent of 64 bits | `__builtin_frexp`. The one in bold comes of plain C: a loop with `__builtin_isnormal` or `__builtin_issubnormal`, once it is vectorized. `isnormal` of `<math.h>` works |
 | How floating point behaves | `get.rounding`, `set.rounding`, `get.fpenv`, `set.fpenv`, `get.fpmode`, `set.fpmode`, `arithmetic.fence` | `__builtin_flt_rounds`, `FLT_ROUNDS`, `-fprotect-parens` |
 | Exceptions | `eh.*` | C++ |
 | Counters | `readcyclecounter`, `readsteadycounter` | `__builtin_readcyclecounter`. In assembly `cntvct_el0` works |

@@ -122,19 +122,22 @@ internal abstract class SystemWait
     /// </summary>
     public Scope Enter()
     {
-        if (Interlocked.CompareExchange(ref _state, Held, Outside) != Outside)
+        // Nobody wakes the thread before it is known which one it is. Most often that is so from the time before
+        int number = Environment.CurrentManagedThreadId;
+        bool isKnown = _number == number;
+        if (Interlocked.CompareExchange(ref _state, isKnown ? Inside : Held, Outside) != Outside)
         {
             return default;
         }
 
-        if (_number != Environment.CurrentManagedThreadId)
-        {
-            (_thread, _number) = (HostKernel.CurrentThread, Environment.CurrentManagedThreadId);
-        }
-
         t_current = this;
         _endsWithNextWait = false;
-        Interlocked.Exchange(ref _state, Inside);
+        if (!isKnown)
+        {
+            (_thread, _number) = (HostKernel.CurrentThread, number);
+            Interlocked.Exchange(ref _state, Inside);
+        }
+
         return new(this);
     }
 

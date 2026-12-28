@@ -186,6 +186,41 @@ public sealed class LiftedCodeTests
         Assert.Equal(["Add", "Ret"], OpcodesOfVectors("fmov d1, x0\nadd v0.8b, v0.8b, v1.8b\nret", "b8 f(b8, long)"));
 
     [Theory]
+    [InlineData("ins v0.d[1], v1.d[0]", 0, 2)]
+    [InlineData("ins v0.d[1], v1.d[1]", 0, 3)]
+    [InlineData("ins v0.d[0], v1.d[0]", 2, 1)]
+    [InlineData("ins v0.d[0], v1.d[1]", 3, 1)]
+    public void HalvesArePutTogetherWithoutANumberBetween(string instruction, params int[] mask)
+    {
+        var function = FunctionsOf($"{instruction}\nret", "b16 f(b16, b16)", Vectors).Single(static f => f is { Name: "f", IsDeclaration: false });
+
+        Assert.Equal(mask, InstructionsOf(function).OfType<ShuffleVectorInst>().Single().Mask);
+        Assert.DoesNotContain(InstructionsOf(function), static i => i.Op is Opcode.ExtractElement or Opcode.InsertElement);
+    }
+
+    /// <summary>
+    /// Where a function has the program find out whether there are instructions for ciphers: where it begins, if it comes to one whatever is
+    /// given to it and does nothing before that others see, and else at the instruction.
+    /// </summary>
+    [Theory]
+    [InlineData("aese v0.16b, v1.16b", true)]
+    [InlineData("ldr q2, [x0], #16\nsub w1, w1, #2\n0: aese v0.16b, v2.16b\nldp q2, q3, [x0], #32\nsubs w1, w1, #2\nb.gt 0b", true)]
+    [InlineData("ld1 {v2.16b}, [x0]\nb 1f\n0: mov w0, #0\nret\n1: pmull v0.1q, v0.1d, v2.1d", true)]
+    [InlineData("str q0, [x0]\naese v0.16b, v1.16b", false)]
+    [InlineData("cbz w1, 0f\naese v0.16b, v1.16b\n0:", false)]
+    [InlineData("ldadd w1, w1, [x0]\naese v0.16b, v1.16b", false)]
+    [InlineData("0: ldr w2, [x0]\ncbz w2, 0b\naese v0.16b, v1.16b", false)]
+    public void CiphersAreLookedForWhereAFunctionBeginsIfNothingShowsBefore(string body, bool isFirst)
+    {
+        var function = FunctionsOf($".arch armv8-a+crypto+lse\n{body}\nret", "b16 f(b16, b16, char *, int)", Vectors).Single(static f => f is { Name: "f", IsDeclaration: false });
+        static bool IsCheck(Instruction instruction) => instruction is CallInst { Callee: Function { Name: "machine code's check for AES" } };
+        var check = Assert.Single(InstructionsOf(function), IsCheck);
+
+        // (what the arguments are in registers may come before)
+        Assert.Equal(isFirst, check.Parent == function.Blocks[0] && check.Parent.Instructions.TakeWhile(static i => !IsCheck(i)).All(static i => i.Op is not (Opcode.Load or Opcode.Store)));
+    }
+
+    [Theory]
     [InlineData("fmov d0, x0")]
     [InlineData("add v0.8b, v0.8b, v0.8b")]
     public void WhatIsAboveIsSaidToBeZero(string instruction)
