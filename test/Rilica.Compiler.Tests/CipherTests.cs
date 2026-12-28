@@ -69,6 +69,100 @@ public class CipherTests
         Assert.Equal(SHA256.HashData(message), InOrder(Change(program, "sha256", Bytes(start), padded, (long)(padded.Length / 64), Bytes(constants))));
     }
 
+    /// <summary>The instructions for SHA-3, each for all kinds of elements that it has, and SHA-3 of them.</summary>
+    [Theory]
+    [InlineData("-O0")]
+    [InlineData("-O2")]
+    public void InstructionsForSha3AreWhatArmSays(string level)
+    {
+        string EachOf(string kinds, Func<string, string> code) => string.Concat(kinds.Split(' ').Select(code));
+        using var program = Build(
+            level,
+            AddressModel.Host,
+            $$"""
+            #include <arm_neon.h>
+            #define SHA3 __attribute__((target("sha3")))
+            SHA3 void logic(void *to, const void *a, const void *b, const void *c) {
+              unsigned char *at = to;
+              {{EachOf("u8 u16 u32 u64 s8 s16 s32 s64", static k => $"vst1q_{k}((void *)at, veor3q_{k}(vld1q_{k}(a), vld1q_{k}(b), vld1q_{k}(c))); at += 16; vst1q_{k}((void *)at, vbcaxq_{k}(vld1q_{k}(a), vld1q_{k}(b), vld1q_{k}(c))); at += 16;\n")}}
+            }
+            SHA3 void turned(void *to, const void *a, const void *b) {
+              uint64_t *at = to; uint64x2_t x = vld1q_u64(a), y = vld1q_u64(b);
+              vst1q_u64(at, vrax1q_u64(x, y));
+              {{EachOf("0 1 31 32 63", static n => $"at += 2; vst1q_u64(at, vxarq_u64(x, y, {n}));\n")}}
+            }
+            // (two states beside each other)
+            SHA3 void keccak(uint64_t *state, const uint64_t *constants) {
+              uint64x2_t a[25], b[25], c[5], d[5];
+              for (int i = 0; i < 25; i++) a[i] = vld1q_u64(state + 2 * i);
+              for (int round = 0; round < 24; round++) {
+                for (int x = 0; x < 5; x++) c[x] = veor3q_u64(veor3q_u64(a[x], a[x + 5], a[x + 10]), a[x + 15], a[x + 20]);
+                for (int x = 0; x < 5; x++) d[x] = vrax1q_u64(c[(x + 4) % 5], c[(x + 1) % 5]);
+                b[0] = veorq_u64(a[0], d[0]);
+                int x = 1, y = 0;
+            #define STEP(n) { int to = (2 * x + 3 * y) % 5; b[y + 5 * to] = vxarq_u64(a[x + 5 * y], d[x], (64 - n) % 64); x = y; y = to; }
+                {{string.Concat(Enumerable.Range(0, 24).Select(static t => $"STEP({(t + 1) * (t + 2) / 2 % 64}) "))}}
+                for (int row = 0; row < 25; row += 5) for (int i = 0; i < 5; i++) a[row + i] = vbcaxq_u64(b[row + i], b[row + (i + 2) % 5], b[row + (i + 1) % 5]);
+                a[0] = veorq_u64(a[0], vdupq_n_u64(constants[round]));
+              }
+              for (int i = 0; i < 25; i++) vst1q_u64(state + 2 * i, a[i]);
+            }
+            static unsigned char room[4096] __attribute__((aligned(16)));
+            unsigned char *place(int at) { return room + at; }
+            void put(int at, int value) { room[at] = value; }
+            int get(int at) { return room[at]; }
+            """);
+        var random = new Random(6);
+        ulong[] a = [.. Enumerable.Range(0, 2).Select(_ => (ulong)random.NextInt64())], b = [ulong.MaxValue - (ulong)random.NextInt64(), 1UL << 63], c = [(ulong)random.NextInt64(), ulong.MaxValue];
+        ulong[] eor3 = [a[0] ^ b[0] ^ c[0], a[1] ^ b[1] ^ c[1]], bcax = [a[0] ^ (b[0] & ~c[0]), a[1] ^ (b[1] & ~c[1])];
+        Assert.Equal(
+            Enumerable.Repeat<ulong[]>([.. eor3, .. bcax], 8).SelectMany(static each => each),
+            Numbers<ulong>(Change(program, "logic", new byte[256], Bytes(a), Bytes(b), Bytes(c))));
+        Assert.Equal(
+            [a[0] ^ BitOperations.RotateLeft(b[0], 1), a[1] ^ BitOperations.RotateLeft(b[1], 1),
+                .. new[] { 0, 1, 31, 32, 63 }.SelectMany(n => new[] { BitOperations.RotateRight(a[0] ^ b[0], n), BitOperations.RotateRight(a[1] ^ b[1], n) })],
+            Numbers<ulong>(Change(program, "turned", new byte[96], Bytes(a), Bytes(b))));
+
+        // The states of two messages that are shorter than a block, with what SHA3-256 appends to them
+        byte[][] messages = ["abc"u8.ToArray(), [.. Enumerable.Range(0, 100).Select(static i => (byte)i)]];
+        ulong[] state = new ulong[50];
+        for (int m = 0; m < 2; m++)
+        {
+            byte[] block = new byte[200];
+            messages[m].CopyTo(block, 0);
+            block[messages[m].Length] = 6;
+            block[135] ^= 0x80;
+            foreach (var (i, word) in Numbers<ulong>(block).Index())
+            {
+                state[(2 * i) + m] = word;
+            }
+        }
+
+        ulong[] made = Numbers<ulong>(Change(program, "keccak", Bytes(state), Bytes(RoundConstants())));
+        string[] expected = ["3a985da74fe225b2045c172d6bd390bd855f086e3e9d525b46bfe24511431532", "8c46d8901ae6919eb001cd4a9907a22aaa47954630099a473d2d5336ea7689e1"];
+        for (int m = 0; m < 2; m++)
+        {
+            Assert.Equal(expected[m], Convert.ToHexStringLower(Bytes<ulong>([.. Enumerable.Range(0, 4).Select(i => made[(2 * i) + m])])));
+        }
+
+        // (a register of eight bits that is shifted once for each bit that a constant may have)
+        static ulong[] RoundConstants()
+        {
+            ulong[] constants = new ulong[24];
+            int bits = 1;
+            foreach (ref ulong constant in constants.AsSpan())
+            {
+                for (int j = 0; j < 7; j++)
+                {
+                    constant |= (ulong)(bits & 1) << ((1 << j) - 1);
+                    bits = (bits << 1) ^ ((bits >> 7) * 0x171);
+                }
+            }
+
+            return constants;
+        }
+    }
+
     // Shapes that what is made of a round is not: a state that is used once more, another mixing, and a round in another block
     [Theory]
     [InlineData(AddressModel.Host)]

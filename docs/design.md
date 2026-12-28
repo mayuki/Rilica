@@ -2322,8 +2322,9 @@ These are all functions of the header that plain ARMv8-A has, those that move an
 among them (`float16x4_t`: `vcvt_f16_f32`). Of what ARMv8-A may have and clang has to be asked for (`-march=armv8-a+…`)
 these are compiled: arithmetic of half precision (`+fp16`: `vfmaq_f16` and the rest, and `arm_fp16.h` for one number),
 sums of products of bytes (`+dotprod`: `vdotq_s32`; `+i8mm`: `vusdotq_s32`, `vmmlaq_s32`), `vqrdmlahq_s16` and its like
-(`armv8.1-a`), the instructions for a CRC, and those for ciphers (`+crypto`: `vaeseq_u8`, `vmull_p64`, `vsha256hq_u32`). The
-others are reported as not compiled: SHA-512, SHA-3, SM3 and SM4, complex numbers, products of `bfloat16_t`, SVE. A library
+(`armv8.1-a`), the instructions for a CRC, those for ciphers (`+crypto`: `vaeseq_u8`, `vmull_p64`, `vsha256hq_u32`), and those for SHA-3
+(`+sha3`: `veor3q_u8`, `vbcaxq_u8`, `vrax1q_u64`, `vxarq_u64`), which are two or three plain operations each and which the folding of a CRC has as
+well. The others are reported as not compiled: SHA-512, SM3 and SM4, complex numbers, products of `bfloat16_t`, SVE. A library
 that asks at run time what the machine has (`getauxval(AT_HWCAP)`) is told what [machine code finds as
 well](#the-processor-that-a-program-finds). (`vcvth_n_f16_s32`, `vcvth_n_s64_f16` and the others
 of one half and an integer with digits after the point take the lower 16 bits of the integer, or give one with the limits
