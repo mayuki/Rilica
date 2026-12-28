@@ -400,16 +400,22 @@ public class MethodPartTests
     }
 
     /// <summary>
-    /// None of a function's parts that calls itself, which is entered as often as it does something: they are methods of their own, in the order of
-    /// the source.
+    /// None of a function's parts that calls itself, by way of others or not, which is entered as often as it does something and has a frame for each
+    /// time: they are methods of their own, in the order of the source. A function that only calls one that does is as any other.
     /// </summary>
-    [Fact]
-    public void NoPartOfAFunctionThatCallsItselfIsInlined()
+    [Theory]
+    [InlineData("return n > 9 ? n : 1;", "f(p, n - 3, x)", false)]
+    [InlineData("return f(p, n, x) + 1;", "g(p, n - 3, x)", false)]
+    [InlineData("return n & 1 ? f(p, n, x) : g(p, n - 1, x) + 1;", "g(p, n - 3, x)", false)]
+    [InlineData("return n > 0 ? g(p, n - 1, x) + 1 : 1;", "g(p, n - 3, x)", true)]
+    public void NoPartOfAFunctionThatCallsItselfIsInlined(string other, string call, bool isInlined)
     {
         string source = $$"""
+            static unsigned f(const unsigned char *p, int n, unsigned *x);
+            __attribute__((noinline)) static unsigned g(const unsigned char *p, int n, unsigned *x) { __asm__ volatile(""); {{other}} }
             __attribute__((noinline)) static unsigned f(const unsigned char *p, int n, unsigned *x)
             {
-                if (n > 5) { x[1] ^= f(p, n - 3, x); {{Mixing(1, 9)}} }
+                if (n > 5) { x[1] ^= {{call}}; {{Mixing(1, 9)}} }
                 for (int i = 0; i < n; i++)
                 {
                     if (__builtin_expect(p[i] == 9, 0)) { {{Mixing(2, 9)}} }
@@ -429,8 +435,13 @@ public class MethodPartTests
         Assert.Equal(whole.Call("run"), parted.Call("run"));
         string[] called = [.. MethodCode.MethodsOf(parted, "f").Where(static method => method.Name.Contains('$', StringComparison.Ordinal)).Select(static method => method.Name)];
         Assert.InRange(called.Length, 3, 20);
-        Assert.Equal([.. Enumerable.Range(1, called.Length).Select(static number => $"f${number}")], called);
-        Assert.All(PartsOf(parted), static part => Assert.Equal(MethodImplAttributes.NoInlining, part.MethodImplementationFlags & (MethodImplAttributes.AggressiveInlining | MethodImplAttributes.NoInlining)));
+        var inlined = PartsOf(parted).Where(static part => (part.MethodImplementationFlags & MethodImplAttributes.AggressiveInlining) != 0);
+        Assert.Equal(isInlined, inlined.Any());
+        if (!isInlined)
+        {
+            Assert.Equal([.. Enumerable.Range(1, called.Length).Select(static number => $"f${number}")], called);
+            Assert.All(PartsOf(parted), static part => Assert.Equal(MethodImplAttributes.NoInlining, part.MethodImplementationFlags & MethodImplAttributes.NoInlining));
+        }
     }
 
     /// <summary>What the parts hand over are many numbers of 32 bits, and vectors of any width between them.</summary>

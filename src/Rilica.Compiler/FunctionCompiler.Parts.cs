@@ -747,7 +747,7 @@ internal sealed partial class FunctionCompiler
             long wide = _locals.Sum(static type => (long)(CilTypes.SizeOf(type) / 8) - 1);
             NextPlan = MethodPlan.Make(
                 _function, costs, (double)method.Body.Code.Length / Math.Max(whole.Instructions, 1), limits, share: 0.95,
-                reserve: 16 + (8 * (_locals.Count + wide + 32)), ownsAllocas: _module.UsesHostAddresses);
+                reserve: 16 + (8 * (_locals.Count + wide + 32)), ownsAllocas: _module.UsesHostAddresses, _module.IsRecursive(_function));
             return;
         }
 
@@ -767,7 +767,7 @@ internal sealed partial class FunctionCompiler
         _module.Writer.DropLateMethods(_parts.Length - 1);
         double share = Math.Min(_plan.Share / most, _plan.Share - 0.05);
         NextPlan = (share > 0.25
-            ? MethodPlan.Make(_function, _plan.Costs, _plan.BytesPerInstruction, limits, share, _plan.Reserve, _plan.OwnsAllocas)
+            ? MethodPlan.Make(_function, _plan.Costs, _plan.BytesPerInstruction, limits, share, _plan.Reserve, _plan.OwnsAllocas, isRecursive: !_plan.InlinesParts)
             : null) ?? MethodPlan.Whole;
     }
 }

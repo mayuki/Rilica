@@ -69,9 +69,10 @@ internal sealed class MethodPlan
     private const double MethodCost = 0.0002;
 
     /// <summary>
-    /// The same for a function that calls itself, none of whose parts is inlined again. An interpreter that does so for each call of its program is
-    /// entered about as often as it runs an instruction, and pays each time for the registers and the frame of all its code: QuickJS's calls took
-    /// 1.10 of the time on an Apple M4 with the smaller parts, and 1.13 with them inlined, though they ran none of them.
+    /// The same for a function that calls itself, by way of others too, none of whose parts is inlined again. An interpreter that does so for each
+    /// call of its program is entered about as often as it runs an instruction, and pays each time for the registers and the frame of all its code:
+    /// QuickJS's calls took 1.10 of the time on an Apple M4 with the smaller parts, and 1.13 with them inlined, though they ran none of them. And
+    /// each level of a recursion has the frame, which is several times as large with the locals of the parts in it.
     /// </summary>
     private const double MethodCostOfRecursive = 0.001;
 
@@ -89,7 +90,9 @@ internal sealed class MethodPlan
     /// Makes the plan of a function whose method was measured, or null where no parts make every method fit.
     /// </summary>
     /// <param name="ownsAllocas">Whether memory that a block allocates is the method's, and gone when that returns.</param>
-    public static MethodPlan? Make(Function function, ILMeasure[] costs, double bytesPerInstruction, MethodLimits limits, double share, long reserve, bool ownsAllocas)
+    /// <param name="isRecursive">Whether the function may be called again before it has returned (<see cref="ModuleCompiler.IsRecursive"/>).</param>
+    public static MethodPlan? Make(
+        Function function, ILMeasure[] costs, double bytesPerInstruction, MethodLimits limits, double share, long reserve, bool ownsAllocas, bool isRecursive)
     {
         var blocks = function.Blocks;
         int count = blocks.Count;
@@ -110,8 +113,7 @@ internal sealed class MethodPlan
 
         bool Fits(ILMeasure measure) => ShareOf(limits, measure, measure.Instructions * bytesPerInstruction) <= share;
         var frequencies = BlockFrequencies.Of(function, dominators);
-        bool callsItself = blocks.Exists(block => block.Instructions.Exists(instruction => instruction is CallInst call && call.Callee == function));
-        double methodCost = callsItself ? MethodCostOfRecursive : MethodCost;
+        double methodCost = isRecursive ? MethodCostOfRecursive : MethodCost;
         if ((ChooseAtOnce() ?? ChooseOneByOne()) is not { } entries)
         {
             return null;
@@ -143,7 +145,7 @@ internal sealed class MethodPlan
             Share = share,
             Reserve = reserve,
             OwnsAllocas = ownsAllocas,
-            InlinesParts = !callsItself,
+            InlinesParts = !isRecursive,
         };
 
         // What a block and all it dominates come to, with a call for each of the parts that there are. (A block that ends with a
