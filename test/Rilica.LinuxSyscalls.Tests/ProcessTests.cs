@@ -103,6 +103,67 @@ public sealed class ProcessTests : IDisposable
         Assert.Equal(ProcessPrograms.OutputOfWaits.ReplaceLineEndings("\n") + "\n", program.Output);
     }
 
+    /// <summary>
+    /// The process that the program is in may have started some too, and is told of all: the program hears only of its own, and of
+    /// each once.
+    /// </summary>
+    [Theory]
+    [InlineData(AddressModel.Host)]
+    [InlineData(AddressModel.Isolated)]
+    public async Task TellTheProgramOfTheirEnd(AddressModel model)
+    {
+        Assert.SkipWhen(OperatingSystem.IsWindows(), HasNoProcesses);
+        using var program = Build(
+            """
+            #include <signal.h>
+            #include <spawn.h>
+            #include <stdio.h>
+            #include <sys/wait.h>
+            #include <unistd.h>
+            static volatile int count, process, status;
+            static void informed(int signal, siginfo_t *info, void *context) { count++; process = info->si_pid; status = info->si_status; }
+            int main(void)
+            {
+                sigset_t set, none;
+                sigemptyset(&none);
+                sigemptyset(&set);
+                sigaddset(&set, SIGCHLD);
+                sigprocmask(SIG_BLOCK, &set, 0);
+                struct sigaction action = { .sa_sigaction = informed, .sa_flags = SA_SIGINFO };
+                sigaction(SIGCHLD, &action, 0);
+                int bad = 0;
+                for (int i = 0; i < 20; i++)
+                {
+                    char script[20];
+                    snprintf(script, sizeof script, "exit %d", i);
+                    char *arguments[] = { "sh", "-c", script, 0 }, *variables[] = { 0 };
+                    pid_t child;
+                    count = 0;
+                    posix_spawn(&child, "/bin/sh", 0, 0, arguments, variables);
+                    while (!count) sigsuspend(&none);
+                    if (count != 1 || process != child || status != i || waitpid(child, 0, 0) != child) bad++;
+                }
+
+                printf("%d", bad);
+                return 0;
+            }
+            """, model);
+        using var stop = new CancellationTokenSource();
+        var others = Task.Run(() =>
+        {
+            while (!stop.IsCancellationRequested)
+            {
+                using var other = Process.Start("true");
+                other.WaitForExit();
+            }
+        }, TestContext.Current.CancellationToken);
+
+        Assert.Equal(0, program.Run());
+        stop.Cancel();
+        await others;
+        Assert.Equal("0", program.Output);
+    }
+
     [Theory]
     [InlineData(AddressModel.Host)]
     [InlineData(AddressModel.Isolated)]

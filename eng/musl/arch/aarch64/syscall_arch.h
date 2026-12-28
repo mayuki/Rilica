@@ -42,6 +42,10 @@ __attribute__((__visibility__("hidden"))) long __rilica_call_handlers(long n, lo
 #define RILICA_START_PROGRAM (-0x7fffffffffffffffL + 23)
 #define RILICA_CALLS_HANDLERS 0x52494c53
 
+/* The last argument but one of rt_sigprocmask, where the library blocks all signals for a few instructions of its own
+ * (src/signal/block.c). Those that a program blocks for itself wait for it from then on, whoever sends them. */
+#define RILICA_BLOCKS_FOR_ITSELF 0x52494c42
+
 /* These two arguments. __rilica_call_host adds them, also for a program that makes the call itself (syscall, svc). They
  * are 0 in a program without sigaction, which has nothing that calls a handler. */
 extern __attribute__((__visibility__("hidden"))) const struct __rilica_handlers {

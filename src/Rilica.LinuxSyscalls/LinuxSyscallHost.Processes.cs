@@ -17,11 +17,24 @@ public sealed partial class LinuxSyscallHost
     public bool StartsProcesses { get; set; }
 
     /// <summary>
-    /// The processes that the program has started and that it has not been told the end of, with the group that each was in
-    /// when it was last looked at. A lock of its own is for them, so that nobody waits for one that is not here yet and not
-    /// put in it after its end.
+    /// The processes that the program has started and that it has not been told the end of. A lock of its own is for them, so
+    /// that nobody waits for one that is not here yet and not put in it after its end.
     /// </summary>
-    private readonly Dictionary<int, long> _children = [];
+    private readonly Dictionary<int, Child> _children = [];
+
+    /// <summary>Whether there was ever one.</summary>
+    private bool _hasStarted;
+
+    /// <summary>What is known of a process that the program has started.</summary>
+    /// <param name="group">The group that it is in.</param>
+    private sealed class Child(long group)
+    {
+        /// <summary>The group that it was in when it was last looked at.</summary>
+        public long Group { get; set; } = group;
+
+        /// <summary>What a wait would tell of it that the program had the signal for (<c>CLD_EXITED</c> and those after it), or 0.</summary>
+        public int Told { get; set; }
+    }
 
     private readonly HashSet<string> _toldOfPrograms = [];
 
@@ -217,9 +230,10 @@ public sealed partial class LinuxSyscallHost
                 bool leads = (flags & HostKernel.NewProgram.HasSession) != 0 || ((flags & HostKernel.NewProgram.HasGroup) != 0 && (int)asked.Group == 0);
 
                 // (the number may be there: nobody asks for the end of those that a program ignores the end of)
-                _children[(int)result] = leads ? result
+                _hasStarted = true;
+                _children[(int)result] = new(leads ? result
                     : (flags & HostKernel.NewProgram.HasGroup) != 0 ? (int)asked.Group
-                    : HostKernel.GetGroup(0);
+                    : HostKernel.GetGroup(0));
             }
 
             return result;
@@ -606,26 +620,20 @@ public sealed partial class LinuxSyscallHost
 
         int* told = status == 0 ? null : (int*)_memory.PointerTo(status, sizeof(int), writes: true);
         void* used = usage == 0 ? null : _memory.PointerTo(usage, UsageSize, writes: true);
-        return WaitForChild((int)process, (options & NoHang) != 0, (child, waits) =>
+        int found = 0;
+        long result = WaitForChild((int)process, (options & NoHang) != 0, (child, waits) =>
+            HostKernel.Wait(child, (int)(waits ? options & ~NoHang : options | NoHang), out found, used));
+        if (result > 0)
         {
-            long result = HostKernel.Wait(child, (int)(waits ? options & ~NoHang : options | NoHang), out int found, used);
-            if (result > 0)
+            if (told is not null)
             {
-                // (one that was stopped, or goes on after that, has not ended)
-                const int Lives = 0x7f;
-                if ((found & Lives) != Lives)
-                {
-                    Forget((int)result);
-                }
-
-                if (told is not null)
-                {
-                    *told = found;
-                }
+                *told = found;
             }
 
-            return result;
-        });
+            NoteCollected(CurrentSignals, NewsOf((int)result, found), stays: false);
+        }
+
+        return result;
     }
 
     /// <summary><c>waitid</c>.</summary>
@@ -633,7 +641,6 @@ public sealed partial class LinuxSyscallHost
     private unsafe long WaitForNews(long kind, long number, long news, long options, long usage)
     {
         const int Any = 0, Process = 1, Group = 2;
-        const int EndedByItself = 1, Dumped = 3;
         const long News = Exited | Stopped | Continued;
         if (kind is not (Any or Process or Group) || (kind == Process && (int)number <= 0) || (kind == Group && (int)number < 0)
             || ((uint)options & ~(News | NoHang | NoWait | OfThreads)) != 0 || (options & News) == 0)
@@ -657,18 +664,14 @@ public sealed partial class LinuxSyscallHost
         var told = news == 0 ? null : (HostKernel.ProcessNews*)_memory.PointerTo(news, sizeof(HostKernel.ProcessNews), writes: true);
         int asked = kind == Any ? -1 : kind == Process ? (int)number
             : (int)number != 1 ? -(int)number : HostKernel.GetGroup(0) == 1 ? 0 : NoGroup;
+        HostKernel.ProcessNews found = default;
         long result = WaitForChild(asked, (options & NoHang) != 0, (child, waits) =>
         {
             var (childKind, childNumber) = child == asked ? ((int)kind, (int)number) : (Process, child);
-            long result = HostKernel.Wait(childKind, childNumber, (int)(waits ? options & ~NoHang : options | NoHang), out var found);
+            long result = HostKernel.Wait(childKind, childNumber, (int)(waits ? options & ~NoHang : options | NoHang), out found);
             if (result < 0)
             {
                 return result;
-            }
-
-            if (found.Process != 0 && found.Code is >= EndedByItself and <= Dumped && (options & NoWait) == 0)
-            {
-                Forget(found.Process);
             }
 
             if (told is not null && (found.Process != 0 || !waits))
@@ -683,6 +686,11 @@ public sealed partial class LinuxSyscallHost
 
             return found.Process;
         });
+        if (result > 0)
+        {
+            NoteCollected(CurrentSignals, NewsOf(in found), (options & NoWait) != 0);
+        }
+
         return Math.Min(result, 0);
     }
 
@@ -781,7 +789,7 @@ public sealed partial class LinuxSyscallHost
         {
             // (macOS does not tell that of one that has ended)
             long found = HostKernel.GetGroup(child);
-            return found < 0 ? _children[child] : _children[child] = found;
+            return found < 0 ? _children[child].Group : _children[child].Group = found;
         }
     }
 

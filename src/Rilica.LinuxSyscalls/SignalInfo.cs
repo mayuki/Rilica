@@ -7,10 +7,13 @@ namespace Rilica.LinuxSyscalls;
 /// <param name="Code">What has sent it.</param>
 /// <param name="Process">The process that sent it.</param>
 /// <param name="User">The user of that process.</param>
-/// <param name="Value">What the sender gave with it, or the address that a fault is about.</param>
+/// <param name="Value">What the sender gave with it, or the address that a fault is about, or the status of a process that has ended.</param>
 /// <param name="Error">The number of an error, which only a program gives (<c>si_errno</c>).</param>
 internal readonly record struct SignalInfo(int Number, int Code, int Process = 0, uint User = 0, long Value = 0, int Error = 0)
 {
+    /// <summary>What became of a process that the program has started (<c>CLD_EXITED</c> and those after it), with its status or a signal.</summary>
+    public const int ChildEnded = 1, ChildWasKilled = 2, ChildDumped = 3, ChildStopped = 5, ChildGoesOn = 6;
+
     /// <summary>That it was sent by <c>kill</c>, by the system itself, or to one thread.</summary>
     public const int ByUser = 0, ByKernel = 0x80, ToThread = -6;
 
@@ -61,7 +64,11 @@ internal readonly record struct SignalInfo(int Number, int Code, int Process = 0
 
         BinaryPrimitives.WriteInt32LittleEndian(to[12..], Process);
         BinaryPrimitives.WriteUInt32LittleEndian(to[16..], User);
-        if (Code is not (ByUser or ByKernel))
+        if (Number == SignalSet.Child && Code is > 0 and < ByKernel)
+        {
+            BinaryPrimitives.WriteInt32LittleEndian(to[40..], (int)Value);
+        }
+        else if (Code is not (ByUser or ByKernel))
         {
             // (a number, and the pointer that is in its place)
             BinaryPrimitives.WriteInt32LittleEndian(to[44..], (int)Value);
@@ -79,7 +86,7 @@ internal readonly record struct SignalAction(long Handler, long Flags, long Rest
     public const int Size = 32;
 
     private const long Default = 0, Ignore = 1;
-    private const long RestartsCalls = 0x10000000, TakesItself = 0x40000000, IsForOnce = 0x80000000;
+    private const long LeavesOutStop = 1, RestartsCalls = 0x10000000, TakesItself = 0x40000000, IsForOnce = 0x80000000;
 
     public static SignalAction OfIgnored { get; } = new(Ignore, 0, 0, 0);
 
@@ -105,11 +112,17 @@ internal readonly record struct SignalAction(long Handler, long Flags, long Rest
     /// <summary>Whether a call that it ends is made once more (<c>SA_RESTART</c>).</summary>
     public bool Restarts => (Flags & RestartsCalls) != 0;
 
+    /// <summary>Whether the program is not told that a process which it has started was stopped, or goes on (<c>SA_NOCLDSTOP</c>).</summary>
+    public bool LeavesOutStops => (Flags & LeavesOutStop) != 0;
+
     /// <summary>What a thread does not take while the handler of a signal runs, beside what it does not take already.</summary>
     public ulong MaskOf(int signal) => Mask | ((Flags & TakesItself) != 0 ? 0 : SignalSet.Of(signal));
 
+    /// <summary>Whether it is for the next signal alone (<c>SA_RESETHAND</c>).</summary>
+    public bool IsForOne => (Flags & IsForOnce) != 0;
+
     /// <summary>What is left of it once it is done: nothing, where it was for one signal.</summary>
-    public SignalAction After => (Flags & IsForOnce) != 0 ? this with { Handler = Default } : this;
+    public SignalAction After => IsForOne ? this with { Handler = Default } : this;
 
     /// <summary>What becomes of the program by a signal.</summary>
     public SignalEffect EffectOf(int signal) => Handler switch
@@ -118,8 +131,8 @@ internal readonly record struct SignalAction(long Handler, long Flags, long Rest
         not Default => SignalEffect.Handler,
         _ => signal switch
         {
-            17 or 18 or 23 or 28 => SignalEffect.None, // SIGCHLD, SIGCONT, SIGURG, SIGWINCH
-            19 or 20 or 21 or 22 => SignalEffect.Stop, // SIGSTOP, SIGTSTP, SIGTTIN, SIGTTOU
+            SignalSet.Child or SignalSet.Continue or 23 or 28 => SignalEffect.None, // and SIGURG, SIGWINCH
+            SignalSet.Stop or 20 or 21 or 22 => SignalEffect.Stop, // and SIGTSTP, SIGTTIN, SIGTTOU
             _ => SignalEffect.End,
         },
     };
@@ -144,7 +157,7 @@ internal sealed class SignalActions
 /// <summary>Sets of signals: a bit for each, from 1 on.</summary>
 internal static class SignalSet
 {
-    public const int Count = 64, Kill = 9, Pipe = 13, Alarm = 14, Stop = 19;
+    public const int Count = 64, Kill = 9, Pipe = 13, Alarm = 14, Child = 17, Continue = 18, Stop = 19;
 
     /// <summary>The first of the signals of which as many wait as were sent. Of one before it no more than one does.</summary>
     public const int FirstQueued = 32;

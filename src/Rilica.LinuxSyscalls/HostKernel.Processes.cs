@@ -121,121 +121,6 @@ internal static unsafe partial class HostKernel
         return answer == 0 && number == 0 && signal != 0 ? -(long)LinuxErrno.Invalid : answer;
     }
 
-    /// <summary>What was done with a signal of the process's before it was ignored, by the signal.</summary>
-    private static readonly Dictionary<int, byte[]> s_ignored = [];
-
-    /// <summary>
-    /// What the process ignores since it was started, a bit for each signal. .NET leaves these as they are but for the
-    /// ones that it needs itself, and has the process ignore <c>SIGPIPE</c>, which is not told of here.
-    /// </summary>
-    public static ulong FindIgnored()
-    {
-        ulong found = 0;
-        byte* action = stackalloc byte[SizeOfAction];
-        for (int signal = 1; signal < FirstOfRealTime; signal++)
-        {
-            int number = NumberOfOwn(signal);
-            if (signal == SignalSet.Pipe || number == 0 || sigaction(number, null, action) != 0 || *(nint*)action != Ignores)
-            {
-                continue;
-            }
-
-            found |= SignalSet.Of(signal);
-            lock (s_ignored)
-            {
-                // (nothing but zeros is the default)
-                s_ignored.TryAdd(signal, new byte[SizeOfAction]);
-            }
-        }
-
-        return found;
-    }
-
-    /// <summary>
-    /// What the calling thread blocks, a bit for each signal. A thread has that from the one that started it, and the first
-    /// from whoever started the process.
-    /// </summary>
-    public static ulong FindBlocked()
-    {
-        // (sigset_t, which glibc has the most of)
-        ulong* set = stackalloc ulong[16];
-        if (!HasProcesses || pthread_sigmask(0, null, set) != 0)
-        {
-            return 0;
-        }
-
-        if (!s_isMacOS)
-        {
-            return *set;
-        }
-
-        ulong found = 0;
-        for (int signal = 1; signal < FirstOfRealTime; signal++)
-        {
-            if (MacOS.SignalOf(signal) is > 0 and var number && (*(uint*)set >> (number - 1) & 1) != 0)
-            {
-                found |= SignalSet.Of(signal);
-            }
-        }
-
-        return found;
-    }
-
-    /// <summary>
-    /// Has the process ignore a signal, and with it whatever program it starts, or do again what it did before. The
-    /// signals that the runtime needs for itself stay as they are.
-    /// </summary>
-    public static void Ignore(int signal, bool ignores)
-    {
-        int number = NumberOfOwn(signal);
-        if (number == 0)
-        {
-            return;
-        }
-
-        lock (s_ignored)
-        {
-            if (ignores == s_ignored.ContainsKey(signal))
-            {
-                return;
-            }
-
-            byte[] before = new byte[SizeOfAction], action = new byte[SizeOfAction];
-            action[0] = Ignores;
-            if (!ignores)
-            {
-                s_ignored.Remove(signal, out action!);
-            }
-
-            fixed (byte* newOne = action, oldOne = before)
-            {
-                if (sigaction(number, newOne, oldOne) == 0 && ignores)
-                {
-                    s_ignored[signal] = before;
-                }
-            }
-        }
-    }
-
-    // (struct sigaction begins with the handler everywhere, and has nothing that must not be zero)
-    private const int FirstOfRealTime = 32, SizeOfAction = 256, Ignores = 1;
-
-    /// <summary>The system's number of a signal, or 0 where there is none or the runtime needs the signal for itself.</summary>
-    private static int NumberOfOwn(int signal)
-    {
-        // (faults, abort, what goes on after a stop, those that stop its threads, and what this library wakes one by:
-        // SIGSTKFLT, see Interruption)
-        const long OfTheRuntime = 1L << 4 | 1L << 5 | 1L << 6 | 1L << 7 | 1L << 8 | 1L << 11 | 1L << 16 | 1L << 18;
-
-        // (macOS has none of real time, and .NET stops threads by SIGUSR1 there: with that ignored a garbage collection
-        // would wait for a thread that computes until it is done)
-        const int StopsThreadsOnMacOS = 10;
-        return !HasProcesses || signal >= FirstOfRealTime || (OfTheRuntime >> signal & 1) != 0 ? 0
-            : !s_isMacOS ? signal
-            : signal != StopsThreadsOnMacOS ? MacOS.SignalOf(signal)
-            : 0;
-    }
-
     // ---- Starting ----
 
     /// <summary>
@@ -475,12 +360,6 @@ internal static unsafe partial class HostKernel
 
     [LibraryImport("libc", SetLastError = true)]
     private static partial int kill(int process, int signal);
-
-    [LibraryImport("libc", SetLastError = true)]
-    private static partial int sigaction(int signal, void* action, void* before);
-
-    [LibraryImport("libc")]
-    private static partial int pthread_sigmask(int how, void* set, void* before);
 
     [LibraryImport("libc", SetLastError = true)]
     private static partial int wait4(int process, int* status, int options, void* usage);

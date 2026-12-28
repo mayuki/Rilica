@@ -457,6 +457,11 @@ public sealed partial class LinuxSyscallHost : IDisposable
         }
 
         _threadsOfLibraries.End(0);
+        lock (_signalLock)
+        {
+            _childListener?.Dispose();
+        }
+
         ForgetChildren();
 
         // (a thread of the program may be opening a file yet)

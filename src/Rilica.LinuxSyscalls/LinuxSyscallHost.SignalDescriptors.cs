@@ -109,6 +109,7 @@ public sealed partial class LinuxSyscallHost
             return Error(LinuxErrno.Invalid);
         }
 
+        Keep(asked);
         if ((int)descriptor != -1)
         {
             lock (_lock)
