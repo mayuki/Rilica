@@ -58,7 +58,7 @@ One function was compiled for each instruction, type and intrinsic. What is not 
 | `invoke`, `landingpad`, `resume` | No | Error | C++ with exceptions, Rust with `panic=unwind`, C's `cleanup` attribute with `-fexceptions` |
 | `catchswitch`, `catchpad`, `catchret`, `cleanuppad`, `cleanupret` | No | Error | C++ for WebAssembly's own exceptions, and for Windows |
 | `atomicrmw` with `uinc_wrap`, `udec_wrap`, `usub_cond`, `usub_sat` | No | Error | Hardly anything in C |
-| Atomic operations on more than 8 bytes: `cmpxchg`, `atomicrmw`, `load atomic`, `store atomic` | No | Error. The last two compile for a program that one thread runs | `_Atomic __int128`, `_Atomic long double`, lists without a lock that keep a counter beside a pointer |
+| Atomic operations on more than 8 bytes: `cmpxchg`, `atomicrmw`, `load atomic`, `store atomic` | No | Error. The last two compile for a program that one thread runs, and in a function that nothing uses | `_Atomic __int128`, `_Atomic long double`, lists without a lock that keep a counter beside a pointer |
 | Integers of more than 128 bits: `udiv`, `sdiv`, `urem`, `srem`, `switch`, conversions from and to floating point, and all intrinsics (`ctpop`, `ctlz`, `bswap`, `abs`, `smax`, `fshl`, `uadd.sat`, `umul.with.overflow` ...) | No | Error | `_BitInt(256)`; `--lto` makes such integers, but none of these were met |
 | `switch` of more than 64 bits | No | Error | `switch` of an `__int128` |
 | `va_arg` | No | Error | Nothing: clang writes its own code for it, which works |
