@@ -625,11 +625,12 @@ public sealed partial class LinuxSyscallHost
 
         ulong signals = (ulong)_memory.ReadInt64(mask);
         ulong before = thread.Mask;
-
-        // (what is blocked again afterwards is kept too: the process may have been started to block it, and the system does
-        // not hold it back any more then)
-        Keep(signals | before);
+        Keep(signals & ~before);
         ChangeMask(thread, signals);
+
+        // (what is blocked again afterwards: the process may have been started to block it, and the system does not hold it back
+        // any more. Not before that: one that has come already ends the program at once, however short the call is)
+        Keep(before);
         thread.MaskAfterCall = before;
         return true;
     }
@@ -763,6 +764,11 @@ public sealed partial class LinuxSyscallHost
     internal void TakeSignalsOfTheProcess()
     {
         _blockedAtStart = _heldBack = HostKernel.FindBlocked() & ~SignalSet.Unblockable;
+        if (_blockedAtStart != 0)
+        {
+            HostKernel.AllowInterruptions();
+        }
+
         ulong ignored = HostKernel.FindIgnored();
         for (int signal = 1; signal <= SignalSet.Count; signal++)
         {

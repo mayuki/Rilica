@@ -107,12 +107,56 @@ internal static unsafe partial class HostKernel
         return found;
     }
 
-    /// <summary>Has the calling thread take signals that it blocks (<see cref="FindBlocked"/>).</summary>
+    /// <summary>
+    /// Has the process take signals that it was started to block (<see cref="FindBlocked"/>), on a thread that is there for that
+    /// alone and stays: were it the program's, all others would block them again once that one has ended. Those that have come
+    /// are taken when this returns.
+    /// </summary>
     public static void Unblock(ulong signals)
+    {
+        lock (s_usedSignals)
+        {
+            (s_receiver ??= new()).Take(signals);
+        }
+    }
+
+    private static Receiver? s_receiver;
+
+    private sealed class Receiver
+    {
+        private readonly SemaphoreSlim _asked = new(0), _done = new(0);
+        private ulong _signals;
+
+        public Receiver() => new Thread(Run) { IsBackground = true, Name = "Signals of other processes" }.Start();
+
+        /// <summary>Has the thread take some more. One thread asks at a time.</summary>
+        public void Take(ulong signals)
+        {
+            _signals = signals;
+            _asked.Release();
+            _done.Wait();
+        }
+
+        private void Run()
+        {
+            while (true)
+            {
+                _asked.Wait();
+                UnblockHere(_signals);
+                _done.Release();
+            }
+        }
+    }
+
+    /// <summary>Has the calling thread take signals that it blocks.</summary>
+    private static void UnblockHere(ulong signals) => UnblockNumbers(s_isMacOS ? MacOS.SignalsOf(signals) : signals);
+
+    /// <param name="signals">A bit for each, by the system's own numbers.</param>
+    private static void UnblockNumbers(ulong signals)
     {
         ulong* set = stackalloc ulong[WordsOfSignalSet];
         new Span<ulong>(set, WordsOfSignalSet).Clear();
-        *set = s_isMacOS ? MacOS.SignalsOf(signals) : signals;
+        *set = signals;
         _ = pthread_sigmask(s_isMacOS ? 2 : 1, set, null);
     }
 
@@ -255,7 +299,8 @@ internal static unsafe partial class HostKernel
                 SetAction(number, ActionOf(Default));
             }
 
-            // (sent to the thread itself, it is there before this returns)
+            // (sent to the thread itself, it is there before this returns. The thread may block it since the process was started)
+            UnblockHere(SignalSet.Of(signal));
             _ = PosixThreads.Send(PosixThreads.Self(), number);
             if (handler is not null)
             {
@@ -274,7 +319,7 @@ internal static unsafe partial class HostKernel
         lock (s_usedSignals)
         {
             SetAction(number, ActionOf(Default));
-            Unblock(SignalSet.Of(signal));
+            UnblockHere(SignalSet.Of(signal));
             _ = PosixThreads.Send(PosixThreads.Self(), number);
         }
     }

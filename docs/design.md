@@ -4332,6 +4332,8 @@ What is not as natively:
 - **`/proc/self/exe`** is `dotnet` for a program that was started as `dotnet program.dll`. One that starts itself again
   that way has to be [a file that the system starts](#files-that-the-system-starts).
 - **`fexecve`** works on Linux only.
+- **Signals that wait since the program blocks them** are gone for the other program, but for those that whoever started this
+  one had blocked, as long as it has said nothing about them.
 - **A program that has all descriptors open that the process may have** gets no other in its place (`EMFILE`): what is
   done before takes some.
 - **Debuggers** find a process of .NET's by files (`/tmp/clr-debug-pipe-*`, `/tmp/dotnet-diagnostic-*`), which are

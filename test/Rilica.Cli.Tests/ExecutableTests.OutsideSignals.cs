@@ -323,22 +323,62 @@ public sealed partial class ExecutableTests
                 puts("lives");
             }
 
-            /* What it was started to block is blocked again after a wait that does not */
+            static sigset_t none;
+            static void begin_blocked(const char *name)
+            {
+                sigset_t all, blocked;
+                sigfillset(&all);
+                sigprocmask(SIG_BLOCK, &all, &blocked);
+                if (!sigismember(&blocked, SIGTERM)) execvp(program[0], (char *[]) { program[0], program[1], (char *)name, 0 });
+            }
+
+            static void come(int signal)
+            {
+                sigset_t pending;
+                do sigpending(&pending); while (!sigismember(&pending, signal));
+            }
+
+            static void *polls_with(void *mask) { ppoll(0, 0, &(struct timespec) { 0, 1000000 }, mask); return 0; }
+
+            /* What it was started to block is blocked again after a wait that does not, and comes also when that thread is over */
             static void polls_once(void)
             {
-                sigset_t blocked, none, pending;
-                sigprocmask(SIG_BLOCK, 0, &blocked);
-                if (!sigismember(&blocked, SIGTERM))
-                {
-                    change(SIG_BLOCK, SIGTERM);
-                    execvp(program[0], (char *[]) { program[0], program[1], "polls_once", 0 });
-                }
+                pthread_t thread;
+                begin_blocked("polls_once");
 
-                sigemptyset(&none);
-                ppoll(0, 0, &(struct timespec) { 0, 1000000 }, &none);
+                /* (there are no threads in a memory of its own) */
+                if (pthread_create(&thread, 0, polls_with, &none)) polls_with(&none);
+                else pthread_join(thread, 0);
                 ask("TERM");
-                do sigpending(&pending); while (!sigismember(&pending, SIGTERM));
+                come(SIGTERM);
                 puts("lives");
+                fflush(stdout);
+                sigprocmask(SIG_SETMASK, &none, 0);
+                puts("still");
+            }
+
+            /* A wait that takes no time takes what has come before it */
+            static void polls_late(void)
+            {
+                begin_blocked("polls_late");
+                ask("TERM");
+                come(SIGTERM);
+                ppoll(0, 0, &(struct timespec) { 0 }, &none);
+                puts("lives");
+            }
+
+            /* It was started to block all, and its wait ends nevertheless */
+            static void reads_once(void)
+            {
+                int ends[2];
+                char byte;
+                begin_blocked("reads_once");
+                pipe(ends);
+                set(SIGUSR2, note, 0);
+                sigprocmask(SIG_SETMASK, &none, 0);
+                start_script("sleep .3; kill -USR2 $PPID");
+                int result = read(ends[0], &byte, 1);
+                printf("%d %d %d\n", result, errno == EINTR, last);
             }
 
             /* Whoever has started it is told that a signal has ended it, also where that waited */
@@ -387,7 +427,8 @@ public sealed partial class ExecutableTests
             int main(int argc, char **argv)
             {
                 static const struct { const char *name; void (*run)(void); } ways[] = {
-                    { "holds", holds }, { "suspends", suspends }, { "polls", polls }, { "polls_once", polls_once }, { "starts", starts }, { "dies_late", dies_late },
+                    { "holds", holds }, { "suspends", suspends }, { "polls", polls }, { "polls_once", polls_once }, { "polls_late", polls_late },
+                    { "reads_once", reads_once }, { "starts", starts }, { "dies_late", dies_late },
                     { "goes_on", goes_on }, { "waits_for_handler", waits_for_handler }, { "each", each }, { "server", server }, { "computes", computes }, { "blocks", blocks }, { "waits", waits }, { "reads", reads },
                     { "changes", changes }, { "once", once }, { "others", others }
                 };
@@ -421,7 +462,9 @@ public sealed partial class ExecutableTests
             holds: in, 143
             suspends: in, 143
             polls: in, 143
-            polls_once: lives, 0
+            polls_once: lives, 143
+            polls_late: 143
+            reads_once: -1 1 12, 0
             starts: 1 15, 0
             goes_on: on, 0
             waits_for_handler: posted, 0
