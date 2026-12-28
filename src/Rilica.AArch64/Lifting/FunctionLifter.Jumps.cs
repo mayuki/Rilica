@@ -464,11 +464,11 @@ internal sealed partial class FunctionLifter
     private Dictionary<Value, (RegisterAt, Value)> FindLoadsOfAddresses()
     {
         var result = new Dictionary<Value, (RegisterAt, Value)>(ReferenceEqualityComparer.Instance);
-        var withAddresses = StoresInFrame.Values.SelectMany(static stores => stores).Where(store => ReferenceOf(Known(store.Value)) is not null).Select(static store => store.Offset).ToHashSet();
+        var withAddresses = StoresInFrame.Values.SelectMany(static stores => stores).Where(store => store.Value is not null && ReferenceOf(Known(store.Value)) is not null).Select(static store => store.Offset).ToHashSet();
         foreach (var (at, load) in _loads)
         {
             if (!_doubted.Contains(at) && OffsetInFrame(load.Operands[0]) is { } offset && withAddresses.Contains(offset) &&
-                StoredBefore(load) is { } stored && Known(stored) is var address && ReferenceOf(address) is not null)
+                StoredBefore(load, isCertain: false) is { } stored && Known(stored) is var address && ReferenceOf(address) is not null)
             {
                 result.Add(load, (at, address));
             }
@@ -484,30 +484,48 @@ internal sealed partial class FunctionLifter
     private List<RegisterAt> FindDoubted() => AsIfCallsLeaveKept<List<RegisterAt>>(() =>
     [
         .. _loadsAsExpected
-            .Where(expected => StoredBefore(expected.Load) is not { } stored || ReferenceOf(Known(stored)) != _expected[expected.At])
+            .Where(expected => StoredBefore(expected.Load, isCertain: false) is not { } stored || ReferenceOf(Known(stored)) != _expected[expected.At])
             .Select(static expected => expected.At),
     ]);
 
-    /// <summary>What each block stores in the frame, by the places of the stores in it.</summary>
-    private Dictionary<BasicBlock, List<(int At, long Offset, long End, Value Value)>> StoresInFrame => _storesInFrame ??= FindStoresInFrame();
+    /// <summary>Something that is stored in the frame.</summary>
+    /// <param name="At">Where the instruction is in its block.</param>
+    /// <param name="Offset">Where the stored bytes begin, from where the stack was when the function began.</param>
+    /// <param name="End">Where they end.</param>
+    /// <param name="Value">
+    /// What is stored; null if it is not known what is, and where: by a call, a store to an address that is not a place in the
+    /// frame, or another thread that the instruction waits for.
+    /// </param>
+    private readonly record struct FrameStore(int At, long Offset, long End, Value? Value);
 
-    private Dictionary<BasicBlock, List<(int At, long Offset, long End, Value Value)>>? _storesInFrame;
+    /// <summary>What each block stores in the frame, or may, by the places of the instructions in it.</summary>
+    private Dictionary<BasicBlock, List<FrameStore>> StoresInFrame => _storesInFrame ??= FindStoresInFrame();
 
-    private Dictionary<BasicBlock, List<(int At, long Offset, long End, Value Value)>> FindStoresInFrame()
+    private Dictionary<BasicBlock, List<FrameStore>>? _storesInFrame;
+
+    private Dictionary<BasicBlock, List<FrameStore>> FindStoresInFrame()
     {
-        var result = new Dictionary<BasicBlock, List<(int At, long Offset, long End, Value Value)>>(ReferenceEqualityComparer.Instance);
+        var result = new Dictionary<BasicBlock, List<FrameStore>>(ReferenceEqualityComparer.Instance);
         foreach (var block in _function.Blocks)
         {
             for (int i = 0; i < block.Instructions.Count; i++)
             {
-                if (block.Instructions[i] is StoreInst { Operands: [var value, var place] } && OffsetInFrame(place) is { } offset)
+                FrameStore? store = block.Instructions[i] switch
+                {
+                    StoreInst { Operands: [var value, var place] } when OffsetInFrame(place) is { } offset =>
+                        new FrameStore(i, offset, offset + value.Type.Size, Registers.Replaced(value, _replaced)),
+                    StoreInst or CallInst or AtomicRMWInst or AtomicCmpXchgInst or FenceInst or LoadInst { Ordering: not AtomicOrdering.NotAtomic } =>
+                        new FrameStore(i, long.MinValue, long.MaxValue, null),
+                    _ => null,
+                };
+                if (store is not null)
                 {
                     if (!result.TryGetValue(block, out var stores))
                     {
                         result.Add(block, stores = []);
                     }
 
-                    stores.Add((i, offset, offset + value.Type.Size, Registers.Replaced(value, _replaced)));
+                    stores.Add(store.Value);
                 }
             }
         }
@@ -519,11 +537,16 @@ internal sealed partial class FunctionLifter
     /// The one value that was stored last on all ways to a load from the frame, in the place that it is from; null if there
     /// are several, or the load is from elsewhere. (A compiler has several variables in one place, one after the other.)
     /// </summary>
-    private Value? StoredBefore(LoadInst load)
+    /// <param name="isCertain">
+    /// Whether that has to be what is loaded: then nothing in between may write to where it is not known, and nothing may lead
+    /// there without a store. Otherwise it is only likely, and has to be looked at when the program runs.
+    /// </param>
+    private Value? StoredBefore(LoadInst load, bool isCertain)
     {
-        if (!_storedBefore.TryGetValue(load, out var stored))
+        var known = isCertain ? _storedBefore : _likelyStoredBefore;
+        if (!known.TryGetValue(load, out var stored))
         {
-            _storedBefore.Add(load, stored = FindStoredBefore(load));
+            known.Add(load, stored = FindStoredBefore(load, isCertain));
         }
 
         return stored;
@@ -531,7 +554,9 @@ internal sealed partial class FunctionLifter
 
     private readonly Dictionary<LoadInst, Value?> _storedBefore = new(ReferenceEqualityComparer.Instance);
 
-    private Value? FindStoredBefore(LoadInst load)
+    private readonly Dictionary<LoadInst, Value?> _likelyStoredBefore = new(ReferenceEqualityComparer.Instance);
+
+    private Value? FindStoredBefore(LoadInst load, bool isCertain)
     {
         if (OffsetInFrame(load.Operands[0]) is not { } offset)
         {
@@ -544,9 +569,11 @@ internal sealed partial class FunctionLifter
         var pending = new Stack<(BasicBlock Block, int End)>([(load.Parent, load.Parent.Instructions.IndexOf(load))]);
         while (pending.TryPop(out var next))
         {
-            if (StoresInFrame.GetValueOrDefault(next.Block)?.FindLast(store => store.At < next.End && store.Offset < end && offset < store.End) is { Value: { } stored } last)
+            var stores = StoresInFrame.GetValueOrDefault(next.Block) ?? [];
+            int at = stores.FindLastIndex(store => store.At < next.End && store.Offset < end && offset < store.End && (isCertain || store.Value is not null));
+            if (at >= 0)
             {
-                if (last.Offset != offset || last.End != end || !Registers.AreSame(result ??= stored, stored))
+                if (stores[at] is not { Value: { } stored } last || last.Offset != offset || last.End != end || !Registers.AreSame(result ??= stored, stored))
                 {
                     return null;
                 }
@@ -554,7 +581,14 @@ internal sealed partial class FunctionLifter
                 continue;
             }
 
-            foreach (var before in _registers.Before(next.Block))
+            var ways = _registers.Before(next.Block);
+            if (isCertain && ways.Length == 0)
+            {
+                // (where the function begins)
+                return null;
+            }
+
+            foreach (var before in ways)
             {
                 if (seen.Add(before))
                 {
@@ -957,12 +991,13 @@ internal sealed partial class FunctionLifter
                     return null;
                 }
 
-                if (largest == long.MaxValue)
+                // A compiler lets the elements for numbers that never come lead anywhere, such as to the end of the function,
+                // where a section may end
+                if (largest == long.MaxValue && !IsEndOfCode(found))
                 {
                     break;
                 }
 
-                // (a compiler lets the elements for numbers that never come lead anywhere, such as to the end of the function)
                 isCertain = false;
             }
 
@@ -991,6 +1026,8 @@ internal sealed partial class FunctionLifter
         Destinations None() => new(value, null, [], null, []);
 
         static bool IsNoAddress(Address address) => address.In is null || address.Less is not null;
+
+        bool IsEndOfCode(Address? address) => address is { In: ElfSection code, Less: null, Number: var at } && at == code.Size && _source.IsCode(code);
     }
 
     /// <summary>
@@ -1061,8 +1098,12 @@ internal sealed partial class FunctionLifter
             };
             bool isSigned = comparison.Predicate is IntPredicate.Sle or IntPredicate.Slt or IntPredicate.Sge or IntPredicate.Sgt;
             return largest == long.MaxValue || Says(value, bits) ? largest
-                : value is Instruction { Op: Opcode.Add, Operands: [var number, ConstantInt { SExtValue: < 0 and var first }] } && bits.Count >= LowerBits.OfElements &&
-                    Original(number, LowerBits.AllOf(number)) is (var before, { } bitsBefore) && Says(before, bitsBefore) ? Math.Max(largest + first, -1)
+
+                // (where it leaves no number at all, the jump is one that never comes, and has a table all the same. Less a very
+                // large number, the negative ones that pass a comparison with a sign are numbers of elements again)
+                : value is Instruction { Op: Opcode.Add, Operands: [var number, ConstantInt { SExtValue: < 0 and var first }] } && largest + first >= 0 &&
+                    (!isSigned || first >= int.MinValue / 2) &&
+                    bits.Count >= LowerBits.OfElements && Original(number, bits) is (var before, { } bitsBefore) && Says(before, bitsBefore) ? largest + first
                 : long.MaxValue;
 
             // Whether the comparison is one of all the bits that the number is of, so that a larger one cannot have passed it. A
@@ -1100,11 +1141,11 @@ internal sealed partial class FunctionLifter
             }
         }
 
-        // What was put into the frame and is loaded again, as code does that is not optimized. (A jump by something else that
-        // is there would be a trap)
+        // What was put into the frame and is loaded again, as code does that is not optimized. (This comes to an end: on the
+        // first way from where the function begins, what is stored was there before the load)
         Value Stored(Value value)
         {
-            while ((value = Known(value)) is LoadInst load && StoredBefore(load) is { } stored)
+            while ((value = Known(value)) is LoadInst load && StoredBefore(load, isCertain: true) is { } stored)
             {
                 value = stored;
             }
@@ -1223,8 +1264,8 @@ internal sealed partial class FunctionLifter
 
             switch (part)
             {
-                // (a number less the first of the cases is what is compared with the last of them)
-                case Instruction { Op: Opcode.Add, Operands: [var one, ConstantInt] } when number is null && IsNumber(Known(one)):
+                // (a sum of numbers, such as one less the first of the cases, is what is compared with the last of them)
+                case Instruction { Op: Opcode.Add } when number is null && IsNumber(part):
                     number = part;
                     break;
                 case Instruction { Op: Opcode.Add, Operands: [var left, var right] }:
@@ -1262,9 +1303,21 @@ internal sealed partial class FunctionLifter
 
         return AddressOf(address, number) is { } start ? (number, start, step) : null;
 
-        // Whether a value is no address, and not computed from what may be one or from the number
-        bool IsNumber(Value value) =>
-            value is Argument or (Instruction { Op: not (Opcode.Add or Opcode.Shl or Opcode.IntToPtr or Opcode.PtrToInt) } and not GetElementPtrInst) && AddressOf(value) is null;
+        // Whether a value is a number that is not computed from an address, as far as it shows
+        bool IsNumber(Value value) => Known(value) switch
+        {
+            ConstantInt => true,
+            Instruction { Op: Opcode.Add, Operands: [var left, var right] } => IsNumber(left) && IsNumber(right),
+            GetElementPtrInst or Instruction { Op: Opcode.Shl or Opcode.IntToPtr or Opcode.PtrToInt } => false,
+            var other => other is Instruction or Argument && !MayBeAddress(other, []),
+        };
+
+        bool MayBeAddress(Value value, HashSet<Value> seen) => Known(value) switch
+        {
+            PhiInst phi => seen.Add(phi) && Array.Exists(phi.Operands, operand => MayBeAddress(operand, seen)),
+            Instruction { Op: Opcode.Select, Operands: [_, var one, var other] } => MayBeAddress(one, seen) || MayBeAddress(other, seen),
+            var only => AddressOf(only) is { In: not null },
+        };
     }
 
     /// <summary>Computes a value, with a number or an address in place of one of those that it is computed from; null where there is more that is not known.</summary>
