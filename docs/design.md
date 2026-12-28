@@ -4413,6 +4413,8 @@ What is not as on Linux there:
   received.
 - **Options** that only say how fast something is to be (`TCP_CORK`, `TCP_QUICKACK`, `TCP_DEFER_ACCEPT`) are taken and do
   nothing; others that the system does not have are refused (`ENOPROTOOPT`), so that a program does not rely on them.
+- **A `close` does not wait** for what is to be sent yet, also where the program has given it a time for that (`SO_LINGER`): the
+  system sends it afterwards.
 - **The standard input on Windows** is none of what `WSAPoll` knows, and nothing tells of what comes to it. The host
   looks at it itself (`WatchedInputStream`), every 10 ms while a program waits for it. A console has something to read
   when Enter was typed, since it gives whole lines (`PeekConsoleInputW`); a pipe when it has bytes, and `POLLHUP` when it
