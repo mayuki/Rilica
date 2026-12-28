@@ -27,10 +27,10 @@ internal sealed partial class FusedOperations : FunctionRewriting
     /// <summary>The products of polynomials of 64 bits: of the lower halves, and with the ends of the others.</summary>
     internal const string Product = Cipher + "pmull", OfUpper = "2", OfBoth = ".both";
 
-    private const string AesEncryptLast = Cipher + "aese", AesDecryptLast = Cipher + "aesd", AesMix = Cipher + "aesmc", AesMixBack = Cipher + "aesimc";
+    /// <summary>The last round of AES both ways, and any other: with the columns mixed, which x64 has as one instruction.</summary>
+    internal const string AesEncryptLast = Cipher + "aese", AesDecryptLast = Cipher + "aesd", AesEncrypt = AesEncryptLast + AndMixed, AesDecrypt = AesDecryptLast + AndMixed;
 
-    /// <summary>The end of the name of a round of AES with the columns mixed, which x64 has as one instruction.</summary>
-    private const string AndMixed = ".mc";
+    private const string AesMix = Cipher + "aesmc", AesMixBack = Cipher + "aesimc", AndMixed = ".mc";
 
     /// <summary>What there is, by the name of AArch64: the method that does it.</summary>
     private static readonly Dictionary<string, RuntimeMethod> s_methods = [];
@@ -100,12 +100,17 @@ internal sealed partial class FusedOperations : FunctionRewriting
         s_methods[HighByTwice + ".sub"] = new("VectorMultiplyHighByTwiceAndSubtract", true, true);
         s_methods[HighOfOthers] = new("VectorMultiplyHighOfOthers", true, true);
         s_methods[HighOfOthers + ".add"] = new("VectorMultiplyHighOfOthersAndAdd", true, true);
-        s_methods[AesEncryptLast] = new("AesEncryptLast");
-        s_methods[AesDecryptLast] = new("AesDecryptLast");
         s_methods[AesMix] = new("AesMixColumns");
         s_methods[AesMixBack] = new("AesMixColumnsBack");
-        s_methods[AesEncryptLast + AndMixed] = new("AesEncrypt");
-        s_methods[AesDecryptLast + AndMixed] = new("AesDecrypt");
+        s_methods[CipherRounds.Keyed] = new("AesKeyed");
+        foreach (var (name, method) in (ReadOnlySpan<(string, string)>)[(AesEncrypt, "AesEncrypt"), (AesEncryptLast, "AesEncryptLast"), (AesDecrypt, "AesDecrypt"), (AesDecryptLast, "AesDecryptLast")])
+        {
+            s_methods[name] = new(method);
+            s_methods[name + CipherRounds.ToNext] = new(method + "KeyedToNext");
+            s_methods[name + CipherRounds.ToAdded] = new(method + "KeyedAndAdd");
+            s_methods[name + CipherRounds.ToEnd] = new(method + "Keyed");
+        }
+
         s_methods[Product] = new("MultiplyWithoutCarry");
         s_methods[Product + OfUpper] = new("MultiplyWithoutCarryUpper");
         s_methods[Product + OfBoth] = new("MultiplyWithoutCarryLowerUpper");
@@ -248,6 +253,9 @@ internal sealed partial class FusedOperations : FunctionRewriting
         _uses[last] == 1 && (FunctionCompiler.BaseName(mixing), FunctionCompiler.BaseName(round)) is (AesMix, AesEncryptLast) or (AesMixBack, AesDecryptLast)
             ? Call(code, FunctionCompiler.BaseName(round) + AndMixed, type, state, key)
             : null;
+
+    /// <summary>The last round that belongs to one with the columns mixed: its name without the end.</summary>
+    internal static string LastOf(string round) => round[..^AndMixed.Length];
 
     // ---- Elements that are widened ----
 
