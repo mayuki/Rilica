@@ -773,6 +773,7 @@ internal sealed partial class ModuleCompiler
 
                     ShuffleCombining.Run(target.Function);
                     FusedOperations.Run(target.Function);
+                    CipherRounds.Run(target.Function);
                     SubtractionPacking.Run(this, target.Function);
                     ChecksumSums.Run(target.Function);
                     ChecksumLoops.Run(this, target.Function);
