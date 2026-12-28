@@ -90,6 +90,25 @@ formatting a `double` takes 0.2 µs and parsing one 0.6–1 µs, versus 0.15 µs
 CPU. `sinl` and `sqrtl` compute all 113 bits; `expl`, `logl`, and `powl` delegate to the `double` versions, as in
 wasi-libc.
 
+### The library of C++ (`eng/libcxx`)
+
+`eng/libcxx/build.sh` adds LLVM's `libc++` and `libc++abi` to the musl sysroot: `libc++.a` and `libc++abi.a` as bitcode
+archives, plus headers in `include/c++/v1`. Like `eng/musl/build.sh`, it fetches LLVM's sources without running CMake,
+generating only `__config_site` and compiling each source file directly.
+
+- **Clang version matching.** `libc++` supports its own Clang version and the two prior versions (e.g., `libc++` 22
+  cannot be built by Clang 18). The script detects the active Clang major version (18 through 22) and builds the latest
+  release of that major version.
+- **Unmodified sources.** The only Linux kernel header `libc++` includes is a two-constant `linux/futex.h` provided
+  under `eng/libcxx/include`; everything else comes from musl.
+- **No unwinder.** Exception unwinding is provided by [the linker](compiler-memory-and-calls.md#exceptions-of-the-programs-language).
+- **Excluded components.** LLVM's experimental library components are omitted (and undeclared by the headers):
+  parallel algorithms (`std::execution::par`), `<chrono>` time zones, `std::osyncstream`, C++20 modules
+  (`import std`), and on Clang 18–19 `std::jthread`/`std::stop_token` and floating-point `std::from_chars`.
+
+Link C++ programs with `libc++.a`, `libc++abi.a`, and `libc.a` in that order. `std::thread` throws `std::system_error`
+in isolated linear-memory programs, where [threads cannot start](compiler-memory-and-calls.md#threads-that-the-program-starts).
+
 ### A `malloc` that is .NET's
 
 Host-addressed programs (`--address-model host`) allocate memory through .NET's `NativeMemory` (the host process's C
@@ -332,7 +351,9 @@ current thread, and `LinuxSyscallHost.Run` returning the exit code.
   the expected value, without missing wakes between check and wait (`AtomicWaiters`, keyed by address and also used by
   WebAssembly threads). `FUTEX_REQUEUE` (used by `pthread_cond_broadcast`) wakes threads instead so they recheck and
   wait on the target address. In linear-memory programs, wakes affect no one, and an untimed wait throws an exception
-  rather than hanging forever.
+  rather than hanging forever. Rust's standard library locks wait via `FUTEX_WAIT_BITSET` with an absolute clock
+  deadline. The remaining duration is computed once at wait start, so wall-clock adjustments (`FUTEX_CLOCK_REALTIME`) do
+  not shift an in-progress wait as they would on Linux.
 - **Per-thread library storage (`RILICA_THREAD_AREA`)** uses native memory: 240 bytes, plus 1 KiB in libraries using
   `pthread_key_create`. Because .NET provides no thread-exit notification, a thread-static slot holds an object whose
   finalizer frees the memory once the thread exits and GC collects it; running 50,000 sequential threads keeps memory

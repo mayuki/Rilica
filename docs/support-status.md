@@ -21,7 +21,7 @@ was found](#how-this-was-found) says how, so that it can be done again.
 | | | Missing |
 |---|---|---|
 | C | Yes | Atomic 128 bits; how numbers are rounded ([C, C++ and Rust](#c-c-and-rust)) |
-| C++ | Partly | Exceptions for WebAssembly. For Linux they work, but a libc++ and a libc++abi have to be built as bitcode first |
+| C++ | Yes, for Linux | Exceptions for WebAssembly |
 | Rust | Partly | Unwinding is not tried yet: `panic=abort`, and the standard library built as bitcode |
 | Vectors | Yes | Those of the IR whose length a processor decides (SVE), and operations with a mask |
 | `arm_neon.h` | Yes | Four small extensions and three kinds of ciphers ([AArch64](#aarch64)) |
@@ -97,8 +97,8 @@ error with their name:
 
 | | | On a hit | |
 |---|---|---|---|
-| C++ without exceptions | Yes | | libc++ has to be built as bitcode. The sysroot of `eng/musl` has none, wasi-sdk's has |
-| **C++ exceptions**, and destructors that run as one passes | Partly | For WebAssembly an error (`landingpad`, `resume`) | [As exceptions of .NET](design/compiler-memory-and-calls.md#exceptions-of-the-programs-language), for Linux on AArch64, with libc++abi built as bitcode. One that nothing catches destroys what it passes before `std::terminate` is called. C# gets an `UnwindException` |
+| C++ without exceptions | Yes | | With LLVM's libc++ as bitcode: `eng/libcxx` builds it for Linux, and wasi-sdk's sysroot has it. Not there are `std::execution::par`, the time zones of `<chrono>`, `std::osyncstream`, `import std`, and with clang 18 and 19 `std::jthread` ([why](design/linux-syscalls.md#the-library-of-c-englibcxx)) |
+| **C++ exceptions**, and destructors that run as one passes | Partly | For WebAssembly an error (`landingpad`, `resume`) | [As exceptions of .NET](design/compiler-memory-and-calls.md#exceptions-of-the-programs-language), for Linux on AArch64. One that nothing catches destroys what it passes before `std::terminate` is called. C# gets an `UnwindException` |
 | **Rust** with `panic=abort` | Yes | | The standard library built as bitcode (`-Zbuild-std=std,panic_abort`), by a rustc with this LLVM (1.98) |
 | Rust with `panic=unwind` (`catch_unwind`) | Not tried yet | | What it is compiled to is what C++'s exceptions are |
 | `setjmp`, `longjmp` | Yes | | [As exceptions of .NET](design/compiler-memory-and-calls.md#going-back-to-a-place-setjmp-and-longjmp) |
@@ -322,7 +322,6 @@ another way. The second is what was found with some 25 large programs that were 
 | `setsid`, `setpgid` | 159 (18%), all with `fork` | None |
 | Settings of a terminal | 128 (15%) | None tried: editors, shells that are typed into, `less` |
 | `dlopen` | 120 (14%) | PostgreSQL's PL/pgSQL, Valkey's Lua (goes when linked into it), extension modules of CPython |
-| **C++ exceptions** | 98 (11%), all but 8 of the 106 with C++; 77 throw or catch themselves | llama.cpp (needed a pass that makes ends of the program of them), Node.js; Rust programs that catch a panic |
 | `setrlimit`, of which the descriptors and core files are there | 77 (9%) | CPython's tests |
 | `inotify` | 33 (4%) | libuv's tests |
 | `mlock` | 28 (3%) | None |
@@ -334,10 +333,11 @@ another way. The second is what was found with some 25 large programs that were 
 | `fetestexcept` and its like; `fesetround` | 3; 0 | None |
 | Handlers for signals, of other processes or its own | 384 (44%) | None tried: servers that close what they have open by `SIGTERM` |
 
-But for the handlers, 412 of the 876 (47%) refer to nothing of all this. Of the others, some need one thing alone: 47
-C++ exceptions, 31 `dlopen`, 21 the settings of a terminal, and 20 something among the small system calls (those from
-`setrlimit` on, and those for the administration of a system). Before `statfs`, `mkfifo`, `getpriority`, `fchdir`,
-`sysinfo` and the others beside them were there, 394 referred to nothing that was missing.
+But for the handlers, 459 of the 876 (52%) refer to nothing of all this. Of the others, some need one thing alone: 31
+`dlopen`, 21 the settings of a terminal, and 20 something among the small system calls (those from `setrlimit` on, and
+those for the administration of a system). Before `statfs`, `mkfifo`, `getpriority`, `fchdir`, `sysinfo` and the others
+beside them were there, 394 referred to nothing that was missing, and before the exceptions of C++, which 98 (11%) have,
+412.
 
 Alpine's `community` has more C++ than its `main`: 1,523 of 4,425 projects with machine code (34%) need libstdc++, by
 what their packages depend on.
@@ -347,8 +347,8 @@ what their packages depend on.
 Nothing of this is decided. It goes by the counts above, and by what the work is taken to be.
 
 1. **C++ exceptions and Rust's unwinding.** The largest gap that nothing went around. The compiler has them now
-   ([how](design/compiler-memory-and-calls.md#exceptions-of-the-programs-language)). What is missing is a libc++ in the sysroot, Rust's `std` with
-   `panic=unwind`, and a look at what it costs.
+   ([how](design/compiler-memory-and-calls.md#exceptions-of-the-programs-language)). C++ has all that it needs. What is missing is Rust's `std`
+   with `panic=unwind`, and a look at what it costs.
 2. **Signals of other processes**: `SIGTERM`, `SIGINT`, `SIGHUP`, `SIGCHLD`, `SIGWINCH`. .NET tells of them
    (`PosixSignalRegistration`), and the handlers of a program are called already for those that it sends itself. What
    is missing is the way from the one to the other, in a program that is all of its process. Servers would end in

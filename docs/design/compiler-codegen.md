@@ -562,9 +562,13 @@ Methods should minimize locals: the JIT tracks a fixed number well and optimizes
   register or spilled to the stack between definition and use. LLVM backends do the same before register allocation
   (CodeGenPrepare). Call targets stay in locals, as do base pointers added to an index (e.g., an array inside a struct):
   AArch64 lacks `base + index + offset` addressing, and rematerializing one LZ4 table load expanded to four
-  instructions. Values taken by multiple phis from the same predecessor are computed once there. This cuts instructions
-  by one ninth for bzip2 compression, 2 to 6% for Zstandard and SQLite, and similarly for zlib. It is disabled in linear
-  memory, where a base address shared by nearby accesses is masked once.
+  instructions. In a loop that calls frequently and holds more than the 10 callee-saved registers, such a table pointer
+  is recomputed at each use anyway if the enclosing struct pointer is already live for another use or additional tables:
+  keeping it in a local spills it to the stack (still one instruction to reload) and pushes loop variables to the stack
+  too. libjpeg-turbo's two arithmetic-coding functions run 0.85x as many instructions this way. Values taken by multiple
+  phis from the same predecessor are computed once there. This cuts instructions by one ninth for bzip2 compression, 2
+  to 6% for Zstandard and SQLite, and similarly for zlib. It is disabled in linear memory, where a base address shared
+  by nearby accesses is masked once.
 - **In each access.** Element addresses (`&p[i]`) that are both loaded and stored (such as `count[symbol]++`) are also
   recomputed per access by `ValuesAtUses` (like CodeGenPrepare): hardware loads fold base and scaled index
   (`ldr w5, [x0, x3, lsl #2]`), whereas holding the address adds an instruction. Because this keeps the index (and
@@ -725,25 +729,38 @@ disables splitting):
   several parts (outer loop ends, error handlers) become separate parts to keep single entry. FFmpeg's Fourier
   transforms have this structure, combining every transform size in one function. If no split makes every method fit
   (e.g., a single huge block), the function remains one method.
-- **State transfer.** All methods share the function's local numbering. A part takes as parameters the function
-  arguments it reads followed by locals live on entry that it may read or pass out before overwriting. It returns an
-  integer exit code: 0 if the function returned, or an index identifying an external continuation block and the
-  live-out locals written by the part along that path. The part stores those locals (and any return value) into a
-  transfer area in the root method's frame; after the call, the root method reloads them and jumps to the target block
-  (or calls the part entering at that block). Target-block phis whose values the root method already knows (constants
-  and pre-call values) are assigned directly in the root method without transfer. When more than three paths exit to
-  the same block, the two hottest stay separate and the rest merge into one transferring the union of their written
-  locals. The hottest exit code is tested first with a comparison, and the rest with a `switch`. Values touch memory
-  only across method boundaries and stay in registers inside each method. Transfer slots are packed without gaps in the
-  frame. `__builtin_frame_address(0)` is also placed in the root frame when split, because a part's own frame disappears
-  on return.
+- **State transfer.** Values share the same local numbering across methods while compiling, and each part method
+  declares only the locals its code references. A part takes as parameters the function arguments it reads followed by
+  locals live on entry that it may read or pass out before overwriting. It returns an integer exit code: 0 if the
+  function returned, or an index identifying an external continuation block and the live-out locals written by the part
+  along that path. The part stores those locals (and any return value) into a transfer area in the root method's frame;
+  after the call, the root method reloads them and jumps to the target block (or calls the part entering at that block).
+  Target-block phis whose values the root method already knows (constants and pre-call values) are assigned directly in
+  the root method without transfer. When more than three paths exit to the same block, the two hottest stay separate and
+  the rest merge into one transferring the union of their written locals. The hottest exit code is tested first with a
+  comparison, and the rest with a `switch`. Values touch memory only across method boundaries and stay in registers
+  inside each method. Transfer slots are packed without gaps in the frame. `__builtin_frame_address(0)` is also placed
+  in the root frame when split, because a part's own frame disappears on return.
 - **Local liveness.** Live ranges are known precisely for value/shared locals (live-in values and phis) and cached
   pointer offsets (re-read by loads, atomics, `memset`, etc.). Other locals (frame address, temporaries) are transferred
   conservatively wherever written or potentially read, except single-instruction temporaries, which are never
   transferred.
 - **Measurement and naming.** Emitted methods are measured; if any still exceeds a limit, planning retries with
   proportionally smaller targets, falling back to a whole function if necessary. Parts are emitted in the assembly's
-  last class, named with the function name, `$`, and a number, and marked not to be inlined.
+  last class, named with the function name, `$`, and a number.
+- **Re-inlining hot parts.** The JIT checks its optimization limits before inlining, so a method just under the limits
+  can grow larger via inlining and still be fully optimized. The hottest parts—up to three times the method limits
+  (`MethodLimits.InlinedParts`)—are marked `AggressiveInlining`, and the remaining parts `NoInlining`. Because the JIT
+  inlines in code order until a method reaches about 920 locals, calls to parts are ordered from hottest to coldest.
+  Inlined parts eliminate call overhead and transfer-frame traffic, at the cost of a slightly slower first JIT compile:
+  PCRE2's `match` (2.5x the limits) runs in 0.62–0.95x the time on x64 and 0.84–0.97x on an Apple M4, with first-call
+  time rising from 0.06 s to 0.12 s. Recursive functions (direct or mutual, detected by `ModuleCompiler.IsRecursive`;
+  indirect recursion through function pointers is not detected) use fewer, larger parts and re-inline none of them
+  (`MethodCostOfRecursive`): they are entered frequently, so every call would pay the prologue/register cost and stack
+  frame of all inlined parts—in two functions with 37 and 104 re-inlined parts, each recursion frame grew from 500 to
+  2,700 bytes, cutting a parser's maximum stack depth to one fifth. On the Apple M4, QuickJS calls took 1.10–1.13x as
+  long with re-inlining (about 0.06 of that is layout noise: adding dead stores at the start of `JS_CallInternal` yields
+  0.94–1.03x regardless of splitting).
 
 Dynamic stack frames (VLAs, `alloca`) split normally in linear-memory programs, where parts can update the program's
 stack pointer. In host-addressed mode, `localloc` memory belongs to the allocating method and disappears on return, so

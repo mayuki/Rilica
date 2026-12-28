@@ -10,11 +10,14 @@ This guide covers common workflows and public APIs for compiling and running Arm
 
 ## Prerequisites
 
-Build the AArch64 musl bitcode sysroot once:
+Build the AArch64 musl bitcode sysroot once (and add LLVM `libc++` / `libc++abi` if compiling C++):
 
 ```sh
 eng/musl/build.sh
 # Outputs to artifacts/musl-sysroot/aarch64
+
+# Optional, for C++ (re-run whenever eng/musl/build.sh rebuilds the sysroot):
+eng/libcxx/build.sh
 ```
 
 Compile source files to LLVM bitcode for `aarch64-unknown-linux-musl`:
@@ -26,11 +29,17 @@ MUSL=artifacts/musl-sysroot/aarch64
 clang --target=aarch64-unknown-linux-musl -nostdinc -isystem "$MUSL/include" \
     -isystem "$(clang -print-resource-dir)/include" -O2 -c -emit-llvm app.c -o app.bc
 
+# C++ (headers in include/c++/v1 must come before musl headers)
+clang++ --target=aarch64-unknown-linux-musl -nostdinc -isystem "$MUSL/include/c++/v1" \
+    -isystem "$MUSL/include" -isystem "$(clang -print-resource-dir)/include" \
+    -O2 -c -emit-llvm app.cpp -o app.bc
+
 # AArch64 assembly (.S) is compiled to ELF objects and lifted automatically by rilica
 clang --target=aarch64-unknown-linux-musl -O2 -c asm_helper.S -o asm_helper.o
 ```
 
 Prebuilt AArch64 static libraries (`.a`) can be passed directly to `rilica compile` alongside `.bc` and `.o` inputs.
+For C++ programs, link `"$MUSL/lib/libc++.a"` and `"$MUSL/lib/libc++abi.a"` before `"$MUSL/lib/libc.a"`.
 
 ## Standalone executables (`--executable`)
 

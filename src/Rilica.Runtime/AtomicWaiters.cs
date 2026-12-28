@@ -16,6 +16,7 @@ public static unsafe class AtomicWaiters
     private sealed class Waiter
     {
         public nint Address;
+        public uint Bits;
         public bool IsWoken;
     }
 
@@ -44,18 +45,19 @@ public static unsafe class AtomicWaiters
 
     /// <inheritdoc cref="Wait32(int*, int, long)"/>
     /// <param name="interruption">What ends the wait but a notification and the time, or null.</param>
-    internal static int Wait32(int* address, int expected, long timeoutNanoseconds, WaitInterruption? interruption)
+    /// <param name="bits">What the wait is for: only a notification for one of these ends it.</param>
+    internal static int Wait32(int* address, int expected, long timeoutNanoseconds, WaitInterruption? interruption, uint bits = uint.MaxValue)
     {
         interruption?.WaitAt(address);
-        int result = WaitUntilWoken(address, expected, timeoutNanoseconds, interruption);
+        int result = WaitUntilWoken(address, expected, timeoutNanoseconds, interruption, bits);
         interruption?.WaitAt(null);
         return result;
     }
 
-    private static int WaitUntilWoken(int* address, int expected, long timeoutNanoseconds, WaitInterruption? interruption)
+    private static int WaitUntilWoken(int* address, int expected, long timeoutNanoseconds, WaitInterruption? interruption, uint bits)
     {
         var bucket = BucketOf(address);
-        var waiter = new Waiter { Address = (nint)address };
+        var waiter = new Waiter { Address = (nint)address, Bits = bits };
         lock (bucket)
         {
             // The word is read under the bucket's lock, which a notification takes too: none is lost in between
@@ -107,7 +109,11 @@ public static unsafe class AtomicWaiters
     }
 
     /// <summary>Wakes up to a number of the waiters of an address.</summary>
-    public static int Notify(void* address, int count)
+    public static int Notify(void* address, int count) => Notify(address, count, uint.MaxValue);
+
+    /// <inheritdoc cref="Notify(void*, int)"/>
+    /// <param name="bits">What it is for: it wakes those that wait for one of these.</param>
+    internal static int Notify(void* address, int count, uint bits)
     {
         var bucket = BucketOf(address);
         int woken = 0;
@@ -115,7 +121,7 @@ public static unsafe class AtomicWaiters
         {
             for (int i = 0; i < bucket.Waiters.Count && (uint)woken < (uint)count; i++)
             {
-                if (bucket.Waiters[i].Address == (nint)address)
+                if (bucket.Waiters[i].Address == (nint)address && (bucket.Waiters[i].Bits & bits) != 0)
                 {
                     bucket.Waiters[i].IsWoken = true;
                     bucket.Waiters.RemoveAt(i--);

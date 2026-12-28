@@ -36,11 +36,13 @@ Full support matrix and limitations: [docs/support-status.md](docs/support-statu
   threads (`pthread_create` / C11 threads with `--address-model host`), process-local signals (`signalfd`, `setitimer`),
   and `posix_spawn`/`system`/`popen` (non-Windows); `fork` is not planned. Runs real programs including nginx, Lua, and
   busybox.
-- **C, C++, and Rust.** C compiles broadly. C++ works on Arm64 Linux with exceptions
-  ([docs/design/compiler-memory-and-calls.md](docs/design/compiler-memory-and-calls.md#exceptions-of-the-programs-language))
-  using bitcode `libc++` and `libc++abi` (and without exceptions on WebAssembly). Rust works with `panic=abort`
-  (`-Zbuild-std=std,panic_abort` on a `rustc` matching LLVM 22; `panic=unwind` is untested). Unsupported IR and missing
-  symbols are reported upfront per function rather than silently miscompiled.
+- **C, C++, and Rust.** C compiles broadly. C++ works on Arm64 Linux with LLVM's `libc++` and `libc++abi` built as
+  bitcode (`eng/libcxx/build.sh`) and with exceptions
+  ([docs/design/compiler-memory-and-calls.md](docs/design/compiler-memory-and-calls.md#exceptions-of-the-programs-language)),
+  running llama.cpp with native-matching output and passing the 18 tested cases (C++ without exceptions also works on
+  WebAssembly). Rust works with `panic=abort` (`-Zbuild-std=std,panic_abort` on a `rustc` matching LLVM 22;
+  `panic=unwind` is untested). Unsupported IR and missing symbols are reported upfront per function rather than silently
+  miscompiled.
 - **Standalone executables and Native AOT.** `rilica compile --executable` emits a single assembly runnable with
   `dotnet program.dll` (e.g., busybox with 34 applets in 534 KB). Published via `eng/executable/Executable.csproj` with
   Native AOT, it becomes a standalone native binary with no .NET runtime (3.0 MB, ~6 ms startup for `echo`).
@@ -88,6 +90,19 @@ clang --target=aarch64-unknown-linux-musl -nostdinc -isystem "$MUSL/include" \
 
 rilica compile hello.bc "$MUSL/lib/crt1.o" "$MUSL/lib/libc.a" --executable -o hello.dll
 dotnet hello.dll world
+```
+
+For C++, build LLVM's `libc++` and `libc++abi` into the sysroot and link them before `libc.a`:
+
+```sh
+eng/libcxx/build.sh                             # once, and again after rebuilding the musl sysroot
+
+clang++ --target=aarch64-unknown-linux-musl -nostdinc -isystem "$MUSL/include/c++/v1" \
+    -isystem "$MUSL/include" -isystem "$(clang -print-resource-dir)/include" \
+    -O2 -c -emit-llvm shapes.cpp -o shapes.bc
+
+rilica compile shapes.bc "$MUSL/lib/crt1.o" "$MUSL/lib/libc++.a" "$MUSL/lib/libc++abi.a" \
+    "$MUSL/lib/libc.a" --executable -o shapes.dll
 ```
 
 `hello.dll` bundles what it uses from `Rilica.Runtime` and `Rilica.LinuxSyscalls`, writes `hello.runtimeconfig.json`
@@ -302,8 +317,8 @@ dotnet test
   - **Linux:** NuGet `libLLVM` requires `libz3.so.4` (`apt-get install libz3-4`).
   - **macOS:** Apple's clang lacks WebAssembly and NuGet `libLLVM` fails to load; install `brew install llvm@22` and set
     `RILICA_CLANG=/opt/homebrew/opt/llvm@22/bin/clang`.
-- **Whole-program tests.** Require the musl sysroot (`eng/musl/build.sh`) and `wasi-sdk` sysroot
-  (`eng/wasi/fetch-sysroot.sh`); skipped automatically when absent.
+- **Whole-program tests.** Require the musl sysroot (`eng/musl/build.sh`), `wasi-sdk` sysroot
+  (`eng/wasi/fetch-sysroot.sh`), and—for C++ tests—`eng/libcxx/build.sh`; skipped automatically when absent.
 
 Publish `rilica` itself with Native AOT:
 
@@ -319,3 +334,7 @@ An output assembly translates its input program and stays under that program's l
 kernel). The C shims for Rulidot's kernel host ([eng/kernel/rulidot/modules.c](eng/kernel/rulidot/modules.c),
 [hooks.c](eng/kernel/rulidot/hooks.c)) are MIT-licensed. Statically linked assemblies (`--static-link`, `--executable`)
 embed parts of Rilica and must include Rilica's copyright and permission notice.
+
+Output assemblies also contain what the program uses of linked libraries under their respective licenses, which
+redistributors must follow: musl is under the MIT License ([notice](eng/musl/COPYRIGHT)), and LLVM's `libc++` and
+`libc++abi` are under the [Apache License 2.0 with LLVM Exceptions](https://llvm.org/LICENSE.txt).

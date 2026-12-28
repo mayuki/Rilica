@@ -387,6 +387,131 @@ public unsafe class ValuesAtUsesTests
     }
 
     /// <summary>
+    /// Adds up the numbers of tables in a structure in a loop that calls a function, each read at two places, and tells how many times
+    /// the code takes the pointer to the structure.
+    /// </summary>
+    /// <param name="others">How many numbers the loop holds beside them.</param>
+    /// <param name="calls">The chance of a call in a turn, in percent.</param>
+    /// <param name="turns">How often the numbers are read in a turn, by a loop of its own without a call if that is more than once.</param>
+    private static int AddUpAndCompare(int tables, int others = 0, int calls = 100, int turns = 1)
+    {
+        var text = new StringBuilder("""
+            target datalayout = "e-m:e-i8:8:32-i16:16:32-i64:64-i128:128-n32:64-S128"
+            target triple = "aarch64-unknown-linux-musl"
+
+            define internal i64 @step(i64 %x) noinline {
+              %r = xor i64 %x, 29
+              ret i64 %r
+            }
+            define i64 @sum(ptr %state, i64 %n) {
+
+            """);
+        for (int i = 0; i < tables; i++)
+        {
+            text.Append($"  %t{i} = getelementptr inbounds i8, ptr %state, i64 {(i * 64) + 32}\n");
+        }
+
+        text.Append("  br label %loop\nloop:\n  %i = phi i64 [ 0, %0 ], [ %next, %last ]\n  %a = phi i64 [ 0, %0 ], [ %e, %last ]\n");
+        for (int i = 0; i < others; i++)
+        {
+            text.Append($"  %o{i} = phi i64 [ {i}, %0 ], [ %m{i}, %last ]\n");
+        }
+
+        text.Append("  %j = xor i64 %i, 1\n  br label %inner\ninner:\n");
+        text.Append(turns == 1 ? "  %s0 = add i64 %a, 1\n" : $"  %b = phi i64 [ %a, %loop ], [ %s{tables}, %inner ]\n  %k = phi i64 [ 0, %loop ], [ %l, %inner ]\n  %s0 = add i64 %b, 1\n");
+        for (int i = 0; i < tables; i++)
+        {
+            text.Append($"""
+                  %p{i} = getelementptr inbounds i64, ptr %t{i}, i64 %i
+                  %v{i} = load i64, ptr %p{i}, align 8
+                  %q{i} = getelementptr inbounds i64, ptr %t{i}, i64 %j
+                  %w{i} = load i64, ptr %q{i}, align 8
+                  %x{i} = mul i64 %v{i}, %w{i}
+                  %s{i + 1} = add i64 %s{i}, %x{i}
+
+                """);
+        }
+
+        text.Append(turns == 1 ? "  br label %rest\n" : $"  %l = add i64 %k, 1\n  %more = icmp ne i64 %l, {turns}\n  br i1 %more, label %inner, label %rest\n");
+        text.Append($"""
+            rest:
+              %low = and i64 %i, 7
+              %is = icmp ult i64 %low, {(calls == 100 ? 8 : 1)}
+              br i1 %is, label %call, label %last, !prof !0
+            call:
+              %c = call i64 @step(i64 %s{tables})
+              br label %last
+            last:
+              %e = phi i64 [ %s{tables}, %rest ], [ %c, %call ]
+
+            """);
+        for (int i = 0; i < others; i++)
+        {
+            text.Append($"  %m{i} = mul i64 %o{(i + 1) % others}, {(2 * i) + 3}\n");
+        }
+
+        text.Append("  %next = add i64 %i, 1\n  %again = icmp ne i64 %next, %n\n  br i1 %again, label %loop, label %done\ndone:\n  %r0 = add i64 %e, 0\n");
+        for (int i = 0; i < others; i++)
+        {
+            text.Append($"  %r{i + 1} = xor i64 %r{i}, %m{i}\n");
+        }
+
+        text.Append($$"""
+              ret i64 %r{{others}}
+            }
+            !0 = !{!"branch_weights", i32 {{calls}}, i32 {{100 - calls}}}
+
+            """);
+        using var program = CompiledProgram.Build([ModuleLoader.Load(Encoding.UTF8.GetBytes(text.ToString()), "sum.ll")], new CompiledProgram.Options
+        {
+            Link = static options => options.AddressModel = AddressModel.Host,
+        });
+        long[] state = [.. Enumerable.Range(0, 4 + (8 * tables)).Select(static i => (i * 7L) + 3)];
+        long expected = 0;
+        long[] values = [.. Enumerable.Range(0, others)];
+        for (int i = 0; i < 8; i++)
+        {
+            for (int turn = 0; turn < turns; turn++)
+            {
+                expected++;
+                for (int table = 0; table < tables; table++)
+                {
+                    expected += state[4 + (table * 8) + i] * state[4 + (table * 8) + (i ^ 1)];
+                }
+            }
+
+            expected = calls == 100 || i == 0 ? expected ^ 29 : expected;
+            values = [.. values.Select((_, k) => unchecked(values[(k + 1) % others] * ((2 * k) + 3)))];
+        }
+
+        fixed (long* p = state)
+        {
+            Assert.Equal(values.Aggregate(expected, static (all, one) => all ^ one), program.Call<long>("sum", (nint)p, 8L));
+        }
+
+        return MethodCode.Of(program, "sum").CountOf(OpCodes.Ldarg_0);
+    }
+
+    [Fact]
+    public void ATableInAStructureIsAtEachUseWhereCallsLeaveNoRegisters()
+    {
+        // A call keeps ten registers of Arm64: the tables would be in memory over it, and what the loop changes too
+        Assert.Equal(2 * 12, AddUpAndCompare(tables: 12));
+        Assert.Equal(2 * 3, AddUpAndCompare(tables: 3, others: 8));
+    }
+
+    [Fact]
+    public void ATableInAStructureIsKeptInOtherLoops()
+    {
+        // Where there are registers for all, where a call is rare, in a loop without calls inside of one with them, and where the pointer to
+        // the structure would be held in the place of its one table
+        Assert.Equal(4, AddUpAndCompare(tables: 4));
+        Assert.Equal(12, AddUpAndCompare(tables: 12, calls: 5));
+        Assert.Equal(12, AddUpAndCompare(tables: 12, turns: 3));
+        Assert.Equal(1, AddUpAndCompare(tables: 1, others: 14));
+    }
+
+    /// <summary>
     /// Counts the numbers of a list in a table (<c>table[list[i]] += i</c>), beside other values that the loop needs in every turn, and
     /// tells how many times the code multiplies an index by the size of an element.
     /// </summary>
