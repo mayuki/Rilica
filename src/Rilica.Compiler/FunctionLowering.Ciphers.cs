@@ -65,7 +65,7 @@ internal sealed partial class FunctionLowering
     /// <param name="steps">How many instructions to look through. They are of the block, so that a loop computes nothing that it did not.</param>
     private (Value Vector, bool IsUpper)? HalfOf(Value number, Computation by, int steps)
     {
-        if (steps == 0 || number is not Instruction { Type.Size: 8 } instruction)
+        if (steps == 0 || number is not Instruction instruction || SizeOf(number) != 8)
         {
             return null;
         }
@@ -77,10 +77,10 @@ internal sealed partial class FunctionLowering
             case { Op: Opcode.ExtractElement } when operands is [{ Type: VectorType { Count: 2 } } vector, ConstantInt { Value: var place }] && place < 2:
                 return isNear && place == 0 && WidenedIn(vector) is { } lower && HalfOf(lower, by, steps - 1) is { } half ? half : (Halves(vector), place != 0);
 
-            case ShuffleVectorInst { Mask: var mask } when operands[0].Type.Size == 16 && (mask[0] == 0 || mask[0] == mask.Length) && IsInOrder(mask):
+            case ShuffleVectorInst { Mask: var mask } when SizeOf(operands[0]) == 16 && (mask[0] == 0 || mask[0] == mask.Length) && IsInOrder(mask):
                 return (Halves(operands[0]), mask[0] != 0);
 
-            case { Op: Opcode.BitCast } or { Op: Opcode.ExtractElement } when isNear && operands[0].Type is not VectorType { Size: > 8 }:
+            case { Op: Opcode.BitCast } or { Op: Opcode.ExtractElement } when isNear && SizeOf(operands[0]) == 8:
                 return HalfOf(operands[0], by, steps - 1);
 
             case { Op: Opcode.InsertElement, Type: VectorType { Count: 1 } } when isNear:
@@ -109,20 +109,25 @@ internal sealed partial class FunctionLowering
         }
 
         // What a vector of 128 bits has as its lower half, where it was made of that
-        static Value? WidenedIn(Value vector)
+        Value? WidenedIn(Value vector)
         {
-            while (vector is Instruction { Op: Opcode.BitCast, Operands: [{ Type.Size: 16 } from] })
+            // (casts that nothing comes to may be made of each other)
+            for (int i = 0; i < steps && vector is Instruction { Op: Opcode.BitCast }; i++)
             {
-                vector = from;
+                vector = ((Instruction)vector).Operands[0];
             }
 
-            return vector switch
+            var lowest = vector switch
             {
-                ShuffleVectorInst { Operands: [{ Type.Size: 8 } half, _], Mask: [0, ..] mask } when IsInOrder(mask.AsSpan(0, mask.Length / 2)) => half,
-                Instruction { Op: Opcode.InsertElement, Operands: [_, { Type.Size: 8 } lowest, ConstantInt { IsZero: true }] } => lowest,
+                ShuffleVectorInst { Operands: [var half, _], Mask: [0, ..] mask } when IsInOrder(mask.AsSpan(0, mask.Length / 2)) => half,
+                Instruction { Op: Opcode.InsertElement, Operands: [_, var element, ConstantInt { IsZero: true }] } => element,
                 _ => null,
             };
+            return lowest is not null && SizeOf(lowest) == 8 ? lowest : null;
         }
+
+        // How many bytes are a value's own. (A vector of three elements takes as much room as one of four, but it has no fourth)
+        static int SizeOf(Value value) => value.Type is VectorType ? ShuffleCombining.SizeOf(value.Type) : BitsOf(value.Type) / 8;
     }
 
     /// <summary>
