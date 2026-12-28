@@ -48,6 +48,12 @@ internal static class CallingConvention
         .. Enumerable.Range(Registers.FirstVector + 16, 16),
     ];
 
+    /// <summary>
+    /// Whether a general register is one that a function of C keeps for its caller. Functions in machine code that only others
+    /// in machine code call need not.
+    /// </summary>
+    public static bool IsKept(int register) => register is >= 19 and < Registers.LinkRegister;
+
     /// <summary>Finds the place of each argument.</summary>
     /// <param name="attributes">What is said of the parameters, or nothing of the last ones.</param>
     /// <param name="stackSize">The bytes of the stack that arguments are in.</param>

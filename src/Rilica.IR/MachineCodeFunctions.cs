@@ -48,6 +48,12 @@ public static class MachineCodeFunctions
     /// </summary>
     public const string Illegal = Prefix + "illegal";
 
+    /// <summary>
+    /// <c>void rilica.machine.expect(i64 value, i64 expected)</c>: says that a value is the one that the code around it was
+    /// translated for. If it is another, the program ends.
+    /// </summary>
+    public const string Expect = Prefix + "expect";
+
     /// <summary><c>i64 rilica.machine.clock()</c>: a count that grows with the time, the same for all threads.</summary>
     public const string Clock = Prefix + "clock";
 

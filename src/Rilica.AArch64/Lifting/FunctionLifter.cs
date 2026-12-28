@@ -27,6 +27,12 @@ internal interface ILiftingContext
     Callee CalleeOf(MachineCodeObject source, Reference? reference);
 
     /// <summary>
+    /// Whether a call may come back, as far as that is known before what it calls is translated. A compiler writes nothing
+    /// after one that does not, and what is there is of something else.
+    /// </summary>
+    bool ComesBack(MachineCodeObject source, Reference? called);
+
+    /// <summary>
     /// A function that calls one of C with the registers and the stack that it is given, a block and a number, for a caller
     /// that can have no memory of its own for it.
     /// </summary>
@@ -56,6 +62,12 @@ internal interface ILiftingContext
 
     /// <summary>Notes that a jump or a call goes by an element of a table, which need not be there for it any more.</summary>
     void NoteTable(ElfSection section, long offset, bool isOfCall);
+
+    /// <summary>
+    /// Notes that a jump by a table goes by distances from a place in the code. Whoever has the address of it has it for this
+    /// jump, whatever else the register with it is handed to.
+    /// </summary>
+    void NoteBase(CodePlace place);
 
     /// <summary>
     /// Notes what a function that was translated hands to others in the block of registers: what it takes when it begins, what
@@ -121,9 +133,9 @@ internal sealed partial class FunctionLifter
         public static readonly Findings None = new(new HashSet<(int, int)>(), Stack: null, new Dictionary<CodePlace, (string, string?)>());
     }
 
-    private FunctionLifter(ILiftingContext context, MachineCodeObject source, CodeGraph graph, Function function, Findings findings)
+    private FunctionLifter(ILiftingContext context, MachineCodeObject source, CodeGraph graph, Function function, IReadOnlyDictionary<RegisterAt, Reference?> expected, Findings findings)
     {
-        (_context, _source, _graph, _function, _findings) = (context, source, graph, function, findings);
+        (_context, _source, _graph, _function, _expected, _findings) = (context, source, graph, function, expected, findings);
         _result = CallingConvention.Result(function.FunctionType.Return);
         _build = new InstructionBuilder(context.Builtin);
         _checkedBefore = FindChecks(graph);
@@ -178,26 +190,28 @@ internal sealed partial class FunctionLifter
     {
         // Where a jump goes shows once the function is translated, and there may be more of it then
         Dictionary<CodePlace, List<CodePlace>> jumps = [], calls = [];
-        HashSet<CodePlace> callsOfAny = [], parts = [];
-        var graph = CodeGraph.Of(source, entry, jumps, calls, parts);
+        HashSet<CodePlace> callsOfAny = [], parts = [], lastCalls = [];
+        Dictionary<RegisterAt, Reference?> expected = [];
+        var graph = Follow();
         var findings = Findings.None;
         while (true)
         {
             function.Blocks.Clear();
-            var lifter = new FunctionLifter(context, source, graph, function, findings);
+            var lifter = new FunctionLifter(context, source, graph, function, expected, findings);
             var found = lifter.Run();
-            bool isMistaken = lifter._mistakenCalls.Count > 0;
+            bool isMistaken = lifter._mistakenCalls.Count > 0 || !lastCalls.IsSupersetOf(lifter._lastCalls);
             if (isMistaken)
             {
-                // (what else was found may be so only with these calls)
+                // (what else was found may be so only with these calls, or with the code after those that do not come back)
                 callsOfAny.UnionWith(lifter._mistakenCalls);
+                lastCalls.UnionWith(lifter._lastCalls);
                 jumps.Clear();
                 calls.Clear();
             }
 
-            if (isMistaken || lifter.FindJumps(jumps) | lifter.FindCallees(calls, callsOfAny))
+            if (isMistaken || lifter.FindJumps(jumps, expected) | lifter.FindCallees(calls, callsOfAny))
             {
-                (graph, findings) = (CodeGraph.Of(source, entry, jumps, calls, parts), Findings.None);
+                (graph, findings) = (Follow(), Findings.None);
                 continue;
             }
 
@@ -217,7 +231,7 @@ internal sealed partial class FunctionLifter
             }
             else if (lifter.FindParts(parts))
             {
-                (graph, findings) = (CodeGraph.Of(source, entry, jumps, calls, parts), Findings.None);
+                (graph, findings) = (Follow(), Findings.None);
             }
             else
             {
@@ -226,6 +240,9 @@ internal sealed partial class FunctionLifter
                 return lifter.Summary();
             }
         }
+
+        CodeGraph Follow() => CodeGraph.Of(
+            source, entry, jumps, calls, parts, (at, call) => !lastCalls.Contains(at) && context.ComesBack(source, source.ReferenceOf(at, call)));
     }
 
     private Findings Run()
@@ -282,7 +299,7 @@ internal sealed partial class FunctionLifter
     private Value Known(Value value)
     {
         value = Registers.Replaced(value, _replaced);
-        return _isGuessing ? BeforeCalls(value) : value;
+        return _guess == Guess.None ? value : BeforeCalls(value);
     }
 
     /// <summary>The name of a relocation as a message has it.</summary>
