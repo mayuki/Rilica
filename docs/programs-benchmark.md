@@ -1190,7 +1190,8 @@ machine (a Xeon, .NET 11.0.1, the least of three runs), the paths that this chan
 | `jpeg.pencode` | 10.4 ms | 0.91 | 0.88 | 0.81 |
 | `jpeg.aencode` | 8.6 ms | 0.88 | 0.95 | 0.82 |
 
-Over 49 paths of eight programs it is 0.91, and 0.88 with `x86-64-v3`.
+Over 49 paths of eight programs it is 0.91, and 0.88 with `x86-64-v3`. What the JIT gains beyond that is AVX-512, which this
+machine has: with `DOTNET_EnableAVX512=0` it takes as long as Native AOT does.
 
 The bytes it makes of music differ between AArch64 and the others: its functions of `arm_neon.h` add the products of
 two rows of numbers up in another order than the ones in C do. What it makes of speech is the same everywhere. It is compiled with
