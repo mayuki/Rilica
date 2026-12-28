@@ -320,6 +320,8 @@ When the assembly will only run under Native AOT, pass two options to `rilica co
 splitting large functions for the JIT, and `--widest-vector 128`, since the SDK takes x64 to have no wider vectors
 unless it is told of more ([Vectors](docs/design.md#vectors)). The [program benchmark](docs/programs-benchmark.md) does
 this for `aot` by default. For assemblies that will also run under the JIT, keep the usual compiler defaults.
+If the program is only for x64 processors with AVX2 and FMA, `-p:IlcInstructionSet=x86-64-v3` of the SDK is worth giving to
+`dotnet publish`, most of all for sound and other work with floating point ([what it gives](docs/programs-benchmark.md#sound)).
 On Arm64, whose vectors have 128 bits, `--widest-vector 128` is for the JIT as well.
 For Apple's processors `-mtune=apple-m1` is worth giving to clang: its loops of vectors are longer then, and the code runs
 everywhere as before ([what it gives](docs/programs-benchmark.md#images-on-arm64)).
