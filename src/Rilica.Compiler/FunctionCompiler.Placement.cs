@@ -372,7 +372,7 @@ internal sealed partial class FunctionCompiler
                 or "roundeven" or "minimum" or "maximum" or "minimumnum" or "maximumnum" or "fma" or "canonicalize" or "powi"
                 or "lrint" or "llrint" or "lround" or "llround" or "fptosi.sat" or "fptoui.sat" or "is.fpclass" or "scmp" or "ucmp"
                 or "wasm.memory.size" or "threadlocal.address" or "prefetch" => Effects.None,
-            ChecksumLoops.Turns => Effects.None,
+            ChecksumLoops.Turns or CutProducts.Product or CutProducts.Factor => Effects.None,
             ChecksumLoops.Words or VectorIdioms.LoadPoints => Effects.Reads,
             VectorIdioms.StorePoints or VectorIdioms.StorePoint => Effects.Writes,
             FunctionLowering.OneTable or IntegersOfTwoWords.UnsignedProduct or IntegersOfTwoWords.SignedProduct or IntegersOfTwoWords.Joined => Effects.None,
