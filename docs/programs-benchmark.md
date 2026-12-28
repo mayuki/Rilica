@@ -253,7 +253,9 @@ profile is worth most to SQLite (its inserts 1.41 for 1.80, its paths 1.2 to 1.4
 compression at level 9 (1.22 for 1.30), and costs bzip2's compression (1.50 for 1.23). So an assembly is run as .NET runs it
 by default.
 
-**Compiled ahead (Native AOT).** This five-run comparison used the earlier benchmark command
+### Compiled ahead (Native AOT)
+
+This five-run comparison used the earlier benchmark command
 `eng/bench/programs.sh --runs 5 native rilica aot "aot-whole=aot --whole-functions" wasmtime node`. `aot` is the
 assembly and its host as one executable, `aot-whole` the same with no function compiled as several methods. The
 first column is the least of the runs compiled for the host, the others are the least against it.
@@ -362,7 +364,9 @@ against it.
   version of the compiler ahead now; it was .NET 10's, where `rilica` ran on .NET 11, and the two made code that
   takes the same time (0.99 to 1.00 over LZ4 and Zstandard).
 
-**The JIT's tiers and one function.** Why bzip2's compression is slow under the JIT alone was looked into again,
+### The JIT's tiers and one function
+
+Why bzip2's compression is slow under the JIT alone was looked into again,
 with the samples laid over every version of a method that the JIT made in a run.
 
 - **The code that runs was compiled for a loop, with the counts of the loop before it.** `BZ2_blockSort` (the

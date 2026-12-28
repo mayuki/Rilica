@@ -10,7 +10,7 @@
 |---|---|
 | Integer up to 32 bits | `int32`; bits above its width are undefined until an operation inspects them |
 | 33-to-64-bit integer | `int64` |
-| Pointer | `int64`, or `int32` in 32-bit-pointer programs (The width of a pointer, below) |
+| Pointer | `int64`, or `int32` in 32-bit-pointer programs ([The width of a pointer](compiler-memory-and-calls.md#the-width-of-a-pointer)) |
 | 65-to-127-bit integer | `System.UInt128`, via helpers |
 | 128-bit integer | Two `int64` values; `System.UInt128` for arguments, return values, and helper operations |
 | Integer wider than 128 bits | One `int64` per 64-bit word |
@@ -56,12 +56,12 @@ to two shifts and an `or`. 8- and 16-bit min/max are branchless: the 32-bit diff
 unpredictable; a 9-point sorting filter runs in 0.35 of its previous time.
 
 The target local is the value's own local (`FunctionCompiler.TryEmitChoice`), and selected values are never evaluated
-inline at their use (Where values are held). The JIT spills non-empty evaluation stacks across branches
-(`impImportBlock`, "If the stack is non-empty, we might have to spill its contents"), and sharing one select local across
-a method creates a variable with many definitions. When the target local already holds one of the two operands (as in a
-conditionally assigned variable), only the other operand is assigned. An inline operand goes through a per-method scratch
-local (`RentScratch`), as does the result when an operand reads from the result's own local. Split method parts never
-pass shared scratch locals across boundaries.
+inline at their use ([Where values are held](#where-values-are-held)). The JIT spills non-empty evaluation stacks across
+branches (`impImportBlock`, "If the stack is non-empty, we might have to spill its contents"), and sharing one select
+local across a method creates a variable with many definitions. When the target local already holds one of the two
+operands (as in a conditionally assigned variable), only the other operand is assigned. An inline operand goes through a
+per-method scratch local (`RentScratch`), as does the result when an operand reads from the result's own local. Split
+method parts never pass shared scratch locals across boundaries.
 
 A `select` between two conditions that is not branched on (`select a, true, b`, emitted for `a || b` when `b` might be
 poison) compiles to `or` or `and`: both inputs are already evaluated, avoiding a data-dependent branch; the JIT emits
@@ -195,11 +195,12 @@ On WebAssembly, clang supports half only in memory (`__fp16`) via intrinsics (`l
 same conversions.
 
 **`<math.h>` functions.** Exact operations compile to .NET methods: `sqrt`, `fabs`, `fma`, rounding functions,
-`copysign`, min/max, `ldexp`, `lrint`, saturating conversions (`llvm.fptosi.sat`), and classification (`llvm.is.fpclass`).
-`llvm.powi` multiplies in compiler-rt's order so its last bit matches. Inexact functions (`sin`, `exp`, `log`, `pow`,
-...) call the linked C library when present (The linker, above), giving identical, host-independent digits matching
-WebAssembly runtimes. Without a C library, they fall back to .NET's `Math` (host-dependent last digit). For `fp128`,
-only the C library is available; without it, the intrinsic is reported as unsupported.
+`copysign`, min/max, `ldexp`, `lrint`, saturating conversions (`llvm.fptosi.sat`), and classification
+(`llvm.is.fpclass`). `llvm.powi` multiplies in compiler-rt's order so its last bit matches. Inexact functions (`sin`,
+`exp`, `log`, `pow`, ...) call the linked C library when present
+([The linker](ir-and-linker.md#the-linker-rilicalinker)), giving identical, host-independent digits matching WebAssembly
+runtimes. Without a C library, they fall back to .NET's `Math` (host-dependent last digit). For `fp128`, only the C
+library is available; without it, the intrinsic is reported as unsupported.
 
 ## Vectors
 
@@ -432,13 +433,14 @@ Known limitations:
 
 ## Inlining
 
-By itself, the JIT inlines almost no program functions into one another. In a kernel it inlined at only 6% of call
-sites (1% of dynamic calls): it considers methods up to 100 bytes of CIL when its heuristic deems them worthwhile, and a
+By itself, the JIT inlines almost no program functions into one another. In a kernel it inlined at only 6% of call sites
+(1% of dynamic calls): it considers methods up to 100 bytes of CIL when its heuristic deems them worthwhile, and a
 single memory access here is about a dozen bytes. Five in six calls target a function too large for the JIT, and most of
 the rest target one it considers unprofitable (`mutex_lock`, 66 bytes). The C compiler has already inlined within each
 file; what remains is whole-program inlining, as performed by a linker pass or by Binaryen for a WebAssembly kernel.
-(`--lto` is LLVM's whole-program pass and optimizes functions further: Link-time optimization. Method attributes apply
-to what `--lto` leaves, and both combine.)
+(`--lto` is LLVM's whole-program pass and optimizes functions further:
+[Link-time optimization](ir-and-linker.md#link-time-optimization). Method attributes apply to what `--lto` leaves, and
+both combine.)
 
 `InliningPlan` (`CompilerOptions.Inlining`, disabled with `--no-inlining`) annotates methods as follows:
 
@@ -480,7 +482,8 @@ Inlining annotations are included in the code hash identifying an assembly for R
 code for one configuration from being reused for another.
 
 Inlined functions have no stack frame of their own in stack traces, just like inlined .NET methods: the frame shows the
-caller at the call line (The lines of the source). `--no-inlining` preserves per-function frames.
+caller at the call line ([The lines of the source](#the-lines-of-the-source)). `--no-inlining` preserves per-function
+frames.
 
 ## Register globals
 
@@ -538,7 +541,7 @@ Operations without an `Interlocked` method use a compare-and-exchange loop in th
 Floating-point loops compare raw bits because `NaN != NaN` would loop indefinitely.
 
 In single-threaded mode, `cmpxchg` compiles to a load, a conditional branch on comparison, and a store on the equal
-branch (A branch on a comparison, below).
+branch ([A branch on a comparison](#a-branch-on-a-comparison)).
 
 ## Where values are held
 
@@ -702,8 +705,9 @@ Methods should minimize locals: the JIT tracks a fixed number well and optimizes
   bzip2's resumable decoder dropped from 105,029 bytes of CIL and 2,086 locals to 21,295 bytes and 88 locals.
 
 The UP kernel had at most 246 locals per method even before phi coalescing (9.7 on average, including 1.7 cached
-masked-pointer offsets: The offset of a masked pointer is kept), and no method hits any limit where the JIT disables
-optimization. `KeepValuesOnStack` and `ShareLocals` disable these passes for compiler diagnostics.
+masked-pointer offsets: "Caching masked pointer offsets" under
+[The width of a pointer](compiler-memory-and-calls.md#the-width-of-a-pointer)), and no method hits any limit where the
+JIT disables optimization. `KeepValuesOnStack` and `ShareLocals` disable these passes for compiler diagnostics.
 
 ## A function as several methods
 
@@ -778,14 +782,14 @@ not split in linear-memory programs because they have no transfer frame.
 
 These limits apply only to runtime JIT compilation; AOT compilers (Native AOT, crossgen2) ignore them. Assemblies
 compiled solely ahead of time benefit from `--whole-functions`: SQLite's paths run in 0.93 of their time
-([programs-benchmark.md](../programs-benchmark.md), Compiled ahead).
+([Compiled ahead](../programs-benchmark.md#compiled-ahead-native-aot)).
 
 ## The JIT's tiers
 
 The compiler does not override runtime tiering, so methods follow the standard lifecycle: unoptimized tier-0 initially,
 call counting for hot methods, tier-1 recompilation with dynamic PGO, and on-stack replacement (OSR) for long-running
 loops. Marking a method `MethodImplOptions.AggressiveOptimization` bypasses tier-0, OSR, and profiling. No method is
-marked, based on [programs-benchmark.md](../programs-benchmark.md) (The JIT's tiers and a function, there):
+marked, based on [The JIT's tiers and one function](../programs-benchmark.md#the-jits-tiers-and-one-function):
 
 - **Dynamic PGO outweighs its overhead.** With profiling, the JIT keeps hot-block values in registers: in LZ4's
   compressor, 14% of samples hit frame-access instructions with PGO vs. 27% without; SQLite's bytecode loop takes 5 ms
@@ -799,7 +803,7 @@ marked, based on [programs-benchmark.md](../programs-benchmark.md) (The JIT's ti
 ReadyToRun precompilation provides both benefits: methods run optimized code from the first call, collect counts in
 optimized code, and recompile with full-call profiles without OSR. Under ReadyToRun, bzip2 compresses in 0.82x time
 while other programs remain just as fast; Rulidot precompiles kernels this way for its containers
-([kernel.md](../kernel.md), Speed).
+([Speed](../kernel.md#speed) in kernel.md).
 
 For JIT-only runs, call-counting and OSR timing can also be tuned independently.
 [The measurements](../programs-benchmark.md#packed-subtraction-and-jit-timing) include a configuration that adjusts
@@ -863,9 +867,10 @@ than 10 live integers and pointers:
 
 - **Per-instruction changing values are spilled around calls:** stored to memory before a call and reloaded afterward,
   so the local itself is never live across calls and can use any register. Values are not re-stored until modified, and
-  are reloaded only where some path reaches a use before another call. Calls to split method parts (A function as
-  several methods, below) count as calls unless the part returns the value. Values computed for the current instruction
-  before the `switch` (notably its opcode) receive the same treatment when needed after a call.
+  are reloaded only where some path reaches a use before another call. Calls to split method parts
+  ([A function as several methods](#a-function-as-several-methods)) count as calls unless the part returns the value.
+  Values computed for the current instruction before the `switch` (notably its opcode) receive the same treatment when
+  needed after a call.
 - **Loop-invariant values stay in memory:** each use loads them directly. Any later loop continuing from such a value
   after the interpreter finishes (`for (p = buffer; p < top; p++) release(p)`) gets its own local instead of spilling
   each iteration.
@@ -913,8 +918,9 @@ OpenJPEG's `opj_t1_cblk_encode_processor` (44 such calls, up to 38 live values) 
 evaluates both and branches on `and i1` (or `select` if the second might be poison; `or` for `||`). Emitted literally,
 each comparison produces 0 or 1 in a register, combines them, and tests the result: eight instructions on x64 instead of
 the four for two comparisons and jumps. The JIT does not split such conditions. Therefore, when a conditional branch's
-inline condition (Where values are held: single use in the same block) is `and`, `or`, or such a `select`,
-`FunctionCompiler.EmitJumpIf` emits separate branches recursively, inverting the branch for `xor` with `true`:
+inline condition ([Where values are held](#where-values-are-held): single use in the same block) is `and`, `or`, or such
+a `select`, `FunctionCompiler.EmitJumpIf` emits separate branches recursively, inverting the branch for `xor` with
+`true`:
 
 ```text
 br (and (icmp eq a, 0), (icmp slt b, c)), then, else
@@ -922,18 +928,19 @@ br (and (icmp eq a, 0), (icmp slt b, c)), then, else
                               then: ...
 ```
 
-(Each half compiles to a compare-and-branch instruction, and `then` is the fall-through block: A branch on a comparison,
-below.)
+(Each half compiles to a compare-and-branch instruction, and `then` is the fall-through block:
+[A branch on a comparison](#a-branch-on-a-comparison).)
 
 Because splitting evaluates the second half only when the first leaves the outcome open, it applies only when nothing
 computed inline for the second half has side effects: no call, store, atomic op, or volatile load. Skipping a plain load
 is safe—it has no side effects and IR placed it there only because it could run safely. Evaluating the first half first
 reverses `select` operand order (where the condition is last), which is also safe because inline values cannot modify
-what one another reads (Where values are held). Multi-use conditions remain in a local and branch as before.
+what one another reads ([Where values are held](#where-values-are-held)). Multi-use conditions remain in a local and
+branch as before.
 
-Across the twelve measured paths ([kernel.md](../kernel.md), Counted), a `<= 4 GiB` kernel executes 1.7% fewer
-instructions in 2% fewer cycles (with 1.3% more branches and no extra mispredictions); a masking kernel executes 1.5%
-fewer instructions in the same cycles.
+Across the twelve measured paths ([Counted](../kernel.md#counted)), a `<= 4 GiB` kernel executes 1.7% fewer instructions
+in 2% fewer cycles (with 1.3% more branches and no extra mispredictions); a masking kernel executes 1.5% fewer
+instructions in the same cycles.
 
 ## A branch on a comparison
 
@@ -953,18 +960,18 @@ comparison (`TryEmitCompareJump`), the compiler:
   between the jumps.)
 
 This shrinks kernel CIL by 5% (10.31 MB to 9.78 MB for one CPU, 11.65 MB to 11.06 MB for multiple CPUs), bringing 106
-more functions under 100 bytes for inlining (Inlining).
+more functions under 100 bytes for [inlining](#inlining).
 
 **Known 0/1 booleans.** Because an `i1` lives in an `int32` with undefined upper bits, branching on a non-comparison
 boolean normally tests `value & 1`. `KnownExtension` recognizes values guaranteed to be 0 or 1—`cmpxchg` success flags
 and overflow-intrinsic flags (both produced by comparisons), plus phis and `select`s of such values—and omits the mask,
 allowing the JIT to recognize repeated tests of the same value.
 
-**Single-threaded `cmpxchg`** (Atomic operations) lowers to a load, comparison, and store. Previously, storing the
-comparison result in a local, testing it for the store, and testing it again in the usual following branch
-(`if (!try_cmpxchg(...))` lock fast paths) caused the JIT to materialize a flag and test it twice. Now it branches
-directly on the comparison, setting the local to 1 on the storing path and 0 on the other, letting the JIT propagate
-constants to the following branch. Acquiring an uncontended mutex:
+**Single-threaded `cmpxchg`** ([Atomic operations](#atomic-operations)) lowers to a load, comparison, and store.
+Previously, storing the comparison result in a local, testing it for the store, and testing it again in the usual
+following branch (`if (!try_cmpxchg(...))` lock fast paths) caused the JIT to materialize a flag and test it twice. Now
+it branches directly on the comparison, setting the local to 1 on the storing path and 0 on the other, letting the JIT
+propagate constants to the following branch. Acquiring an uncontended mutex:
 
 ```text
 cmp qword ptr [rax], 0; sete cl; movzx rcx, cl; test ecx, ecx; je L1; mov [rax], rdx; L1: test cl, 1; jne done
@@ -973,7 +980,7 @@ cmp qword ptr [rax], 0; jne slow; mov [rax], rdx
 
 Across all fully optimized x64 JIT code for the UP kernel, this cuts instructions by 0.97% (3,043,633 to 3,014,252) and
 eliminates 6,300 of 8,600 flag-materialization sites. System calls execute 0.2 to 0.7% fewer instructions
-([kernel.md](../kernel.md), Counted), entirely from this optimization (fused compare-and-branch affects only CIL size).
+([Counted](../kernel.md#counted)), entirely from this optimization (fused compare-and-branch affects only CIL size).
 
 ## The lines of the source
 

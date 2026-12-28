@@ -17,10 +17,10 @@ is the narrower fallback: the rest of the objects remain in the program. Machine
 option.
 
 **Precompiled C libraries**, such as those from a musl-based Linux distribution (`libz.a`), consist entirely of machine
-code and work the same way. Precompiled zlib, bzip2, expat, SQLite, and mbedTLS from such a distribution produce the same
-results as on hardware. This mode is for when source code is unavailable: the generated CIL is 17 to 45 times larger than
-the machine code, because every call passes registers explicitly and compiler type information is gone. Unsupported
-features of such libraries are listed [at the end](../design.md#what-is-not-there-yet).
+code and work the same way. Precompiled zlib, bzip2, expat, SQLite, and mbedTLS from such a distribution produce the
+same results as on hardware. This mode is for when source code is unavailable: the generated CIL is 17 to 45 times
+larger than the machine code, because every call passes registers explicitly and compiler type information is gone.
+Unsupported features of such libraries are listed under [What is not there yet](../design.md#what-is-not-there-yet).
 
 As with any linker, a machine-code object carries the same weight as a C module, silently following standard resolution
 rules: its definitions override weak C definitions, an earlier machine-code archive member beats a later C member, and
@@ -163,13 +163,13 @@ callers. Address-taken functions retain all registers.
 - **A branch to another function** lowers to a call followed by a return. It is not a tail call, though it does not grow
   the machine stack.
 - **Indirect calls through a register** (`blr`) to a known address become direct calls, and calls through a table of the
-  object's own functions become a `switch` of direct calls (below). For any other indirect call, neither whether the
-  target is C or machine code nor its calling shape is known statically. The function-table type ID alone is insufficient:
-  a pointer in `x0` and a struct-return pointer in `x8` share the same type ID. Every address-taken C function therefore
-  records a call-shape ID—capturing its type and parameter attributes—in its table entry (`Function.CallShape`), and one
-  program-wide dispatcher invokes the target using a typed call for each C shape or the register-block ABI for machine
-  code. Assembly functions declared in C get the call shape of that declaration, so values returned in other registers are
-  lost.
+  object's own functions become a `switch` of direct calls, as described later in this section. For any other indirect
+  call, neither whether the target is C or machine code nor its calling shape is known statically. The function-table
+  type ID alone is insufficient: a pointer in `x0` and a struct-return pointer in `x8` share the same type ID. Every
+  address-taken C function therefore records a call-shape ID—capturing its type and parameter attributes—in its table
+  entry (`Function.CallShape`), and one program-wide dispatcher invokes the target using a typed call for each C shape
+  or the register-block ABI for machine code. Assembly functions declared in C get the call shape of that declaration,
+  so values returned in other registers are lost.
 - **Indirect C calls to undeclared machine-code functions**: OpenSSL's assembly selects a CPU-specific function and stores
   its address in a C struct. Hardware relies solely on the caller's signature, so each such call signature gets an adapter
   (`CallInst.ForMachineCode`) that marshals arguments into registers and onto the stack. It runs when the table entry's

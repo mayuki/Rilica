@@ -15,10 +15,11 @@ and `Makefile` are not run; for the C files they only generate three headers and
 Files under `eng/musl/arch` and `eng/musl/src` replace musl's AArch64 assembly files of the same name with C
 implementations:
 
-- **System calls** (`syscall_arch.h`) invoke `__rilica_syscall(n, a, b, c, d, e, f)`, an undefined imported function
-  and the library's only host import unless it uses the host's `malloc` (below). All library calls first go through
-  `__rilica_call_host` (which lifted machine code can also call by name and signature): it attaches threads new to the
-  library and dispatches [signal](#signals) handlers.
+- **System calls** (`syscall_arch.h`) invoke `__rilica_syscall(n, a, b, c, d, e, f)`, an undefined imported function and
+  the library's only host import unless it uses the host's `malloc`
+  ([A `malloc` that is .NET's](#a-malloc-that-is-nets)). All library calls first go through `__rilica_call_host` (which
+  lifted machine code can also call by name and signature): it attaches threads new to the library and dispatches
+  [signal](#signals) handlers.
 - **Signals** (`sigaction.c`, `pthread_cancel.c`, `syscall_cp.c`) use musl's implementations except that the library
   itself invokes handlers when the host indicates one in a syscall result. When musl briefly blocks all signals for
   internal use (`block.c`), it marks the call so the host does not treat it as a request by the program.
@@ -76,17 +77,18 @@ fail to compile with Clang, and `vfork` (predeclared by Clang in C mode) is decl
 function to check which ones work.
 
 Where musl has both C and assembly versions (`sqrt`, `fma`), the C version is compiled, except for `memcpy`, `memmove`,
-`memset`, and `memcmp`: the first three use .NET's block operations, just as Clang lowers calls in user code (Blocks,
-above). Because musl is compiled without Clang recognizing standard library functions, `fwrite` and similar routines
-call musl's own; musl's C `memcpy` takes about 38 instructions for short copies with poorly predicted branches.
-`memcmp` (whose C version compares byte by byte) calls `rilica.memory.compare`, lowered by the compiler to
-`Ops.CompareBlocks`: it compares the first byte inline, then up to 15 bytes without data- or length-dependent branches
-(since comparison branches in sorts are as unpredictable as the input order), then 16 bytes at a time, and uses .NET
-SIMD vectors for 64 bytes or more. Programs linked against this library therefore require a Rilica version that
-recognizes that name. The entire library compiles without warnings; only `setjmp` and `longjmp` remain undefined (musl
-implements them in assembly, and
+`memset`, and `memcmp`: the first three use .NET's block operations, just as Clang lowers calls in user code
+([Memory](compiler-memory-and-calls.md#memory), "Block operations"). Because musl is compiled without Clang recognizing
+standard library functions, `fwrite` and similar routines call musl's own; musl's C `memcpy` takes about 38 instructions
+for short copies with poorly predicted branches. `memcmp` (whose C version compares byte by byte) calls
+`rilica.memory.compare`, lowered by the compiler to `Ops.CompareBlocks`: it compares the first byte inline, then up to
+15 bytes without data- or length-dependent branches (since comparison branches in sorts are as unpredictable as the
+input order), then 16 bytes at a time, and uses .NET SIMD vectors for 64 bytes or more. Programs linked against this
+library therefore require a Rilica version that recognizes that name. The entire library compiles without warnings; only
+`setjmp` and `longjmp` remain undefined (musl implements them in assembly, and
 [the linker makes](compiler-memory-and-calls.md#going-back-to-a-place-setjmp-and-longjmp) them). `long double` is
-128-bit, and musl's `printf` and `strtod` compute every number in software 128-bit arithmetic (Values, above):
+128-bit, and musl's `printf` and `strtod` compute every number in software 128-bit arithmetic
+([Values](compiler-codegen.md#values)):
 formatting a `double` takes 0.2 µs and parsing one 0.6–1 µs, versus 0.15 µs and 0.06–0.08 µs with glibc on the same x64
 CPU. `sinl` and `sqrtl` compute all 113 bits; `expl`, `logl`, and `powl` delegate to the `double` versions, as in
 wasi-libc.
@@ -683,9 +685,9 @@ transferred partial data return the byte count; otherwise they return `EINTR`, o
 restarts them (reads, writes, connects, file locks, named-pipe `open`, `wait*`, and untimed futexes restart; `poll`,
 `select`, `epoll`, sleeps, and timed sockets with `SO_RCVTIMEO`—or `SO_SNDTIMEO` for sends and connects—do not).
 Unhandled self-sent fatal signals terminate the program with `128 + signal` (even while computing in a standalone
-process); those from other processes are described [below](#signals-of-other-processes). Stop signals (`SIGTSTP`,
-`SIGSTOP`, `SIGTTIN`, `SIGTTOU`) stop the whole process of a standalone executable on Linux and Arm64 macOS, and are
-rejected elsewhere.
+process); those from other processes are described under [Signals of other processes](#signals-of-other-processes). Stop
+signals (`SIGTSTP`, `SIGSTOP`, `SIGTTIN`, `SIGTTOU`) stop the whole process of a standalone executable on Linux and
+Arm64 macOS, and are rejected elsewhere.
 
 **Interrupting OS waits** (`SystemWait`, `WaitInterruption`). Managed waits (futexes, sleeps, emulated host descriptors)
 wake directly; blocking OS calls (`read`, `poll`, `flock` on OS descriptors on Linux and macOS) require an OS signal to
@@ -765,11 +767,11 @@ behavior: `kill` and Ctrl+C terminate it without running a handler.
   never have it called. The host installs .NET's own handler, copied from `SIGCONT`, where it is always present. That
   .NET uses one handler for all signals is an implementation detail of .NET 10 and 11; a test fails if a later version
   changes it.
-- **Signals blocked at startup** stay blocked by the OS until the program unblocks, handles, or waits for them. OS
-  signal masks are per-thread, so the host unblocks these signals on a dedicated thread that lives as long as the
-  process. If a program thread unblocked them and later exited, every remaining thread would still block them. On
-  macOS, a signal that all threads block is queued on the process's main thread only. The program runs on another
-  thread, so the host unblocks such signals as soon as the program starts.
+- **Signals blocked at startup** stay blocked by the OS until the program unblocks them or expresses interest in them.
+  OS signal masks are per-thread, so the host unblocks these signals on a dedicated thread that lives as long as the
+  process. If a program thread unblocked them and later exited, every remaining thread would still block them. On macOS,
+  a signal that all threads block is queued on the process's main thread only. The program runs on another thread, so
+  the host unblocks such signals as soon as the program starts.
 - **Unhandled fatal signals terminate the process by the signal itself**, even if the signal was blocked and pending
   first, so the parent process sees which signal ended the program. (Self-sent signals exit with `128 + signal`.) A
   signal arriving after the program has ended, while .NET shuts down, terminates the process only if it is still
@@ -912,9 +914,9 @@ parent can wait on them (`wait4`, `waitid`), send signals (`kill`), and query th
 
 **Why not `fork`.** The process belongs to .NET, and forking copies only the calling thread—leaving behind GC threads,
 JIT threads, and any thread holding a runtime lock. `fork`, `vfork`, and functions built on them (`daemon`) therefore
-remain unsupported, along with programs spawning children via `fork` and `execve`: shell pipelines (`a | b`) and
-command substitution (`$(a)`), `git merge`, and CPython's `subprocess`. Standalone `execve` without a prior `fork` works
-([below](#another-program-in-the-place-of-this-one)).
+remain unsupported, along with programs spawning children via `fork` and `execve`: shell pipelines (`a | b`) and command
+substitution (`$(a)`), `git merge`, and CPython's `subprocess`. Standalone `execve` without a prior `fork` works
+([Another program in the place of this one](#another-program-in-the-place-of-this-one)).
 
 **How it works.** musl's `posix_spawn` spawns a memory-sharing helper process to execute setup syscalls sequentially
 before `exec`, which cannot work here either. Instead, `eng/musl/src/process/posix_spawn.c` sends the path, arguments,
@@ -1010,8 +1012,8 @@ Differences from native behavior:
 - **`/proc/self/exe`** is `dotnet` when launched as `dotnet program.dll`. Self-re-executing programs must be packaged as
   [a file that the system starts](compiler-packaging.md#files-that-the-system-starts).
 - **`fexecve`** works on Linux only.
-- **Pending blocked signals** are not passed to the new program, except, on Linux, those that were already blocked at
-  startup and that the program never handled, waited for, or unblocked.
+- **Pending blocked signals** are not passed to the new program, except, on Linux, those blocked at startup that the
+  program never unblocked or [expressed interest in](#signals-of-other-processes).
 - **Full descriptor tables** fail with `EMFILE` because preparation requires temporary descriptors.
 - **Debuggers** locate .NET processes via diagnostic files (`/tmp/clr-debug-pipe-*`, `/tmp/dotnet-diagnostic-*`), which
   are removed before `execve`; if `execve` fails, debuggers can no longer attach.

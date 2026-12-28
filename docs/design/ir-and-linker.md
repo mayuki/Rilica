@@ -10,9 +10,9 @@ Everything downstream of the reader operates on a managed IR model: modules, glo
 functions, basic blocks, instructions, constants, and types carrying resolved layout (size, alignment, and struct field
 offsets).
 
-- **libLLVM only parses** unless `--lto` is requested (Link-time optimization, below). `Rilica.Llvm` reads bitcode or
-  textual IR via LLVM's C API, converts each module completely, and releases LLVM objects immediately. Each read uses
-  its own LLVM context so modules load in parallel—the kernel's 1,150 files take ~4 seconds on 4 cores.
+- **libLLVM only parses** unless `--lto` is requested ([Link-time optimization](#link-time-optimization)). `Rilica.Llvm`
+  reads bitcode or textual IR via LLVM's C API, converts each module completely, and releases LLVM objects immediately.
+  Each read uses its own LLVM context so modules load in parallel—the kernel's 1,150 files take ~4 seconds on 4 cores.
 - **Pure C# linker and compiler.** Both are tested without native code, isolating the native dependency to one project;
   a managed bitcode reader could replace `Rilica.Llvm` without touching downstream code.
 - **Precomputed layout.** The reader queries LLVM's data layout once per type, so later stages never parse data layout
@@ -45,7 +45,7 @@ offsets).
 C compilers optimize one file at a time. `rilica compile --lto` links bitcode modules into one via LLVM
 (`ModuleLoader.LoadLinked`, equivalent to `llvm-link`) and runs `-O2` (`default<O2>`, equivalent to `opt`) before
 reading into the managed model. Cross-file inlining and follow-on simplifications cut kernel instruction counts by 2.6%
-across twelve measured paths, reducing every path ([kernel.md](../kernel.md), Counted).
+across twelve measured paths, reducing every path ([Counted](../kernel.md#counted)).
 
 - **Included modules.** Only modules unconditionally part of the program: standalone objects and `--whole-archive`
   members. Regular archive members are pulled on demand by the linker, so they are still read individually, as are
@@ -66,8 +66,8 @@ across twelve measured paths, reducing every path ([kernel.md](../kernel.md), Co
   larger). LLVM's `lto<O2>` pipeline left an unsupported struct `insertvalue` in one kernel function and assumes all
   non-exported symbols are internal, whereas Rilica does not pass export lists to LLVM. Both are skipped.
 - **Cost.** LTO adds ~80 seconds of LLVM time on a kernel that otherwise links and compiles in under 10 seconds (on the
-  [kernel.md](../kernel.md) Counted machine) and grows kernel CIL by 41% (13.8 MB vs. 9.8 MB) because inlined
-  functions remain emitted for other callers and address-taken references. It is therefore opt-in.
+  machine of [Counted](../kernel.md#counted) in kernel.md) and grows kernel CIL by 41% (13.8 MB vs. 9.8 MB) because
+  inlined functions remain emitted for other callers and address-taken references. It is therefore opt-in.
 
 ## Objects of WebAssembly (`Rilica.Wasm`)
 
@@ -104,25 +104,25 @@ same register globals via `asm` labels for `rilica.global.get.NAME`.
 
 `Rilica.Linker` performs object linking up to code relocation: no code is patched because the compiler runs afterward
 and embeds every address as a constant. (With `--address-model host`, addresses are fixed up to one base—the data
-segment's runtime address—recorded in relocations; see The image, below.)
+segment's runtime address—recorded in relocations; see "Relocations" later in this section.)
 
 - **Archives.** Supports GNU `ar`, LLVM `ar` (including thin archives), and BSD `ar` (used on macOS, where member names
   precede contents). Archive symbol indices are ignored; every member is read directly to determine its definitions.
-- **Symbols.** Resolves strong, weak, and local definitions, declarations, aliases, and on-demand archive members.
-  Done in Rilica rather than LLVM's linker because LLVM rejects mismatched module flags (the kernel uses
-  `-fshort-wchar` while CPU imports do not) and drops per-module provenance. (With `--lto`, LLVM pre-links eligible
-  modules into one input; see Link-time optimization, above.)
+- **Symbols.** Resolves strong, weak, and local definitions, declarations, aliases, and on-demand archive members. Done
+  in Rilica rather than LLVM's linker because LLVM rejects mismatched module flags (the kernel uses `-fshort-wchar`
+  while CPU imports do not) and drops per-module provenance. (With `--lto`, LLVM pre-links eligible modules into one
+  input; see [Link-time optimization](#link-time-optimization).)
   When two archives define the same symbol, the earlier archive wins regardless of which member referenced it, matching
   `wasm-ld` (so a library placed before `libc`, such as `wasi-libc`'s long-double `printf`, overrides it).
-  Weak references (`extern_weak`) do not pull archive members: checking `if (hook)` tests linkage without causing
-  `hook` to be linked, matching `lld`, and resolves to null unless another reference pulls the member. The same applies
-  to linker-synthesized replacements (`setjmp` and friends). Because `wasi-libc` weakly declares `main` with arguments,
-  an archive containing `main` must be passed with `--whole-archive`, as with `wasm-ld`.
+  Weak references (`extern_weak`) do not pull archive members: checking `if (hook)` tests linkage without causing `hook`
+  to be linked, matching `lld`, and resolves to null unless another reference pulls the member. The same applies to
+  linker-synthesized replacements (`setjmp` and friends). Because `wasi-libc` weakly declares `main` with arguments, an
+  archive containing `main` must be passed with `--whole-archive`, as with `wasm-ld`.
   Exported symbols (`--export`, `--export-if-defined`) pull their defining archive members even if unreferenced by code.
   Dependencies of a pulled member on earlier archives are resolved before later archives; among competing weak
   definitions, the first pulled wins, matching `lld`.
-  Tentative definitions (`-fcommon`) take the maximum size and alignment across files; any initialized strong
-  definition overrides them regardless of size, while a weak one does not.
+  Tentative definitions (`-fcommon`) take the maximum size and alignment across files; any initialized strong definition
+  overrides them regardless of size, while a weak one does not.
 - **Address-model-specific modules.** Module-level assembly `.ident "rilica.address-model=host"` (or `isolated`) tags a
   module for one address model (`Linker.ModelOf`). A single archive can ship variants for both: non-matching members are
   skipped, and matching members take precedence over model-agnostic ones. Passing a mismatched standalone object is an
@@ -172,7 +172,7 @@ segment's runtime address—recorded in relocations; see The image, below.)
   start separate groups (`*(.a SORT(.b.*) .c)` is three); `SORT` sorts as one stable group preserving link order on
   ties; each rule aligns to its most-aligned chunk; program-defined symbols keep their definitions; unplaced sections
   are appended with a warning (`LinkOptions.PlaceOrphans`). Kernels thus get exact `wasm-ld` addresses
-  ([kernel.md](../kernel.md), Against wasm-ld).
+  ([Against wasm-ld](../kernel.md#against-wasm-ld)).
 - **Link map.** `LinkedProgram.Chunks` records every placed chunk with its module, section, and members. `LinkMap`
   emits `wasm-ld -Map` columns—output section, chunks, winning symbols (losing definitions keep their space without a
   symbol), and the indexed function table. `rilica ld -Map=FILE` writes it during linking (`CONFIG_VMLINUX_MAP`);

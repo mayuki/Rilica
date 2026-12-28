@@ -8,12 +8,12 @@
 
 | Type | |
 |---|---|
-| `State` | Program memory, base address and mask, function table, and register globals — stored in static fields or an instance object (below). In host-addressed mode, `Memory` holds the program's data address, there is no memory object or mask, and the C library's thread pointer is a per-thread field |
+| `State` | Program memory, base address and mask, function table, and register globals — stored in static fields or an instance object ([The state](#the-state)). In host-addressed mode, `Memory` holds the program's data address, there is no memory object or mask, and the C library's thread pointer is a per-thread field |
 | `F0`, `F1`, ... | Compiled functions as static methods named after their symbols, 2,048 per class |
 | `Imports` | For each import not bound to a host type: a function pointer set by the host and a method that calls it |
 | `Exports` | Exported functions under their exported names and exported addresses as constants. In host-addressed mode, pointers use `void*`, each exported address is a method returning it, and the first call initializes the program. The entry point of a [standalone executable](#a-program-that-starts-by-itself) is not public |
 | `Program` | `Main` in a standalone executable |
-| `Callbacks` | `Create` (wraps a .NET method as a function pointer for the program, one overload per signature the program calls indirectly) and `Free` ([Callbacks](compiler-memory-and-calls.md#callbacks)). Generated in host-addressed mode (except in standalone executables), and in linear-memory mode when `--callback-slots` is specified |
+| `Callbacks` | `Create` (wraps a .NET method as a function pointer for the program, one overload per signature the program calls indirectly) and `Free` ([Callbacks](compiler-memory-and-calls.md#callbacks)). Generated in host-addressed mode (except in standalone executables and hosted programs), and in linear-memory mode when `--callback-slots` is specified |
 | `FunctionPointers` | For each exported function the program can call indirectly, a method of the same name returning its pointer ([Pointers to exported functions](compiler-memory-and-calls.md#pointers-to-exported-functions)). Generated whenever `Callbacks` is |
 | `Module` | `Initialize(LinearMemory)` (sets state, populates the function table, copies the data image), `MemoryMinimum`, and `TableSize`. In host-addressed mode: `Initialize()`, `Base`, `ImageSize`, and `TableSize` |
 
@@ -127,10 +127,10 @@ dotnet program.dll ARGUMENTS
 ```
 
 - **Output files.** `program.dll` — statically linked with the parts of the runtime and host it uses
-  ([above](#one-assembly-with-all-that-it-uses)) and marked as an executable rather than a DLL in its PE header — and
-  `program.runtimeconfig.json`, which `dotnet` requires to run an assembly. The runtime config targets .NET 10 or later
-  and disables the background GC thread and globalization data, which C programs do not use and would otherwise wait on
-  at startup.
+  ([One assembly with all that it uses](#one-assembly-with-all-that-it-uses)) and marked as an executable rather than a
+  DLL in its PE header — and `program.runtimeconfig.json`, which `dotnet` requires to run an assembly. The runtime
+  config targets .NET 10 or later and disables the background GC thread and globalization data, which C programs do not
+  use and would otherwise wait on at startup.
 - **`Main`** (`CompilerOptions.Main`, `ModuleCompiler.Main.cs`) is only a few instructions: it passes command-line
   arguments and function pointers for the program to `ProgramStart.Run` in the host assembly, and returns its exit code.
 
@@ -324,7 +324,8 @@ int exitCode = await Media.Tool.RunAsync(["-i", "in.wav", "out.flac"], cancellat
 identically for either host; only the surrounding scaffolding adapts to host conventions. Rulidot's host loads
 assemblies matching the layout its own WebAssembly compiler produces and requires nothing beyond that layout, so an
 assembly of that shape with an embedded program description boots directly as a kernel
-([the study](../kernel-direct-cil.md), *The conventions of the generated code*). Rulidot itself needs no changes.
+([The conventions of the generated code](../kernel-direct-cil.md#the-conventions-of-the-generated-code-todays-at-first)
+in the original study). Rulidot itself needs no changes.
 
 | | |
 |---|---|
@@ -354,7 +355,7 @@ assembly of that shape with an embedded program description boots directly as a 
   those libraries with `System.Reflection.Metadata`, numbers hooks identically to Rulidot's linker, and writes two small
   provider assemblies using its own writer: one whose `Open()` returns Rulidot's hooks object populated with delegates,
   and one whose `Open()` returns Rulidot's input object wrapping the library's driver. On the kernel side, a C file
-  linked into the kernel receives the hooks list ([kernel.md](../kernel.md), *Libraries of C#*).
+  linked into the kernel receives the hooks list ([Libraries of C#](../kernel.md#libraries-of-c)).
 - **Post-compile merging.** The output assembly is merged afterwards with `ILRepack` (matching Rulidot's own pipeline)
   together with provider assemblies and `Rilica.Runtime`: Rulidot resolves provider types from the kernel assembly, and
   its load context resolves no external assemblies for the kernel other than its own runtime.
