@@ -30,6 +30,12 @@ internal sealed class EndsOfLoops
     private const int MostHeld = 24;
 
     /// <summary>
+    /// With how many a loop may be entered at all. Which of the values are in the frame changes with the order of the blocks, and in a function that
+    /// holds so many a jump less is soon paid for by loads: LZ4's best compression, entered with 42 to 51, ran 5% more instructions.
+    /// </summary>
+    private const int MostHeldAtAll = 36;
+
+    /// <summary>
     /// How often the ways that get an end are taken at least, for once that the likeliest of the others is, where only the first of
     /// them gain. (The likeliest may be the one that the end follows without this, and then it takes a jump more.)
     /// </summary>
@@ -197,18 +203,14 @@ internal sealed class EndsOfLoops
             }
         }
 
-        if (others == 0)
-        {
-            return always >= Least * most;
-        }
-
         if (_held is null)
         {
-            int[] held = ValuesAtUses.HeldInto(_function);
-            _held = _function.Blocks.ToDictionary(static block => block, block => held[block.Index]);
+            int[] into = ValuesAtUses.HeldInto(_function);
+            _held = _function.Blocks.ToDictionary(static block => block, block => into[block.Index]);
         }
 
-        return _held[start] <= MostHeld ? always + (others / 2) >= most / 2 : always >= Least * most;
+        int held = _held[start];
+        return held <= MostHeldAtAll && (others > 0 && held <= MostHeld ? always + (others / 2) >= most / 2 : always >= Least * most);
     }
 
     /// <summary>

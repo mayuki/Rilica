@@ -185,6 +185,17 @@ public class EndsOfLoopsTests
         Assert.Equal(ends, JumpsBack(function).Length);
     }
 
+    [Theory]
+    [InlineData(28, 2)]
+    [InlineData(40, 1)]
+    public void ALoopWithManyValuesStays(int values, int ends)
+    {
+        string arguments = string.Concat(Enumerable.Range(0, values).Select(static k => $", i64 %a{k}")),
+            held = string.Concat(Enumerable.Range(0, values).Select(static k => $"%h{k} = add i64 {(k == 0 ? "%v" : $"%h{k - 1}")}, %a{k}\n"));
+        var function = Divide(Loop(held + Continue.Replace("%v", $"%h{values - 1}", StringComparison.Ordinal), Sum, arguments: arguments));
+        Assert.Equal(ends, JumpsBack(function).Length);
+    }
+
     [Fact]
     public void WhatTheEndComputesIsKnownAfterTheLoop()
     {

@@ -2777,7 +2777,8 @@ A method should have few locals: the JIT tracks a limited number and optimizes t
   it would have to follow. It does not where the way back needs a block of its own, for a value that has to be loaded into its register. So the loops are
   chosen: a way has to be taken about as often as the likeliest condition (`BlockFrequencies`), or half of what the other conditions gain has to make up
   for it in a loop that is entered with no more than 24 numbers and pointers. A copy for every loop had Brotli's search for a match take
-  1.3 times the jumps. The copy keeps the phis of the end, of one value each: they are stored before its condition then, not on the way back.
+  1.3 times the jumps, and in LZ4's best compression, which holds 42 values and more, other values were in registers then, and 5% more
+  instructions ran: a loop that is entered with more than 36 stays as it is. The copy keeps the phis of the end, of one value each: they are stored before its condition then, not on the way back.
 - **Shared locals.** Values whose lifetimes do not overlap share a local. A lifetime is one stretch of the
   function's code, found by liveness over the blocks; locals are given out in one pass. A value is followed from the blocks that
   read it back to the one that defines it, and what is kept is the stretches of blocks that are entered with it (`Liveness`): most values
