@@ -63,7 +63,6 @@ public class FusedProductTests
             int[] expected = [.. numbers.Select(static n => BitsOf(MathF.FusedMultiplyAdd(n.Left, n.Right, n.Addend)))];
             others += numbers.Count(static n => BitsOf((float)(((double)n.Left * n.Right) + n.Addend)) != BitsOf(MathF.FusedMultiplyAdd(n.Left, n.Right, n.Addend)));
             Assert.Equal(expected, Ops.VectorMultiplyAdd(left, right, addend).BitsOfAll());
-            Assert.Equal(expected, numbers.Select(static n => BitsOf(Ops.MultiplyAddByDoubles(n.Left, n.Right, n.Addend))));
             if (Sse2.IsSupported)
             {
                 Assert.Equal(expected, Ops.MultiplyAddByDoubles(left, right, addend).BitsOfAll());

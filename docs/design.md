@@ -1529,9 +1529,11 @@ of more than 128 bits as well where the source has the types or the vectorizer i
   (`IlcInstructionSet`), and does not ask when the program runs either: `Fma.IsSupported` is a constant there. .NET's
   method is a call of the C library for each element then, with the elements in memory on the way. So the runtime does it otherwise
   (`Ops.VectorProductsAndSums.cs`):
-  - Floats are multiplied and added as doubles, which have all digits of the product. The sum is rounded twice so, to a double and
+  - Vectors of floats are multiplied and added as doubles, which have all digits of the product. The sum is rounded twice so, to a double and
     to a float, which is another number only where the double is just between two floats. The digits that a float has not say so, and
     those few are left to the C library, as are results so near to zero that a float has fewer digits.
+    A float alone goes there as well: the function of glibc asks the processor when it runs, and one call takes less time than the
+    conversions and the tests of one.
   - Doubles whose factors are both floats, or integers of up to 24 bits, have all digits of the product too, so that an ordinary
     product and sum is the same number. The compiler finds them (`FloatsAsDoubles.cs`), also where a loop moves them from one vector
     to the next, as FLAC's autocorrelation does.

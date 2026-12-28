@@ -13,7 +13,7 @@ namespace Rilica.Runtime;
 /// with <c>vfmaq_f32</c> took 4 to 8 times as long as by the JIT.
 /// </para>
 /// <para>
-/// So floats are computed as doubles there, the products of doubles that are floats (<c>OfFloats</c>) are added as any others, and other
+/// So vectors of floats are computed as doubles there, the products of doubles that are floats (<c>OfFloats</c>) are added as any others, and other
 /// doubles go to the C library in registers.
 /// </para>
 /// </content>
@@ -26,9 +26,8 @@ public static unsafe partial class Ops
         get => Fma.IsSupported || !Sse2.IsSupported;
     }
 
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public static float MultiplyAddF32(float left, float right, float addend) =>
-        FusesProducts ? MathF.FusedMultiplyAdd(left, right, addend) : MultiplyAddByDoubles(left, right, addend);
+    // (a single one goes to the C library, whose function asks the processor when it runs, in less time than two conversions and the tests take)
+    public static float MultiplyAddF32(float left, float right, float addend) => MathF.FusedMultiplyAdd(left, right, addend);
 
     public static double MultiplyAddF64(double left, double right, double addend) => Math.FusedMultiplyAdd(left, right, addend);
 
@@ -116,13 +115,4 @@ public static unsafe partial class Ops
             MathF.FusedMultiplyAdd(left.GetElement(1), right.GetElement(1), addend.GetElement(1)),
             MathF.FusedMultiplyAdd(left.GetElement(2), right.GetElement(2), addend.GetElement(2)),
             MathF.FusedMultiplyAdd(left.GetElement(3), right.GetElement(3), addend.GetElement(3)));
-
-    /// <summary>The same of one product.</summary>
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    internal static float MultiplyAddByDoubles(float left, float right, float addend)
-    {
-        double sum = ((double)left * right) + addend;
-        return (BitConverter.DoubleToUInt64Bits(sum) & 0x1FFFFFFF) != 0x10000000 && (Math.Abs(sum) >= 1.1754943508222875e-38 || sum == 0)
-            ? (float)sum : MathF.FusedMultiplyAdd(left, right, addend);
-    }
 }
