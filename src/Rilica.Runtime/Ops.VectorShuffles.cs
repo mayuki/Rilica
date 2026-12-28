@@ -48,6 +48,21 @@ public static unsafe partial class Ops
     public static Vector128<ulong> VectorZipHigh(Vector128<ulong> first, Vector128<ulong> second) =>
         Sse2.IsSupported ? Sse2.UnpackHigh(first, second) : AdvSimd.Arm64.IsSupported ? AdvSimd.Arm64.ZipHigh(first, second) : Zip(first, second, 1);
 
+    // ---- Halves in their places ----
+
+    /// <summary>The lower half of one vector and the upper one of another.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static Vector128<ulong> VectorLowerAndUpper(Vector128<ulong> lower, Vector128<ulong> upper) =>
+        Sse41.IsSupported ? Sse41.Blend(lower.AsDouble(), upper.AsDouble(), 0b10).AsUInt64()
+        : Sse2.IsSupported ? Sse2.MoveScalar(upper.AsDouble(), lower.AsDouble()).AsUInt64()
+        : AdvSimd.Arm64.IsSupported ? AdvSimd.Arm64.InsertSelectedScalar(lower, 1, upper, 1)
+        : Vector128.Create(lower.GetElement(0), upper.GetElement(1));
+
+    /// <summary>The lower half of a vector, and zeros above it.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static Vector128<ulong> VectorLower(Vector128<ulong> value) =>
+        Sse2.IsSupported ? Sse2.MoveScalar(value) : value.GetLower().ToVector128();
+
     // ---- Every other element of the first, and then of the second ----
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
