@@ -2833,6 +2833,10 @@ A method should have few locals: the JIT tracks a limited number and optimizes t
   moment, each local is a place in its frame (368 bytes for forty values, and 64 with shared ones), and a function that goes
   deep right at the start would have thousands of those. Functions that call each other in a circle are not looked for: they
   have the larger frames until then.
+- **A copy of what several ways choose.** The phi of a variable that is set on several ways before a loop, and that the loop reads, is written at several
+  places all the same. So its block copies it, once, and all that comes after uses the copy (`ValuesWrittenOnce`), which has one definition. PCRE2 runs up
+  to 2% fewer instructions on Arm64, and takes up to 2.5% less time on an Apple M4. A phi of a loop has no copy: that would be a move and maybe a
+  store at each turn, and xz ran 4% more instructions with it. Nor is there one where a method's values share locals.
 - **Phis.** A phi is a local, assigned on each edge into its block. The copies of an edge happen at once: where
   one reads what another writes, all are read first.
 - **A phi and its values in one local.** A variable of the source that is assigned on several ways is a phi where
