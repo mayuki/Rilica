@@ -109,6 +109,35 @@ generating only `__config_site` and compiling each source file directly.
 Link C++ programs with `libc++.a`, `libc++abi.a`, and `libc.a` in that order. `std::thread` throws `std::system_error`
 in isolated linear-memory programs, where [threads cannot start](compiler-memory-and-calls.md#threads-that-the-program-starts).
 
+### Rust programs (`eng/rust`)
+
+With `-Clinker-plugin-lto` rustc leaves its output as bitcode, and `eng/rust/rilica-cc.sh` acts as its linker
+(`-Clinker=`): it passes what rustc would link to `rilica compile --executable`, replacing rustc's C library with the
+musl sysroot. The file cargo expects becomes a shell script that starts the assembly beside it, so `cargo run` and
+`cargo test` work. See [Rust programs](../usage.md#rust-programs) for the commands.
+
+- **rustc version.** libLLVM reads bitcode from the same or an older LLVM. Rust 1.98 uses LLVM 22, as Rilica does; Rust
+  1.99 and later use a newer one.
+- **Standard library.** `-Zbuild-std` compiles it with the program, because rustup ships machine code that uses
+  thread-local sections and landing pads. Stable rustc accepts the option with `RUSTC_BOOTSTRAP=1`, and the sources come
+  from the `rust-src` component. rustc still emits `compiler_builtins` as machine code, which is
+  [lifted](aarch64.md#machine-code-as-a-part-of-a-program).
+- **Panics** unwind [like C++ exceptions](compiler-memory-and-calls.md#exceptions-of-the-programs-language), using the
+  personality function of Rust's `std`. `catch_unwind`, `Drop`, `JoinHandle::join`, and `Mutex` poisoning behave as they
+  do natively. A panic also runs the destructors of C++ frames it crosses through `extern "C-unwind"` functions.
+- **No unwinder library.** The script drops `-lunwind` and `-lgcc_eh`, since the linker synthesizes the unwinder
+  functions. They report no frames, so backtraces are empty, and `-Zbuild-std-features=` omits the `backtrace` feature.
+- **C++ library.** Crates that request gcc's library (`-lstdc++`) get [`libc++`](#the-library-of-c-englibcxx) instead.
+- **Script name.** rustc infers the linker's option syntax from its file name: the suffix `-cc` selects that of a C
+  compiler.
+- **Panics leaving an export.** Rust does not allow a panic to escape to foreign callers. An `extern "C"` function
+  aborts (`panic in a function that cannot unwind`). An `extern "C-unwind"` export aborts as well, once the entry guard
+  finalizes the exception (`Rust panics must be rethrown`). C# receives a `LinuxExitException` with exit code 134 in
+  both cases, so exports that report panics must use `catch_unwind`.
+- **Child processes.** `std::process::Command` works where `std` uses `posix_spawn` ([Other programs](#other-programs)).
+  It falls back to `fork`, which fails with `ENOSYS`, when `uid`, `gid`, `groups`, or `pre_exec` is set, or when the
+  command changes `PATH` and names the program without a path.
+
 ### A `malloc` that is .NET's
 
 Host-addressed programs (`--address-model host`) allocate memory through .NET's `NativeMemory` (the host process's C

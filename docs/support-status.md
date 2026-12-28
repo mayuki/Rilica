@@ -22,7 +22,7 @@ was found](#how-this-was-found) says how, so that it can be done again.
 |---|---|---|
 | C | Yes | Atomic 128 bits; how numbers are rounded ([C, C++ and Rust](#c-c-and-rust)) |
 | C++ | Yes, for Linux | Exceptions for WebAssembly |
-| Rust | Partly | Unwinding is not tried yet: `panic=abort`, and the standard library built as bitcode |
+| Rust | Yes, for Linux | Backtraces, and processes that need `fork` ([C, C++ and Rust](#c-c-and-rust)) |
 | Vectors | Yes | Those of the IR whose length a processor decides (SVE), and operations with a mask |
 | `arm_neon.h` | Yes | Four small extensions and three kinds of ciphers ([AArch64](#aarch64)) |
 | Assembly for AArch64 | Yes | 16-byte atomic operations; what the processor that a program finds does not have |
@@ -99,8 +99,10 @@ error with their name:
 |---|---|---|---|
 | C++ without exceptions | Yes | | With LLVM's libc++ as bitcode: `eng/libcxx` builds it for Linux, and wasi-sdk's sysroot has it. Not there are `std::execution::par`, the time zones of `<chrono>`, `std::osyncstream`, `import std`, and with clang 18 and 19 `std::jthread` ([why](design/linux-syscalls.md#the-library-of-c-englibcxx)) |
 | **C++ exceptions**, and destructors that run as one passes | Partly | For WebAssembly an error (`landingpad`, `resume`) | [As exceptions of .NET](design/compiler-memory-and-calls.md#exceptions-of-the-programs-language), for Linux on AArch64. One that nothing catches destroys what it passes before `std::terminate` is called. C# gets an `UnwindException` |
-| **Rust** with `panic=abort` | Yes | | The standard library built as bitcode (`-Zbuild-std=std,panic_abort`), by a rustc with this LLVM (1.98) |
-| Rust with `panic=unwind` (`catch_unwind`) | Not tried yet | | What it is compiled to is what C++'s exceptions are |
+| **Rust** with `panic=unwind` (`catch_unwind`) or `panic=abort` | Yes | | On AArch64 Linux, with [`eng/rust`](design/linux-syscalls.md#rust-programs-engrust) as the linker, the standard library built as bitcode (`-Zbuild-std`), and a rustc whose LLVM matches Rilica's (1.98) |
+| Rust backtraces (`RUST_BACKTRACE`, `std::backtrace`) | No | Empty, or `unsupported backtrace` | The unwinder reports no frames |
+| `std::process::Command` with `uid`, `gid`, `groups`, or `pre_exec`, or with a changed `PATH` for a program named without a path | No | `ENOSYS` | Rust's `std` uses `fork` for these. Other commands work |
+| Rust's unstable `carryless_mul` | No | Error (`llvm.clmul`) | |
 | `setjmp`, `longjmp` | Yes | | [As exceptions of .NET](design/compiler-memory-and-calls.md#going-back-to-a-place-setjmp-and-longjmp) |
 | Threads, `_Thread_local` | Partly | Warning, then `EAGAIN` | In a program with addresses of the host. One with a memory of its own has one thread |
 | Atomic integers, pointers and floating point up to 64 bits | Yes | | With `#pragma omp atomic` |
@@ -166,7 +168,7 @@ for libraries without sources: bitcode is smaller and faster.
 | Calls of `printf`, `open` and others with any number of arguments | Yes | |
 | `switch` by a table | Yes | Error for two rare forms, where the code does not show which table it is or where it ends. A trap for one that compilers do not write: entries of two bytes that are read at any byte (`ldrh w9, [x10, x0]`) and overlap |
 | A function of the program's own named `__stack_chk_fail`, `__cxa_throw`, `__cxa_rethrow` or `_Unwind_Resume` that comes back to machine code | No | Trap: they are taken for functions that never do |
-| `setjmp`, thread-local variables (`.tdata`), constructors (`.init_array`), templates and landing pads of C++ (COMDAT) | Not planned | Error |
+| `setjmp`, thread-local variables (`.tdata`), constructors (`.init_array`), C++ templates (COMDAT) and landing pads | Not planned | Error. Landing pads that only abort (Rust's `extern "C"` functions) are accepted |
 | What gcc or clang have in a library of their own: `__int128` division, `long double`, `__clear_cache`, atomic operations out of line | Not planned | Error. The last goes with `-mno-outline-atomics` |
 | Functions of glibc alone (`__printf_chk`, which `-D_FORTIFY_SOURCE` makes) | No | Error: a name that nothing defines |
 
@@ -346,9 +348,8 @@ what their packages depend on.
 
 Nothing of this is decided. It goes by the counts above, and by what the work is taken to be.
 
-1. **C++ exceptions and Rust's unwinding.** The largest gap that nothing went around. The compiler has them now
-   ([how](design/compiler-memory-and-calls.md#exceptions-of-the-programs-language)). C++ has all that it needs. What is missing is Rust's `std`
-   with `panic=unwind`, and a look at what it costs.
+1. **C++ exceptions and Rust's unwinding.** The largest gap without a workaround. Both work now
+   ([how](design/compiler-memory-and-calls.md#exceptions-of-the-programs-language)); their cost has not been optimized yet.
 2. **Signals of other processes**: `SIGTERM`, `SIGINT`, `SIGHUP`, `SIGCHLD`, `SIGWINCH`. .NET tells of them
    (`PosixSignalRegistration`), and the handlers of a program are called already for those that it sends itself. What
    is missing is the way from the one to the other, in a program that is all of its process. Servers would end in

@@ -45,7 +45,65 @@ public sealed class MachineCodeExceptionTests
         var problem = Assert.Throws<LinkException>(
             () => MachineCodeProgram.Build([.. ExceptionRuntime.Modules(Program), Object("__attribute__((cleanup(destroy)))", "-fexceptions")]).Dispose());
 
-        // (of the variable that has its personality's address there may be one in each object)
-        Assert.Contains("between.o: the section .group", problem.Message, StringComparison.Ordinal);
+        Assert.Contains("between.o: the section .gcc_except_table: landing pads", problem.Message, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// A function that Rust makes for C, as all of its <c>compiler_builtins</c> are, which no compiler gives as bitcode: an exception
+    /// may not leave it, and its landing pad ends the program.
+    /// </summary>
+    private static string OfRust(string clauses) =>
+        $$"""
+        declare i32 @rust_eh_personality(...)
+        declare void @stop() noreturn
+        define i32 @between(ptr %f, i32 %n) personality ptr @rust_eh_personality {
+          %r = invoke i32 %f(i32 %n) to label %again unwind label %pad
+        again:
+          %second = invoke i32 %f(i32 1) to label %done unwind label %pad
+        done:
+          %one = call i32 %f(i32 1)
+          %s = add i32 %r, %second
+          %t = add i32 %s, %one
+          %u = add i32 %t, 1
+          ret i32 %u
+        pad:
+          %l = landingpad { ptr, i32 } {{clauses}}
+          call void @stop()
+          unreachable
+        }
+        """;
+
+    private const string OfRustToo = """extern "C" [[noreturn]] void stop() { __builtin_trap(); }""";
+
+    [Theory]
+    [InlineData(AddressModel.Isolated)]
+    [InlineData(AddressModel.Host)]
+    public void PadsThatOnlyEndTheProgramAreNoObstacle(AddressModel model)
+    {
+        // Two objects have the variable with the personality's address, of which a program has one
+        byte[] rust = Clang.Run(OfRust("filter [0 x ptr] zeroinitializer"), "between.ll", ["-O2"], Clang.TripleAArch64);
+        byte[] other = Clang.Run(
+            OfRust("filter [0 x ptr] zeroinitializer").Replace("@between", "@other", StringComparison.Ordinal), "other.ll", ["-O2", "-ffunction-sections"], Clang.TripleAArch64);
+        using var program = MachineCodeProgram.Build(
+            [
+                .. ExceptionRuntime.Modules(Program + OfRustToo + """extern "C" int other(int (*)(int), int); extern "C" int both() { return 10 * between(f, 1) + other(f, 2); }"""),
+                MachineCodeObject.Read(rust, "between.o"),
+                MachineCodeObject.Read(other, "other.o"),
+            ],
+            model);
+        Assert.Equal(45, program.Call<int>("both"));
+    }
+
+    [Theory]
+    [InlineData("cleanup")]
+    [InlineData("catch ptr null")]
+    [InlineData("catch ptr @stop filter [0 x ptr] zeroinitializer")]
+    [InlineData("filter [1 x ptr] [ptr @rust_eh_personality]")]
+    public void AnyOtherPadIsRefused(string clauses)
+    {
+        byte[] rust = Clang.Run(OfRust(clauses), "between.ll", ["-O2"], Clang.TripleAArch64);
+        var problem = Assert.Throws<LinkException>(
+            () => MachineCodeProgram.Build([.. ExceptionRuntime.Modules(Program + OfRustToo), MachineCodeObject.Read(rust, "between.o")]).Dispose());
+        Assert.Contains("between.o: the section .gcc_except_table: landing pads", problem.Message, StringComparison.Ordinal);
     }
 }

@@ -14,7 +14,9 @@ The projects are in `src` and `test` under the repository root.
 			- programs: the drivers of the libraries that are timed as programs (zlib, Zstandard, LZ4, bzip2, SQLite), what they share, and the hosts that run them
 		- executable: the project that has the .NET SDK make a file that the system starts of a program that `rilica compile --executable` wrote. It is not in Rilica.slnx, since it builds only with such a program named
 		- kbuild: the tools a kernel's build runs for Rilica
+		- libcxx: the script that adds LLVM's libc++ to the sysroot of musl, as bitcode
 		- musl: the script that builds musl as bitcode for Linux on AArch64, the files that take the place of its assembly, and the list of the functions that do not work, which its headers warn of
+		- rust: the linker for rustc that gives what it links to `rilica compile`
 		- kernel: the script that builds a kernel
 			- rulidot: the build of the kernels that Rulidot's host starts, and the C that goes into them for it
 	- docs
@@ -125,6 +127,11 @@ before such a change, and again after a change of `eng/musl`. Those of C++ (`Cxx
 `eng/libcxx/build.sh` adds to that sysroot, and has to add again each time that `eng/musl/build.sh` has made it anew. It
 takes the version of the clang that is used, 18 to 22, and fetches all of LLVM's sources for it once (130 to 170 MB, of
 which 60 MB stay), unless `RILICA_LLVM_SOURCE` names them; the build itself takes 10 seconds.
+
+The Rust tests (`RustTests`) also need a rustc whose LLVM is not newer than Rilica's, with the sources of its standard
+library: run `rustup toolchain install 1.98.0 --component rust-src`, and set `RUSTUP_TOOLCHAIN=1.98.0` if it is not the
+default toolchain. The first run compiles the standard library to `artifacts/rust-tests` (30 seconds). Nothing is
+downloaded.
 
 `src/Rilica.AArch64/A64Encodings.g.cs` is written by `eng/aarch64/encodings.sh`: run it after a change of
 `eng/aarch64/encodings` and commit what it writes, never a change made by hand. It fetches Arm's description of the

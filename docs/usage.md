@@ -66,6 +66,45 @@ For assemblies built **only** for Native AOT, pass `--whole-functions --widest-v
 add `-p:IlcInstructionSet=x86-64-v3` (or `x86-64-v3%2caes` for AES-heavy code); on Apple Silicon, add
 `-p:IlcInstructionSet=apple-m1%2caes` for AES-heavy code and `-mtune=apple-m1` to `clang`.
 
+## Rust programs
+
+`eng/rust/rilica-cc.sh` serves as rustc's linker. It needs `rilica` on `PATH` (or `RILICA` naming the command) and the
+musl sysroot (or `RILICA_MUSL_SYSROOT` naming another). It is a shell script, tested on Linux.
+
+```sh
+# Rust 1.98 is the newest version whose LLVM matches Rilica's
+rustup toolchain install 1.98.0 --component rust-src
+
+export RUSTC_BOOTSTRAP=1
+export RUSTFLAGS="-Clinker=$PWD/eng/rust/rilica-cc.sh -Clinker-plugin-lto -Ctarget-feature=-outline-atomics"
+cargo +1.98.0 run --release --target aarch64-unknown-linux-musl \
+    -Zbuild-std=std,panic_unwind -Zbuild-std-features=
+```
+
+- **Output:** `target/aarch64-unknown-linux-musl/release/deps/NAME-<hash>.dll`, which runs on every OS like any other
+  `--executable` assembly. `target/.../release/NAME` is a shell script that starts it.
+- **Tests:** `cargo test` takes the same options.
+- **`panic=abort`:** set it in the Cargo profile and use `-Zbuild-std=std,panic_abort`.
+- **Whole-program optimization:** set `lto = "fat"` in the Cargo profile, which makes quiche's assembly 30% smaller.
+  `rilica compile --lto` has no effect on crates, because they are archive members.
+- **Source lines in stack traces:** set `debug = 1` in the Cargo profile and add `-Clink-arg=--debug=embedded` to
+  `RUSTFLAGS`. The script passes every `--option` on to `rilica compile`.
+- **Libraries for C#:** build a `staticlib` crate with the same options and pass `libNAME.a` to `rilica compile` as in
+  [Calling libraries from C#](#calling-libraries-from-c). The script is not involved. Exported functions must catch their
+  panics (`catch_unwind`); a panic that leaves one ends the program.
+
+Crates that compile C or C++ in a build script need clang and the sysroot's headers:
+
+```sh
+SYSTEM="-isystem $MUSL/include -isystem $(clang -print-resource-dir)/include"      # $MUSL as an absolute path
+export CC_aarch64_unknown_linux_musl=clang CXX_aarch64_unknown_linux_musl=clang++
+export AR_aarch64_unknown_linux_musl=llvm-ar
+export CFLAGS_aarch64_unknown_linux_musl="-emit-llvm -nostdinc $SYSTEM"
+export CXXFLAGS_aarch64_unknown_linux_musl="-emit-llvm -nostdinc -isystem $MUSL/include/c++/v1 $SYSTEM"
+```
+
+See [design/linux-syscalls.md](design/linux-syscalls.md#rust-programs-engrust) for how it works and what is missing.
+
 ## In-process hosted programs (`--hosted`)
 
 `--hosted NAMESPACE.CLASS` wraps an Arm64 Linux program with `main` as a static C# class that runs inside your .NET

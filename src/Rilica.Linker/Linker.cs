@@ -770,10 +770,10 @@ public sealed class Linker
     }
 
     /// <summary>
-    /// The priority of the functions whose addresses are in a variable of <c>.init_array</c>, or null for another variable. The
-    /// start of a program of machine code calls what is there, and Rust has no other way to name a constructor.
+    /// The priority of the constructors that a variable in <c>.init_array</c> names, or null for any other variable. Natively
+    /// the startup code calls the functions in that section, and Rust has no other way to declare a constructor.
     /// </summary>
-    /// <remarks>With a linker script the program finds the section by names that the script gives, and calls them itself.</remarks>
+    /// <remarks>With a linker script the program finds the section by symbols of the script, and calls the functions itself.</remarks>
     private ulong? PriorityOfSection(GlobalVariable variable)
     {
         const string Section = ".init_array";
