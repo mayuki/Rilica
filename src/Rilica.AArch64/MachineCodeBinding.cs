@@ -72,6 +72,8 @@ internal sealed partial class MachineCodeBinding(MachineCodeRequest request, Mis
             FunctionLifter.Lift(new Context(this, version.Source), version.Source, version.Place, version.Function);
         }
 
+        TranslateWhatHasAnAddress();
+
         // (after the functions, which show the tables that only jumps go by)
         RelocateData();
         if (_problems.Count > 0)
@@ -428,7 +430,7 @@ internal sealed partial class MachineCodeBinding(MachineCodeRequest request, Mis
                     Array.ForEach(aggregate.Elements, Use);
                     break;
                 case Function function when _versionOf.TryGetValue(function, out var version) && version.Type is null:
-                    SummaryOf(version);
+                    Translate(version);
                     pending.Enqueue((version.Source.Module, function));
                     break;
                 case Function function when _bridges.Contains(function):
@@ -436,6 +438,70 @@ internal sealed partial class MachineCodeBinding(MachineCodeRequest request, Mis
                     break;
                 case GlobalValue value when EntryOf(value) is { } entry && _named.TryGetValue(entry, out var named):
                     Use(named.Function);
+                    break;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Translates the functions that nothing calls by their names. This has to be before their addresses are put into the data,
+    /// since only a function says which of the addresses there are places where it goes by a table, and no functions.
+    /// </summary>
+    private void TranslateWhatHasAnAddress()
+    {
+        var seen = new HashSet<Constant>(ReferenceEqualityComparer.Instance);
+        var pending = new Queue<Constant>([.. TypedVersions().Select(static version => version.Function), .. _addressed]);
+        foreach (var source in _objects)
+        {
+            foreach (var (_, section, start, end) in source.RelocatedData())
+            {
+                foreach (var relocation in section.Relocations)
+                {
+                    if (relocation.Offset >= (ulong)start && relocation.Offset < (ulong)end && relocation.Type != ElfRelocationType.NONE &&
+                        source.ReferenceOf(relocation) is { IsCode: true, Code: var place } && source.IsFunction(place))
+                    {
+                        pending.Enqueue(AddressedVersion(source, place).Function);
+                    }
+                }
+            }
+        }
+
+        while (pending.TryDequeue(out var next))
+        {
+            if (!seen.Add(next))
+            {
+                continue;
+            }
+
+            switch (next)
+            {
+                case ConstantExpr expression:
+                    Array.ForEach(expression.Operands, pending.Enqueue);
+                    break;
+
+                case Function function when _versionOf.TryGetValue(function, out var version):
+                    if (version.Type is null)
+                    {
+                        Translate(version);
+                    }
+
+                    foreach (var instruction in function.Blocks.SelectMany(static block => block.Instructions))
+                    {
+                        foreach (var constant in instruction.Operands.OfType<Constant>())
+                        {
+                            pending.Enqueue(constant);
+                        }
+
+                        if (instruction is CallInst { Callee: Constant callee })
+                        {
+                            pending.Enqueue(callee);
+                        }
+                    }
+
+                    break;
+
+                case GlobalValue value when EntryOf(value) is { } entry && _named.TryGetValue(entry, out var named):
+                    pending.Enqueue(named.Function);
                     break;
             }
         }
@@ -536,6 +602,12 @@ internal sealed partial class MachineCodeBinding(MachineCodeRequest request, Mis
         {
             problem = $"the distance to the function {resolved.Name}, which has no place in memory";
             return null;
+        }
+
+        if (reference.IsCode && _bases.Remove((source, reference.Code)) && MachineVersion(source, reference.Code) is var version && !_summaries.ContainsKey(version))
+        {
+            // (a jump goes by the distances from this place, but whoever has its address from here may go to it as well)
+            version.Function.Blocks.Clear();
         }
 
         var address = IRTypes.Place(AddressOf(source, reference), reference.Offset);

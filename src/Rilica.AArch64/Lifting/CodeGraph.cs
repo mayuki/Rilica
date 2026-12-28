@@ -64,9 +64,10 @@ internal sealed class CodeGraph
     /// </param>
     /// <param name="calls">The same of the calls whose functions are in registers. Such a call ends a block.</param>
     /// <param name="parts">The long functions that are part of this one where it branches to them.</param>
+    /// <param name="comesBack">Whether the function may come back that an instruction at a place calls by its name.</param>
     public static CodeGraph Of(
         MachineCodeObject source, CodePlace entry, IReadOnlyDictionary<CodePlace, List<CodePlace>> jumps, IReadOnlyDictionary<CodePlace, List<CodePlace>> calls,
-        IReadOnlySet<CodePlace> parts)
+        IReadOnlySet<CodePlace> parts, Func<CodePlace, A64Instruction, bool> comesBack)
     {
         // Where instructions begin that something branches to, and where the runs of them end
         var starts = new HashSet<CodePlace> { entry };
@@ -82,7 +83,7 @@ internal sealed class CodeGraph
                     break;
                 }
 
-                var flow = FlowOf(source, at, instruction);
+                var flow = FlowOf(source, at, instruction, comesBack);
                 if (flow.Target is { } to && to != entry && source.SeparateFunctions.BeginAt(to) && !parts.Contains(to))
                 {
                     flow = flow with { Target = null };
@@ -143,7 +144,7 @@ internal sealed class CodeGraph
 
     private static CodePlace After(CodePlace place) => place with { Offset = place.Offset + A64Instruction.Size };
 
-    private static Flow FlowOf(MachineCodeObject source, CodePlace at, A64Instruction instruction)
+    private static Flow FlowOf(MachineCodeObject source, CodePlace at, A64Instruction instruction, Func<CodePlace, A64Instruction, bool> comesBack)
     {
         // Nothing runs after what is no instruction, or none that the processor has
         if (!A64Processor.Has(instruction))
@@ -155,6 +156,7 @@ internal sealed class CodeGraph
         return instruction.Group switch
         {
             A64Group.branch_imm when instruction.op == 0 => new Flow(GoesOn: false, IsBranch: true, source.PlaceOf(at, instruction)),
+            A64Group.branch_imm => new Flow(GoesOn: comesBack(at, instruction)),
             A64Group.condbranch when instruction.cond >= always => new Flow(GoesOn: false, IsBranch: true, source.PlaceOf(at, instruction)),
             A64Group.condbranch or A64Group.compbranch or A64Group.testbranch => new Flow(GoesOn: true, IsBranch: true, source.PlaceOf(at, instruction)),
             A64Group.branch_reg => new Flow(GoesOn: instruction.Encoding == A64Encoding.BLR_64_branch_reg),

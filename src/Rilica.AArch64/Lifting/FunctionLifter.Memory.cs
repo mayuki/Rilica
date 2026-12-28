@@ -93,8 +93,30 @@ internal sealed partial class FunctionLifter
         {
             signedTo64 => _build.SignExtend(loaded, IRTypes.I64),
             signedTo32 => _build.SignExtend(loaded, IRTypes.I32),
-            _ => loaded,
+            _ => AsExpected(instruction.Rt, loaded),
         });
+    }
+
+    /// <summary>
+    /// What a load gives, or the address that it is taken to give because a jump goes by it (<see cref="_expected"/>).
+    /// </summary>
+    private Value AsExpected(uint register, Value loaded)
+    {
+        var at = new RegisterAt(_place, (int)register);
+        if (_expected.TryGetValue(at, out var address))
+        {
+            _loadsAsExpected.Add((at, (LoadInst)loaded));
+            var expected = NumberOf(address);
+            _build.Call(MachineCodeFunctions.Expect, IRTypes.Void, loaded, expected);
+            return expected;
+        }
+
+        if (loaded is LoadInst { Type: IntType { Bits: 64 } } load)
+        {
+            _loads.Add((at, load));
+        }
+
+        return loaded;
     }
 
     /// <summary>How far from its register a load is where that is a number and the register stays; null for the others.</summary>
@@ -166,7 +188,7 @@ internal sealed partial class FunctionLifter
             return;
         }
 
-        Write(instruction.Rt, instruction.opc == signedTo64 ? _build.SignExtend(one, IRTypes.I64) : one);
-        Write(instruction.Rt2, instruction.opc == signedTo64 ? _build.SignExtend(other, IRTypes.I64) : other);
+        Write(instruction.Rt, instruction.opc == signedTo64 ? _build.SignExtend(one, IRTypes.I64) : AsExpected(instruction.Rt, one));
+        Write(instruction.Rt2, instruction.opc == signedTo64 ? _build.SignExtend(other, IRTypes.I64) : AsExpected(instruction.Rt2, other));
     }
 }

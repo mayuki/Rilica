@@ -262,7 +262,7 @@ public sealed partial class LinuxSyscallHost
     private bool HasDrives => _root == WindowsPaths.Root;
 
     private string HostPathOf(string[] parts) =>
-        HasDrives ? WindowsPaths.HostPathOf(parts, Path.GetTempPath()) :
+        HasDrives ? WindowsPaths.HostPathOf(parts, HostKernel.TemporaryDirectory) :
         parts.Length == 0 ? _hostRoot :
         FindDescriptor(parts, out int number, out string[] rest) ? HostPathOf(number, rest) :
         Path.Join(_hostRoot, string.Join(Path.DirectorySeparatorChar, parts));

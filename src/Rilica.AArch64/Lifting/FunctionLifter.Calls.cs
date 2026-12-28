@@ -40,6 +40,9 @@ internal sealed partial class FunctionLifter
     /// <summary>The calls of other functions in machine code that are known, and what is passed with them.</summary>
     private readonly List<CallWithRegisters> _calls = [];
 
+    /// <summary>The calls of functions in machine code that do not come back.</summary>
+    private readonly HashSet<CodePlace> _lastCalls = [];
+
     private readonly HashSet<Instruction> _dropped = new(ReferenceEqualityComparer.Instance);
     private UInt128 _changedByOthers, _changes;
 
@@ -143,6 +146,7 @@ internal sealed partial class FunctionLifter
         _changes,
         _stackUse != StackUse.None && !_isOffStack,
         _stacksGiven.TrueForAll(stack => ReferenceEquals(Known(stack), _atEntry[Registers.StackPointer])),
+        _returns.Count > 0,
         _isComplete);
 
     /// <summary>The block for those that this function calls.</summary>
@@ -156,6 +160,11 @@ internal sealed partial class FunctionLifter
         {
             case Callee.OfMachineCode(var function, var summary):
                 _calls.Add(CallWithRegisters(function, summary, block => _build.Call(function, function.FunctionType, [], [block])));
+                if (!summary.Returns)
+                {
+                    _lastCalls.Add(_place);
+                }
+
                 break;
 
             case Callee.OfC ofC:
@@ -231,13 +240,20 @@ internal sealed partial class FunctionLifter
         SetStack();
         call(block);
         _registers.Write(_build.Block, LinkRegister, s_wayBack);
-        _changedByOthers |= summary.Changes;
         foreach (int register in CallSummary.In(summary.Changes))
         {
             var before = _registers.Read(_build.Block, register);
             var value = RegisterBlock.Load(_build, block, register);
             made.Read.Add((register, value));
-            _beforeCall.Add(value, before);
+            var at = new RegisterAt(_place, register);
+            if (_expected.ContainsKey(at))
+            {
+                _build.Call(MachineCodeFunctions.Expect, IRTypes.Void, value, before);
+                continue;
+            }
+
+            _changedByOthers |= UInt128.One << register;
+            _beforeCall.Add(value, new BeforeCall(before, made.Passed.Exists(passed => passed.Register == register) ? at : null));
             _registers.Write(_build.Block, register, value);
         }
 
@@ -266,6 +282,8 @@ internal sealed partial class FunctionLifter
     {
         string? problem = s_returnTwice.Contains(callee.Function.Name!)
             ? "a call from machine code of a function that returns twice"
+            : callee is { Type.IsVarArg: true, Function.IsDeclaration: true }
+            ? "a call from machine code of a function of the host that takes any number of arguments"
             : CallingConvention.ProblemOf(callee.Type, callee.Attributes);
         if (problem is not null)
         {
@@ -276,12 +294,13 @@ internal sealed partial class FunctionLifter
 
         SetStack();
         List<(int Register, Value Value)> results;
-        if (_function.TakesRegisters && callee.Type.Return.IsAggregate)
+        if (callee.Type.IsVarArg || (_function.TakesRegisters && callee.Type.Return.IsAggregate))
         {
-            // C returns such a value in memory, of which this function has none
+            // C returns such a value in memory, of which this function has none. Variable arguments are where the function
+            // that has them would have saved the registers, and maybe on the stack
             var block = Block();
             var bridge = _context.BridgeTo(callee);
-            CallingConvention.Arguments(callee.Type, callee.Attributes, out long stackSize, out _);
+            long stackSize = callee.Type.IsVarArg ? long.MaxValue : CallingConvention.Arguments(callee.Type, callee.Attributes).StackSize;
             foreach (int register in CallingConvention.RegistersOf(callee.Type, callee.Attributes))
             {
                 Pass(block, register);

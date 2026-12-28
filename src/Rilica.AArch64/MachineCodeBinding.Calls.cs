@@ -23,6 +23,9 @@ internal sealed partial class MachineCodeBinding
     /// <summary>The places in the data of what jumps and calls go by, and whether a call does.</summary>
     private readonly Dictionary<(ElfSection Section, long Offset), bool> _tables = [];
 
+    /// <summary>The places in the code that jumps go by the distances from.</summary>
+    private readonly HashSet<(MachineCodeObject Source, CodePlace Place)> _bases = [];
+
     /// <summary>The functions that are made here, which call one of C each.</summary>
     private readonly HashSet<Function> _bridges = new(ReferenceEqualityComparer.Instance);
 
@@ -35,6 +38,22 @@ internal sealed partial class MachineCodeBinding
 
     /// <summary>The functions for exclusive stores of which it shows only then whether they store, by the bits.</summary>
     private readonly Dictionary<int, Function> _reservedStores = [];
+
+    /// <summary>
+    /// The functions of a C library that never come back, for a program that does not define them. (One that does may have
+    /// others by these names.)
+    /// </summary>
+    private static readonly HashSet<string> s_neverComeBack =
+        ["abort", "exit", "_exit", "_Exit", "quick_exit", "longjmp", "_longjmp", "siglongjmp", "pthread_exit", "thrd_exit", "__assert_fail"];
+
+    /// <summary>
+    /// Those that only compilers call, which have nothing come after such a call. What a library defines by these names may look
+    /// as if it could go on.
+    /// </summary>
+    private static readonly HashSet<string> s_lastOfCompilers = ["__stack_chk_fail", "__stack_chk_fail_local", "__cxa_throw", "__cxa_rethrow", "_Unwind_Resume"];
+
+    /// <summary>The functions of C that machine code calls, and whether they come back.</summary>
+    private readonly Dictionary<Function, bool> _comesBack = new(ReferenceEqualityComparer.Instance);
 
     private static readonly FunctionType s_ofPosition = new() { Return = IRTypes.Void, Params = [IRTypes.I64] };
 
@@ -51,6 +70,8 @@ internal sealed partial class MachineCodeBinding
         public Constant AddressOf(MachineCodeObject source, Reference reference) => binding.AddressOf(source, reference);
 
         public Callee CalleeOf(MachineCodeObject source, Reference? reference) => binding.CalleeOf(source, reference);
+
+        public bool ComesBack(MachineCodeObject source, Reference? called) => binding.ComesBack(source, called);
 
         public Function BridgeTo(Callee.OfC callee) => binding.BridgeTo(callee);
 
@@ -71,6 +92,8 @@ internal sealed partial class MachineCodeBinding
 
         public void NoteTable(ElfSection section, long offset, bool isOfCall) =>
             binding._tables[(section, offset)] = isOfCall || binding._tables.GetValueOrDefault((section, offset));
+
+        public void NoteBase(CodePlace place) => binding._bases.Add((source, place));
 
         public void NotePassed(
             Function function, IEnumerable<(int Register, Instruction Value)> taken, IEnumerable<(int Register, Instruction Store)> given, IEnumerable<CallWithRegisters> calls) =>
@@ -126,6 +149,23 @@ internal sealed partial class MachineCodeBinding
         return summary;
     }
 
+    /// <summary>
+    /// Gives a function its content whose address something has. A place that is only what a jump goes by the distances from
+    /// is no function: the register with its address is handed on with all others where the code calls something, and what
+    /// is there makes no sense without what the code before it has computed. A program that calls it after all ends.
+    /// </summary>
+    private void Translate(Version version)
+    {
+        if (_summaries.ContainsKey(version) || !_bases.Contains((version.Source, version.Place)) || version.Source.IsFunction(version.Place))
+        {
+            SummaryOf(version);
+        }
+        else if (version.Function.Blocks.Count == 0)
+        {
+            BuilderOf(version.Function).Trap();
+        }
+    }
+
     // ---- What a branch leads to ----
 
     private Callee CalleeOf(MachineCodeObject source, Reference? reference)
@@ -171,6 +211,43 @@ internal sealed partial class MachineCodeBinding
         }
     }
 
+    private bool ComesBack(MachineCodeObject source, Reference? called)
+    {
+        if (called is null)
+        {
+            return true;
+        }
+
+        string? name = called is { Offset: 0, Value: GlobalValue named } ? named.Name : null;
+        if (name is not null && s_lastOfCompilers.Contains(name))
+        {
+            return false;
+        }
+
+        var function = called.Value.Value is GlobalValue { Resolved: { } resolved } ? EndOfAliases(resolved) as Function : null;
+        (MachineCodeObject Source, CodePlace Place)? own =
+            called is { IsCode: true, Code: var place } ? (source, place)
+            : function is not null && _entries.TryGetValue(function, out var entry) ? (entry.Source, entry.Place with { Offset = entry.Place.Offset + (int)called.Value.Offset })
+            : null;
+        if (own is not null)
+        {
+            return _versions.GetValueOrDefault(own.Value)?.Find(static version => version.Type is null) is not { } version ||
+                !_summaries.TryGetValue(version, out var summary) || summary.Returns;
+        }
+
+        if (function is null or { IsDeclaration: true, IsNoReturn: false })
+        {
+            return name is null || !s_neverComeBack.Contains(name);
+        }
+
+        if (!_comesBack.TryGetValue(function, out bool comesBack))
+        {
+            _comesBack.Add(function, comesBack = !function.IsNoReturn && function.Blocks.Exists(static block => block.Instructions is [.., { Op: Opcode.Ret }]));
+        }
+
+        return comesBack;
+    }
+
     private static ParameterAttributes[] AttributesOf(Function function) => [.. function.Arguments.Select(static argument => argument.Attributes)];
 
     /// <summary>The first declaration in C of a function that says what it takes, or null.</summary>
@@ -198,9 +275,10 @@ internal sealed partial class MachineCodeBinding
     {
         var bridge = Shell(name, Linkage.Internal, new FunctionType { Return = IRTypes.Void, Params = [IRTypes.Pointer, IRTypes.I64, .. callee is null ? [IRTypes.Pointer] : Array.Empty<IRType>()] }, []);
         var build = BuilderOf(bridge);
-        var block = bridge.Arguments[0];
+        Value block = bridge.Arguments[0], stack = bridge.Arguments[1];
+        var variable = type.IsVarArg ? CallingConvention.ListOf(build, build.Block, type, attributes, block, stack) : null;
         foreach (var (register, value) in CallingConvention.Call(
-            build, callee ?? (Value)bridge.Arguments[2], type, attributes, register => RegisterBlock.Load(build, block, register), () => bridge.Arguments[1]))
+            build, callee ?? (Value)bridge.Arguments[2], type, attributes, register => RegisterBlock.Load(build, block, register), () => stack, variable))
         {
             RegisterBlock.Store(build, block, register, value);
         }
@@ -297,8 +375,9 @@ internal sealed partial class MachineCodeBinding
         foreach (var taken in FunctionsWithAddresses())
         {
             var attributes = AttributesOf(taken);
-            if (taken.TakesRegisters || CallingConvention.ProblemOf(taken.FunctionType, attributes) is not null)
+            if (taken.TakesRegisters || taken is { IsDeclaration: true, FunctionType.IsVarArg: true } || CallingConvention.ProblemOf(taken.FunctionType, attributes) is not null)
             {
+                // (nor can machine code call it by its name)
                 continue;
             }
 
