@@ -707,7 +707,7 @@ public sealed class SignalTests : IDisposable
             pthread_t joined = begin(block, (void *)4);
             pthread_cancel(joined);
             pthread_join(joined, 0);
-            // (on a busy machine the timer's thread may have its turn much later than this one)
+            // (the timer goes off on a thread of the host's, which may have its turn later than this one)
             for (int i = 0; i < 2000 && !handled; i++) usleep(1000);
             printf("%d\n", handled);
             pthread_cancel(reader);
