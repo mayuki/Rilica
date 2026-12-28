@@ -398,3 +398,7 @@ a kernel's assembly is under the kernel's, GPL-2.0. The C that goes into a kerne
 ([eng/kernel/rulidot/modules.c](eng/kernel/rulidot/modules.c), [hooks.c](eng/kernel/rulidot/hooks.c)) is under the
 MIT License like the rest, which the kernel's license lets it be linked under. An assembly that is linked statically
 (`--static-link`, `--executable`) contains parts of Rilica, whose copyright and permission notice goes with it.
+
+An assembly also contains what the program uses of the libraries that it is linked with, under their licenses, which whoever
+passes the assembly on has to follow: musl is under the MIT License ([its notice](eng/musl/COPYRIGHT)), and LLVM's libc++ and
+libc++abi, in a program of C++, are under the [Apache License 2.0 with LLVM Exceptions](https://llvm.org/LICENSE.txt).
