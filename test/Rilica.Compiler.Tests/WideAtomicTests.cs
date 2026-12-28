@@ -1,3 +1,4 @@
+using System.Reflection;
 using System.Text;
 using Rilica.Linker;
 using Rilica.Llvm;
@@ -68,7 +69,7 @@ public class WideAtomicTests
             Assert.Contains("A lock in the program", problem.Message);
 
             // (those that read and write are refused for one thread as well)
-            Assert.Equal(function.Says.StartsWith("an atomic"), problem.Message.EndsWith(model == AddressModel.Host ? "with --address-model isolated" : "without --atomics"));
+            Assert.Equal(function.Says.StartsWith("an atomic"), problem.Message.EndsWith("without --atomics"));
         });
         Assert.Equal(functions.Length, error.Problems.Count);
     }
@@ -90,7 +91,7 @@ public class WideAtomicTests
                 Link = options => options.AddressModel = AddressModel.Host,
             }));
 
-        Assert.Contains(error.Problems, p => p.Function == "first" && p.Message.Contains("an atomic load of i128"));
+        Assert.Contains(error.Problems, p => p.Function == "first" && p.Message.Contains("an atomic load of i128") && p.Message.EndsWith("with --address-model isolated"));
         Assert.Contains(error.Problems, p => p.Function == "set" && p.Message.Contains("an atomic store of i128"));
     }
 
@@ -111,6 +112,13 @@ public class WideAtomicTests
         using (var program = Build(Unused, model, atomics: true))
         {
             Assert.Equal(7, program.Call("seven"));
+
+            // (and were it run after all, it would end the program and not read in halves)
+            foreach (string name in (string[])["unused", "unused_store"])
+            {
+                var method = program.Type("F0").GetMethod(name)!;
+                Assert.IsType<Runtime.TrapException>(Assert.Throws<TargetInvocationException>(() => method.Invoke(null, [0L])).InnerException);
+            }
         }
 
         var error = Assert.Throws<CompileException>(() => Build(

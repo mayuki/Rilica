@@ -122,7 +122,12 @@ internal sealed partial class FunctionLowering
 
                 if (_module.IsReferredTo(_function))
                 {
-                    string forOneThread = _module.UsesHostAddresses ? "with --address-model isolated" : "without --atomics";
+                    string forOneThread = (_module.UsesHostAddresses, _module.Options.Atomics) switch
+                    {
+                        (true, true) => "with --address-model isolated and without --atomics",
+                        (true, false) => "with --address-model isolated",
+                        _ => "without --atomics",
+                    };
                     _module.Report(
                         _function,
                         $"an atomic {access} of {type} is not supported{FunctionCompiler.WhyNotAtomic(type)}, and a program that one thread runs is compiled {forOneThread}",
