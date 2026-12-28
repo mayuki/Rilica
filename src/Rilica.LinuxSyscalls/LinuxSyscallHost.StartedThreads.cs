@@ -210,7 +210,7 @@ public sealed unsafe partial class LinuxSyscallHost
                         return signals;
                     }
 
-                    if (!signals.IsHeld && (signals.Mask & signal) == 0 && (taker is null || (IsNearASystemCall(signals) && !IsNearASystemCall(taker))))
+                    if (IsFor(signals, signal) && (taker is null || (IsNearASystemCall(signals) && !IsNearASystemCall(taker))))
                     {
                         taker = signals;
                     }
@@ -226,7 +226,11 @@ public sealed unsafe partial class LinuxSyscallHost
         /// then whoever looks first takes it. After the signal is counted, and with the lock of the signals.
         /// </summary>
         /// <param name="isAnother">Whether one of the kind waits already, which another thread may have been woken for.</param>
-        public void LeaveTo(ThreadSignals? taker, ulong signal, ThreadSignals? sender = null, bool isAnother = false)
+        /// <returns>
+        /// The threads to be woken for it: that one, or else all that take it. Any of them may be about to wait. It has looked for
+        /// signals then, and is not seen to wait yet: nothing but a request would end its wait (<see cref="WaitInterruption"/>).
+        /// </returns>
+        public List<ThreadSignals> LeaveTo(ThreadSignals? taker, ulong signal, ThreadSignals? sender = null, bool isAnother = false)
         {
             if (!isAnother)
             {
@@ -236,11 +240,24 @@ public sealed unsafe partial class LinuxSyscallHost
             // (a thread leaves its wait, and looks then whether there is a signal. Here it is the other way round, so that one of
             // the two sees the other)
             Interlocked.MemoryBarrier();
-            if (taker is not null && (taker == sender || taker.IsWaiting || (taker.Awaited & signal) != 0) && !_chosen.Contains((signal, taker)))
+            if (taker is null || !(taker == sender || taker.IsWaiting || (taker.Awaited & signal) != 0))
+            {
+                lock (_threads)
+                {
+                    return [.. AllSignals().Where(signals => IsFor(signals, signal))];
+                }
+            }
+
+            if (!_chosen.Contains((signal, taker)))
             {
                 _chosen.Add((signal, taker));
             }
+
+            return [taker];
         }
+
+        /// <summary>Whether a thread has a handler called for a signal, or whatever else it does, wherever it is just now.</summary>
+        private static bool IsFor(ThreadSignals signals, ulong signal) => !signals.IsHeld && (signals.Mask & signal) == 0;
 
         /// <summary>Whom a signal is left to that takes it still, or null.</summary>
         public ThreadSignals? FindChosen(ulong signal)

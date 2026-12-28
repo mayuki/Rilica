@@ -582,15 +582,18 @@ it for a process, and the auxiliary vector and the machine code both ask there.
   that was built for a processor with SHA-2 and never asks needs `+sha2` on x64, and with it runs there step by step.
 
 **The instructions** are methods of `Ops` (`Ops.Ciphers.cs`), to which the intrinsics of `arm_neon.h` go as well
-(`FunctionLowering.Ciphers.cs`): the translation of machine code makes the same calls of LLVM's intrinsics. On Arm64 each
-is itself. x64's rounds of AES add the key at the end and AArch64's at the start, so `aese` is x64's last round with the key
-added before and zero for its own, and `aese` with an `aesmc` after it, which is what every other round consists of, is
-one instruction too (`FusedOperations.WholeRound`). Of the products of 64 bits x64 has one instruction for any halves, so
-that the halves which C takes out of vectors first stay where they are. Where the processor has nothing, `SoftCiphers`
-computes the same without a table and without a branch on what it computes on, since the time that these take would tell of
-the key. (That holds where the processor has vectors for .NET at all, as all of x64 and Arm64 have. Without them .NET
-compares element by element, and may branch.) It is slow (12 MB of AES in a second, 90 MB of SHA-256), and no library comes
-to it that asks before.
+(`FunctionLowering.Ciphers.cs`): the translation of machine code makes the same calls of LLVM's intrinsics. On Arm64
+each is itself. x64's rounds of AES add the key at the end and AArch64's at the start, so `aese` is x64's last round
+with the key added before and zero for its own, and `aese` with an `aesmc` after it, which is what every other round
+consists of, is one instruction too (`FusedOperations.WholeRound`). Where one round follows another in a block, or
+something is added to the last one, that key (or what is added) is what x64's round adds (`CipherRounds`): then there is
+neither a zero nor an instruction for the key, but for the first round. What goes from round to round is the state with
+the key of the next one on x64 and the state alone on Arm64, and only the methods of `Ops` know which. Of the products
+of 64 bits x64 has one instruction for any halves, so that the halves which C takes out of vectors first stay where they
+are. Where the processor has nothing, `SoftCiphers` computes the same without a table and without a branch on what it
+computes on, since the time that these take would tell of the key. (That holds where the processor has vectors for .NET
+at all, as all of x64 and Arm64 have. Without them .NET compares element by element, and may branch.) It is slow (12 MB
+of AES in a second, 90 MB of SHA-256), and no library comes to it that asks before.
 
 **Before the first of them** in a function (`FunctionLifter.Ciphers.cs`) it is checked that they are there, and not again on
 the ways on which it was. The check is a call of a small function, so that the code around it stays one block, and what
@@ -3812,9 +3815,10 @@ block it: one that waits for just that signal (`sigwait`), or else the oldest of
 it. That one is woken, and the others leave the signal to it (`ThreadGroup.LeaveTo`), as they may end a system call
 before it is awake. A first thread that waits to be told to end (`while (!got) pause();`) would wait on if the handler
 ran on the sender's thread. Where none waits that can be woken (all compute, or are in a stream that the caller has
-set), the first that looks takes it. A thread that has taken one and does not take the others any more (it waited for
-one with `sigwait`, or its handler blocks them) leaves them to the other threads. A signal below 32 that comes twice
-before it is taken comes once, those from 32 on are queued. While a handler runs its signal is blocked and what
+set), the first that looks takes it, and the next wait of each ends for it: one of them may have looked just before,
+and be about to wait, which nobody sees yet. A thread that has taken one and does not take the others any more (it
+waited for one with `sigwait`, or its handler blocks them) leaves them to the other threads. A signal below 32 that comes
+twice before it is taken comes once, those from 32 on are queued. While a handler runs its signal is blocked and what
 `sa_mask` says, `SA_NODEFER`, `SA_RESETHAND` and `SA_SIGINFO` do what they do, and what the handler leaves in
 `uc_sigmask` is the mask afterwards. Of several that come at once the handler of the highest runs first, as Linux puts
 one on top of the other. The calls that wait with a mask of their own (`ppoll`, `pselect`, `epoll_pwait`, `sigsuspend`)
