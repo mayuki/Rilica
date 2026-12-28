@@ -2208,6 +2208,83 @@ public sealed class SignalTests : IDisposable
         Check(program, "1 1\n");
     }
 
+    /// <summary>
+    /// One that has looked for signals and goes on to wait is not seen to wait yet. A signal that comes just then is for the
+    /// first thread, as far as anybody can tell. That one computes and may not look for long, so the other is to be woken.
+    /// </summary>
+    [Fact]
+    public void ASignalEndsAWaitThatIsAboutToBegin()
+    {
+        const string Source =
+            """
+            #include <pthread.h>
+            #include <semaphore.h>
+            #include <signal.h>
+            #include <stdio.h>
+            #include <time.h>
+            #include <unistd.h>
+
+            enum { Turns = 2000 };
+            static _Atomic int turn, handled;
+            static sem_t is_over;
+
+            // (neither atomic nor volatile: where such a variable is read, the thread looks for signals)
+            int ends;
+            unsigned long number = 1;
+
+            static void handler(int signal) { handled++; }
+
+            static void step(void) { for (int i = 0; i < 1000; i++) number = number * 6364136223846793005 + (number >> 7); }
+            static void (*volatile computes)(void) = step;
+
+            static void *waits(void *unused)
+            {
+                for (;;) {
+                    turn++;
+                    while (sem_wait(&is_over)) { }
+                }
+            }
+
+            static void *sends(void *unused)
+            {
+                // (fewer where many others compute)
+                int late = 0;
+                time_t end = time(0) + 10;
+                for (int i = 1; i <= Turns && !late && time(0) < end; i++) {
+                    while (turn < i) { }
+                    for (volatile int pause = i % 64 * 16; pause > 0; pause--) { }
+                    time_t sent = time(0);
+                    kill(getpid(), SIGUSR1);
+                    while (handled < i && !(late = time(0) > sent + 10)) { }
+                    sem_post(&is_over);
+                }
+                printf(late ? "late\n" : "in time\n");
+                __atomic_store_n(&ends, 1, __ATOMIC_SEQ_CST);
+                return 0;
+            }
+
+            int main(void)
+            {
+                pthread_t sender, waiter;
+                sigset_t signals;
+                sem_init(&is_over, 0, 0);
+                signal(SIGUSR1, handler);
+                raise(SIGUSR1);
+                handled = 0;
+                pthread_create(&waiter, 0, waits, 0);
+                sigemptyset(&signals);
+                sigaddset(&signals, SIGUSR1);
+                pthread_sigmask(SIG_BLOCK, &signals, 0);
+                pthread_create(&sender, 0, sends, 0);
+                pthread_sigmask(SIG_UNBLOCK, &signals, 0);
+                for (void (*step)(void) = computes; !ends;) step();
+                return 0;
+            }
+            """;
+        using var program = Build(Source, AddressModel.Host);
+        Check(program, "in time\n");
+    }
+
     /// <summary>A thread that reads a stream of the caller's cannot be woken: a signal is not left to it, but for whoever looks.</summary>
     [Fact]
     public void ASignalIsNotLeftToAThreadThatNothingWakes()
