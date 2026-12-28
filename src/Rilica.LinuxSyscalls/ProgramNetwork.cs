@@ -30,8 +30,8 @@ public sealed class ProgramNetwork
     private readonly HashSet<int> _systemPorts = [];
     private int _lastPort = LastOwnPort;
 
-    /// <summary>Ends when somebody begins to listen, and is another one then.</summary>
-    private TaskCompletionSource _hasListener = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    /// <summary>Ends when somebody begins to listen or a program ends, and is another one then.</summary>
+    private TaskCompletionSource _hasChanged = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     public ProgramNetwork() => Ends = new EmulatedDescriptors(null, this);
 
@@ -75,7 +75,10 @@ public sealed class ProgramNetwork
     /// The connection. To dispose it closes the connection; the other side finds an error then, if there is something that it has sent
     /// and nobody has read.
     /// </returns>
-    /// <exception cref="SocketException">The port is one of <see cref="SystemPorts"/>, and the system could not connect to it.</exception>
+    /// <exception cref="SocketException">
+    /// The port is one of <see cref="SystemPorts"/>, and the system could not connect to it; or 4,096 have connected there whom
+    /// nobody has taken yet.
+    /// </exception>
     public ValueTask<Stream> ConnectAsync(int port, CancellationToken cancellationToken = default) => ConnectAsync(port, null, cancellationToken);
 
     /// <summary>Waits until a program, or the application itself, listens at a port: from then on programs can connect to it.</summary>
@@ -129,8 +132,7 @@ public sealed class ProgramNetwork
         while (true)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            bool hasEnded = program?.Completion.IsCompleted == true;
-            Task hasListener;
+            Task hasChanged;
             lock (Lock)
             {
                 if (_places.Find(place => place.IsListening && place.Address.Port == port && (program is null || place.Ends == program.Descriptors)) is { } place)
@@ -138,15 +140,26 @@ public sealed class ProgramNetwork
                     return place;
                 }
 
-                hasListener = _hasListener.Task;
+                if (program is { Completion.IsCompleted: true })
+                {
+                    throw new SocketException((int)SocketError.ConnectionRefused, $"The program {program.Name} has ended, and does not listen at port {port}.");
+                }
+
+                hasChanged = _hasChanged.Task;
             }
 
-            if (hasEnded)
-            {
-                throw new SocketException((int)SocketError.ConnectionRefused, $"The program {program!.Name} has ended, and does not listen at port {port}.");
-            }
+            await hasChanged.WaitAsync(cancellationToken).ConfigureAwait(false);
+        }
+    }
 
-            await (program is null ? hasListener : Task.WhenAny(hasListener, program.Completion)).WaitAsync(cancellationToken).ConfigureAwait(false);
+    /// <summary>Has all who wait for somebody to listen look again: somebody does, or a program has ended.</summary>
+    internal void HasChanged()
+    {
+        lock (Lock)
+        {
+            var hasChanged = _hasChanged;
+            _hasChanged = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            hasChanged.SetResult();
         }
     }
 
@@ -205,9 +218,7 @@ public sealed class ProgramNetwork
         }
 
         place.IsListening = true;
-        var hasListener = _hasListener;
-        _hasListener = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        hasListener.SetResult();
+        HasChanged();
         return true;
     }
 
@@ -277,10 +288,16 @@ internal sealed class NetworkPlace(EmulatedDescriptors ends, Action hasArrived)
     public bool IsOfSystem { get; init; }
 
     /// <summary>
-    /// The connections that nobody has taken yet. There may be any number: whoever connects is not kept waiting for a server that has
-    /// said how many may (<c>listen</c>).
+    /// The connections that nobody has taken yet. Whoever connects is not kept waiting for a server that has said how many may
+    /// (<c>listen</c>).
     /// </summary>
     public Queue<NetworkArrival> Arrivals { get; } = [];
+
+    /// <summary>
+    /// Whether no more are to come until some are taken: as many wait as Linux has wait at most (<c>net.core.somaxconn</c>). Each may
+    /// have sent something, which is kept also when it is closed.
+    /// </summary>
+    public bool IsFull => Arrivals.Count >= 4096;
 
     /// <summary>Whether what goes to an address of this machine comes here.</summary>
     public bool Takes(NetworkAddress address) => Address.Port == address.Port

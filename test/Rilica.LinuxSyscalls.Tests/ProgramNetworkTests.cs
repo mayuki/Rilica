@@ -1,3 +1,4 @@
+using System.IO.Pipelines;
 using System.Net;
 using System.Net.NetworkInformation;
 using System.Net.Sockets;
@@ -144,6 +145,16 @@ public sealed class ProgramNetworkTests(ProgramNetworkTests.SocketsProgram socke
                 CHECK(connects(u, b) == 0 && peer(u).sin_addr.s_addr == htonl(INADDR_LOOPBACK) && close(u) == 0);
                 CHECK(shutdown(l, SHUT_RD) == 0);
                 FAILS(accept(l, 0, 0), EINVAL);
+                CHECK(close(l) == 0);
+
+                /* one that has left off listening keeps the port that it has named, and can listen there again */
+                l = opened();
+                set(l, SOL_SOCKET, SO_REUSEADDR, 1);
+                CHECK(binds(l, b) == 0 && listen(l, 1) == 0 && shutdown(l, SHUT_RD) == 0);
+                u = opened();
+                FAILS(connects(u, b), ECONNREFUSED);
+                CHECK(name(l).sin_port == b.sin_port && listen(l, 1) == 0);
+                CHECK(close(u) == 0 && (u = opened()) >= 0 && connects(u, b) == 0 && close(u) == 0);
                 CHECK(close(l) == 0 && close(s) == 0 && close(t) == 0);
 
                 /* one that chooses its port, and one that shares it */
@@ -344,6 +355,13 @@ public sealed class ProgramNetworkTests(ProgramNetworkTests.SocketsProgram socke
                 FAILS(connects(s, four), ECONNREFUSED);
                 CHECK(binds(s, at("0.0.0.0", 80)) == 0 && listen(s, 1) == 0 && close(s) == 0 && close(l) == 0);
 
+                /* one for IPv6 alone does not go to an address of IPv4 either */
+                l = socket(AF_INET6, SOCK_STREAM, 0);
+                set(l, IPPROTO_IPV6, IPV6_V6ONLY, 1);
+                CHECK(inet_pton(AF_INET6, "::ffff:127.0.0.1", &six.sin6_addr) == 1);
+                FAILS(connect(l, (void *)&six, sizeof six), ENETUNREACH);
+                CHECK(close(l) == 0);
+
                 /* any number may wait to be accepted, and the first bytes may come with the connection */
                 l = opened();
                 CHECK(binds(l, four) == 0 && listen(l, 1) == 0);
@@ -428,7 +446,7 @@ public sealed class ProgramNetworkTests(ProgramNetworkTests.SocketsProgram socke
             }
 
             /* Connects to the system by a socket that was used as any other until then, and reads to the end */
-            static int uses(int port, int closed, int hidden, int again)
+            static int uses(int port, int closed, int hidden, int again, int leaves)
             {
                 struct epoll_event got, event = { EPOLLIN };
                 struct sockaddr_in to = at("127.0.0.1", port);
@@ -455,6 +473,31 @@ public sealed class ProgramNetworkTests(ProgramNetworkTests.SocketsProgram socke
                 FAILS(connects(s, at("127.0.0.1", hidden)), ECONNREFUSED);
                 if (again) CHECK(connects(s, to) == 0);
                 else FAILS(connects(s, to), EISCONN);
+
+                /* one that listens there leaves the port when it is to take nobody any more, and can listen there again */
+                if (leaves)
+                {
+                    int l = opened(), t = opened();
+                    CHECK(binds(l, at("127.0.0.1", closed)) == 0 && listen(l, 1) == 0 && shutdown(l, SHUT_RD) == 0);
+                    FAILS(connects(t, at("127.0.0.1", closed)), ECONNREFUSED);
+                    CHECK(listen(l, 1) == 0 && connects(t, at("127.0.0.1", closed)) == 0 && accept(l, 0, 0) >= 0);
+                }
+
+                return 0;
+            }
+
+            /* Closes a connection of the system's that has something to send yet, and waits for that as long as it takes */
+            static int lingers(int port)
+            {
+                static char block[1 << 16];
+                struct linger patience = { 1, 20 };
+                int s = opened();
+                CHECK(connects(s, at("127.0.0.1", port)) == 0 && setsockopt(s, SOL_SOCKET, SO_LINGER, &patience, sizeof patience) == 0);
+                while (send(s, block, sizeof block, MSG_DONTWAIT) > 0)
+                {
+                }
+
+                CHECK(errno == EAGAIN && write(1, "closes", 6) == 6 && close(s) == 0);
                 return 0;
             }
 
@@ -483,7 +526,8 @@ public sealed class ProgramNetworkTests(ProgramNetworkTests.SocketsProgram socke
                 const char *does = argv[1];
                 if (!strcmp(does, "echo")) return echo(atoi(argv[2]));
                 if (!strcmp(does, "get")) return get(argv[2], atoi(argv[3]));
-                if (!strcmp(does, "uses")) return uses(atoi(argv[2]), atoi(argv[3]), atoi(argv[4]), atoi(argv[5]));
+                if (!strcmp(does, "uses")) return uses(atoi(argv[2]), atoi(argv[3]), atoi(argv[4]), atoi(argv[5]), atoi(argv[6]));
+                if (!strcmp(does, "lingers")) return lingers(atoi(argv[2]));
                 if (!strcmp(does, "find")) return find(argv[2]);
                 if (!strcmp(does, "message")) return message(atoi(argv[2]));
                 if (!strcmp(does, "inside")) return inside(), 0;
@@ -744,6 +788,17 @@ public sealed class ProgramNetworkTests(ProgramNetworkTests.SocketsProgram socke
         var error = await Assert.ThrowsAsync<IOException>(() => writing.WaitAsync(s_patience, Cancellation));
         Assert.Equal(SocketError.ConnectionReset, Assert.IsType<SocketException>(error.InnerException).SocketErrorCode);
         Assert.Equal(0, await one.ReadAsync(buffer, Cancellation));
+        await using var second = await network.ConnectAsync(80, Cancellation);
+        await using var taken = await listener.AcceptAsync(Cancellation);
+        var kept = OwnThread.Run(() =>
+        {
+            second.Write(new byte[4_000_000]);
+            return 0;
+        });
+        await taken.ReadExactlyAsync(new byte[1000], Cancellation);
+        await taken.DisposeAsync();
+        error = await Assert.ThrowsAsync<IOException>(() => kept.WaitAsync(s_patience, Cancellation));
+        Assert.Equal(SocketError.ConnectionReset, Assert.IsType<SocketException>(error.InnerException).SocketErrorCode);
 
         // Who waits as the stream is disposed is told so
         await using var third = await network.ConnectAsync(80, Cancellation);
@@ -785,7 +840,52 @@ public sealed class ProgramNetworkTests(ProgramNetworkTests.SocketsProgram socke
         await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => network.ConnectAsync(65536, Cancellation).AsTask());
     }
 
+    [Fact]
+    public async Task HasAnEndOfWhatNobodyTakes()
+    {
+        const int Most = 4096;
+        var network = new ProgramNetwork();
+        using var listener = network.Listen(80);
+        for (int i = 0; i < Most; i++)
+        {
+            await using var stream = await network.ConnectAsync(80, Cancellation);
+        }
+
+        var error = await Assert.ThrowsAsync<SocketException>(() => network.ConnectAsync(80, Cancellation).AsTask());
+        Assert.Equal(SocketError.ConnectionRefused, error.SocketErrorCode);
+        Assert.Equal((int)LinuxErrno.ConnectionRefused, await _program.RunAsync(
+            new ProgramOptions { Arguments = ["get", "127.0.0.1", "80"], Network = network }, Cancellation).WaitAsync(s_patience, Cancellation));
+        await using var taken = await listener.AcceptAsync(Cancellation);
+        await using var last = await network.ConnectAsync(80, Cancellation);
+    }
+
     // ---- The operating system's network beside it ----
+
+    [Fact]
+    public async Task KeepsNobodyWaitingWhileTheSystemClosesASocket()
+    {
+        Assert.SkipUnless(OperatingSystem.IsLinux(), "Other systems do not wait in a close.");
+        int port = FindFreePort();
+        var network = new ProgramNetwork { SystemPorts = [port] };
+        using var system = new TcpListener(IPAddress.Loopback, port);
+        system.Start();
+        var closes = new Pipe();
+        await using var program = _program.Start(new ProgramOptions { Arguments = ["lingers", $"{port}"], Network = network, StandardOutput = closes.Writer.AsStream() });
+        using (var client = await system.AcceptTcpClientAsync(Cancellation).AsTask().WaitAsync(s_patience, Cancellation))
+        {
+            await closes.Reader.ReadAtLeastAsync(6, Cancellation);
+            await Task.Delay(100, Cancellation);
+
+            using var listener = network.Listen(80);
+            await using var one = await network.ConnectAsync(80, Cancellation).AsTask().WaitAsync(s_patience, Cancellation);
+            await using var other = await listener.AcceptAsync(Cancellation);
+            await other.WriteAsync(new byte[1], Cancellation);
+            Assert.Equal(1, await one.ReadAsync(new byte[1], Cancellation));
+            Assert.False(program.Completion.IsCompleted);
+        }
+
+        Assert.Equal(0, await program.Completion.WaitAsync(s_patience, Cancellation));
+    }
 
     [Theory]
     [InlineData(Systems.This)]
@@ -824,16 +924,16 @@ public sealed class ProgramNetworkTests(ProgramNetworkTests.SocketsProgram socke
         using var hidden = new TcpListener(IPAddress.Loopback, 0);
         hidden.Start();
 
-        // (a socket of macOS that was refused once does not connect any more, also in a program of C)
-        string again = OperatingSystem.IsMacOS() ? "0" : "1";
-        string[] ports = [$"{port}", $"{closed}", $"{((IPEndPoint)hidden.LocalEndpoint).Port}", again];
+        // (a socket of macOS that was refused once does not connect any more, also in a program of C; and only Linux has a port be
+        // closed before its socket is)
+        string again = OperatingSystem.IsMacOS() ? "0" : "1", leaves = OperatingSystem.IsLinux() ? "1" : "0";
+        string[] ports = [$"{port}", $"{closed}", $"{((IPEndPoint)hidden.LocalEndpoint).Port}", again, leaves];
         run = _program.RunAsync(
             new ProgramOptions { Arguments = ["uses", .. ports], StandardError = error, Network = network, SystemSockets = systemSockets }, Cancellation);
         using (var accepted = await listener.AcceptTcpClientAsync(Cancellation).AsTask().WaitAsync(s_patience, Cancellation))
         {
             await accepted.GetStream().WriteAsync("x"u8.ToArray(), Cancellation);
         }
-
 
         Assert.Equal((0, ""), (await run.WaitAsync(s_patience, Cancellation), TextOf(error)));
         Assert.Throws<ArgumentException>(() => network.Listen(port));

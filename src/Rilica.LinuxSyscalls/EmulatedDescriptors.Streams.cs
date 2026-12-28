@@ -64,8 +64,16 @@ internal sealed partial class EmulatedDescriptors
 
         public override int Read(Span<byte> buffer) => Transfer(buffer, sends: false);
 
-        public override void Write(ReadOnlySpan<byte> buffer) =>
-            Transfer(MemoryMarshal.CreateSpan(ref MemoryMarshal.GetReference(buffer), buffer.Length), sends: true);
+        public override void Write(ReadOnlySpan<byte> buffer)
+        {
+            // (where the other side closes the connection meanwhile, it is told first how much was written, and then what is wrong)
+            var rest = MemoryMarshal.CreateSpan(ref MemoryMarshal.GetReference(buffer), buffer.Length);
+            do
+            {
+                rest = rest[Transfer(rest, sends: true)..];
+            }
+            while (!rest.IsEmpty);
+        }
 
         // (who only reads to the end may have no other use of this, whose finalizer closes the socket)
         private int? TryTransfer(Span<byte> buffer, bool sends, out Task hasChanged)

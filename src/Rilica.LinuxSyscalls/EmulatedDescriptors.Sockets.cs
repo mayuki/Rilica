@@ -336,7 +336,7 @@ internal sealed unsafe partial class EmulatedDescriptors
 
         protected override bool IsListening => _isListening;
 
-        protected override void End() => handle.Dispose();
+        protected override void Release() => handle.Dispose();
 
         // ---- Waiting ----
 
@@ -622,6 +622,9 @@ internal sealed unsafe partial class EmulatedDescriptors
                         _isListening = false;
                         Changed(All);
                     }
+
+                    // (Linux alone has the port be closed by this, and the others call it an error)
+                    _ = sockets.Shutdown(handle, how);
                 }
 
                 return 0;

@@ -200,6 +200,9 @@ public sealed class RunningProgram : IAsyncDisposable
         {
             _completion.SetException(new ProgramFailedException(Name, error));
         }
+
+        // (who waits for it to listen waits no longer)
+        _network?.HasChanged();
     }
 }
 

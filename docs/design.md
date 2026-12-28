@@ -4227,8 +4227,9 @@ string page = await client.GetStringAsync("http://localhost/");
   when both sides have ended, and not with the end of the other one while there is something to read yet; `shutdown` for
   reading is told to nobody; what was not read when it is closed, and `SO_LINGER` without a time, break the connection
   (`ECONNRESET`). 212,992 bytes are under way at most in each direction, and take memory only while they are.
-- **Nobody is kept waiting for room in the queue of a server** (`listen`): there may be any number of connections that it
-  has not taken yet.
+- **Nobody is kept waiting for room in the queue of a server** (`listen`), whatever number it has given: 4,096 connections can
+  be there that it has not taken yet, as many as Linux has at most (`net.core.somaxconn`), and the next one is refused. Each keeps
+  what was sent, also when who has made it is gone.
 - **Options are kept and told again**, and change nothing: there is no network whose packets `TCP_NODELAY` could send
   earlier. What would promise something is refused (`ENOPROTOOPT`): that the system encrypts (`TCP_ULP`), or tells when it
   is done with a buffer (`SO_ZEROCOPY`).
@@ -4258,7 +4259,8 @@ the host's own objects looks at all of them for each wait.
 What is not as on a machine of its own:
 
 - **Messages (UDP) are the system's.** The names of machines are asked for by them, also at `127.0.0.53`. A `bind` to a port that is
-  not one of `SystemPorts` is refused (`EACCES`, told to `ProgramOptions.Log`), since it would be open to others. Without
+  not one of `SystemPorts` is refused (`EACCES`, told to `ProgramOptions.Log`), since it would be open to others. One to any
+  port (0) is not: the system chooses it, as it does for a socket that sends without a `bind`. Without
   `HasNetwork` a program has no messages at all, but for what a C library asks to know whether there is IPv4 or IPv6
   (`AI_ADDRCONFIG`).
 - **What this machine has besides its loopback addresses is the system's**: who connects to `192.168.1.5` from inside reaches
@@ -4266,6 +4268,10 @@ What is not as on a machine of its own:
 - **A connection is there or refused at once**, also for a socket that does not wait: no `EINPROGRESS`.
 - **The port of a socket can change once**: one that a program has bound to any port (0), and has asked for its number, has
   another when it connects to an address outside, since the system chooses that one.
+- **A socket that has tried an address outside is the system's from then on**, also where nobody was there. It does not reach what is
+  inside after that (`ECONNREFUSED`), and does not listen there (`EINVAL`). On Linux it can do both. Who tries one address after
+  another with a new socket for each, as programs mostly do, does not see it.
+- **The port that a socket gets as it connects is its own only by name**: another one can be bound to it (Linux: `EADDRINUSE`).
 - **The application's `Stream` closes both ways at once.** A program that reads to the end before it answers cannot be given that
   end alone. (The type behind that `Stream` can be made public with a method for it, and what there is stays as it is.)
 - Sockets under a path (`AF_UNIX`) are files of the program's, as ever.

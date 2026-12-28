@@ -128,6 +128,14 @@ internal sealed unsafe partial class EmulatedDescriptors(SystemSockets? sockets,
         {
         }
 
+        /// <summary>
+        /// Gives back what the system has for it, after that and without the lock: a socket that still has something to send may take its
+        /// time (<c>SO_LINGER</c>), and all who have the lock are others then.
+        /// </summary>
+        protected virtual void Release()
+        {
+        }
+
         // ---- What all have in common ----
 
         public override void Close()
@@ -148,6 +156,8 @@ internal sealed unsafe partial class EmulatedDescriptors(SystemSockets? sockets,
                 Watches.Clear();
                 End();
             }
+
+            Release();
         }
 
         public override long Duplicate(out HostDescriptor another)

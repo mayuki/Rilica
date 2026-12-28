@@ -360,7 +360,7 @@ internal sealed unsafe partial class EmulatedDescriptors
                 : HostKernel.PollHangUp;
         }
 
-        protected override void End() => handle.Dispose();
+        protected override void Release() => handle.Dispose();
 
         public override long GetFlags()
         {
@@ -563,18 +563,19 @@ internal sealed unsafe partial class EmulatedDescriptors
             {
                 lock (Lock)
                 {
-                    var error = LinuxErrno.None;
                     if (_endedWriting || Peer is null)
                     {
-                        // (who sends messages is told once that nobody is there any more)
-                        error = isOfNetwork && _error != LinuxErrno.None ? TakeError()
-                            : _endedWriting || IsConnection ? LinuxErrno.BrokenPipe : _wasRefused ? LinuxErrno.NotConnected : LinuxErrno.ConnectionRefused;
-                        _wasRefused = true;
-                    }
+                        if (sent > 0)
+                        {
+                            // (what is wrong is told to the next call)
+                            return sent;
+                        }
 
-                    if (error != LinuxErrno.None)
-                    {
-                        return sent > 0 ? sent : -(long)error;
+                        // (who sends messages is told once that nobody is there any more)
+                        bool wasRefused = _wasRefused;
+                        _wasRefused = true;
+                        return -(long)(isOfNetwork && _error != LinuxErrno.None ? TakeError()
+                            : _endedWriting || IsConnection ? LinuxErrno.BrokenPipe : wasRefused ? LinuxErrno.NotConnected : LinuxErrno.ConnectionRefused);
                     }
 
                     if (HasMessages && Peer!.HasRoom)
