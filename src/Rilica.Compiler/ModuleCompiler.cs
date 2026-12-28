@@ -798,6 +798,7 @@ internal sealed partial class ModuleCompiler
                     // Again where the method has more locals than are good for it, and where it is past what the JIT
                     // optimizes: as several methods then
                     bool sharesLocals = !UsesHostAddresses || _compiling.CallsItself, isToBeInlined = false;
+                    var writtenOnce = sharesLocals ? null : ValuesWrittenOnce.Run(target.Function);
                     for (MethodPlan? plan = null; ;)
                     {
                         _compiling.Calls.Clear();
@@ -811,12 +812,14 @@ internal sealed partial class ModuleCompiler
                             if (hasTooMany || isToBeInlined)
                             {
                                 sharesLocals = true;
+                                writtenOnce?.TakeBack();
                                 continue;
                             }
                         }
                         else if (plan is null && sharesLocals && isToBeInlined && !IsOfInlinedSize(method.Body))
                         {
                             sharesLocals = false;
+                            writtenOnce = ValuesWrittenOnce.Run(target.Function);
                             continue;
                         }
 
