@@ -2582,6 +2582,10 @@ a number without an order reads it once more with one, in place of a fence), and
 the plain `ldr wzr` of it, and not `ldapr`. So a load with an order whose value is dropped has the barrier of `fence acquire`
 after it (`StoreResult`).
 
+An operation that `Interlocked` has no method for is a loop of compare and exchange in the runtime (`AtomicReadModifyWrite`):
+`nand`, minimum and maximum, one of 1 or 2 bytes, and those of floating point (`atomic_fetch_add` of a `double`, OpenMP's
+`atomic`). The loop compares the bits of such a number. As a number NaN is not equal to itself, and the loop would not end.
+
 `Interlocked.MemoryBarrier()` is not used for the first: its operation is on the top of the thread's stack, where
 the return address is, and measured 10 ns there.
 

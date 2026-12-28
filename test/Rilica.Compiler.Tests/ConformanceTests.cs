@@ -380,13 +380,17 @@ public class ConformanceTests
     /// ones give when one thread runs it.
     /// </summary>
     [Theory]
-    [InlineData("-O0", Clang.Triple)]
-    [InlineData("-O2", Clang.Triple)]
-    [InlineData("-O0", Clang.Triple32)]
-    [InlineData("-O2", Clang.Triple32)]
-    public void RunsAtomicOperationsAsInterlockedOnes(string optimization, string triple)
+    [InlineData("atomics.c", "-O0", Clang.Triple)]
+    [InlineData("atomics.c", "-O2", Clang.Triple)]
+    [InlineData("atomics.c", "-O0", Clang.Triple32)]
+    [InlineData("atomics.c", "-O2", Clang.Triple32)]
+    [InlineData("atomic_floats.c", "-O0", Clang.Triple)]
+    [InlineData("atomic_floats.c", "-O2", Clang.Triple)]
+    [InlineData("atomic_floats.c", "-O0", Clang.Triple32)]
+    [InlineData("atomic_floats.c", "-O2", Clang.Triple32)]
+    public void RunsAtomicOperationsAsInterlockedOnes(string program, string optimization, string triple)
     {
-        string path = Path.Combine(AppContext.BaseDirectory, "Programs", "atomics.c");
+        string path = Path.Combine(AppContext.BaseDirectory, "Programs", program);
         long[] expected = Native(path);
         using var compiled = CompiledProgram.Build(File.ReadAllText(path), new CompiledProgram.Options
         {
