@@ -96,6 +96,63 @@ public sealed partial class ExecutableTests
         Assert.Equal((0, "written; 8 11 11 1 thread 1 zeros 64 128 0 rounded 1", ""), Run());
     }
 
+    /// <summary>The C library's own functions with variable arguments: one that hands them on, and those that read just one.</summary>
+    [Theory]
+    [InlineData("host")]
+    [InlineData("isolated")]
+    public void AssemblyPrintsAndOpensFiles(string model)
+    {
+        const string assembly =
+            """
+                .globl print, make, flags_of
+            // printf("%s %d %.2f %ld %g|", "text", -7, 2.5, x0, d0)
+            print:
+                stp x29, x30, [sp, #-16]!
+                mov x3, x0
+                fmov d1, d0
+                fmov d0, #2.5
+                adrp x0, format
+                add x0, x0, :lo12:format
+                adrp x1, text
+                add x1, x1, :lo12:text
+                mov w2, #-7
+                bl printf
+                ldp x29, x30, [sp], #16
+                ret
+            // open(x0, O_CREAT | O_EXCL | O_RDWR, 0640)
+            make:
+                mov w1, #0302
+                mov w2, #0640
+                b open
+            // fcntl(x0, F_GETFL), which looks for an argument that there is not
+            flags_of:
+                mov w1, #3
+                b fcntl
+                .section .rodata
+            format: .asciz "%s %d %.2f %ld %g|"
+            text: .asciz "text"
+            """;
+        const string source =
+            """
+            #include <fcntl.h>
+            #include <stdio.h>
+            #include <sys/stat.h>
+            #include <unistd.h>
+            int print(long, double), make(const char *), flags_of(int);
+            int main(void)
+            {
+                int length = print(1L << 40, 1e-7);
+                int made = make("made");
+                struct stat about;
+                printf("%d %d %o %d", length, made > 0 && fstat(made, &about) == 0, about.st_mode & 0600, (flags_of(made) & O_ACCMODE) == O_RDWR);
+                printf(" %d", make("made"));
+                unlink("made");
+            }
+            """;
+        Assert.Equal(0, CompileWithAssembly(["--executable", "--address-model", model], source, assembly));
+        Assert.Equal((0, "text -7 2.50 1099511627776 1e-07|33 1 600 1 -1", ""), Run());
+    }
+
     [Theory]
     [InlineData("+crypto")]
     [InlineData("-crypto")]

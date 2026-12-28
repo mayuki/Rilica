@@ -348,7 +348,7 @@ internal sealed partial class FunctionLowering
 
             // A list for variable arguments of AAPCS64: { ptr stack, ptr gr_top, ptr vr_top, i32 gr_offs, i32 vr_offs }.
             // The offsets say how many bytes of the registers that its function saved are left; with none, every
-            // argument is taken from the stack
+            // argument is taken from the stack. Machine code has them in registers, and passes such a list: that is copied
             case CallInst { IntrinsicName: { } name } start when IsStartOfList(name) && _program.Target == ProgramTarget.AArch64Linux:
             {
                 var code = _code[instruction] = [];
@@ -359,18 +359,18 @@ internal sealed partial class FunctionLowering
                 Store(code, start, new ConstantNull { Type = _pointer }, list, 16, 8);
                 Store(code, start, new ConstantInt { Type = _int32, Value = UInt128.Zero }, list, 24, 8);
                 Store(code, start, new ConstantInt { Type = _int32, Value = UInt128.Zero }, list, 28, 4);
+                if (_module.HasListsOfMachineCode)
+                {
+                    // (or else this one onto itself: a caller of the host's may have passed null, where nothing can be read)
+                    CopyList(code, start, ListOr(code, start, first, list), list);
+                }
+
                 break;
             }
 
             case CallInst { IntrinsicName: { } name } copy when IsCopyOfList(name) && _program.Target == ProgramTarget.AArch64Linux:
             {
-                var code = _code[instruction] = [];
-                Value to = Map(copy.Operands[0]), from = Map(copy.Operands[1]);
-                for (int offset = 0; offset < 32; offset += 8)
-                {
-                    Store(code, copy, Load(code, copy, _int64, from, offset, 8, isVolatile: false), to, offset, 8);
-                }
-
+                CopyList(_code[instruction] = [], copy, Map(copy.Operands[1]), Map(copy.Operands[0]));
                 break;
             }
 
@@ -642,7 +642,7 @@ internal sealed partial class FunctionLowering
     {
         var type = CalleeTypeOf(call);
         long offset = 0;
-        if (Aggregates.HasListParameter(type, _program.Target))
+        if (Aggregates.HasListParameter(type, _program.Target) && !call.HasList)
         {
             for (int i = type.Params.Length; i < call.Operands.Length; i++)
             {
@@ -664,7 +664,7 @@ internal sealed partial class FunctionLowering
     {
         var type = CalleeTypeOf(call);
         bool isWide = (_aggregates.ReturnsInMemory(type) && type.Return.Align >= 16) || (_aggregates.IsSplit(call.Type) && call.Type.Align >= 16);
-        for (int i = type.Params.Length; !isWide && i < call.Operands.Length; i++)
+        for (int i = type.Params.Length; !isWide && !call.HasList && i < call.Operands.Length; i++)
         {
             isWide = call.Operands[i].Type.Align >= 16;
         }
@@ -705,7 +705,7 @@ internal sealed partial class FunctionLowering
         ParameterAttributes AttributesOf(int argument) => argument < call.ArgumentAttributes.Length ? call.ArgumentAttributes[argument] : default;
 
         // The variable arguments are in memory before anything else is on the way: storing one is an instruction
-        if (hasList)
+        if (hasList && !call.HasList)
         {
             long offset = 0;
             for (int i = type.Params.Length; i < call.Operands.Length; i++)
@@ -745,7 +745,7 @@ internal sealed partial class FunctionLowering
         if (hasList)
         {
             // (a function with variable arguments that must make a tail call passes on its own)
-            Pass(call.IsMustTail ? _function.Arguments[^1] : _room!);
+            Pass(call.HasList ? Map(call.Operands[^1]) : call.IsMustTail ? _function.Arguments[^1] : _room!);
         }
         else
         {
@@ -801,6 +801,26 @@ internal sealed partial class FunctionLowering
         }
 
         return results;
+    }
+
+    private void CopyList(List<Instruction> code, Instruction at, Value from, Value to)
+    {
+        for (int offset = 0; offset < 32; offset += 8)
+        {
+            Store(code, at, Load(code, at, _int64, from, offset, 8, isVolatile: false), to, offset, 8);
+        }
+    }
+
+    /// <summary>
+    /// The list that machine code has passed to a function for its variable arguments (<see cref="FunctionCompiler.ListMark"/>),
+    /// or another if what was passed is none.
+    /// </summary>
+    private Instruction ListOr(List<Instruction> code, Instruction at, Value passed, Value other)
+    {
+        var number = Append(code, at, new Instruction { Type = _int64, Op = Opcode.PtrToInt, Operands = [passed] });
+        var mark = Append(code, at, new Instruction { Type = _int64, Op = Opcode.And, Operands = [number, Int64(FunctionCompiler.ListMark)] });
+        var isList = Append(code, at, new ICmpInst { Type = _int1, Op = Opcode.ICmp, Predicate = IntPredicate.Ne, Operands = [mark, Int64(0)] });
+        return Append(code, at, new Instruction { Type = _pointer, Op = Opcode.Select, Operands = [isList, Offset(code, at, passed, Int64(-FunctionCompiler.ListMark)), other] });
     }
 
     /// <summary>

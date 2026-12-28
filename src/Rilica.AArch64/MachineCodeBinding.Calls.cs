@@ -275,9 +275,10 @@ internal sealed partial class MachineCodeBinding
     {
         var bridge = Shell(name, Linkage.Internal, new FunctionType { Return = IRTypes.Void, Params = [IRTypes.Pointer, IRTypes.I64, .. callee is null ? [IRTypes.Pointer] : Array.Empty<IRType>()] }, []);
         var build = BuilderOf(bridge);
-        var block = bridge.Arguments[0];
+        Value block = bridge.Arguments[0], stack = bridge.Arguments[1];
+        var variable = type.IsVarArg ? CallingConvention.ListOf(build, build.Block, type, attributes, block, stack) : null;
         foreach (var (register, value) in CallingConvention.Call(
-            build, callee ?? (Value)bridge.Arguments[2], type, attributes, register => RegisterBlock.Load(build, block, register), () => bridge.Arguments[1]))
+            build, callee ?? (Value)bridge.Arguments[2], type, attributes, register => RegisterBlock.Load(build, block, register), () => stack, variable))
         {
             RegisterBlock.Store(build, block, register, value);
         }
@@ -374,8 +375,9 @@ internal sealed partial class MachineCodeBinding
         foreach (var taken in FunctionsWithAddresses())
         {
             var attributes = AttributesOf(taken);
-            if (taken.TakesRegisters || CallingConvention.ProblemOf(taken.FunctionType, attributes) is not null)
+            if (taken.TakesRegisters || taken is { IsDeclaration: true, FunctionType.IsVarArg: true } || CallingConvention.ProblemOf(taken.FunctionType, attributes) is not null)
             {
+                // (nor can machine code call it by its name)
                 continue;
             }
 
