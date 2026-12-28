@@ -109,6 +109,7 @@ error with their name:
 | `dlopen` | No | Warning, then `NULL` | `dlerror` says `Dynamic loading not supported` |
 | A call through a pointer cast to another type | No | Trap | But where only the types of pointers differ. musl's `ftw` is such a call |
 | An integer divided by zero, `INT_MIN / -1` | Undefined in C | Trap | A processor for AArch64 gives 0, and `INT_MIN`. Machine code here does so too |
+| An atomic operation at an address that is not aligned | Undefined in C | Trap on Arm64 (`DataMisalignedException`) | On x64 it works |
 | The `destructor` attribute | No | Warning by the linker | `atexit` works, and so do the destructors of C++'s static objects |
 | `ifunc`, `target_clones` | No | Error | |
 | Nested functions | No | clang refuses them | |
