@@ -2562,6 +2562,15 @@ A method should have few locals: the JIT tracks a limited number and optimizes t
   bitcode, had SQLite and libwebp take longer on an Apple M4. So it is for products alone, at most four in a loop, and not
   where the loop calls a function or where more than 16 instructions would be computed before it (what several products take is
   computed there once). With addresses of the host only: in a memory of the program's own each access masks its address anew.
+- **The order of a sum.** Numbers that are all added, or combined by `xor`, `|` or `&`, may be so in any order, and the program has them in the
+  order of its source: a checksum that looks its next value up in eight tables (xz's CRC-32) begins with the four entries that are found by the value
+  before. Of that a processor waits in each turn of the loop, while it has the other four long before, and then it has all eight still to combine. So
+  what comes late is put last (`LateNumbersLast`): one chain in the order in which the numbers are there. LLVM does that in its back ends
+  (`MachineCombiner`), the JIT keeps the order that it is given. When a number is there is estimated by going through each loop four times
+  with a processor's usual times: what each turn hands on to the next is later each time by as much as a turn takes, and an address that moves on
+  hardly so. A sum stays as it is where another order gains no cycle. It stays a chain, for the JIT makes one of a tree in any case (`fgMoveOpsLeft`);
+  constants stay last, where the JIT puts them too; and the first is a number that is neither a product nor shifted, if there is one, for those are part of the
+  instruction that adds them on Arm64.
 - **A choice in a loop.** Processors have an instruction that takes one of two values (`csel`, `cmov`). The JIT makes it of a
   jump over an assignment, but not where a way leads back to that (`optIfConversion` leaves out the blocks that reach
   themselves), so each `select` of a loop was a jump, which is often predicted wrongly where data decides. A jump that
