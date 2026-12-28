@@ -2,6 +2,7 @@ using System.Reflection.Emit;
 using System.Text;
 using Rilica.Linker;
 using Rilica.Llvm;
+using Rilica.Runtime;
 using Rilica.TestSupport;
 
 namespace Rilica.Compiler.Tests;
@@ -94,6 +95,9 @@ public class ComputedGotoTests
             Assert.Single(code, static op => op == OpCodes.Switch);
             Assert.Equal(count, PlacesOfSwitch(program));
         }
+
+        // (undefined in C)
+        Assert.All([count, count + 6, -1L], index => Assert.Throws<TrapException>(() => program.Call<int>("run", index, 1)));
     }
 
     /// <summary>The index may be narrower than an address, with a sign or without, and may count from the middle of the table.</summary>
@@ -109,9 +113,11 @@ public class ComputedGotoTests
     {
         foreach (var model in (AddressModel[])[AddressModel.Host, AddressModel.Isolated])
         {
+            // (the blocks are named twice over: a few places would be comparisons)
+            const string Six = "ptr blockaddress(@run, %a), ptr blockaddress(@run, %b), ptr blockaddress(@run, %c), " +
+                "ptr blockaddress(@run, %a), ptr blockaddress(@run, %d), ptr blockaddress(@run, %b)";
             using var program = Build($$"""
-                @table = internal constant [6 x ptr] [ptr blockaddress(@run, %a), ptr blockaddress(@run, %b), ptr blockaddress(@run, %c),
-                  ptr blockaddress(@run, %a), ptr blockaddress(@run, %d), ptr blockaddress(@run, %b)]
+                @table = internal constant [12 x ptr] [{{Six}}, {{Six}}]
                 define i32 @run({{type}} %i) {
                 entry:
                   {{widened}}
@@ -129,14 +135,14 @@ public class ComputedGotoTests
                   ret i32 40
                 }
                 """, model);
-            int[] expected = [10, 20, 30, 10, 40, 20];
+            int[] expected = [10, 20, 30, 10, 40, 20, 10, 20, 30, 10, 40, 20];
             for (int i = 0; i < expected.Length; i++)
             {
                 Assert.Equal(expected[i], type == "i64" ? program.Call<int>("run", (long)(i - first)) : program.Call<int>("run", i - first));
             }
 
             Assert.DoesNotContain(MethodCode.Of(program, "run"), ReadsMemory);
-            Assert.Equal(6, PlacesOfSwitch(program));
+            Assert.Equal(12, PlacesOfSwitch(program));
         }
     }
 
@@ -149,12 +155,14 @@ public class ComputedGotoTests
     [InlineData(AddressModel.Isolated)]
     public void SeveralJumpsGoByOneTable(AddressModel model)
     {
-        using var program = Build("""
-            @table = internal constant [6 x ptr] [ptr blockaddress(@run, %inc), ptr null, ptr blockaddress(@run, %double),
-              ptr blockaddress(@run, %end), ptr blockaddress(@run, %inc), ptr blockaddress(@run, %other)]
+        // (the blocks are named three times over: a few places would be comparisons)
+        const string Six = "ptr blockaddress(@run, %inc), ptr null, ptr blockaddress(@run, %double), " +
+            "ptr blockaddress(@run, %end), ptr blockaddress(@run, %inc), ptr blockaddress(@run, %other)";
+        using var program = Build($$"""
+            @table = internal constant [18 x ptr] [{{Six}}, {{Six}}, {{Six}}]
             define i64 @run(i64 %code) {
             entry:
-              %i0 = and i64 %code, 7
+              %i0 = and i64 %code, 31
               %at0 = getelementptr ptr, ptr @table, i64 %i0
               %to0 = load ptr, ptr %at0
               %seen = ptrtoint ptr %to0 to i64
@@ -163,8 +171,8 @@ public class ComputedGotoTests
               %x1 = phi i64 [ 1, %entry ], [ %y1, %inc ], [ %y2, %double ]
               %c1 = phi i64 [ %code, %entry ], [ %d1, %inc ], [ %d2, %double ]
               %y1 = add i64 %x1, 1
-              %d1 = lshr i64 %c1, 3
-              %i1 = and i64 %d1, 7
+              %d1 = lshr i64 %c1, 5
+              %i1 = and i64 %d1, 31
               %at1 = getelementptr ptr, ptr @table, i64 %i1
               %to1 = load ptr, ptr %at1
               indirectbr ptr %to1, [label %inc, label %double, label %end]
@@ -172,8 +180,8 @@ public class ComputedGotoTests
               %x2 = phi i64 [ 1, %entry ], [ %y1, %inc ], [ %y2, %double ]
               %c2 = phi i64 [ %code, %entry ], [ %d1, %inc ], [ %d2, %double ]
               %y2 = mul i64 %x2, 2
-              %d2 = lshr i64 %c2, 3
-              %i2 = and i64 %d2, 7
+              %d2 = lshr i64 %c2, 5
+              %i2 = and i64 %d2, 31
               %at2 = getelementptr ptr, ptr @table, i64 %i2
               %to2 = load ptr, ptr %at2
               indirectbr ptr %to2, [label %inc, label %double, label %end]
@@ -188,9 +196,9 @@ public class ComputedGotoTests
             }
             """, model);
 
-        // The codes are 0 and 4 for the first block, 2 for the second and 3 for the last, three bits for each
-        Assert.Equal(5, program.Call<long>("run", 0L | (2 << 3) | (4 << 6) | (3 << 9)));
-        Assert.Equal(-6, program.Call<long>("run", 2L | (0 << 3) | (2 << 6) | (3 << 9)));
+        // The codes are 0 and 4 for the first block, 2 for the second and 3 for the last, or 6 or 12 more, five bits for each
+        Assert.Equal(5, program.Call<long>("run", 0L | (2 << 5) | (16 << 10) | (3 << 15)));
+        Assert.Equal(-6, program.Call<long>("run", 2L | (6 << 5) | (14 << 10) | (9 << 15)));
         Assert.Equal(3, MethodCode.Of(program, "run").Count(static op => op == OpCodes.Switch));
         Assert.Single(MethodCode.Of(program, "run"), ReadsMemory);
     }

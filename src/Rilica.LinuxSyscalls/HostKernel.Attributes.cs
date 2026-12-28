@@ -179,11 +179,13 @@ internal static unsafe partial class HostKernel
     {
         if (s_isLinux || s_isMacOS)
         {
-            // (to open the file besides, and to close it, would end the locks that the process has on it)
+            // (to open the file besides, and to close it, would end the locks that the process has on it. macOS refuses it by
+            // the path of a descriptor)
+            var open = DescriptorAt(path);
             int result;
             do
             {
-                result = truncate(path, length);
+                result = open is null ? truncate(path, length) : ftruncate(open, length);
             }
             while (result == -1 && Marshal.GetLastPInvokeError() == Interrupted);
 
@@ -273,6 +275,9 @@ internal static unsafe partial class HostKernel
 
     [LibraryImport("libc", SetLastError = true, StringMarshalling = StringMarshalling.Utf8)]
     private static partial int truncate(string path, long length);
+
+    [LibraryImport("libc", SetLastError = true)]
+    private static partial int ftruncate(SafeFileHandle file, long length);
 
     [LibraryImport("libc", SetLastError = true, StringMarshalling = StringMarshalling.Utf8)]
     private static partial int utimensat(int directory, string path, NewTime* times, int flags);

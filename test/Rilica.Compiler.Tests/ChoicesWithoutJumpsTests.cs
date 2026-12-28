@@ -129,6 +129,54 @@ public unsafe class ChoicesWithoutJumpsTests
         }
     }
 
+    /// <summary>
+    /// An address in what a pointer leads to that was chosen: the place in the other is computed beside the choice, and the pointer
+    /// itself only where something else takes it. A second choice by the same condition is in another block.
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(Conditions))]
+    public void AnAddressInWhatWasChosenIsComputedBesideTheChoice(string predicate, int bits)
+    {
+        string narrow = bits switch { 32 => "%l = add i32 %a, 0\n%r = add i32 %b, 0", 64 => "%l = sext i32 %a to i64\n%r = sext i32 %b to i64", _ => $"%l = trunc i32 %a to i{bits}\n%r = trunc i32 %b to i{bits}" };
+        var (left, right) = Pairs();
+        (long x, long y) = (0x7000_0000_1234, 0x10);
+        bool isJump = bits == 64 || predicate is "eq" or "ne";
+        string choice = $"{narrow}\n%c = icmp {predicate} i{bits} %l, %r\n%p = select i1 %c, ptr %x, ptr %y\n%at = zext i32 %b to i64\n%q = getelementptr i8, ptr %p, i64 %at\n";
+        using (var program = Build(Loop($"{choice}%v = ptrtoint ptr %q to i64")))
+        {
+            Assert.Equal(isJump ? 1 : 0, Jumps(program));
+            Assert.Equal(left.Zip(right, (a, b) => (Holds(predicate, a, b, bits) ? x : y) + (uint)b), Run(program, left, right, x, y));
+        }
+
+        using (var program = Build(Loop($$"""
+            {{choice}}
+            %odd = and i32 %b, 1
+            %is = icmp eq i32 %odd, 0
+            br i1 %is, label %even, label %next
+            even:
+            %p2 = select i1 %c, ptr null, ptr %x
+            %q2 = getelementptr i8, ptr %p2, i64 -3
+            %n1 = ptrtoint ptr %q2 to i64
+            %n2 = ptrtoint ptr %p to i64
+            %both = xor i64 %n1, %n2
+            br label %next
+            next:
+            %m = phi i64 [ 5, %loop ], [ %both, %even ]
+            %o = ptrtoint ptr %q to i64
+            %v = add i64 %m, %o
+            """).Replace("[ %j, %loop ]", "[ %j, %next ]", StringComparison.Ordinal)))
+        {
+            Assert.Equal(isJump ? 3 : 1, Jumps(program));
+            Assert.Equal(
+                left.Zip(right, (a, b) => Holds(predicate, a, b, bits) switch
+                {
+                    true => (((b & 1) == 0 ? -3 ^ x : 5) + x + (uint)b),
+                    false => (((b & 1) == 0 ? (x - 3) ^ y : 5) + y + (uint)b),
+                }),
+                Run(program, left, right, x, y));
+        }
+    }
+
     [Theory]
     [MemberData(nameof(Conditions))]
     public void PointersAreChosenByNumbers(string predicate, int bits)
