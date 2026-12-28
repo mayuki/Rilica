@@ -164,7 +164,7 @@ internal sealed class ValuesInBranches
     }
 
     /// <summary>Whether an instruction gives a value of its operands, and does and reads nothing else.</summary>
-    private static bool IsComputed(Instruction value) => value switch
+    internal static bool IsComputed(Instruction value) => value switch
     {
         CallInst call => call.IntrinsicName is { } name && FunctionCompiler.IsPureIntrinsic(name),
         PhiInst or AllocaInst or LoadInst or AtomicRMWInst or AtomicCmpXchgInst or { Op: Opcode.VAArg or Opcode.Unsupported } => false,

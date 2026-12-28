@@ -92,6 +92,7 @@ internal sealed partial class ModuleCompiler
         foreach (var export in Program.FunctionExports)
         {
             MarkAddressTaken(export.Target);
+            MarkAddressTaken(export.Function);
         }
 
         if (!UsesHostAddresses)

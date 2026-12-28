@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Text;
 using System.Text.Json.Nodes;
+using Rilica.TestSupport;
 
 namespace Rilica.Cli.Tests;
 
@@ -100,6 +101,47 @@ public sealed partial class ExecutableTests
         Assert.Equal((7, "told"), (exitCode, error));
         Assert.EndsWith(";a file.txt;ない;of the process;typed;read;none", output);
         Assert.Equal("made", File.ReadAllText(At("made.txt")));
+    }
+
+    /// <summary>Exceptions of C++: what is made ahead of a function that catches, and of the one that nothing does.</summary>
+    [Theory]
+    [InlineData]
+    [InlineData(AheadOfTime)]
+    public void CatchesWhatIsThrown(params string[] options)
+    {
+        Assert.SkipWhen(MuslSysroot.Path is null, "The sysroot of musl is not there (eng/musl/build.sh builds it).");
+        const string Source =
+            """
+            #include <pthread.h>
+            #include <stdio.h>
+            #include <stdlib.h>
+            namespace std { [[noreturn]] void terminate() noexcept { try { throw; } catch (int e) { exit(e); } catch (...) { exit(1); } } }
+            struct Counted { int *count; ~Counted() { ++*count; } };
+            __attribute__((noinline)) int deep(int depth, int *count) {
+              Counted counted{count};
+              try { if (!depth) throw 7L; return deep(depth - 1, count) + 1; } catch (int e) { return e; }
+            }
+            int main() {
+              int count = 0;
+              try { deep(100, &count); } catch (long e) { printf("%ld %d", e, count); fflush(stdout); }
+              pthread_t thread;
+              pthread_create(&thread, 0, [](void *) -> void * { throw 9; }, 0);
+              pthread_join(thread, 0);
+              return 2;
+            }
+            """;
+        File.WriteAllBytes(At("throws.o"), MuslSysroot.CompileToBitcode(Source, "program.cc", ExceptionRuntime.ClangOptions));
+        File.WriteAllBytes(At("runtime.o"), MuslSysroot.CompileToBitcode(ExceptionRuntime.Source, "runtime.c"));
+        Assert.Equal(0, Rilica(
+            "compile", At("throws.o"), At("runtime.o"), MuslSysroot.PathOf("crt1.o"), MuslSysroot.PathOf("libc.a"), "-o", At("program.dll"), "--executable"));
+        string program = Dotnet;
+        if (options.Length > 0)
+        {
+            PublishProgram(options);
+            program = At("out/" + NameOf("program"));
+        }
+
+        Assert.Equal((9, "7 101", ""), Start(program, null, options.Length > 0 ? [] : [At("program.dll")]));
     }
 
     /// <summary>Threads of a process: any of them ends it, also while the first one waits for what nobody types.</summary>

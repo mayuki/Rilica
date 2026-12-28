@@ -73,7 +73,8 @@ internal sealed partial class FunctionCompiler
         int count = _uses.Length, blocks = _function.Blocks.Count;
 
         // What is emitted: an instruction in its own place, and what is computed where such a one uses it. What is
-        // computed only on some ways through its block (the later halves of a branch's condition) keeps nothing.
+        // computed only on some ways through its block (the later halves of a branch's condition, and what an exception passes)
+        // keeps nothing.
         var emitted = new bool[count];
         var lazy = new bool[count];
         foreach (var block in _function.Blocks)
@@ -86,7 +87,15 @@ internal sealed partial class FunctionCompiler
                 }
             }
 
-            if (block.Terminator is BranchInst branch && BranchesOnCondition(branch))
+            if (block.Terminator is BranchInst { IsOfLanding: true })
+            {
+                // (what is behind the call has not run where an exception comes out of it)
+                for (int i = block.Instructions.Count - 1; block.Instructions[i] is not CallInst { IntrinsicName: Unwinding.Begin }; i--)
+                {
+                    MarkLazy(block.Instructions[i], isWhole: true, lazy);
+                }
+            }
+            else if (block.Terminator is BranchInst branch && BranchesOnCondition(branch))
             {
                 MarkLazyHalves(branch.Operands[0], isLazy: false, lazy);
             }
@@ -333,18 +342,19 @@ internal sealed partial class FunctionCompiler
         }
         else if (isLazy)
         {
-            MarkLazy(condition, lazy);
+            MarkLazy(condition, isWhole: false, lazy);
         }
     }
 
-    private void MarkLazy(Value value, bool[] lazy)
+    /// <summary>Marks what is computed in the place of a value, or for an instruction as a whole.</summary>
+    private void MarkLazy(Value value, bool isWhole, bool[] lazy)
     {
-        if (value is Instruction instruction && _inlined[instruction.Id])
+        if (value is Instruction instruction && (isWhole || _inlined[instruction.Id]))
         {
             lazy[instruction.Id] = true;
             for (int i = 0; i < instruction.Operands.Length; i++)
             {
-                MarkLazy(OperandOf(instruction, i), lazy);
+                MarkLazy(OperandOf(instruction, i), isWhole: false, lazy);
             }
         }
     }
