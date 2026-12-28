@@ -4,6 +4,7 @@ using System.Runtime.Loader;
 using System.Text;
 using Rilica.Linker;
 using Rilica.Llvm;
+using Rilica.Runtime;
 using Rilica.TestSupport;
 
 namespace Rilica.Compiler.Tests;
@@ -601,15 +602,33 @@ public unsafe class HostAddressTests
     }
 
     [Fact]
-    public void ReportsWhatIsMadeOfAnAddressOtherThanByAdding()
+    public void CodeComputesWhatIsMadeOfAnAddressOtherThanByAdding()
     {
         // Each is a number that only the place of the program's data says, and that no sum with it gives
-        var error = Assert.Throws<CompileException>(() => BuildIr(
+        using var program = BuildIr(
             """
             @a = global i32 1
             @b = global i32 2
+            define i64 @place(i32 %of) {
+              %is = icmp eq i32 %of, 0
+              %at = select i1 %is, ptr @a, ptr @b
+              %place = ptrtoint ptr %at to i64
+              ret i64 %place
+            }
+            define i64 @place_of_place() {
+              ret i64 ptrtoint (ptr @place to i64)
+            }
             define i64 @flipped() {
-              ret i64 xor (i64 ptrtoint (ptr @a to i64), i64 1)
+              ret i64 xor (i64 ptrtoint (ptr @a to i64), i64 -1234567890123)
+            }
+            define i64 @function_flipped() {
+              ret i64 add (i64 xor (i64 ptrtoint (ptr @place to i64), i64 -1234567890123), i64 3)
+            }
+            define ptr @flipped_as_pointer() {
+              ret ptr inttoptr (i64 xor (i64 -1234567890123, i64 ptrtoint (ptr @place to i64)) to ptr)
+            }
+            define i32 @half_flipped() {
+              ret i32 xor (i32 trunc (i64 ptrtoint (ptr @a to i64) to i32), i32 77)
             }
             define i64 @summed() {
               ret i64 add (i64 ptrtoint (ptr @a to i64), i64 ptrtoint (ptr @b to i64))
@@ -617,6 +636,76 @@ public unsafe class HostAddressTests
             define i64 @negated_twice() {
               ret i64 sub (i64 sub (i64 0, i64 ptrtoint (ptr @a to i64)), i64 ptrtoint (ptr @b to i64))
             }
+            """);
+        const long Key = -1234567890123;
+        long a = program.Call<long>("place", 0), b = program.Call<long>("place", 1), place = program.Call<long>("place_of_place");
+        Assert.Equal(a ^ Key, program.Call<long>("flipped"));
+        Assert.Equal((place ^ Key) + 3, program.Call<long>("function_flipped"));
+        Assert.Equal((nint)(place ^ Key), program.Call<nint>("flipped_as_pointer"));
+        Assert.Equal((int)a ^ 77, program.Call<int>("half_flipped"));
+        Assert.Equal(a + b, program.Call<long>("summed"));
+        Assert.Equal(-a - b, program.Call<long>("negated_twice"));
+    }
+
+    /// <summary>
+    /// A pointer to data looks like one to a function where 8 bytes behind it there is the number of the type that is called: none that a
+    /// program is likely to have there is one.
+    /// </summary>
+    [Fact]
+    public void DataWithANumberInItIsNoFunction()
+    {
+        using var program = Build(
+            """
+            struct item { void *data; int count; };
+            static int numbers[4];
+            struct item item = { numbers, 0 };
+            long twice(long x) { return 2 * x; }
+            int thrice(int x) { return 3 * x; }
+            void nothing(void) { }
+            void *volatile any = twice;
+            void *volatile others[] = { thrice, nothing };
+            long call(void) { return ((long (*)(long))any)(21) + ((int (*)(int))others[0])(1); }
+            long call_data(int number) {
+              item.count = number;
+              any = &item;
+              return ((long (*)(long))any)(5);
+            }
+            """);
+        Assert.Equal(45, program.Call<long>("call"));
+        foreach (int number in Enumerable.Range(-1, 1500).Concat(Enumerable.Range(12, 19).Select(static bits => 1 << bits)).Concat(Enumerable.Range(1, 1000).Select(static pages => pages * 8192)))
+        {
+            Assert.Contains("is no function", Assert.Throws<TrapException>(() => program.Call<long>("call_data", number)).Message);
+        }
+    }
+
+    [Fact]
+    public void AFunctionIsBeforeTheDataAlsoInAConstant()
+    {
+        using var program = Build(
+            """
+            static int data[2];
+            static long f(long x) { return x + 1; }
+            void *volatile function = f, *volatile variable = data;
+            int by_constants(void) {
+              return ((unsigned long)f < (unsigned long)data) | ((unsigned long)f > (unsigned long)data) << 1 | ((long)f < (long)data) << 2 | ((unsigned long)&data[1] > (unsigned long)data) << 3;
+            }
+            int by_values(void) {
+              void *f = function, *data = variable;
+              return ((unsigned long)f < (unsigned long)data) | ((unsigned long)f > (unsigned long)data) << 1 | ((long)f < (long)data) << 2 | ((unsigned long)data + 4 > (unsigned long)data) << 3;
+            }
+            """,
+            Clang.TripleAArch64);
+        Assert.Equal(1 | 4 | 8, program.Call<int>("by_values"));
+        Assert.Equal(1 | 4 | 8, program.Call<int>("by_constants"));
+    }
+
+    [Fact]
+    public void ReportsWhatIsMadeOfAnAddressOtherThanByAddingInAVector()
+    {
+        // Each is a number that only the place of the program's data says, and that no sum with it gives
+        var error = Assert.Throws<CompileException>(() => BuildIr(
+            """
+            @a = global i32 1
             define void @negated_in_a_vector(ptr %to) {
               store <2 x i64> <i64 sub (i64 0, i64 ptrtoint (ptr @a to i64)), i64 0>, ptr %to
               ret void
@@ -633,7 +722,7 @@ public unsafe class HostAddressTests
               ret ptr @a
             }
             """));
-        Assert.Equal(["bytes_in_a_vector", "cut_in_a_vector", "flipped", "negated_in_a_vector", "negated_twice", "summed"], error.Problems.Select(static p => p.Function).Order());
+        Assert.Equal(["bytes_in_a_vector", "cut_in_a_vector", "negated_in_a_vector"], error.Problems.Select(static p => p.Function).Order());
         Assert.All(error.Problems, static problem => Assert.Contains("address", problem.Message));
     }
 

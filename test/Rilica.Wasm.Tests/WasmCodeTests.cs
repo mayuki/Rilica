@@ -588,6 +588,7 @@ public sealed class WasmCodeTests : IClassFixture<WasmCodeTests.Compiled>
 
         Assert.Equal(42, program.Call<int>("apply", twice, 21));
         Assert.Equal(42, program.Call<int>("apply", thrice, 14));
+        Assert.Equal(42, program.Call<int>("apply", twice ^ (1L << 56), 21));
         Assert.Equal(42, program.Call<int>("apply_half", (int)twice, 21));
         Assert.Equal(42, program.Call<int>("apply_half", (int)thrice, 14));
         Assert.Equal(18, program.Call<int>("apply_by_turns", twice, thrice, 3));

@@ -1016,7 +1016,12 @@ internal sealed partial class FunctionCompiler
             return;
         }
 
-        var linked = _program.Evaluate(constant);
+        if (!_program.TryEvaluate(constant, out var linked))
+        {
+            EmitComputedConstant(constant, type);
+            return;
+        }
+
         int bits = constant.Type.IntegerBits;
         if (linked.IsAddress || linked.IsLessAddress)
         {
@@ -1037,6 +1042,31 @@ internal sealed partial class FunctionCompiler
         }
 
         EmitInteger(value, type);
+    }
+
+    /// <summary>
+    /// Computes a constant that is made of an address in another way than by adding to it: C code hides a pointer so
+    /// (<c>(uintptr_t)f ^ key</c>), and only where the program runs is it known what that is.
+    /// </summary>
+    private void EmitComputedConstant(Constant constant, CilType type)
+    {
+        switch (constant)
+        {
+            case ConstantExpr { Op: Opcode.Xor or Opcode.Add or Opcode.Sub, Operands: [var left, var right] } expression when constant.Type.IntegerBits is 32 or 64:
+                EmitConstant(left, signExtend: false);
+                EmitConstant(right, signExtend: false);
+                _il.Emit(expression.Op switch { Opcode.Xor => ILOpCode.Xor, Opcode.Add => ILOpCode.Add, _ => ILOpCode.Sub });
+                break;
+
+            case ConstantExpr { Op: Opcode.IntToPtr or Opcode.PtrToInt or Opcode.BitCast, Operands: [var same] } when CilTypes.Of(same.Type) == type && same.Type.IntegerBits is 0 or 32 or 64:
+                EmitConstant(same, signExtend: false);
+                break;
+
+            default:
+                // (the error that says what it is)
+                _program.Evaluate(constant);
+                break;
+        }
     }
 
     /// <summary>Pushes an address and a number, or a number less an address.</summary>
@@ -1346,7 +1376,7 @@ internal sealed partial class FunctionCompiler
             return;
         }
 
-        if (pointer is Constant constant && _program.Evaluate(constant) is { IsAddress: true } address)
+        if (pointer is Constant constant && _program.TryEvaluate(constant, out var address) && address.IsAddress)
         {
             EmitAddToAddress(EmitBase(address) + displacement);
             return;

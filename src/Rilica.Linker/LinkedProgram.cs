@@ -279,6 +279,21 @@ public sealed class LinkedProgram
     /// </summary>
     public LinkedValue Evaluate(Constant constant) => _evaluator.Evaluate(constant);
 
+    /// <summary>The same, but false for a constant that is computed from an address and is none of these: code can compute it.</summary>
+    public bool TryEvaluate(Constant constant, out LinkedValue value)
+    {
+        try
+        {
+            value = _evaluator.Evaluate(constant);
+            return true;
+        }
+        catch (RelocationException)
+        {
+            value = default;
+            return false;
+        }
+    }
+
     /// <summary>Writes the bytes of a constant of a type, as it lies in memory.</summary>
     /// <param name="addresses">Gets the offset of every word of 64 bits written that is an address (<see cref="LinkedValue.IsAddress"/>).</param>
     /// <param name="ofThread">

@@ -74,6 +74,9 @@ internal sealed partial class ModuleCompiler
     private readonly Dictionary<string, RegisterGlobal> _registerGlobals = new(StringComparer.Ordinal);
     private readonly Dictionary<string, int> _typeIds = new(StringComparer.Ordinal);
     private readonly List<FunctionSignature> _types = [];
+
+    /// <summary>The number of the first type where pointers to functions are addresses, and the shift that gives how far the next is (<see cref="TypeId"/>).</summary>
+    private const int FirstTypeOfEntry = 0x301 << 12, TypeOfEntryShift = 13;
     private readonly List<RegisterGlobal> _registerGlobalOrder = [];
     private readonly Lock _lock = new();
     private readonly List<CompileProblem> _problems = [];
@@ -419,14 +422,18 @@ internal sealed partial class ModuleCompiler
     /// The number of a signature: what an entry of the function table has and a call through a pointer compares.
     /// Two functions have the same number exactly when their methods have the same signature.
     /// </summary>
+    /// <remarks>
+    /// Where a pointer to anything is looked at as one to an entry, the numbers are such as data seldom has 8 bytes behind the place that a
+    /// wrong pointer is to: no small ones, and odd multiples of 4,096, which are no round sizes. Arm64 compares with one of them in one
+    /// instruction, as with a small one, for more than 1,600 types.
+    /// </remarks>
     public int TypeId(FunctionSignature signature)
     {
         lock (_lock)
         {
             if (!_typeIds.TryGetValue(signature.Key, out int id))
             {
-                // (from 1 where a pointer to anything is looked at as one to an entry: zeros are no function of any type)
-                _typeIds[signature.Key] = id = _typeIds.Count + (UsesHostAddresses ? 1 : 0);
+                _typeIds[signature.Key] = id = UsesHostAddresses ? FirstTypeOfEntry + (_typeIds.Count << TypeOfEntryShift) : _typeIds.Count;
                 _types.Add(signature);
             }
 

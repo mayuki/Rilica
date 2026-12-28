@@ -685,9 +685,10 @@ below.)
   once and are relocated; a distance between two addresses has it no longer and is a number, also one that was cut to
   32 bits (the tables of distances that clang makes for AArch64); null never had it. The entries of the functions are before
   the data, so a pointer to a function is an address too, of a negative number.
-  What has it otherwise (an address cut to 32 bits, two addresses added, one with a bit set by `or`) cannot be
+  What has it otherwise (an address cut to 32 bits, two addresses added, one with bits turned by `xor`) cannot be
   written as a relocation, and the link says in which variable it is. In code, where the place is added when it runs,
-  one cut to fewer bits is a value like others. A word may be at any address: that of a packed structure is not aligned.
+  one cut to fewer bits is a value like others, and sums and `xor` of addresses are computed there. A word may be at any
+  address: that of a packed structure is not aligned.
 - **Constructors.** The functions the modules list in `llvm.global_ctors` (C's `constructor` attribute, the
   initializers of C++'s static objects) are called by a function the linker makes, `__wasm_call_ctors`, by priority
   and then in the order of the link, as wasm-ld's is. Nothing calls it but the program (the start of its C
@@ -1828,13 +1829,15 @@ two or three small functions for each pixel, runs 0.92 to 0.96 of the instructio
 - **A pointer has its lowest four bits free**, which some programs keep something in, as those to machine code have two
   on AArch64. A number had none.
 - **What is no pointer to a function** is looked at as if it were one, as an access looks at whatever a wrong pointer is
-  to. Null is a `NullReferenceException`. Data, code (C#'s `&Method`, which was not given to `Callbacks`), and an entry
-  that is empty or of another type are traps, since the types have small numbers from 1 on, which is seldom what lies 8
-  bytes behind. An address that is not the process's ends it, as every access does. A call [whatever the function's type
-  is](#threads-that-the-program-starts) looks first whether the pointer is to an entry.
+  to. Null is a `NullReferenceException`. An address that is not the process's ends the process, as every access does. An
+  entry that is empty or of another type is a trap, and so is data or code (C#'s `&Method`, which was not given to
+  `Callbacks`), unless the number of the type that is called lies 8 bytes behind the place: then the call goes to whatever
+  the word there says. So the types do not have small numbers, which a structure of a pointer and a count has there, but odd
+  multiples of 4,096 from 3,149,824 on (`ModuleCompiler.TypeId`), which are no round sizes either. Arm64 compares with
+  such a number in one instruction. A call [whatever the function's type is](#threads-that-the-program-starts) looks first
+  whether the pointer is to an entry.
 - **An object of WebAssembly** calls by an instruction that takes 32 bits whatever addresses have, so clang cuts a pointer
-  before it. The reader takes the pointer from before the cut. Where it does not see one, the half is made whole again by
-  where the entries are (`Ops.PointerOfLowerHalf`): they take up less than 4 GiB.
+  before it. The half is made whole again by where the entries are (`Ops.PointerOfLowerHalf`): they take up less than 4 GiB.
 
 ### Threads that the program starts
 

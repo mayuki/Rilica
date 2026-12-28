@@ -255,6 +255,13 @@ internal sealed class ConstantEvaluator(LinkedProgram program)
         int bits = Bits(expression.Operands[0].Type);
         UInt128 left = one.Number, right = other.Number;
         Int128 signedLeft = (Int128)SignExtend(left, bits), signedRight = (Int128)SignExtend(right, bits);
+        if (one.Bases == UInt128.One && bits == 64)
+        {
+            // (what is before the data, as the functions' entries are, is less than what is in it)
+            left ^= UInt128.One << 63;
+            right ^= UInt128.One << 63;
+        }
+
         return expression.Predicate switch
         {
             IntPredicate.Eq => left == right,
