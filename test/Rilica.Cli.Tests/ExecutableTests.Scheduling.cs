@@ -47,7 +47,11 @@ public sealed partial class ExecutableTests
             #include <unistd.h>
             int main(void)
             {
-                for (int i = 20; i >= -21; i -= 7) printf("%d %d\n", setpriority(PRIO_PROCESS, 0, i), getpriority(PRIO_PROCESS, getpid()));
+                for (int i = 20; i >= -22; i -= 7)
+                {
+                    int result = setpriority(PRIO_PROCESS, 0, i);
+                    printf("%d %d\n", result, getpriority(PRIO_PROCESS, getpid()));
+                }
                 printf("%d\n", nice(20));
                 return 0;
             }
