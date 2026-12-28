@@ -39,6 +39,10 @@ public sealed partial class LinuxSyscallHost
             case 124: // sched_yield
                 Thread.Yield();
                 return 0;
+            case 168: // getcpu
+                return GetProcessor(a, b);
+            case 283: // membarrier
+                return OrderThreads(a, b);
             case 130: // tkill
                 return SignalThread(a, b);
             case 131: // tgkill
@@ -142,6 +146,24 @@ public sealed partial class LinuxSyscallHost
                 return TransferVector(Find(a), b, c, at: d, write: false);
             case 70: // pwritev
                 return TransferVector(Find(a), b, c, at: d, write: true);
+
+            // (what is asked for besides may be done or not: a program goes on without it)
+            case 286 or 287 when f != 0 && Find(a) is not null: // preadv2, pwritev2
+                return Error(LinuxErrno.NotSupported);
+            case 286: // preadv2
+                return TransferVector(Find(a), b, c, at: d == -1 ? null : d, write: false);
+            case 287: // pwritev2
+                return TransferVector(Find(a), b, c, at: d == -1 ? null : d, write: true);
+            case 285: // copy_file_range
+                return CopyRange(a, b, c, d, e, f);
+            case 213: // readahead
+                return ReadAhead(a);
+            case 279: // memfd_create
+                return MakeFileInMemory(a, (uint)b);
+            case 81: // sync
+                return SynchronizeFiles();
+            case 267: // syncfs
+                return SynchronizeFileSystem(a);
 
             case 25 when b is SetLockAndWait or SetOpenFileLockAndWait: // fcntl
             case 32 or 71 or 202 or 203 or 206 or 207 or 211 or 212 or 242 or 243:
@@ -255,6 +277,8 @@ public sealed partial class LinuxSyscallHost
         {
             switch (number)
             {
+                case 33: // mknodat
+                    return MakeNode(a, b, c);
                 case 34: // mkdirat
                     return MakeDirectory(a, b, c);
                 case 35: // unlinkat
@@ -265,6 +289,10 @@ public sealed partial class LinuxSyscallHost
                     return Link(a, b, c, d, e);
                 case 38: // renameat
                     return Rename(a, b, c, d, 0);
+                case 43: // statfs
+                    return GetFileSystem(a, b);
+                case 44: // fstatfs
+                    return GetFileSystemOfDescriptor(a, b);
                 case 45: // truncate
                     return Truncate(a, b);
                 case 46: // ftruncate
@@ -275,6 +303,8 @@ public sealed partial class LinuxSyscallHost
                     return AccessAt(a, b, c);
                 case 49: // chdir
                     return ChangeDirectory(a);
+                case 50: // fchdir
+                    return ChangeDirectoryTo(a);
                 case 52: // fchmod
                     return ChangeMode(a, b);
                 case 53: // fchmodat
@@ -394,10 +424,30 @@ public sealed partial class LinuxSyscallHost
                 return Of(a, HostKernel.GetGroup);
             case 156 when HostKernel.HasProcesses: // getsid
                 return Of(a, HostKernel.GetSession);
+            case 148: // getresuid
+                return WriteIdentity(a, b, c, _user.User, _user.EffectiveUser);
+            case 150: // getresgid
+                return WriteIdentity(a, b, c, _user.Group, _user.EffectiveGroup);
+            case 140: // setpriority
+                return SetPriority(a, b, c);
+            case 141: // getpriority
+                return GetPriority(a, b);
+            case HostKernel.SetScheduledPriority or HostKernel.GetScheduledPriority or HostKernel.GetScheduledInterval: // sched_setparam, sched_getparam, sched_rr_get_interval
+                return Schedule((int)number, a, policy: 0, b);
+            case HostKernel.SetScheduler: // sched_setscheduler
+                return Schedule((int)number, a, b, c);
+            case HostKernel.GetScheduler: // sched_getscheduler
+                return Schedule((int)number, a, policy: 0, value: 0);
+            case 125: // sched_get_priority_max
+                return PriorityOfPolicy(a, 99);
+            case 126: // sched_get_priority_min
+                return PriorityOfPolicy(a, 1);
             case 123: // sched_getaffinity
                 return GetProcessors(a, b, c);
             case 167 when a is SetName or GetName: // prctl
                 return a == SetName ? SetThreadName(b) : GetThreadName(b);
+            case 179: // sysinfo
+                return GetSystemStatus(a);
             case 160: // uname
                 return GetSystemName(a);
             case 165: // getrusage
