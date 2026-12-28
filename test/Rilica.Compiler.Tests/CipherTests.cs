@@ -388,6 +388,85 @@ public class CipherTests
     }
 
     /// <summary>What a function makes of the first array that it is given, by pointers to copies of all.</summary>
+    /// <summary>
+    /// Numbers that are half a vector, which may have fewer elements than a register has room for: one of three has no fourth, and the
+    /// element after the third is the first of the other vector.
+    /// </summary>
+    [Theory]
+    [InlineData("<4 x i32>", "%h = shufflevector <4 x i32> %a, <4 x i32> %b, <2 x i32> <i32 2, i32 3>\n%n = bitcast <2 x i32> %h to i64", new[] { 8, 9, 10, 11, 12, 13, 14, 15 })]
+    [InlineData("<3 x i32>", "%h = shufflevector <3 x i32> %a, <3 x i32> %b, <2 x i32> <i32 2, i32 3>\n%n = bitcast <2 x i32> %h to i64", new[] { 8, 9, 10, 11, 16, 17, 18, 19 })]
+    [InlineData("<3 x i32>", "%h = shufflevector <3 x i32> %a, <3 x i32> %b, <2 x i32> <i32 0, i32 1>\n%n = bitcast <2 x i32> %h to i64", new[] { 0, 1, 2, 3, 4, 5, 6, 7 })]
+    [InlineData("<6 x i16>", "%h = shufflevector <6 x i16> %a, <6 x i16> %b, <4 x i32> <i32 4, i32 5, i32 6, i32 7>\n%n = bitcast <4 x i16> %h to i64", new[] { 8, 9, 10, 11, 16, 17, 18, 19 })]
+    [InlineData(
+        "<12 x i8>",
+        "%h = shufflevector <12 x i8> %a, <12 x i8> %b, <8 x i32> <i32 8, i32 9, i32 10, i32 11, i32 12, i32 13, i32 14, i32 15>\n%n = bitcast <8 x i8> %h to i64",
+        new[] { 8, 9, 10, 11, 16, 17, 18, 19 })]
+    [InlineData(
+        "<8 x i16>",
+        """
+        %x = shufflevector <8 x i16> %a, <8 x i16> poison, <3 x i32> <i32 0, i32 1, i32 2>
+        %y = shufflevector <8 x i16> %b, <8 x i16> poison, <3 x i32> <i32 0, i32 1, i32 2>
+        %w = shufflevector <3 x i16> %x, <3 x i16> %y, <8 x i32> <i32 0, i32 1, i32 2, i32 3, i32 4, i32 5, i32 5, i32 5>
+        %v = bitcast <8 x i16> %w to <2 x i64>
+        %n = extractelement <2 x i64> %v, i64 0
+        """,
+        new[] { 0, 1, 2, 3, 4, 5, 16, 17 })]
+    public unsafe void NumbersOfHalvesAreMultiplied(string type, string number, int[] places)
+    {
+        using var program = BuildIR(
+            $$"""
+            define void @product(ptr %to, ptr %from) {
+              %next = getelementptr i8, ptr %from, i64 16
+              %a = load {{type}}, ptr %from, align 1
+              %b = load {{type}}, ptr %next, align 1
+              {{number}}
+              %p = call <16 x i8> @llvm.aarch64.neon.pmull64(i64 %n, i64 -4467570830351531793)
+              store <16 x i8> %p, ptr %to, align 1
+              ret void
+            }
+            """);
+        byte[] from = [.. Enumerable.Range(0, 32).Select(static i => (byte)(0x81 + (5 * i)))], product = new byte[16];
+        fixed (byte* source = from, to = product)
+        {
+            program.Call("product", (nint)to, (nint)source);
+        }
+
+        Assert.Equal(Product(Numbers<ulong>([.. places.Select(place => from[place])])[0], 0xC200_0000_0000_00EF), Numbers<ulong>(product));
+    }
+
+    [Fact]
+    public void CodeThatIsNotReachedMayMultiplyWhatIsMadeOfItself()
+    {
+        using var program = BuildIR(
+            """
+            define i32 @answer(ptr %to) {
+              ret i32 42
+            never:
+              %x = bitcast <2 x i64> %y to <4 x i32>
+              %y = bitcast <4 x i32> %x to <2 x i64>
+              %n = extractelement <2 x i64> %y, i64 0
+              %p = call <16 x i8> @llvm.aarch64.neon.pmull64(i64 %n, i64 %n)
+              store <16 x i8> %p, ptr %to, align 1
+              br label %never
+            }
+            """);
+        Assert.Equal(42, program.Call<int>("answer", (nint)0));
+    }
+
+    private static CompiledProgram BuildIR(string ir) => CompiledProgram.Build(
+        [
+            ModuleLoader.Load(
+                Encoding.UTF8.GetBytes(
+                    $"""
+                    target datalayout = "e-m:e-i8:8:32-i16:16:32-i64:64-i128:128-n32:64-S128-Fn32"
+                    target triple = "aarch64-unknown-linux-musl"
+                    declare <16 x i8> @llvm.aarch64.neon.pmull64(i64, i64)
+                    {ir}
+                    """),
+                "halves.ll"),
+        ],
+        new CompiledProgram.Options { Link = static options => options.AddressModel = AddressModel.Host });
+
     private static byte[] Change(CompiledProgram program, string function, params object[] arguments)
     {
         int at = 0;

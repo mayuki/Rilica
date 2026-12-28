@@ -135,7 +135,7 @@ public abstract unsafe class ShuffleTests(int widest)
             ["uzp2"] = (count == 2 ? "VectorZipHigh" : "VectorUnzipOdd", static i => (2 * i) + 1),
             ["trn1"] = (count == 2 ? "VectorZipLow" : "VectorTransposeEven", i => (i & ~1) + ((i & 1) * count)),
             ["trn2"] = (count == 2 ? "VectorZipHigh" : "VectorTransposeOdd", i => (i | 1) + ((i & 1) * count)),
-            ["select"] = ("ConditionalSelect", i => i + ((i * 5 / 3 & 1) * count)),
+            ["select"] = (count == 2 ? "VectorLowerAndUpper" : "ConditionalSelect", i => i + ((i * 5 / 3 & 1) * count)),
             ["reverse"] = (count == 2 ? "VectorPermuteExtract" : "Shuffle", i => count - 1 - i),
             ["any"] = (count == 2 ? "VectorExtract" : "VectorLookUp", i => i == 0 ? count - 1 : i == 1 ? count : ((7 * i) + 3) % (2 * count)),
         };
@@ -188,6 +188,27 @@ public abstract unsafe class ShuffleTests(int widest)
                 Assert.Contains(method, MethodCode.CallsOf(program, writer.Name));
             }
         }
+    }
+
+    /// <summary>What assembly has in a register of which it has written the lower half: zeros above it, for which none are made.</summary>
+    [Theory]
+    [InlineData("i8")]
+    [InlineData("i32")]
+    [InlineData("i64")]
+    [InlineData("double")]
+    public void AHalfWithZerosAboveItIsOneInstruction(string element)
+    {
+        int count = 16 / SizeOf(element);
+        var writer = new Writer("lower");
+        var zero = new Vector("zeroinitializer", "i8", 1, [.. Enumerable.Repeat(-2, 16)]);
+        string ir = writer.Store(writer.Shuffle(writer.As(writer.Second, element), writer.As(zero, element), [.. Enumerable.Range(0, count).Select(i => i < count / 2 ? i : i + count)]));
+        using var program = Build(ir);
+        Check(program, writer);
+        string[] calls = MethodCode.CallsOf(program, "lower");
+
+        Assert.Contains("VectorLower", calls);
+        Assert.DoesNotContain("Create", calls);
+        Assert.DoesNotContain("VectorZipLow", calls);
     }
 
     /// <summary>Shuffles of shuffles, of elements that change their width in between.</summary>
