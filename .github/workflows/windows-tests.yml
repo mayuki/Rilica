@@ -3,6 +3,7 @@
 name: Windows tests
 
 on:
+  # (where only documentation changes there is no check at all: one that the repository requires would be waited for)
   pull_request:
     paths-ignore: ['docs/**', '**.md']
   push:
@@ -123,6 +124,11 @@ jobs:
               "## Rilica.$name.Tests", (Get-Content results/$name.md -Raw) >> $env:GITHUB_STEP_SUMMARY
             }
 
+            if (!(Test-Path results/$name.trx)) {
+              "::error::Rilica.$name.Tests left no results"
+              $failed = $true
+            }
+
             if (!(Select-String '\.NET ${{ matrix.run.dotnet }}\.' results/$name.log -Quiet)) {
               "::error::Rilica.$name.Tests did not run on .NET ${{ matrix.run.dotnet }}"
               $failed = $true
@@ -156,6 +162,7 @@ jobs:
           OUTCOME: ${{ needs.test.result }}
         run: |
           $messages = @()
+          $skipped = @()
           $counts = foreach ($file in Get-ChildItem results -Recurse -Filter *.trx) {
             $configuration, $dotnet, $null = $file.Directory.Name.Split('-')
             $name = "$configuration, .NET $dotnet"
@@ -165,13 +172,22 @@ jobs:
               if ($test.outcome -eq 'Failed') {
                 $messages += "Failed ($name): $($test.testName)"
               }
-              elseif ($test.outcome -eq 'NotExecuted' -and $test.InnerText -match 'sysroot') {
+              elseif ($test.outcome -eq 'NotExecuted') {
+                $reason = $test.InnerText.Trim()
+                $skipped += [pscustomobject]@{ Name = $name; Reason = $reason }
+
                 # The tests take a missing C library for one that is not wanted, and pass
-                $messages += "Without its C library ($name): $($test.testName)"
+                if ($reason -match 'sysroot') {
+                  $messages += "Without its C library ($name): $($test.testName)"
+                }
               }
             }
 
             $counters = $run.ResultSummary.Counters
+            if ([int]$counters.total -eq 0) {
+              $messages += "No test ran ($name): $($file.BaseName)"
+            }
+
             [pscustomobject]@{
               Name = $name
               Total = [int]$counters.total
@@ -188,6 +204,14 @@ jobs:
 
           $lines += '', "The jobs with the tests: $env:OUTCOME", ''
           $lines += $messages | ForEach-Object { "- $_" }
+
+          $names = $counts.Name | Sort-Object -Unique
+          $lines += '', "| Skipped because | $($names -join ' | ') |", "|---$('|---' * $names.Count)|"
+          foreach ($reason in $skipped | Group-Object Reason | Sort-Object Count -Descending) {
+            $numbers = $names | ForEach-Object { @($reason.Group | Where-Object Name -eq $_).Count }
+            $lines += "| $($reason.Name) | $($numbers -join ' | ') |"
+          }
+
           $lines | Tee-Object $env:GITHUB_STEP_SUMMARY
 
           if ($messages -or $env:OUTCOME -ne 'success') { exit 1 }

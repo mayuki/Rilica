@@ -130,8 +130,9 @@ unless nothing but documentation has changed: in Debug and in Release on .NET 11
 commit of a pull request ends the run of the one before it. What is run is the pull request merged into `main`, not its
 newest commit alone, so one that conflicts with `main` is not run.
 
-- The job "Results" tells how many tests ran, failed and were skipped in each of the three, and which failed. It fails if any
-  did, if a job did not come to its end, and if tests were skipped because a C library was missing. Without a browser:
+- The job "Results" tells how many tests ran, failed and were skipped in each of the three, which failed, and why how many
+  were skipped. It fails if any test did, if a job did not come to its end, if a project ran no test, and if tests were
+  skipped because a C library was missing. Without a browser:
   `gh api repos/mayuki/Rilica/actions/jobs/ID/logs`. The files of the results (`.trx`, `.md`, `.log`) are the run's
   artifacts for 14 days.
 - A test that takes longer than a minute is named in the log of its job once a minute, so that one which never ends can be
