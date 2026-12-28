@@ -326,10 +326,13 @@ public sealed partial class ExecutableTests
             static sigset_t none;
             static void begin_blocked(const char *name)
             {
+                /* (it only asks first: were it to block them once more, the program itself would have said something about them) */
                 sigset_t all, blocked;
+                sigprocmask(SIG_BLOCK, 0, &blocked);
+                if (sigismember(&blocked, SIGTERM)) return;
                 sigfillset(&all);
-                sigprocmask(SIG_BLOCK, &all, &blocked);
-                if (!sigismember(&blocked, SIGTERM)) execvp(program[0], (char *[]) { program[0], program[1], (char *)name, 0 });
+                sigprocmask(SIG_BLOCK, &all, 0);
+                execvp(program[0], (char *[]) { program[0], program[1], (char *)name, 0 });
             }
 
             static void come(int signal)
@@ -376,7 +379,7 @@ public sealed partial class ExecutableTests
                 pipe(ends);
                 set(SIGUSR2, note, 0);
                 sigprocmask(SIG_SETMASK, &none, 0);
-                start_script("sleep .3; kill -USR2 $PPID");
+                start_script("for i in 1 2 3 4 5 6 7 8 9; do sleep .3; kill -USR2 $PPID 2>&- || exit; done");
                 int result = read(ends[0], &byte, 1);
                 printf("%d %d %d\n", result, errno == EINTR, last);
             }
@@ -712,14 +715,22 @@ public sealed partial class ExecutableTests
                 set(SIGTERM, note, 0);
                 ask("INT");
                 while (count < 1) nap();
-                ask_and_wait("TERM");
                 printf("%d %d\n", count, last);
                 change(SIG_UNBLOCK, SIGTERM);
                 while (count < 2) nap();
                 printf("%d %d\n", count, last);
+
+                /* (asked for only now: natively it would be one with the first where that still waits, but here .NET may tell of it later,
+                   when the handler has run for the first) */
+                change(SIG_BLOCK, SIGTERM);
+                ask("TERM");
+                do sigpending(&pending); while (!sigismember(&pending, SIGTERM));
+                printf("%d %d\n", count, last);
+                change(SIG_UNBLOCK, SIGTERM);
+                printf("%d %d\n", count, last);
                 return 0;
             }
             """);
-        Assert.Equal((0, "lives\n1 2\n2 15\n"), RunWithSignals(["sh", "-c", "trap '' INT; exec \"$@\"", "sh", .. ProgramWith(ProgramWith())]));
+        Assert.Equal((0, "lives\n1 2\n2 15\n2 15\n3 15\n"), RunWithSignals(["sh", "-c", "trap '' INT; exec \"$@\"", "sh", .. ProgramWith(ProgramWith())]));
     }
 }

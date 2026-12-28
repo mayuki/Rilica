@@ -764,7 +764,8 @@ Differences from native behavior:
 - **The sender is unknown:** `si_pid` is 0, which Linux uses for a process outside the program's PID namespace, and
   `si_uid` is the user of the program's own process.
 - **Delivery is asynchronous.** A program that has a command signal it (`system("kill -USR1 $PPID")`) may continue
-  briefly before its handler runs.
+  briefly before its handler runs. If it unblocks a pending signal in that interval, its handler runs twice where Linux
+  would have merged the two signals into one.
 - **`SIGCHLD` sent by another process** via `kill` is dropped once the program has started any children, because it
   reports nothing about them. `SA_NOCLDWAIT` has no effect; the program must reap its children.
 - **Windows console reads** that began before the program installed any handler (which another thread then did) are
@@ -976,8 +977,8 @@ Differences from native behavior:
 - **`/proc/self/exe`** is `dotnet` when launched as `dotnet program.dll`. Self-re-executing programs must be packaged as
   [a file that the system starts](compiler-packaging.md#files-that-the-system-starts).
 - **`fexecve`** works on Linux only.
-- **Pending blocked signals** are not passed to the new program, except those that were already blocked at startup and
-  that the program never handled, waited for, or unblocked.
+- **Pending blocked signals** are not passed to the new program, except, on Linux, those that were already blocked at
+  startup and that the program never handled, waited for, or unblocked.
 - **Full descriptor tables** fail with `EMFILE` because preparation requires temporary descriptors.
 - **Debuggers** locate .NET processes via diagnostic files (`/tmp/clr-debug-pipe-*`, `/tmp/dotnet-diagnostic-*`), which
   are removed before `execve`; if `execve` fails, debuggers can no longer attach.
