@@ -110,13 +110,13 @@ public sealed partial class LinuxSyscallHost
 
     private long SetPriority(long kind, long who, long priority)
     {
-        const int First = -20, Last = 19;
+        const int First = -20;
         if (kind is < OfProcess or > OfUser)
         {
             return Error(LinuxErrno.Invalid);
         }
 
-        int number = (int)who, given = Math.Clamp((int)priority, First, Last);
+        int number = (int)who, given = Math.Clamp((int)priority, First, HostKernel.LowestPriority);
         if (HasPriorityOfTheSystem)
         {
             // (a part of a process says nothing of what others than itself have)

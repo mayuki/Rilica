@@ -3598,13 +3598,14 @@ a `LinuxSyscallHost.Run` that returns the exit code.
 - **How much the program leaves to others** (`nice`, `setpriority`) and how it is scheduled (`pthread_setschedparam`).
   On Linux both are a thread's, whatever the documents say of the process, so the system is asked for every program and
   library that has the process's surroundings, with the number that it has for the thread: the program knows its threads
-  by .NET's numbers, and each notes the system's as it begins. macOS has a priority for the whole process. So it is
-  asked there for a program that is all of it, and for a library the host only remembers what was said: other code in
-  the process has not asked to be slower. Windows has six classes of priority and no numbers. A program that is all of
-  the process gets the one next to its number, but for the highest, which keeps the user from the machine, and is told
-  the number that it has said. There, and on macOS, only the ordinary way to be scheduled is there, and a program that
-  asks for one in real time is told that it may not (`EPERM`), as an ordinary user is on Linux. `sched_setscheduler` and
-  the three beside it fail in musl itself (`ENOSYS`), since they would be a thread's, and are marked.
+  by .NET's numbers, and each notes the system's as it begins. macOS has a priority for the whole process, whose lowest
+  is 20 and is 19 to the program. So it is asked there for a program that is all of it, and for a library the host only
+  remembers what was said: other code in the process has not asked to be slower. Windows has six classes of priority and
+  no numbers. A program that is all of the process gets the one next to its number, but for the highest, which keeps the
+  user from the machine, and is told the number that it has said. There, and on macOS, only the ordinary way to be
+  scheduled is there, and a program that asks for one in real time is told that it may not (`EPERM`), as an ordinary
+  user is on Linux. `sched_setscheduler` and the three beside it fail in musl itself (`ENOSYS`), since they would be a
+  thread's, and are marked.
 - **The memory of the machine** (`sysinfo`, and `sysconf(_SC_PHYS_PAGES)` by it) is the system's, also in a container,
   as Linux itself tells it. A program with a memory of its own is told of no more than that may grow to: programs take a
   part of what there is for their buffers. One that has not the process's surroundings is not told what else the machine

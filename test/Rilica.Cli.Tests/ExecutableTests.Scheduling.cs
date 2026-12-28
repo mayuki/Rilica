@@ -24,7 +24,7 @@ public sealed partial class ExecutableTests
                 printf("%d", setpriority(PRIO_PROCESS, getpid(), before + 2));
                 printf(" %d\n", getpriority(PRIO_PROCESS, 0) - before);
                 fflush(stdout);
-                snprintf(command, sizeof command, "test $(ulimit -Hc) = 0 && test $(nice) = %d && echo both", before + 2);
+                snprintf(command, sizeof command, "test $(ulimit -Hc) = 0 && test $(ps -o nice= -p $$) = %d && echo both", before + 2);
                 return system(command);
             }
             """;
@@ -33,6 +33,31 @@ public sealed partial class ExecutableTests
             0 2
             both
             """);
+    }
+
+    /// <summary>The lowest is 19 on Linux and 20 on macOS, and no ordinary program comes back from it.</summary>
+    [Fact]
+    public void StaysAtTheLowestPriority()
+    {
+        Assert.SkipWhen(OperatingSystem.IsWindows(), "Windows has no command that starts a program with a priority.");
+        const string Source =
+            """
+            #include <stdio.h>
+            #include <sys/resource.h>
+            #include <unistd.h>
+            int main(void)
+            {
+                printf("%d", getpriority(PRIO_PROCESS, 0));
+                printf(" %d", setpriority(PRIO_PROCESS, 0, 19));
+                printf(" %d", setpriority(PRIO_PROCESS, 0, 20));
+                printf(" %d", nice(5));
+                printf(" %d\n", getpriority(PRIO_PROCESS, 0));
+                return 0;
+            }
+            """;
+        Assert.Equal(0, Compile(Library.Musl, Source, "--executable"));
+        var (code, output, error) = RunCommand("nice", "", "-n", "40", Dotnet, At("program.dll"));
+        Assert.Equal(("19 0 0 19 19\n", "", 0), (output, error, code));
     }
 
     /// <summary>Windows has six priorities, for processes alone. A program finds the number that it has said, and may go back.</summary>

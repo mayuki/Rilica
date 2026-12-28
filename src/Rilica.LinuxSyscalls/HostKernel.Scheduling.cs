@@ -56,11 +56,25 @@ internal static unsafe partial class HostKernel
     {
         // (which may be -1 and no error)
         priority = getpriority(kind, (uint)who);
-        return priority == -1 && Marshal.GetLastPInvokeError() != 0 ? Answer(-1) : 0;
+        if (priority == -1 && Marshal.GetLastPInvokeError() != 0)
+        {
+            return Answer(-1);
+        }
+
+        priority = Math.Min(priority, LowestPriority);
+        return 0;
     }
 
     /// <inheritdoc cref="GetPriority"/>
-    public static long SetPriority(int kind, int who, int priority) => Answer(setpriority(kind, (uint)who, priority));
+    public static long SetPriority(int kind, int who, int priority)
+    {
+        // (a process that has macOS' lowest may not go to 19, which is more)
+        const int LowestOfMacOS = 20;
+        return Answer(setpriority(kind, (uint)who, s_isMacOS && priority == LowestPriority ? LowestOfMacOS : priority));
+    }
+
+    /// <summary>The lowest priority of Linux.</summary>
+    public const int LowestPriority = 19;
 
     /// <summary>
     /// The priority of the process where it has one of few, as on Windows, by the numbers of Linux. Any program there may raise its

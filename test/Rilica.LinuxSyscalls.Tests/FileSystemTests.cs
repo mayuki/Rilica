@@ -262,6 +262,22 @@ public abstract class FileSystemTests(AddressModel model) : IDisposable
         Assert.Empty(Directory.GetFileSystemEntries(_directory));
     }
 
+    /// <summary>A file in memory is in no directory, and no mask takes anything from its mode.</summary>
+    [Fact]
+    public void LetsEverybodyHaveAFileInMemory()
+    {
+        Assert.SkipWhen(OperatingSystem.IsWindows(), "Windows keeps of a mode whether a file may be written.");
+        using var program = Build(
+            """
+            long check(void)
+            {
+                static struct { long device, number; int mode, rest[27]; } status;
+                return CALL(80, CALL(279, "mode", 0, 0, 0, 0), &status, 0, 0, 0) ? -1 : status.mode & 0666;
+            }
+            """);
+        Assert.Equal(0x1b6, program.Call<long>("check"));
+    }
+
     [Fact]
     public void SealsAFileInMemoryWhereTheSystemDoes()
     {

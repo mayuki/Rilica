@@ -164,6 +164,12 @@ public sealed partial class LinuxSyscallHost
         if (!HostKernel.HasFilesInMemory)
         {
             file = HostKernel.OpenNameless([]);
+            if (!OperatingSystem.IsWindows())
+            {
+                // (Linux takes nothing from it by a mask)
+                const int Everything = 0x1ff;
+                HostKernel.SetMode(file, Everything);
+            }
         }
         else if (HostKernel.MakeFileInMemory(text, flags, out file) is < 0 and var error)
         {
