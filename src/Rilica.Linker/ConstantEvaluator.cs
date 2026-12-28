@@ -135,7 +135,7 @@ internal sealed class ConstantEvaluator(LinkedProgram program)
                 return program.TryGetAddress(variable, out long address) ? Address(address, variable.IsThreadLocal) : UInt128.Zero;
 
             case Function function:
-                return TableIndex(function);
+                return PointerTo(function);
 
             case GlobalAlias alias:
                 return Compute(alias.Aliasee);
@@ -143,7 +143,7 @@ internal sealed class ConstantEvaluator(LinkedProgram program)
 
         if (global is Function declaration)
         {
-            return TableIndex(declaration);
+            return PointerTo(declaration);
         }
 
         if (program.ScriptSymbols.TryGetValue(global.Name!, out long value))
@@ -154,7 +154,7 @@ internal sealed class ConstantEvaluator(LinkedProgram program)
 
         if (program.FunctionSectionBounds.TryGetValue(global.Name!, out int number))
         {
-            return (UInt128)(uint)number;
+            return Entry(number);
         }
 
         if (global.Linkage == Linkage.ExternalWeak)
@@ -165,7 +165,7 @@ internal sealed class ConstantEvaluator(LinkedProgram program)
         throw new LinkException($"undefined symbol: {global.Name} (referenced by {global.Parent.Name})") { IsOfMachineCode = global.Parent.MachineCode is not null };
     }
 
-    private UInt128 TableIndex(Function function)
+    private Sum PointerTo(Function function)
     {
         var target = program.ResolveFunction(function);
         if (target is null)
@@ -178,8 +178,10 @@ internal sealed class ConstantEvaluator(LinkedProgram program)
             throw new LinkException($"the address of '{target.Name}' is taken, and it has no entry in the function table");
         }
 
-        return (uint)target.TableIndex;
+        return Entry(target.TableIndex);
     }
+
+    private Sum Entry(int number) => Address(program.PointerToEntry(number));
 
     private Sum ComputeExpression(ConstantExpr expression)
     {
@@ -253,6 +255,13 @@ internal sealed class ConstantEvaluator(LinkedProgram program)
         int bits = Bits(expression.Operands[0].Type);
         UInt128 left = one.Number, right = other.Number;
         Int128 signedLeft = (Int128)SignExtend(left, bits), signedRight = (Int128)SignExtend(right, bits);
+        if (one.Bases == UInt128.One && bits == 64)
+        {
+            // (what is before the data, as the functions' entries are, is less than what is in it)
+            left ^= UInt128.One << 63;
+            right ^= UInt128.One << 63;
+        }
+
         return expression.Predicate switch
         {
             IntPredicate.Eq => left == right,

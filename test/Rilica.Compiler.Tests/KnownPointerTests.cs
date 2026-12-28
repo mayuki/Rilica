@@ -271,7 +271,7 @@ public class KnownPointerTests
     {
         using var none = Build(AddressModel.Host, $"@pointer = global ptr null, align 8\n{Functions}\n{Call}");
         Assert.Empty(CalledByName(none));
-        Assert.Throws<TrapException>(() => none.Call("run", 1));
+        Assert.Throws<NullReferenceException>(() => none.Call("run", 1));
 
         using var other = Build(AddressModel.Host, $"@pointer = global ptr @wide, align 8\n{Functions}\n{Call}\ndefine i32 @wide(i64 %x) {{\n  ret i32 1\n}}");
         Assert.Empty(CalledByName(other));

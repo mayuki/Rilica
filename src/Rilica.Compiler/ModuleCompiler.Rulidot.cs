@@ -787,7 +787,7 @@ internal sealed partial class ModuleCompiler
             Store(il, FunctionsField);
             State(il);
             il.LoadArgument(3);
-            Store(il, TableField);
+            Store(il, TableField!);
             il.Emit(ILOpCode.Ret);
             setTable.Body = il.Assemble();
 
@@ -883,7 +883,7 @@ internal sealed partial class ModuleCompiler
             }
 
             Reset(MaskField, Zero64);
-            Reset(TableField, ZeroNative);
+            Reset(TableField!, ZeroNative);
             Reset(FunctionsField, Null);
             Reset(passiveData, Null);
             foreach (var global in globals)

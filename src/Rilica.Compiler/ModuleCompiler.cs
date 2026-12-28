@@ -74,6 +74,9 @@ internal sealed partial class ModuleCompiler
     private readonly Dictionary<string, RegisterGlobal> _registerGlobals = new(StringComparer.Ordinal);
     private readonly Dictionary<string, int> _typeIds = new(StringComparer.Ordinal);
     private readonly List<FunctionSignature> _types = [];
+
+    /// <summary>The number of the first type where pointers to functions are addresses, and the shift that gives how far the next is (<see cref="TypeId"/>).</summary>
+    private const int FirstTypeOfEntry = 0x301 << 12, TypeOfEntryShift = 13;
     private readonly List<RegisterGlobal> _registerGlobalOrder = [];
     private readonly Lock _lock = new();
     private readonly List<CompileProblem> _problems = [];
@@ -152,7 +155,8 @@ internal sealed partial class ModuleCompiler
         else
         {
             UnreachableToken = Ops("Unreachable", exception);
-            IndirectCallTrapToken = Ops("IndirectCallTrap", exception, SigType.Int64, SigType.NativeInt, SigType.Int32, SigType.Int32);
+            IndirectCallTrapToken = Ops(
+                UsesHostAddresses ? "PointerCallTrap" : "IndirectCallTrap", exception, SigType.Int64, SigType.NativeInt, SigType.Int32, SigType.Int32);
             IndirectCallTrapTakesType = true;
             AtomicWait32Token = Ops("AtomicWait32", SigType.Int32, SigType.NativeInt, SigType.Int32, SigType.Int64);
             AtomicNotifyToken = Ops("AtomicNotify", SigType.Int32, SigType.NativeInt, SigType.Int32);
@@ -253,12 +257,18 @@ internal sealed partial class ModuleCompiler
 
     /// <summary>
     /// The method that makes the exception of a call through a pointer that names no function of the type called:
-    /// of the pointer, the table's address and its size, and of the type's number where
-    /// <see cref="IndirectCallTrapTakesType"/>.
+    /// of the pointer, the table's address (or the data's, before which it is: <see cref="PlaceOfTableField"/>) and its
+    /// size, and of the type's number where <see cref="IndirectCallTrapTakesType"/>.
     /// </summary>
     public int IndirectCallTrapToken { get; }
 
     public bool IndirectCallTrapTakesType { get; }
+
+    /// <summary>
+    /// The method that makes a pointer to a function of the lower half of one, of that, the data's place and the function table's size.
+    /// </summary>
+    public int PointerOfLowerHalfToken =>
+        Ops("PointerOfLowerHalf", SigType.Int64, SigType.Int64, SigType.NativeInt, SigType.Int32);
 
     /// <summary>The methods that wait on a word of the memory, and wake those that wait.</summary>
     public int AtomicWait32Token { get; }
@@ -286,7 +296,11 @@ internal sealed partial class ModuleCompiler
     /// <summary>The method that says how many bytes a memory has.</summary>
     public int MemorySizeGetter => Writer.GetMemberReference(MemoryType, "get_Size", Signature.Method(SigType.Int64, [], hasThis: true));
 
-    public FieldDef TableField { get; private set; } = null!;
+    /// <summary>The address of the function table, or null where pointers to functions are the addresses of their entries.</summary>
+    public FieldDef? TableField { get; private set; }
+
+    /// <summary>The field by which the function table is found: its address, or that of the data, before which it is.</summary>
+    public FieldDef PlaceOfTableField => TableField ?? MemoryField;
     public FieldDef FunctionsField { get; private set; } = null!;
 
     /// <summary>
@@ -417,13 +431,18 @@ internal sealed partial class ModuleCompiler
     /// The number of a signature: what an entry of the function table has and a call through a pointer compares.
     /// Two functions have the same number exactly when their methods have the same signature.
     /// </summary>
+    /// <remarks>
+    /// Where a pointer to anything is looked at as one to an entry, the numbers are such as data seldom has 8 bytes behind the place that a
+    /// wrong pointer is to: no small ones, and odd multiples of 4,096, which are no round sizes. Arm64 compares with one of them in one
+    /// instruction, as with a small one, for more than 1,600 types.
+    /// </remarks>
     public int TypeId(FunctionSignature signature)
     {
         lock (_lock)
         {
             if (!_typeIds.TryGetValue(signature.Key, out int id))
             {
-                _typeIds[signature.Key] = id = _typeIds.Count;
+                _typeIds[signature.Key] = id = UsesHostAddresses ? FirstTypeOfEntry + (_typeIds.Count << TypeOfEntryShift) : _typeIds.Count;
                 _types.Add(signature);
             }
 
@@ -736,6 +755,11 @@ internal sealed partial class ModuleCompiler
                     NarrowComputations.Run(target.Function);
                     ElementSums.Run(target.Function);
                     PointLanes.Run(target.Function);
+                    if (UsesHostAddresses)
+                    {
+                        ConstantsOfAddresses.Run(Program, target.Function);
+                    }
+
                     VectorGroups.Run(target.Function);
                     VectorExpansions.Run(target.Function);
                     FunctionLowering.Lower(this, target.Function);
@@ -840,7 +864,11 @@ internal sealed partial class ModuleCompiler
             MemoryObjectField = AddStateField("LinearMemory", SigType.Class(MemoryType));
         }
 
-        TableField = AddStateField("Table", SigType.NativeInt);
+        if (!UsesHostAddresses)
+        {
+            TableField = AddStateField("Table", SigType.NativeInt);
+        }
+
         FunctionsField = AddStateField("Functions", SigType.Class(TableType));
         BarrierField = AddStateField("Barrier", SigType.Int32);
         ScanRegisterGlobals();
@@ -1403,28 +1431,52 @@ internal sealed partial class ModuleCompiler
             Store(MemoryObjectField!, () => il.LoadArgument(0));
         }
 
-        Store(FunctionsField, () =>
+        if (UsesHostAddresses && !loadImage)
         {
-            il.LoadConstant(TableSize - _callbackSlots);
-            if (_callbackSlots == 0)
+            // The table is a part of the data: each state that has these has the functions in it as well
+            Store(FunctionsField, () =>
             {
-                il.EmitToken(ILOpCode.Newobj, Writer.GetMemberReference(TableType, ".ctor", Signature.Method(SigType.Void, [SigType.Int32], hasThis: true)), 1, 1);
-            }
-            else
+                il.LoadArgument(0);
+                il.EmitToken(ILOpCode.Ldfld, FunctionsField.Token, 1, 1);
+            });
+        }
+        else
+        {
+            Store(FunctionsField, () =>
             {
-                il.LoadConstant(_callbackSlots);
-                il.EmitToken(ILOpCode.Newobj, Writer.GetMemberReference(TableType, ".ctor", Signature.Method(SigType.Void, [SigType.Int32, SigType.Int32], hasThis: true)), 2, 1);
+                List<SigType> parameters = [];
+                if (UsesHostAddresses)
+                {
+                    // (the place first: with an object, that is loaded from what is on top of the stack)
+                    Load(MemoryField);
+                    parameters.Add(SigType.NativeInt);
+                }
+
+                il.LoadConstant(TableSize - _callbackSlots);
+                parameters.Add(SigType.Int32);
+                if (UsesHostAddresses || _callbackSlots > 0)
+                {
+                    il.LoadConstant(_callbackSlots);
+                    parameters.Add(SigType.Int32);
+                }
+
+                il.EmitToken(
+                    ILOpCode.Newobj, Writer.GetMemberReference(TableType, ".ctor", Signature.Method(SigType.Void, [.. parameters], hasThis: true)), parameters.Count, 1);
+            });
+            if (TableField is not null)
+            {
+                Store(TableField, () =>
+                {
+                    Load(FunctionsField);
+                    il.EmitToken(ILOpCode.Callvirt, Getter(TableType, "get_Address", SigType.NativeInt), 1, 1);
+                });
             }
-        });
-        Store(TableField, () =>
-        {
-            Load(FunctionsField);
-            il.EmitToken(ILOpCode.Callvirt, Getter(TableType, "get_Address", SigType.NativeInt), 1, 1);
-        });
-        foreach (var fill in fills.Append(importsFill))
-        {
-            Load(FunctionsField);
-            il.EmitToken(ILOpCode.Call, fill.Token, 1, 0);
+
+            foreach (var fill in fills.Append(importsFill))
+            {
+                Load(FunctionsField);
+                il.EmitToken(ILOpCode.Call, fill.Token, 1, 0);
+            }
         }
 
         if (imageLength > 0 && loadImage && !UsesHostAddresses)

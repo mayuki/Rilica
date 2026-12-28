@@ -18,12 +18,6 @@ namespace Rilica.Compiler;
 internal sealed partial class FunctionCompiler
 {
     /// <summary>
-    /// How many values may be needed after a call for this: what Arm64 has of registers, but for a few. A function that holds more has some
-    /// of them in memory in any case, and the JIT chooses better which when it is free to.
-    /// </summary>
-    private const int MostAcrossSeldomCall = 24;
-
-    /// <summary>
     /// How much of the reads and writes of a value in its loops the stores and loads around calls may come to, and how often a call may be
     /// made for each time that a block runs that reads or writes it. It is less than a half, which says nothing: a condition of which
     /// nothing is known is estimated so, and the call behind it may be made each time.
@@ -31,10 +25,16 @@ internal sealed partial class FunctionCompiler
     private const double SeldomCall = 0.3;
 
     /// <summary>
-    /// After how many calls a value may be needed: that each of so many is seldom made does not say that they are together. A <c>printf</c>
-    /// has a call for each kind of argument, and makes a few for every one.
+    /// After how many calls of one loop a value may be needed: that each of so many is seldom made does not say that they are together. A
+    /// <c>printf</c> has a call for each kind of argument, and makes a few for every one.
     /// </summary>
     private const int MostSeldomCalls = 32;
+
+    /// <summary>
+    /// How many values are looked at for this in all, at each call those that are there: a function with more has thousands of values over
+    /// thousands of calls, and most of them in memory whatever is done.
+    /// </summary>
+    private const int MostAtCalls = 1 << 18;
 
     /// <summary>
     /// How often a block runs at least for each round of its loop, for its reads and writes to count. An estimate of blocks that run less
@@ -61,23 +61,47 @@ internal sealed partial class FunctionCompiler
 
         var dominators = new Dominators(_function);
         var frequencies = BlockFrequencies.Of(_function, dominators);
-        if (FrequenciesInLoops(dominators, frequencies) is not { } often || CallsWithAcross() is not { } calls)
+        if (FrequenciesInLoops(dominators, frequencies, out int[] loops) is not { } often)
         {
             return [];
         }
 
         // What it costs to set each aside, and how often the most frequent of the calls is made that it is needed after, and how many
-        // there are
+        // there are in one loop
         double[] aside = new double[tracked.Count], called = new double[tracked.Count];
         int[] crossed = new int[tracked.Count];
-        foreach (var (block, across) in calls)
+        var crossedInLoop = new Dictionary<(int Value, int Loop), int>();
+        int most = 0, looked = 0;
+        int[] held = [.. Enumerable.Range(0, tracked.Count).Where(v => IsHeldInRegister(tracked[v]))];
+        var computed = held.ToLookup(v => tracked[v].Parent.Index);
+        var into = live.IntoEach(held);
+        foreach (var block in _function.Blocks)
         {
-            foreach (int v in across)
+            foreach (var made in block.Instructions.OfType<CallInst>().Where(call => IsRealCall(call) && !IsTailCall(call)))
             {
-                aside[v] += 2 * frequencies[block];
-                called[v] = Math.Max(called[v], frequencies[block]);
-                crossed[v]++;
+                var there = into[block.Index] ?? [];
+                looked += there.Count + computed[block.Index].Count();
+                if (looked > MostAtCalls)
+                {
+                    return [];
+                }
+
+                var across = there.Concat(computed[block.Index]).Where(v => IsAcross(made, v)).Select(v => united[v]).ToHashSet();
+                most = Math.Max(most, across.Count);
+                foreach (int v in across)
+                {
+                    aside[v] += 2 * frequencies[block.Index];
+                    called[v] = Math.Max(called[v], frequencies[block.Index]);
+
+                    var inLoop = (v, loops[block.Index]);
+                    crossed[v] = Math.Max(crossed[v], crossedInLoop[inLoop] = crossedInLoop.GetValueOrDefault(inLoop) + 1);
+                }
             }
+        }
+
+        if (most <= RegistersThatCallsKeep)
+        {
+            return [];
         }
 
         // How often the loops read and write it, and how often the most frequent of the blocks runs that does
@@ -130,36 +154,6 @@ internal sealed partial class FunctionCompiler
 
         int NumberOf(Value value) => value is Instruction { Id: >= 0 } instruction ? number[instruction.Id] : -1;
 
-        // The block of each call and what is needed after it, or null where that is never more than calls keep, or once more than there are
-        // registers
-        List<(int Block, HashSet<int> Across)>? CallsWithAcross()
-        {
-            var all = new List<(int Block, HashSet<int> Across)>();
-            int[] held = [.. Enumerable.Range(0, tracked.Count).Where(v => IsHeldInRegister(tracked[v]))];
-            var computed = held.ToLookup(v => tracked[v].Parent.Index);
-            var into = live.IntoEach(held);
-            foreach (var block in _function.Blocks)
-            {
-                foreach (var instruction in block.Instructions)
-                {
-                    if (instruction is not CallInst made || !IsRealCall(made) || IsTailCall(made))
-                    {
-                        continue;
-                    }
-
-                    var across = (into[block.Index] ?? []).Concat(computed[block.Index]).Where(v => IsAcross(made, v)).Select(v => united[v]).ToHashSet();
-                    if (across.Count > MostAcrossSeldomCall)
-                    {
-                        return null;
-                    }
-
-                    all.Add((block.Index, across));
-                }
-            }
-
-            return all.Exists(static call => call.Across.Count > RegistersThatCallsKeep) ? all : null;
-        }
-
         // Whether a value is there before a call and needed after it
         bool IsAcross(CallInst call, int v)
         {
@@ -173,9 +167,12 @@ internal sealed partial class FunctionCompiler
     /// By the block: how often it runs, where that is in a loop and often there; or null where the function has no loop. An interpreter's
     /// loop is none here: which of its instructions run is not to be told, and most of the long ones call something.
     /// </summary>
-    private double[]? FrequenciesInLoops(Dominators dominators, double[] frequencies)
+    /// <param name="loops">By the block: the innermost loop that it is in, by the block that all ways into that come through, or -1.</param>
+    private double[]? FrequenciesInLoops(Dominators dominators, double[] frequencies, out int[] loops)
     {
         double[]? often = null;
+        loops = new int[frequencies.Length];
+        Array.Fill(loops, -1);
         var sizes = new int[frequencies.Length];
         foreach (var (header, _, inside) in dominators.Loops())
         {
@@ -186,7 +183,7 @@ internal sealed partial class FunctionCompiler
                 // (the innermost loop that it is in)
                 if (sizes[block] == 0 || inside.Count < sizes[block])
                 {
-                    sizes[block] = inside.Count;
+                    (sizes[block], loops[block]) = (inside.Count, header);
                     often[block] = !isInterpreter && frequencies[block] >= OftenInLoop * frequencies[header] ? frequencies[block] : 0;
                 }
             }
