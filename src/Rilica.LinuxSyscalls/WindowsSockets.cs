@@ -14,10 +14,26 @@ internal sealed unsafe partial class WindowsSockets : BsdSockets
         public SocketHandle(nint socket)
             : base(ownsHandle: true) => SetHandle(socket);
 
-        protected override bool ReleaseHandle() => closesocket(handle) == 0;
+        protected override bool ReleaseHandle()
+        {
+            const int WouldWait = FirstError + 35;
+            if (closesocket(handle) == 0)
+            {
+                return true;
+            }
 
-        [LibraryImport("ws2_32")]
+            // One whose close is to wait for what is not sent yet (SO_LINGER with a time) and which never waits is still open now. Without
+            // that option Windows sends it after the close
+            int off = 0;
+            return Marshal.GetLastPInvokeError() == WouldWait && setsockopt(handle, SocketLevel, Linger, &off, sizeof(int)) == 0 && closesocket(handle) == 0;
+        }
+
+        [LibraryImport("ws2_32", SetLastError = true)]
         private static partial int closesocket(nint socket);
+
+        // (it is closed already for one that takes it as such)
+        [LibraryImport("ws2_32")]
+        private static partial int setsockopt(nint socket, int level, int name, void* value, int length);
     }
 
     /// <summary><c>WSABUF</c>.</summary>

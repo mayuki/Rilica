@@ -35,8 +35,17 @@ public sealed class ProgramOptions
     /// <summary>The same for its standard error. It may be the same stream as <see cref="StandardOutput"/>.</summary>
     public Stream? StandardError { get; init; }
 
-    /// <summary>Whether the program may use the network.</summary>
+    /// <summary>Whether the program may use the network of the operating system.</summary>
     public bool HasNetwork { get; init; } = true;
+
+    /// <summary>
+    /// A network inside of the application, in which the program listens and finds this machine (<c>localhost</c>), or null
+    /// for the operating system's.
+    /// </summary>
+    public ProgramNetwork? Network { get; init; }
+
+    /// <summary>The system's sockets, for a program with a <see cref="Network"/>, until a test sets others.</summary>
+    internal SystemSockets? SystemSockets { get; init; } = SystemSockets.OfThisSystem;
 
     /// <summary>Whether the program may start others, each of which is a process of the system's.</summary>
     public bool StartsProcesses { get; init; }
