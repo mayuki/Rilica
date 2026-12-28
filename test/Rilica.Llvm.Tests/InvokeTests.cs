@@ -132,6 +132,7 @@ public class InvokeTests
             """);
 
         var pad = Assert.IsType<LandingPadInst>(f.Blocks[3].Instructions[0]);
+        Assert.Equal("__gxx_personality_v0", Assert.IsType<Function>(f.Personality).Name);
         Assert.True(pad.IsCleanup);
         Assert.Equal(2, Assert.IsType<StructType>(pad.Type).Elements.Length);
         Assert.Equal(3, pad.Operands.Length);
@@ -160,10 +161,10 @@ public class InvokeTests
             }
             """);
 
-        Assert.Equal("__gxx_personality_v0", Assert.IsType<Function>(f.Personality).Name);
+        // (it has no landing pad to ask it about)
+        Assert.Null(f.Personality);
         Assert.False(f.IsNoUnwind);
         var callee = Assert.Single(f.Parent.Functions, static g => g.Name == "callee");
-        Assert.Null(callee.Personality);
         Assert.True(callee.IsNoUnwind);
     }
 

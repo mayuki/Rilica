@@ -245,6 +245,22 @@ public class ExceptionRegionTests
     }
 
     [Fact]
+    public void AHandlerThatOnlyDropsTheExceptionHasItOnTheStack()
+    {
+        var il = new ILBuilder();
+        var end = il.DefineLabel();
+        il.BeginTry();
+        il.Branch(ILOpCode.Leave, end);
+        il.BeginCatch(1);
+        il.Emit(ILOpCode.Pop);
+        il.Branch(ILOpCode.Leave, end);
+        il.EndHandler();
+        il.MarkLabel(end);
+        il.Emit(ILOpCode.Ret);
+        Assert.Equal(1, il.Assemble().MaxStack);
+    }
+
+    [Fact]
     public void ARegionThatIsNotEndedIsAnError()
     {
         var il = new ILBuilder();

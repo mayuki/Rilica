@@ -658,7 +658,9 @@ internal sealed class ILBuilder
                 int known = depthAt[instruction.Operand];
                 if (_entered.Contains((int)instruction.Operand))
                 {
+                    // (the exception, which the first instruction may already take)
                     depth = 1;
+                    max = Math.Max(max, depth);
                 }
                 else if (known >= 0)
                 {

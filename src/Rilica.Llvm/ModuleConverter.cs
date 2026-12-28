@@ -634,11 +634,6 @@ internal sealed class ModuleConverter
             _locals[f.GetParam(i).Handle] = function.Arguments[i];
         }
 
-        if (f.HasPersonalityFn)
-        {
-            function.Personality = ConvertConstant(f.PersonalityFn);
-        }
-
         // Instructions first and their operands afterwards: an operand may be defined in a later block
         var created = new List<(LLVMValueRef, Instruction)>();
         int id = 0;
@@ -687,6 +682,12 @@ internal sealed class ModuleConverter
         foreach (var (i, instruction) in created)
         {
             FillOperands(i, instruction);
+        }
+
+        // (a function may name one that has nothing to ask it, and then it does not matter what that is)
+        if (f.HasPersonalityFn && created.Exists(static each => each.Item2 is LandingPadInst))
+        {
+            function.Personality = ConvertConstant(f.PersonalityFn);
         }
     }
 

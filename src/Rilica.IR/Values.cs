@@ -341,7 +341,7 @@ public sealed class Function : GlobalValue
 
     /// <summary>
     /// The function of the language's runtime that says which of this function's landing pads takes an exception
-    /// (<c>personality</c>), or null where the function has none.
+    /// (<c>personality</c>), or null where the function has no landing pad.
     /// </summary>
     public Value? Personality { get; set; }
 
