@@ -26,6 +26,10 @@ public class EndsOfLoopsTests
         return function;
     }
 
+    private static CompiledProgram Build(string text) => CompiledProgram.Build(
+        [ModuleLoader.Load(Encoding.UTF8.GetBytes(Target + text), "loop.ll")],
+        new CompiledProgram.Options { Link = static options => (options.ExportAllFunctions, options.AddressModel) = (true, AddressModel.Host) });
+
     /// <summary>Each phi has a value for each way to its block, and each value is computed on all ways to where it is used.</summary>
     private static void IsInOrder(Function function)
     {
@@ -194,6 +198,64 @@ public class EndsOfLoopsTests
             held = string.Concat(Enumerable.Range(0, values).Select(static k => $"%h{k} = add i64 {(k == 0 ? "%v" : $"%h{k - 1}")}, %a{k}\n"));
         var function = Divide(Loop(held + Continue.Replace("%v", $"%h{values - 1}", StringComparison.Ordinal), Sum, arguments: arguments));
         Assert.Equal(ends, JumpsBack(function).Length);
+    }
+
+    /// <summary>
+    /// The block that ends a loop may be the start of one within it: <c>for (;;) { a; while (++i &lt; n) b; }</c>. What it computes comes back
+    /// to it there, and a copy would make a second way into that loop.
+    /// </summary>
+    [Fact]
+    public unsafe void AnEndThatIsTheStartOfAnotherLoopStays()
+    {
+        const string Text = """
+            define i64 @run(ptr %p, i64 %n, i64 %rounds) {
+            entry:
+              br label %start
+            start:
+              %r = phi i64 [ 0, %entry ], [ %r1, %end ]
+              %h = phi i64 [ 1, %entry ], [ %hh, %end ]
+              %i0 = phi i64 [ 0, %entry ], [ %v, %end ]
+              %r1 = add i64 %r, 1
+              %stop = icmp ugt i64 %r1, %rounds
+              br i1 %stop, label %out, label %a
+            a:
+              %h1 = mul i64 %h, 31
+              %i1 = lshr i64 %i0, 1
+              br label %end
+            end:
+              %i = phi i64 [ %i1, %a ], [ %v, %b ]
+              %hh = phi i64 [ %h1, %a ], [ %h2, %b ]
+              %v = add i64 %i, 1
+              %c = icmp ult i64 %v, %n
+              br i1 %c, label %b, label %start
+            b:
+              %q = getelementptr i64, ptr %p, i64 %i
+              %x = load i64, ptr %q
+              %h2 = add i64 %hh, %x
+              br label %end
+            out:
+              ret i64 %h
+            }
+            """;
+        Assert.Equal(6, Divide(Text).Blocks.Count);
+        using var program = Build(Text);
+        long[] numbers = [.. Enumerable.Range(0, 40).Select(static i => (i * 7L) + 3)];
+        fixed (long* p = numbers)
+        {
+            for (int n = 1; n <= numbers.Length; n += 3)
+            {
+                long sum = 1;
+                for (long rounds = 0, i = 0; rounds < 6; rounds++)
+                {
+                    Assert.Equal(sum, program.Call<long>("run", (nint)p, (long)n, rounds));
+                    sum *= 31;
+                    for (i >>= 1; ++i < n;)
+                    {
+                        sum += numbers[i - 1];
+                    }
+                }
+            }
+        }
     }
 
     [Fact]
@@ -367,9 +429,7 @@ public class EndsOfLoopsTests
             var loop = new RandomLoop(seed);
             string text = loop.Text();
             divided += JumpsBack(Divide(text)).Length > 1 ? 1 : 0;
-            using var program = CompiledProgram.Build(
-                [ModuleLoader.Load(Encoding.UTF8.GetBytes(Target + text), "loop.ll")],
-                new CompiledProgram.Options { Link = static options => (options.ExportAllFunctions, options.AddressModel) = (true, AddressModel.Host) });
+            using var program = Build(text);
             var random = new Random(seed);
             foreach (int count in (int[])[1, 2, 3, 20, 100])
             {

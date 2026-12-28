@@ -93,9 +93,13 @@ internal sealed class EndsOfLoops
             return;
         }
 
+        // An end that is the start of a loop itself, one within this one or none but itself, stays: what it computes comes back to it, and a copy
+        // would be a second way into that loop
         var dominators = new Dominators(function);
-        var loops = dominators.Loops().SelectMany(loop => loop.Latches.Select(latch => (End: function.Blocks[latch], Start: function.Blocks[loop.Header])))
-            .Where(static loop => loop.End != loop.Start && CodeOf(loop.End) is not null).ToList();
+        var all = dominators.Loops().ToList();
+        var starts = all.Select(static loop => loop.Header).ToHashSet();
+        var loops = all.SelectMany(loop => loop.Latches.Where(latch => !starts.Contains(latch)).Select(latch => (End: function.Blocks[latch], Start: function.Blocks[loop.Header])))
+            .Where(static loop => CodeOf(loop.End) is not null).ToList();
         if (loops.Count > 0)
         {
             var ends = new EndsOfLoops(function, dominators, [.. loops.Select(static loop => loop.End)]);
