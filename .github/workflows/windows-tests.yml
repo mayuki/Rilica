@@ -216,10 +216,23 @@ jobs:
           $skipped = @()
 
           # Of a job that was run again the last results count. The others have theirs from an earlier attempt
-          $directories = Get-ChildItem results -Directory | Group-Object { $_.Name -replace '-\d+$' } |
-            ForEach-Object { $_.Group | Sort-Object { [int]$_.Name.Split('-')[-1] } -Bottom 1 }
+          $all = Get-ChildItem results -Directory
+          $last = @($all | Group-Object { $_.Name -replace '-\d+$' } |
+            ForEach-Object { $_.Group | Sort-Object { [int]$_.Name.Split('-')[-1] } -Bottom 1 })
 
-          $counts = foreach ($file in $directories | Get-ChildItem -Filter *.trx) {
+          # (as many as the matrix has jobs: those of an earlier attempt are kept for some days only)
+          if ($last.Count -ne 9) {
+            $messages += "There are the results of $($last.Count) jobs, and not of 9"
+          }
+
+          # What fails now and then is seen nowhere else once the job has passed
+          $before = foreach ($file in $all | Where-Object Name -notin $last.Name | Get-ChildItem -Filter *.trx) {
+            $configuration, $dotnet, $null, $attempt = $file.Directory.Name.Split('-')
+            ([xml](Get-Content $file -Raw)).TestRun.Results.UnitTestResult | Where-Object outcome -eq 'Failed' |
+              ForEach-Object { "- Failed in attempt $attempt, before the job was run again ($configuration, .NET $dotnet): $($_.testName)" }
+          }
+
+          $counts = foreach ($file in $last | Get-ChildItem -Filter *.trx) {
             $configuration, $dotnet, $null = $file.Directory.Name.Split('-')
             $name = "$configuration, .NET $dotnet"
             $run = ([xml](Get-Content $file -Raw)).TestRun
@@ -256,6 +269,7 @@ jobs:
 
           $lines += '', "The jobs with the tests: $env:OUTCOME", ''
           $lines += $messages | ForEach-Object { "- $_" }
+          $lines += $before
 
           $names = $counts.Name | Sort-Object -Unique
           $lines += '', "| Skipped because | $($names -join ' | ') |", "|---$('|---' * $names.Count)|"

@@ -3833,7 +3833,7 @@ exception that says so. An access to an address that is not there stays an excep
   programs](#other-programs).)
 - Timers of the processor's time (`ITIMER_VIRTUAL`, `ITIMER_PROF`) and `timer_create` (`ENOSYS`).
 - On Windows a timer goes off with a tick of the system's clock, which is every 15.6 ms unless the process asked for
-  more. A signal is late by up to that, and a timer of 10 ms goes off as rarely.
+  more. A signal is late by up to that, or more where the machine is busy, and a timer of 10 ms goes off as rarely.
 - A handler runs on the stack that the thread is on: `sigaltstack` is noted, and told again. The registers in the context
   (`uc_mcontext`) are 0.
 - What is written to the standard output is not interrupted.
