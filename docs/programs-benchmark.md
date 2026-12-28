@@ -20,7 +20,7 @@ the packed subtraction change and experiments with word width.
 | LZ4 | 1.10.0 | default compression, compression at level 9 (the high-compression half), and decompression, in the frame format |
 | bzip2 | 1.0.8 | compression in blocks of 900 kB, decompression |
 | SQLite | 3.53.0 | an in-memory database: inserting rows, building an index, looking up rows by key and by index, reading a table with a condition, grouping and ordering, a join, changing and deleting rows |
-| libwebp | 1.6.0 | lossy compression and decompression of a 1,024 × 768 image, lossless compression of a quarter of it, and scaling it down |
+| libwebp | 1.6.0 | lossy compression and decompression of a 1,024 × 768 image, lossless compression and decompression of a quarter of it, and scaling it down |
 | Lua | 5.4.8 | its interpreter running Lua programs: calls, integer loops, a sort, strings, floating point in tables, garbage-collected objects |
 | QuickJS | 2024-01-13 | its interpreter running JavaScript programs: calls, integer loops, a sort with a callback, strings and regular expressions, typed arrays, class instances |
 | Opus | 1.5.2 | two seconds of stereo sound encoded and decoded, as music (a transform and floating point) and as speech (predictions and saturating integers) |
@@ -176,7 +176,7 @@ By library, the geometric means are:
   (`before`). The JIT compiles a method without optimization, at every tier, when the method exceeds one of its limits
   (60,000 bytes of CIL, 20,000 instructions, 2,000 blocks, 2,000 locals, 8,000 uses of locals). No other function of the
   five libraries exceeds a limit (the next largest are 27,790 bytes in SQLite and 25,275 in bzip2), and no function of a
-  kernel does ([Speed](kernel.md#speed)).
+  kernel does ([What was measured](kernel.md#what-was-measured)).
   - `BZ2_decompress`, all of bzip2's decoding in one function, had 105,029 bytes of CIL (33,427 instructions, 2,086
     locals). Seven tenths of its instructions loaded or stored a local, mostly for phi values. With a phi and its values
     in one local ([In locals](design/compiler-codegen.md#in-locals)) it has 21,295 bytes and 88 locals, and
@@ -219,7 +219,7 @@ same machine at another time (`main` is Rilica `0454db0`, the `rilica` of the ta
 - **bzip2 compression is slow because of the JIT's profile, not because of its code.** Without the profile
   (`DOTNET_TieredPGO=0`) or without tiers, `main` takes 1.23 to 1.25 times native time, the same as Wasmtime.
   - `BZ2_blockSort` and `BZ2_compressBlock` are called once per 900 kB block (five times per pass with the current input
-    cap, as measured [below](#the-jits-tiers-and-one-function)). Without the profile they were fully compiled after 30
+    cap, as measured [below](#packed-subtraction-and-jit-timing)). Without the profile they were fully compiled after 30
     calls. With it they did not reach that point during the run: `DOTNET_JitDisasmSummary` lists only instrumentation
     and loop replacement. Each call starts in instrumented code and moves to code compiled for its current loop
     (on-stack replacement).
@@ -745,7 +745,8 @@ machine is shared, and one path varies by 10% between runs):
 | `vector.matrix` | 0.83 ms | 1.31 | 1.33 | 1.28 | 1.30 |
 | Geometric mean of `vector` | | 0.78 | 0.68 | 0.92 | 0.74 |
 
-Samples of both programs' machine code showed what the time had been spent on. All of these are fixed:
+Samples of both programs' machine code showed what the time had been spent on. All of these are fixed, except that wide
+vectors under Native AOT need an option:
 
 - **Shuffles.** libwebp's NEON intrinsics transpose matrices and combine halves of vectors. Each `shufflevector` was a
   shuffle with its indices in memory, and one of two vectors took three instructions. `ITransform` had 1,485 bytes of
@@ -1274,7 +1275,6 @@ after "Before" are relative to it. FLAC 1.5.0 (`flac`) and libjpeg-turbo 3.0.1 (
 programs:
 
 | | Before | After | x86-64-v3 | JIT |
-| | before | after | x86-64-v3 | JIT |
 |---|---:|---:|---:|---:|
 | `flac.encode.5` | 36.1 ms | 0.20 | 0.15 | 0.15 |
 | `flac.encode.8` | 140.9 ms | 0.19 | 0.13 | 0.13 |

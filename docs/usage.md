@@ -103,7 +103,7 @@ public static unsafe class Host
 rilica compile app.bc "$MUSL/lib/crt1.o" "$MUSL/lib/libc.a" --main Own.Host,Own --reference Own.dll -o app.dll
 ```
 
-The assembly of `TYPE` is merged into the output. This is the signature of `Run` for host addresses.
+The assembly of `TYPE` is merged into the output. This is the signature of `Run` for host-addressed programs.
 [A program that starts by itself](design/compiler-packaging.md#a-program-that-starts-by-itself) lists the ones for
 isolated linear memory and WASI.
 
@@ -343,8 +343,11 @@ run. Call `fflush(NULL)` in an exported function, or pass `--export exit` and en
 the library may be called afterward:
 
 ```csharp
-int exitCode = host.Run(_ => Library.Exports.exit(0));    // host: the LinuxSyscallHost that the library runs on
+// The host that `--start` gave the library at its first call
+int exitCode = LinuxSyscallHost.Default!.Run(_ => Library.Exports.exit(0));
 ```
+
+Under `--static-link`, `LinuxSyscallHost` is only accessible with `--public-type Rilica.LinuxSyscalls.LinuxSyscallHost`.
 
 ### Isolated linear memory (`LinuxSyscallHost`)
 
@@ -453,7 +456,7 @@ wasi_snapshot_preview1=Rilica.Wasi.WasiSnapshotPreview1,Rilica.Wasi` instead of 
 | | `-T, --script FILE` | GNU `ld` linker script for data layout. |
 | | `--export NAME` / `--export-if-defined NAME` / `--export-all` | Export symbols on `Exports`. |
 | **Packaging** | `--executable` | Emit a runnable `.dll` + `.runtimeconfig.json` (implies `--static-link`). |
-| | `--main TYPE,ASSEMBLY` | Custom entry point for `--executable`. |
+| | `--main TYPE,ASSEMBLY` | Custom entry point; replaces `--executable`. |
 | | `--hosted NAMESPACE.CLASS` | Emit an in-process hosted class for Arm64 Linux. |
 | | `--import MODULE=TYPE,ASSEMBLY` | Bind an import module to static methods on `TYPE`. |
 | | `--reference FILE` | Validate `--import`/`--start`/`--main` against `FILE` (and merge with `--static-link`). |

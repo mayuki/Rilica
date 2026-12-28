@@ -581,9 +581,11 @@ Register globals are program-state variables outside linear memory—such as the
 interrupt flags—stored as static fields on `State`. They are collected before codegen from three sources: module-level
 assembly (`.globaltype current, i64`), inline assembly (`global.get current`, `global.set current`, as in `arch/wasm`),
 and calls to `rilica.global.get.NAME` and `rilica.global.set.NAME`. Other inline assembly recognized directly consists
-of empty C templates and a few instructions
-[of AArch64](compiler-memory-and-calls.md#aggregates-and-the-calling-convention-of-aarch64). All other inline assembly is
-lifted from machine code on AArch64 ([Assembly in C](aarch64.md#assembly-in-c)) and is an error on WebAssembly. An empty
+of empty C templates and a few AArch64 instructions: `umaddl`
+([Aggregates](compiler-memory-and-calls.md#aggregates-and-the-calling-convention-of-aarch64)), the
+[CRC instructions](#crc-instructions), and the
+[thread and synchronization instructions](#thread-and-synchronization-instructions). All other inline assembly is lifted
+from machine code on AArch64 ([Assembly in C](aarch64.md#assembly-in-c)) and is an error on WebAssembly. An empty
 template acts as a compiler barrier or hides values from the optimizer: each output (result or memory) receives the
 value of its tied input regardless of operand position, while an untied output has no defined value and is an error.
 Comments are stripped first and `;` terminates lines, matching LLVM's assembler (`InlineAsm.Statements`), so

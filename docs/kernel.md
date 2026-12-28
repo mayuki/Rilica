@@ -749,6 +749,7 @@ runs in turns). The kernels before are those of the previous table with the firs
 the one that masks ("Inlined"), the one for at most 4 GiB, and that one with `--lto`.
 
 | | Rulidot's own | Masked | Offsets kept | And two jumps | At most 4 GiB | Two jumps | And `--lto` | Two jumps |
+|---|---|---|---|---|---|---|---|---|
 | `getppid` | 792 | 0.991 | 0.988 | 0.983 | 0.986 | 0.981 | 0.948 | 0.943 |
 | `read` of a byte | 1,294 | 0.998 | 0.983 | 0.972 | 0.971 | 0.955 | 0.943 | 0.927 |
 | `write` of a byte | 1,011 | 0.998 | 0.981 | 0.972 | 0.977 | 0.963 | 0.963 | 0.949 |
@@ -906,19 +907,19 @@ A page fault took 1.4 times as long on this kernel as on Rulidot's own, with few
 host's own page faults: one for every four page faults of the guest on this kernel, and one for two thousand on
 Rulidot's own.
 
-- **Cause.** The kernel clears a page before it maps it, and .NET reads the first byte of a block of that length long
-  before it clears it. The host's kernel therefore saw a read of an untouched page first. It mapped the large zero page
-  for the surrounding 2 MiB, and then small pages one by one as each was written. (Rulidot requests large pages, and
-  every two seconds returns the memory that the guest reports as free, so the guest's free pages become untouched again
-  and again.)
+- **Cause.** The kernel clears a page before it maps it, and .NET reads the first byte of a block of that length before
+  clearing it. The host's kernel therefore saw a read of an untouched page first. It mapped the large zero page for the
+  surrounding 2 MiB, and then small pages one by one as each was written. (Rulidot requests large pages, and every two
+  seconds returns the memory that the guest reports as free, so the guest's free pages become untouched again and
+  again.)
 - **Fix.** The first byte is written before the block ([Memory](design/compiler-memory-and-calls.md#memory)). The page
   fault then takes 0.97 of the time on Rulidot's own kernel (599 against 616 ns, minimum of nine runs; 874 ns before),
   and the host faults as rarely as for Rulidot's own.
-- **Copies** also write first, because a page that is copied to is also untouched, which is how a file is written. `dd`
-  of 128 MiB from `/dev/zero` to a new file wrote 0.77 to 0.80 GB/s before and 1.7 to 1.8 GB/s now (three runs each),
-  with 16,000 page faults of the host over the run instead of 49,000. Writing again over the same pages, which are now
-  large ones, reaches 4.2 to 4.3 GB/s instead of 3.9 to 4.0. Rulidot's own kernel fills with a loop that only writes,
-  and copies as this kernel did: 0.61 to 0.73 GB/s, 54,000 faults.
+- **Copies** also write first: .NET checks the destination of a copy the same way, and a new file is written by copying
+  to untouched pages. `dd` of 128 MiB from `/dev/zero` to a new file wrote 0.77 to 0.80 GB/s before and 1.7 to 1.8 GB/s
+  now (three runs each), with 16,000 page faults of the host over the run instead of 49,000. Writing again over the same
+  pages, which are now large ones, reaches 4.2 to 4.3 GB/s instead of 3.9 to 4.0. Rulidot's own kernel fills with a loop
+  that only writes, and copies as this kernel did: 0.61 to 0.73 GB/s, 54,000 faults.
 - **Cost.** Long copies take one more call: 1.7% more instructions for the 32 KiB through a pipe and 0.6% for the page
   of a file, and none for the other ten paths.
 

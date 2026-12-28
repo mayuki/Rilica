@@ -111,7 +111,7 @@ intrinsic:
 | `_Atomic __int128` and other 16-byte values | No | Error | .NET cannot read or change 16 bytes in one step ([why no lock](design/compiler-codegen.md#atomic-operations)). Loads and stores work in single-threaded programs |
 | `fesetround`, `fetestexcept`, `FLT_ROUNDS` | No | **Silent**; `FLT_ROUNDS` is an error | Rounding is always to nearest and no flags are set, even with `#pragma STDC FENV_ACCESS ON` and `-ffp-exception-behavior=strict`, which compile |
 | `dlopen` | No | Warning, then `NULL` | `dlerror` returns `Dynamic loading not supported` |
-| A call through a pointer cast to another function type | No | Trap | It works if only pointer types differ. musl's `ftw` makes such a call |
+| A call through a pointer cast to another function type | No | Trap | Works if only pointer types differ. musl's `ftw` traps, because it calls a function of three arguments with four; use `nftw` |
 | Integer division by zero, `INT_MIN / -1` | Undefined in C | Trap | AArch64 hardware returns 0 and `INT_MIN`; translated machine code does so too |
 | Atomic operations at an unaligned address, as in a `packed` structure | Undefined in C | Trap on Arm64 (`DataMisalignedException`). **Silent** on x64 | On x64 it works within a cache line. A load across two lines can return half of each value, which native code did not show. clang 22 emits such a load like any other; where clang 18 sees that the field is `packed`, it calls `__atomic_load_8`, an undefined symbol |
 | The `destructor` attribute | No | Linker warning | `atexit` handlers and the destructors of C++ static objects work |
@@ -171,7 +171,7 @@ this for libraries without sources: bitcode is smaller and faster.
 | Calls of variadic functions such as `printf` and `open` | Yes | |
 | `switch` through a table | Yes | Error for two rare forms, where the code does not show which table it uses or where the table ends. Trap for a form that compilers do not emit: overlapping two-byte entries read at any byte offset (`ldrh w9, [x10, x0]`) |
 | A function defined by the program that is named `__stack_chk_fail`, `__cxa_throw`, `__cxa_rethrow`, or `_Unwind_Resume` and returns to machine code | No | Trap: these functions are assumed never to return |
-| `setjmp`, thread-local variables (`.tdata`), constructors (`.init_array`), C++ templates (COMDAT and merged sections), and landing pads that catch exceptions or run destructors | Not planned | Error. Rust's abort-only landing pads (from `extern "C"` functions) are accepted |
+| `setjmp`, thread-local variables (`.tdata`), constructors (`.init_array`), C++ templates (COMDAT), and landing pads | Not planned | Error. Rust's abort-only landing pads (from `extern "C"` functions) are accepted |
 | Helpers from the compiler's own runtime library: `__int128` division (`__udivti3`), `long double` (`__floatditf`), `__clear_cache`, out-of-line atomics (`__aarch64_ldadd8_rel`) | Not planned | Error. `-mno-outline-atomics` avoids the last |
 | Functions that only glibc has (`__printf_chk`, from `-D_FORTIFY_SOURCE`) | No | Error: undefined symbol |
 

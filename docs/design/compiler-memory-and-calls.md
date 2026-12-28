@@ -9,8 +9,8 @@
 Programs are linked and compiled for one of two pointer models (`LinkOptions.AddressModel`,
 `rilica compile --address-model`). This section and most of this document cover `isolated`, in which a program has its
 own linear memory. The other model, `host` ([Addresses of the host](#addresses-of-the-host)), is for C#-callable
-libraries, is the default for standalone Arm64 Linux executables, and is the only model for hosted programs. Everything
-else defaults to `isolated`.
+libraries, is the default for standalone executables of AArch64 Linux programs, and is the only model for hosted
+programs. Everything else defaults to `isolated`.
 
 In `isolated` mode, a pointer is an offset into linear memory. Each memory access computes
 `Memory + (pointer & MemoryMask) + displacement` with no bounds check: `LinearMemory` reserves the entire reachable

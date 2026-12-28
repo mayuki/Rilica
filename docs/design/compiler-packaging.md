@@ -14,7 +14,7 @@
 | `Exports` | Exported functions under their exported names and exported addresses as constants. In host-addressed mode, pointers use `void*`, each exported address is a method returning it, and the first call initializes the program. The entry point of a [standalone executable](#a-program-that-starts-by-itself) is not public |
 | `Program` | `Main` in a standalone executable |
 | `Callbacks` | `Create` (wraps a .NET method as a function pointer for the program, one overload per signature the program calls indirectly) and `Free` ([Callbacks](compiler-memory-and-calls.md#callbacks)). Generated in host-addressed mode (except in standalone executables and hosted programs), and in linear-memory mode when `--callback-slots` is specified |
-| `FunctionPointers` | For each exported function the program can call indirectly, a method of the same name returning its pointer ([Pointers to exported functions](compiler-memory-and-calls.md#pointers-to-exported-functions)). Generated whenever `Callbacks` is |
+| `FunctionPointers` | For each exported function the program can call indirectly, a method of the same name returning its pointer ([Pointers to exported functions](compiler-memory-and-calls.md#pointers-to-exported-functions)). Not generated in hosted programs, nor in linear-memory mode without `--callback-slots` |
 | `Module` | `Initialize(LinearMemory)` (sets state, populates the function table, copies the data image), `MemoryMinimum`, and `TableSize`. In host-addressed mode: `Initialize()`, `Base`, `ImageSize`, and `TableSize` |
 
 ## The state

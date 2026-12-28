@@ -509,7 +509,7 @@ current thread, and `LinuxSyscallHost.Run` returning the exit code.
   (Linux opens the underlying file anew and overwrites from offset 0.) `stat` reports the same metadata as `fstat`, and
   none of these entries can be created, renamed, or deleted. Other descriptors have no paths, since a descriptor may be
   someone else's connection and must not be reachable by path. There is no `/dev/tty`, `/dev/urandom` (use `getrandom`),
-  or `/proc` (except one virtual file below).
+  or `/proc` (except `/proc/self/auxv`, see [Process information](#process-information)).
 - **Windows-style paths** (`C:\data`, `..\x`) come from users and library callers, but untrusted input can carry the
   same text (a server appending a request path after checking for `..`, or `tar` extracting archive names). To a Linux
   program, `C:` and `..\x` are ordinary names. Windows syntax is therefore parsed only when its origin is known;
