@@ -1,4 +1,6 @@
 using System.Diagnostics;
+using System.Net;
+using System.Net.Sockets;
 using System.Runtime.InteropServices;
 using Rilica.Linker;
 
@@ -2787,6 +2789,150 @@ public sealed class SignalTests : IDisposable
     private sealed class EndingWait : SystemWait
     {
         public override bool EndsWait() => true;
+    }
+
+    /// <summary>
+    /// A wait for a connection that is interrupted for nothing goes on until there is one: at once when the other side takes
+    /// it, or not at all where the time is over that the socket waits. The queue of the other side is full, and has no
+    /// room for another attempt.
+    /// </summary>
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    [InlineData(false, true)]
+    public unsafe void AConnectionIsWaitedForAgainAfterAnInterruption(bool isOfThisMachine, bool hasTime)
+    {
+        Assert.SkipUnless(OperatingSystem.IsLinux(), "The calls are those of Linux.");
+        const int SocketLevel = 1, SendTime = 21;
+        EndPoint at = isOfThisMachine ? new UnixDomainSocketEndPoint(Path.Combine(_directory, "queue")) : new IPEndPoint(IPAddress.Loopback, 0);
+        Socket Make() => new(at.AddressFamily, SocketType.Stream, ProtocolType.Unspecified);
+        using var listener = Make();
+        listener.Bind(at);
+        listener.Listen(0);
+        at = listener.LocalEndPoint!;
+        Socket[] others = [Make(), Make(), Make()];
+        foreach (var other in isOfThisMachine ? others.AsSpan(0, 1) : others)
+        {
+            other.Blocking = false;
+            try
+            {
+                other.Connect(at);
+            }
+            catch (SocketException error) when (error.SocketErrorCode is SocketError.WouldBlock or SocketError.InProgress)
+            {
+            }
+        }
+
+        Assert.InRange(HostKernel.OpenSocket(isOfThisMachine ? 1 : 2, type: 1, 0, out var waiting), 0, long.MaxValue);
+        using var closes = waiting;
+        if (hasTime)
+        {
+            long* time = stackalloc long[] { 0, 500_000 };
+            Assert.Equal(0, HostKernel.SetOption(waiting, SocketLevel, SendTime, time, 16));
+        }
+
+        var wait = new LastingWait();
+        long result = 0;
+        byte[] address = at.Serialize().Buffer[..at.Serialize().Size].ToArray();
+        var thread = new Thread(() =>
+        {
+            using (wait.Enter())
+            {
+                result = HostKernel.Connect(waiting, address);
+            }
+        }) { IsBackground = true };
+        thread.Start();
+
+        // (the last of them early enough that the time is over soon after)
+        Assert.True(SpinWait.SpinUntil(() => wait.IsWaiting, 10_000));
+        for (int i = 1; i <= 3; i++)
+        {
+            wait.Waits.Request();
+            Assert.True(SpinWait.SpinUntil(() => wait.Interruptions == i || !thread.IsAlive, 10_000));
+        }
+
+        if (!hasTime)
+        {
+            Assert.False(thread.Join(50));
+            listener.Accept().Dispose();
+        }
+
+        Assert.True(thread.Join(20_000));
+        Assert.Equal(hasTime ? -(long)(isOfThisMachine ? LinuxErrno.Again : LinuxErrno.InProgress) : 0, result);
+        Assert.Equal(!hasTime, HostKernel.GetName(waiting, ofPeer: true, new byte[128], out _) == 0);
+        Assert.Equal(3, wait.Interruptions);
+        Array.ForEach(others, static other => other.Dispose());
+    }
+
+    private sealed class LastingWait : SystemWait
+    {
+        private int _interruptions;
+
+        public int Interruptions => Volatile.Read(ref _interruptions);
+
+        public override bool EndsWait()
+        {
+            Interlocked.Increment(ref _interruptions);
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// A signal that a thread blocks does nothing to its waits, whose time is over when it is, however often one comes: the
+    /// system counts the time of a socket from the beginning in each call.
+    /// </summary>
+    [Fact]
+    public void WhatAThreadBlocksDoesNotLengthenItsWaits()
+    {
+        const string Source =
+            """
+            #include <errno.h>
+            #include <pthread.h>
+            #include <signal.h>
+            #include <stdio.h>
+            #include <sys/socket.h>
+            #include <sys/time.h>
+            #include <time.h>
+            #include <unistd.h>
+
+            static _Atomic int is_over;
+            static pthread_t waits;
+
+            static void handler(int signal) { }
+
+            static void *sends(void *unused)
+            {
+                // (it ends at last where the wait does not before)
+                for (int i = 0; i < 300 && !is_over; i++) {
+                    pthread_kill(waits, SIGRTMIN);
+                    usleep(20000);
+                }
+                return 0;
+            }
+
+            int main(void)
+            {
+                pthread_t sender;
+                sigset_t signals;
+                int pair[2];
+                char byte;
+                waits = pthread_self();
+                sigaction(SIGRTMIN, &(struct sigaction) { .sa_handler = handler }, 0);
+                sigemptyset(&signals);
+                sigaddset(&signals, SIGRTMIN);
+                pthread_sigmask(SIG_BLOCK, &signals, 0);
+                socketpair(AF_UNIX, SOCK_STREAM, 0, pair);
+                setsockopt(pair[0], SOL_SOCKET, SO_RCVTIMEO, &(struct timeval) { 0, 200000 }, sizeof(struct timeval));
+                pthread_create(&sender, 0, sends, 0);
+                time_t begun = time(0);
+                int result = recv(pair[0], &byte, 1, 0), error = errno;
+                printf("%d %d %s\n", result, error == EAGAIN, time(0) - begun < 4 ? "in time" : "late");
+                is_over = 1;
+                pthread_join(sender, 0);
+            }
+            """;
+        using var program = Build(Source, AddressModel.Host);
+        Check(program, "-1 1 in time\n");
     }
 
     /// <summary>An instruction that fails (<c>__rilica_fault</c>) has its handler called there and then, which jumps away.</summary>

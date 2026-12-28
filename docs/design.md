@@ -3826,6 +3826,11 @@ the call ends with `EINTR`. Two things make that right:
 - One that comes just after the call would end one of the application's own. So a thread that leaves waits for who is
   sending it a signal, and makes a system call that does nothing, by whose end the signal has come.
 
+A thread that finds nothing to take makes the interrupted call again, as Linux itself does. `connect` too: an attempt
+over a network goes on meanwhile and the next call waits for it, while a socket of this machine waits for room in the
+queue of the other side, and `poll` would say at once that it is connected. The system counts the time of a socket
+(`SO_RCVTIMEO`) from the beginning in each call, so a thread is not woken for a signal that it blocks.
+
 A native thread that calls a library and blocks that signal is not woken, and native code that sets what the signal does
 back to the default, after the host took it, has the next one end the process. On Windows the host's own descriptors and locks
 look by themselves whether the wait is to end; a read of a console or a pipe looks every 10 ms, once the program has a

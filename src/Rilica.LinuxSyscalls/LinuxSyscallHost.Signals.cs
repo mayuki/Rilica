@@ -112,7 +112,7 @@ public sealed partial class LinuxSyscallHost
     private void Raise(in SignalInfo signal, ThreadGroup group, ThreadSignals? to = null, ThreadSignals? sender = null)
     {
         ThreadSignals? taker;
-        bool endsProgram;
+        bool endsProgram, isLookedFor;
         lock (_signalLock)
         {
             ulong bit = SignalSet.Of(signal.Number);
@@ -140,6 +140,7 @@ public sealed partial class LinuxSyscallHost
             }
 
             endsProgram = effect == SignalEffect.End && isTaken;
+            isLookedFor = isTaken || (taker is not null && (taker.Awaited & bit) != 0);
             if (isTaken && taker != CurrentThread?.Signals)
             {
                 group.HaveProgramLook();
@@ -155,7 +156,12 @@ public sealed partial class LinuxSyscallHost
             EndProgram(128 + signal.Number);
         }
 
-        taker?.Waits.Request();
+        // (a thread that blocks it looks for it when it does so no longer. Woken before, it would go on with its wait, and the
+        // system counts the time of a socket, SO_RCVTIMEO, from the beginning then)
+        if (isLookedFor)
+        {
+            taker!.Waits.Request();
+        }
     }
 
     /// <summary>Has a thread look again that takes a signal which came for another one, whose mask is not what it was.</summary>

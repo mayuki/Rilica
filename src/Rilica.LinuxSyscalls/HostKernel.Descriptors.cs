@@ -249,42 +249,27 @@ internal static unsafe partial class HostKernel
         }
     }
 
+    /// <summary>Connects, and waits until that is done, unless the socket is one that does not wait.</summary>
+    /// <remarks>
+    /// Where the wait was interrupted, only one more call goes on with it, as Linux itself does after a handler with
+    /// <c>SA_RESTART</c>. An attempt over a network is still under way, and the next call waits for that one. One to a socket of
+    /// this machine waits for room in the queue of the other side, and is none before that: <c>poll</c> would say at once that it is over.
+    /// </remarks>
     public static long Connect(SafeFileHandle socket, ReadOnlySpan<byte> address)
     {
-        const int SocketLevel = 1, SocketError = 4;
-        int result;
         fixed (byte* start = address)
         {
-            result = connect(socket, start, address.Length);
-        }
-
-        if (!IsInterrupted(result) || !SystemWait.GoesOn)
-        {
-            return Answer(result);
-        }
-
-        // The signal ended the wait, and not the attempt, which another call would only be told is under way
-        int error, size = sizeof(int);
-        bool added = false;
-        try
-        {
-            socket.DangerousAddRef(ref added);
-            var entry = new PollEntry { Descriptor = (int)socket.DangerousGetHandle(), Asked = PollOutput };
-            if (Poll(new Span<PollEntry>(ref entry), null) is var found and < 0)
+            int result = connect(socket, start, address.Length);
+            bool isAnother = IsInterrupted(result);
+            while (IsInterrupted(result) && SystemWait.GoesOn)
             {
-                return found;
+                result = connect(socket, start, address.Length);
             }
-        }
-        finally
-        {
-            if (added)
-            {
-                socket.DangerousRelease();
-            }
-        }
 
-        long answer = GetOption(socket, SocketLevel, SocketError, &error, ref size);
-        return answer < 0 ? answer : -error;
+            // (where the time is over that the socket waits, a call that has found an attempt has another word for it)
+            long answer = Answer(result);
+            return isAnother && answer == -(long)LinuxErrno.Already ? -(long)LinuxErrno.InProgress : answer;
+        }
     }
 
     public static long Shutdown(SafeFileHandle socket, int how) => Answer(shutdown(socket, how));
