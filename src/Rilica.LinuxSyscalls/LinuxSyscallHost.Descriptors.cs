@@ -41,8 +41,9 @@ public sealed partial class LinuxSyscallHost
 
         public override void Dispose()
         {
-            Underlying.Close();
+            // (the queue has a descriptor of the same, and an epoll is told of the last one's end by the one that it watches)
             Signals?.Remove();
+            Underlying.Close();
         }
     }
 

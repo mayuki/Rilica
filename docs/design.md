@@ -2024,9 +2024,9 @@ is done where the thread next takes a signal, since none can interrupt a method.
 of a program that is the process has the number of the process, by which programs tell it. A name (`prctl`,
 `pthread_setname_np` of the calling thread) is the .NET thread's as well, for a debugger to show; the name of another
 thread is one in `/proc`, which is not there. The processors that there are for the program (`sched_getaffinity`, and
-`sysconf` and `nproc` with it) are as many as .NET says. Which one a thread runs on cannot be asked or set, and no
-other way of scheduling than the ordinary one can be asked for (`EPERM`). It has a mask of [signals](#signals), which is
-that of the thread that started it.
+`sysconf` and `nproc` with it) are as many as .NET says. Which one a thread runs on can be asked and not set, and how it
+is scheduled is [the system's matter](#the-host-of-linux-system-calls-rilicalinuxsyscalls). It has a mask of
+[signals](#signals), which is that of the thread that started it.
 
 **What it costs**, on a Xeon of 2.1 GHz with four processors, against the same C with glibc natively: to start a
 thread and join it 200 µs (45), to lock a mutex and unlock it 19 to 24 ns (16), and 235 with four threads that all
@@ -2745,6 +2745,13 @@ A method should have few locals: the JIT tracks a limited number and optimizes t
   the loop. A load goes over one jump if nothing is written behind it in its block. LZ4 runs 2.8% fewer instructions on Arm64
   and Zstandard 1.7%: they look at several places for a match, and find none in most of them. What a value is computed from is
   held longer for it, and to leave it where that takes more registers was no better.
+- **Not at all.** What a load gives is a number of the code where its address is that of a variable that is never written
+  (`constant`) and an offset that is known (`ConstantsInPlace`). LLVM does so within a file, but the coefficients of a C
+  library's `pow`, `exp` and `log` are in files of their own; here the whole program is known. The JIT has such a number in
+  one instruction, or as an operand of one, while Arm64 makes the variable's address first. Integers that take more than two
+  instructions there are loaded as before, and so are addresses, which are known only when the program is loaded, what is not
+  a number (its bits need not stay), and variables with a section of their own. On Arm64 musl's `pow` runs 6 to
+  11% fewer instructions, and its `exp` 12%.
 - **An index that leads to the next.** A loop that goes from element to element by what it finds, as zlib's search for a
   match does (`cur = prev[cur & mask]`), waits for each load before the next. Arm64 extends an index of 32 bits and
   multiplies it by the element's size in the instruction that loads. The JIT has that where the index is the second operand
@@ -2833,6 +2840,10 @@ A method should have few locals: the JIT tracks a limited number and optimizes t
   moment, each local is a place in its frame (368 bytes for forty values, and 64 with shared ones), and a function that goes
   deep right at the start would have thousands of those. Functions that call each other in a circle are not looked for: they
   have the larger frames until then.
+- **A copy of what several ways choose.** The phi of a variable that is set on several ways before a loop, and that the loop reads, is written at several
+  places all the same. So its block copies it, once, and all that comes after uses the copy (`ValuesWrittenOnce`), which has one definition. PCRE2 runs up
+  to 2% fewer instructions on Arm64, and takes up to 2.5% less time on an Apple M4. A phi of a loop has no copy: that would be a move and maybe a
+  store at each turn, and xz ran 4% more instructions with it. Nor is there one where a method's values share locals.
 - **Phis.** A phi is a local, assigned on each edge into its block. The copies of an edge happen at once: where
   one reads what another writes, all are read first.
 - **A phi and its values in one local.** A variable of the source that is assigned on several ways is a phi where
@@ -3310,11 +3321,13 @@ the place of musl's files of the same name:
 
 **What does not work** on the host is marked in the headers of the sysroot, so that a call of it is told when the
 program is compiled ([Calls that cannot work](#calls-that-cannot-work)). `eng/musl/unsupported.txt` is the list: what
-the host does not serve, as warnings: a copy of the process, pipes that have a name, timers, and starting a thread where
-one runs the program (an `error:` line of the list is for what the library does not define; it has none now). `build.sh`
+the host does not serve, as warnings: a copy of the process, timers, another user, the administration of the system, and
+starting a thread where one runs the program (an `error:` line of the list is for what the library does not define; it
+has none now). `build.sh`
 puts the attribute in front of the declaration where it stands in the header it installs, so a function is marked under
 the conditions (`_GNU_SOURCE`) under which it is declared; the library is compiled with the headers as they were. clang
-takes such an attribute on a function's first declaration only: a declaration after the header's would not do, a
+takes such an attribute on a function's first declaration only: a declaration after the header's would not do, a function
+that two headers declare (`setgroups`) is on the list with each, or a program with both would not be compiled, a
 program that declares a listed function by itself before it includes the header is not compiled by clang, and `vfork`,
 which clang for C declares itself, is declared under another name with the symbol's (`__asm__`) and a macro. What the
 host learns goes from the list: a test calls every function of it and says which works.
@@ -3410,6 +3423,7 @@ aligned block it is the size asked for, which the table has. Where the system ha
 `malloc` and `free`, as QuickJS does, and on Linux the answer takes less time than to tell the garbage collector that the thread is away and
 back: glibc's function and musl's read a few words and take no lock, so they are called without that (`SuppressGCTransition`). QuickJS takes a tenth
 less time to put strings together. Windows' `_msize` and, for a large block, macOS' `malloc_size` take a lock of the heap, and are called in the ordinary way.
+The two calls are in methods of their own, since the JIT prepares the frame for an ordinary one when a method is entered, whether it is made or not.
 
 **One heap for C and .NET.** The process has these blocks among its own, .NET's among them. An error of the C code's
 with them (a block that is freed twice or was never allocated, a write past its end) damages the heap that .NET itself
@@ -3570,10 +3584,20 @@ a `LinuxSyscallHost.Run` that returns the exit code.
   place of its standard output and take that back, as a shell does. The close of one of several ends the locks that the
   process has on the file, as POSIX has it. Those that are to be closed for another program (`FD_CLOEXEC`) are not given
   to one that the program starts ([Other programs](#other-programs)). A program has as many descriptors as Linux gives a
-  process at most, and may set itself a limit (`RLIMIT_NOFILE`), which is the one limit that can be set.
+  process at most, and may set itself a limit (`RLIMIT_NOFILE`).
 - **What is written to a descriptor from a file** (`sendfile`) goes through a buffer of the host's, to whatever kind of
-  descriptor it is. It is here for the programs that know no other way (nginx, as its own configuration has it), and saves
-  them a call, but no copy.
+  descriptor it is. It is here for the programs that know no other way (nginx, as its own configuration has it), and
+  saves them a call, but no copy. A copy from one file to another (`copy_file_range`) is Linux's own where that can do
+  it with the two, since some file systems let both have the same blocks; else it goes the same way.
+- **A file without a name** (`memfd_create`) is the system's on Linux, with its seals. Elsewhere it is a temporary one
+  that has lost its name, and what would seal it is refused (`EINVAL`), as by Linux for a file that is not in memory:
+  nothing would keep others from it. Flags that came later than those two (`MFD_EXEC`) are refused there too, which
+  programs know from older kernels.
+- **The room of a file system** (`statfs`, and `statvfs` and `df` by it) is what the system says of it. What kind it is
+  Linux tells by a number and the others by a name, so it gets the number that Linux has for that name, or 0. Windows is
+  asked by the kernel's own call (`NtQueryVolumeInformationFile`), since those above it want the path of a volume or do
+  not know a share; it does not say how many files there can be, which is 0 then as for some of Linux's. A pipe, a
+  socket and what only the host has are on file systems without room, as on Linux.
 - **A futex** is what musl's locks wait on: `FUTEX_WAIT` returns when another thread wakes the address, when its time is
   over, or at once where the word is not what the thread saw there, and between that look and the wait no wake is missed
   (`AtomicWaiters`, which has the threads that wait by the address, and is the wait of WebAssembly's threads as well). A
@@ -3616,6 +3640,29 @@ a `LinuxSyscallHost.Run` that returns the exit code.
   `getpid` tells the process's number, on Windows too. For any other, and on Windows, there is one user (1000), who
   may not do everything and whose is all that there is: `chown` to that one works, and to another is refused
   (`EPERM`). The number of its process is 1. No program changes its user (`setuid` fails).
+- **How much the program leaves to others** (`nice`, `setpriority`) and how it is scheduled (`pthread_setschedparam`).
+  On Linux both are a thread's, whatever the documents say of the process, so the system is asked for every program and
+  library that has the process's surroundings, with the number that it has for the thread: the program knows its threads
+  by .NET's numbers, and each notes the system's as it begins. macOS has a priority for the whole process, whose lowest
+  is 20 and is 19 to the program. So it is asked there for a program that is all of it, and for a library the host only
+  remembers what was said: other code in the process has not asked to be slower. Windows has six classes of priority and
+  no numbers. A program that is all of the process gets the one next to its number, but for the highest, which keeps the
+  user from the machine, and is told the number that it has said. There, and on macOS, only the ordinary way to be
+  scheduled is there, and a program that asks for one in real time is told that it may not (`EPERM`), as an ordinary
+  user is on Linux. `sched_setscheduler` and the three beside it fail in musl itself (`ENOSYS`), since they would be a
+  thread's, and are marked.
+- **The memory of the machine** (`sysinfo`, and `sysconf(_SC_PHYS_PAGES)` by it) is the system's, also in a container,
+  as Linux itself tells it. A program with a memory of its own is told of no more than that may grow to: programs take a
+  part of what there is for their buffers. One that has not the process's surroundings is not told what else the machine
+  does, its load and its processes.
+- **What is left of a program that a signal ends** (`RLIMIT_CORE`). Servers and keepers of secrets (`ssh-agent`,
+  `gpg-agent`) set the limit to 0 as they start, and some end where that is refused. For a program that is all of its
+  process it is the system's limit, which the programs that it starts get too; the host remembers it for any other. The
+  other limits (of the memory, of the processor's time) would be .NET's as well, and are refused (`EPERM`) but where
+  they are set to what they are.
+- **A barrier for all threads** (`membarrier`) is .NET's (`Interlocked.MemoryBarrierProcessWide`). musl has another way
+  where there is none: it sends every thread a signal and waits until all have taken it, which here a thread that
+  computes does only at its next system call.
 - **The machine's name** (`gethostname`, `uname`) is the system's to such a program as well, and `rilica` to any other.
   Nobody else knows a machine by that name, but servers look for the address of their own as they start; so the host
   answers it itself, with 127.0.0.1 (`::1` where only IPv6 is asked for), also to a program without the network.
@@ -3957,6 +4004,14 @@ numbers of some flags of `open`.
 
 What is not simply passed on:
 
+- **What the program has closed leaves its epolls at once.** Linux has that happen when nobody has the open file any more.
+  But a process that is started has a copy of all descriptors until it runs its program, and in one process the application and
+  other programs start some too, of which this program knows nothing. Its epoll would tell it of a connection that it has
+  closed, with a pointer to what it has freed. So the host has the epolls leave it before it closes the last descriptor of
+  one (`KernelDescriptor.Close`). Three cases are left to Linux, and are told of as long as such a process has its copy, or the
+  application the descriptor: a number that is watched, was copied (`dup`) and is closed before the copy, which the epoll
+  cannot be told of by another number; an epoll that was copied and whose first number is closed; and the real standard
+  input, which stays open in the application.
 - **The network is the caller's to give.** `LinuxSyscallHost.HasNetwork` is false for a host that a caller makes, as such
   a program has no files without a `RootDirectory`. Without it a socket of any family but `AF_UNIX`, a name of
   `AF_UNIX` that is no path (Linux's abstract names, which every process sees, and which Linux chooses for a `bind`

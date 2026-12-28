@@ -25,6 +25,9 @@ internal abstract class ProgramMemory : IDisposable
     /// </remarks>
     private volatile (long Start, long End, int Protection)[] _protected = [];
 
+    /// <summary>How much the program's own memory has now, and may have at most, or null for a program that has the process's.</summary>
+    public virtual (long Size, long Maximum)? Own => null;
+
     /// <summary>The bytes a pointer points at. One that points at no memory of the program's is a <see cref="TrapException"/>, as far as that can be told.</summary>
     protected abstract Span<byte> At(long address, int length);
 
