@@ -114,11 +114,11 @@ public abstract unsafe class WideIntegerTests(int widest)
     [InlineData(1024)]
     public void ComputesAsNumbersOfAnyWidth(int bits)
     {
-        string[] operations = ["add", "sub", "and", "or", "xor"], shifts = ["shl", "lshr", "ashr"];
+        string[] operations = ["add", "sub", "mul", "and", "or", "xor"], shifts = ["shl", "lshr", "ashr"];
         string[] divisions = ["udiv", "urem", "sdiv", "srem"];
         if (bits <= 128)
         {
-            operations = [.. operations, "mul", .. divisions];
+            operations = [.. operations, .. divisions];
         }
 
         string[] comparisons = ["eq", "ne", "ult", "ule", "ugt", "uge", "slt", "sle", "sgt", "sge"];
@@ -279,6 +279,94 @@ public abstract unsafe class WideIntegerTests(int widest)
                 Assert.Equal(BytesOf(narrow, bits), Made(program, $"zext_{width}", size, BytesOf(narrow, width)));
                 Assert.Equal(BytesOf(Signed(narrow, width), bits), Made(program, $"sext_{width}", size, BytesOf(narrow, width)));
             }
+        }
+    }
+
+    /// <summary>
+    /// The upper half of a product, which LLVM makes of the four smaller products that code computes it of: as it is, and in a
+    /// division by a constant (by 10^16, which Rust's standard library prints a <c>u128</c> with).
+    /// </summary>
+    [Fact]
+    public void ComputesTheUpperHalfOfAProduct()
+    {
+        const string Factor = "76624777043294442917917351357515459181";
+        var ten = BigInteger.Pow(10, 16);
+        using var program = Build(
+            $$"""
+            define void @upper(ptr %to, ptr %p, ptr %q) {
+              %a = load i128, ptr %p, align 1
+              %b = load i128, ptr %q, align 1
+              %wide.a = zext i128 %a to i256
+              %wide.b = zext i128 %b to i256
+              %product = mul nuw i256 %wide.a, %wide.b
+              %half = lshr i256 %product, 128
+              %c = trunc nuw i256 %half to i128
+              store i128 %c, ptr %to, align 1
+              ret void
+            }
+
+            define void @upper_signed(ptr %to, ptr %p, ptr %q) {
+              %a = load i128, ptr %p, align 1
+              %b = load i128, ptr %q, align 1
+              %wide.a = sext i128 %a to i256
+              %wide.b = sext i128 %b to i256
+              %product = mul nsw i256 %wide.a, %wide.b
+              %half = lshr i256 %product, 128
+              %c = trunc i256 %half to i128
+              store i128 %c, ptr %to, align 1
+              ret void
+            }
+
+            define void @by_ten_to_the_16th(ptr %to, ptr %p) {
+              %a = load i128, ptr %p, align 1
+              %wide = zext i128 %a to i256
+              %product = mul nuw nsw i256 %wide, {{Factor}}
+              %shifted = lshr i256 %product, 179
+              %c = trunc nuw nsw i256 %shifted to i128
+              store i128 %c, ptr %to, align 1
+              ret void
+            }
+            """);
+        foreach (var a in Numbers(128))
+        {
+            foreach (var b in Numbers(128))
+            {
+                Assert.Equal(BytesOf(a * b >> 128, 128), Made(program, "upper", 16, BytesOf(a, 128), BytesOf(b, 128)));
+                Assert.Equal(BytesOf(Signed(a, 128) * Signed(b, 128) >> 128, 128), Made(program, "upper_signed", 16, BytesOf(a, 128), BytesOf(b, 128)));
+            }
+
+            // (the factor is 2^179 / 10^16, rounded up)
+            Assert.Equal(BytesOf(a / ten, 128), Made(program, "by_ten_to_the_16th", 16, BytesOf(a, 128)));
+        }
+    }
+
+    /// <summary>A constant has few words other than zero: a product with it is short, on whichever side LLVM has it.</summary>
+    [Fact]
+    public void MultipliesByAConstantOnEitherSide()
+    {
+        using var program = Build(
+            """
+            define void @on_the_right(ptr %to, ptr %p) {
+              %a = load i1024, ptr %p, align 1
+              %c = mul i1024 %a, 10000000000000000000000000
+              store i1024 %c, ptr %to, align 1
+              ret void
+            }
+
+            define void @on_the_left(ptr %to, ptr %p) {
+              %a = load i1024, ptr %p, align 1
+              %c = mul i1024 10000000000000000000000000, %a
+              store i1024 %c, ptr %to, align 1
+              ret void
+            }
+            """);
+        int SizeOf(string function) => program.Type("F0").GetMethod(function)!.GetMethodBody()!.GetILAsByteArray()!.Length;
+        Assert.Equal(SizeOf("on_the_left"), SizeOf("on_the_right"));
+        foreach (var a in Numbers(1024))
+        {
+            byte[] product = BytesOf(a * BigInteger.Pow(10, 25), 1024);
+            Assert.Equal(product, Made(program, "on_the_right", 128, BytesOf(a, 1024)));
+            Assert.Equal(product, Made(program, "on_the_left", 128, BytesOf(a, 1024)));
         }
     }
 

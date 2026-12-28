@@ -1296,14 +1296,17 @@ signatures and key exchange run 1.20 to 1.26 of native code's instructions on Ar
 **An integer of more than 128 bits.** No C for WebAssembly or AArch64 has one (clang's `_BitInt` ends at 128 bits
 there), but LLVM makes them of vectors: where `--lto` has inlined functions into each other, a part of a `<32 x i32>`
 that is half of another becomes the vector as an `i1024`, shifted by 928 and cut to an `i64`, or one of the four
-`i256` that the vector is as well (Zstandard at `-O3`). Before its function is compiled (`FunctionLowering`), such an
-integer is taken apart into words of 64 bits, as an aggregate is into its leaves: a parameter, a load, a phi, a
-`select` and the bitwise operations are one for each word. A bitcast takes the words out of the bits of a vector or
-puts them there; a shift is of whole words and then of the bits that are left, by a count that is no constant in steps
-of 1, 2, 4 and so on words; an addition and a comparison go from word to word (`WordArithmetic`, which an integer of 128 bits has as well). The result is cut to a few words as a
-rule, and what computes the others is dropped. A constant is its bytes (`ConstantBytes`). Products, divisions,
-conversions from and to floating point, a `switch` and the intrinsics of such integers are reported as not compiled:
-nothing was seen to make them.
+`i256` that the vector is as well (Zstandard at `-O3`). And it makes one of the upper half of a product of two numbers
+of 128 bits, which code computes of four smaller products: an `i256` that is shifted by 128 (Rust's standard library,
+to print a `u128`). Before its function is compiled (`FunctionLowering`), such an integer is taken apart into words of
+64 bits, as an aggregate is into its leaves: a parameter, a load, a phi, a `select` and the bitwise operations are one
+for each word. A bitcast takes the words out of the bits of a vector or puts them there; a shift is of whole words and
+then of the bits that are left, by a count that is no constant in steps of 1, 2, 4 and so on words; an addition and a
+comparison go from word to word (`WordArithmetic`, which an integer of 128 bits has as well); a product is computed as
+by hand, each word by each, but for those that are known to be zero, as most of a constant are and the upper half of a
+number that was made wider. The result is cut to a few words as a rule, and what computes the others is dropped. A
+constant is its bytes (`ConstantBytes`). Divisions, conversions from and to floating point, a `switch` and the
+intrinsics of such integers are reported as not compiled: nothing was seen to make them.
 
 **A number of 128 bits.** CIL has no binary128 and .NET no type for it, so an `fp128` is its 128 bits and every
 operation on it is a call of the runtime (`SoftFloat`): the exact result as an integer of any length and an exponent,
@@ -3458,9 +3461,9 @@ a `LinuxSyscallHost.Run` that returns the exit code.
 - **The files of Windows** are in no one directory, so a program that is to have all of them, as a library that starts
   itself has, is given `LinuxSyscallHost.FileSystemRoot` for a root. Its `/` then holds the drives, and `C:\Users\x` is
   `/C:/Users/x`, which is how `getcwd`, `realpath` and `readlink` tell it. `/UNC/server/share` is a share of another
-  machine, `/tmp`, which C libraries know by that name, the directory for temporary files, and `/dev` has what programs
-  are told to write to; there is nothing else (`/etc/passwd` is not found). Upper and lower case are the file system's
-  matter. Under a directory that is given as a root nothing of this holds.
+  machine, `/tmp`, which C libraries know by that name, the directory for temporary files (`TMP`, as it was when it was first
+  asked for), and `/dev` has what programs are told to write to; there is nothing else (`/etc/passwd` is not found). Upper
+  and lower case are the file system's matter. Under a directory that is given as a root nothing of this holds.
 - **`/dev` on Windows** has `null`, which takes what is written to it, and `stdin`, `stdout` and `stderr`, also as
   `fd/0` to `fd/2`. To open one of the three is to have one more descriptor of the same (`dup`), as on macOS: what
   `access_log /dev/stdout` writes comes behind what the program has written there, and how the file is opened
