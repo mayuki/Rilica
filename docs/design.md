@@ -2562,6 +2562,13 @@ A method should have few locals: the JIT tracks a limited number and optimizes t
   bitcode, had SQLite and libwebp take longer on an Apple M4. So it is for products alone, at most four in a loop, and not
   where the loop calls a function or where more than 16 instructions would be computed before it (what several products take is
   computed there once). With addresses of the host only: in a memory of the program's own each access masks its address anew.
+- **Some bits of a number at another place.** LLVM shifts first and cuts then: `(x << 1) & 0x1fffffffe` is twice the lower half of `x`. The JIT has one
+  instruction of Arm64 for the two (`ubfiz`) only where the number is cut first, by a conversion. So a cut to 8, 16 or 32 bits is one here, before the
+  shift (`EmitCutAndShift`): Argon2 runs 0.91 of the instructions. An index that is a part of a number, `table[(x >> 8) & 0xff]`, is
+  taken to where the size of an entry puts it by one shift and one mask (`EmitScaledBits`), where the JIT cuts, extends and shifts it. That is so
+  for entries of more than 8 bytes, as the variables of an interpreter are, and for smaller ones where the address has a constant as well, as in the second of
+  several tables: without one the shift is a part of the access. The lowest bits of a number stay as they are there, since x64 has
+  the shift and the constant in the access, and would have an instruction more.
 - **A choice in a loop.** Processors have an instruction that takes one of two values (`csel`, `cmov`). The JIT makes it of a
   jump over an assignment, but not where a way leads back to that (`optIfConversion` leaves out the blocks that reach
   themselves), so each `select` of a loop was a jump, which is often predicted wrongly where data decides. A jump that
