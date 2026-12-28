@@ -340,7 +340,8 @@ element that is neither a place in the code nor 0, which may stand for what ther
 
 - **A table without a name** is what compilers of C write, one after the other, so that what comes after its end is a place
   in the code as well, of another `switch` or another function. Its end is what the code before the jump says of the
-  element's number: a comparison on the only way there, or a mask. Where nothing is said, what is after the end only makes the
+  element's number: a comparison on each way there, or a mask. (Code that is not optimized puts the number into the frame
+  before it compares it, and takes it from there for the jump.) Where nothing is said, what is after the end only makes the
   function larger.
 - **The table's address may be older than a call**, since compilers compute it once before a loop, and have it in a register
   that a called function has to leave as it was, or in the frame. Of a call through a pointer nobody knows what it does to
@@ -371,8 +372,8 @@ element that is neither a place in the code nor 0, which may stand for what ther
   zeros are only put where an element is the jump's for certain: up to the first 0, and up to the next place that something
   in the object has the address of. What comes after that stays as it is, though the jump could go there.
 - `adr x30, 1f` and a `ret` elsewhere in the function is a jump of this kind.
-- **Nothing runs after a call that does not come back**: of C's `abort`, `exit` and such, of `__stack_chk_fail`, of a function
-  that C says it of, or of one in machine code whose every way ends in such a call. Compilers write nothing after it, so that
+- **Nothing runs after a call that does not come back**: of `abort`, `exit` and such, if the program has no others by these
+  names, of `__stack_chk_fail`, of a function that C says it of, or of one whose every way ends in such a call. Compilers write nothing after it, so that
   another function follows, or a case of a `switch` for which the registers have something else.
 - **A jump to another function** is a call through a pointer and a return, if the address is from the caller, from another
   function, from a variable, or from constants that have addresses of functions: as with a branch, the arguments stay where they are, also those on the stack. What is loaded

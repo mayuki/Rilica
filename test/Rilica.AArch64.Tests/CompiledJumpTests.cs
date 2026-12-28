@@ -241,6 +241,88 @@ public sealed class CompiledJumpTests
         }
         """);
 
+    // A compiler has one jump for what it compares in several places, also with what it was a round before, and puts the number
+    // into the frame if it does not optimize
+    [Theory]
+    [MemberData(nameof(Models), MemberType = typeof(MachineCodeProgram))]
+    public void WhatIsComparedMayBeSomewhereElse(AddressModel model) => Check(
+        $"""
+            .globl from_several_places, through_the_frame
+        from_several_places:
+            // (for each number: x += 1 for 0, x *= 3 for 1, and the comparison of the next at the end of each)
+            mov x3, x0
+            mov x0, #1
+            cbz x1, 9f
+            ldrb w4, [x3], #1
+            cmp w4, #1
+            b.ls 1f
+        8:  subs x1, x1, #1
+            b.eq 9f
+            ldrb w5, [x3], #1
+            mov w4, w5
+            cmp w5, #2
+            b.hs 8b
+        1:  adrp x9, .Lfirst
+            add x9, x9, :lo12:.Lfirst
+            ldrb w9, [x9, w4, uxtw]
+            adr x10, .Ladds
+            add x9, x10, w9, sxtb #2
+            br x9
+        .Ladds:
+            add x0, x0, #1
+            b 8b
+        .Lmultiplies:
+            add x0, x0, x0, lsl #1
+            subs x1, x1, #1
+            b.eq 9f
+            ldrb w4, [x3], #1
+            cmp w4, #1
+            b.hi 8b
+            b 1b
+        9:  ret
+        through_the_frame:
+            sub sp, sp, #32
+            str w0, [sp, #12]
+            ldr w8, [sp, #12]
+            mov w8, w8
+            str x8, [sp, #16]
+            subs x8, x8, #1
+            b.hi 4f
+            ldr x11, [sp, #16]
+            adrp x10, .Lsecond
+            add x10, x10, :lo12:.Lsecond
+            adr x8, 2f
+            ldrsw x9, [x10, x11, lsl #2]
+            add x8, x8, x9
+            br x8
+        2:  mov w0, #10
+            b 5f
+        3:  mov w0, #20
+            b 5f
+        4:  mov w0, #-1
+        5:  add sp, sp, #32
+            ret
+        6:  {NotTranslated}
+            ret
+            .section .rodata, "a"
+        .Lfirst: .byte (.Ladds - .Ladds) / 4, (.Lmultiplies - .Ladds) / 4, (6b - .Ladds) / 4, (6b - .Ladds) / 4
+            .p2align 2
+        .Lsecond: .word 2b - 2b, 3b - 2b, 6b - 2b, 6b - 2b
+        """,
+        """
+        long from_several_places(const unsigned char *, long);
+        int through_the_frame(int);
+        int check(void)
+        {
+            static const unsigned char numbers[] = { 0, 1, 2, 1, 0, 9, 0 };
+            CHECK(from_several_places(numbers, 7) == (1 + 1) * 3 * 3 + 1 + 1);
+            CHECK(from_several_places(numbers + 2, 2) == 3 && from_several_places(numbers, 0) == 1);
+            CHECK(through_the_frame(0) == 10 && through_the_frame(1) == 20 && through_the_frame(2) == -1);
+            return 0;
+        }
+        """,
+        model);
+
     // What comes after such a call is no part of the function: another one, or the cases of a switch, for which the registers
     // do not have what the code there goes by
     [Theory]
@@ -294,6 +376,37 @@ public sealed class CompiledJumpTests
             Assert.ThrowsAny<Exception>(() => program.Call<long>("run", which, 0L));
         }
     }
+
+    // A program may have a function of its own by the name of one that never comes back
+    [Fact]
+    public void AFunctionByTheNameOfAnotherComesBack() => Check(
+        """
+            .globl calls, calls_its_own
+        calls:
+            stp x29, x30, [sp, #-16]!
+            bl abort
+            add x0, x0, #1
+            ldp x29, x30, [sp], #16
+            ret
+        calls_its_own:
+            stp x29, x30, [sp, #-16]!
+            bl quick_exit
+            add x0, x0, #2
+            ldp x29, x30, [sp], #16
+            ret
+        quick_exit:
+            lsl x0, x0, #1
+            ret
+        """,
+        """
+        long calls(long), calls_its_own(long);
+        __attribute__((noinline)) long abort(long x) { return x * 3; }
+        int check(void)
+        {
+            CHECK(calls(10) == 31 && calls_its_own(10) == 22);
+            return 0;
+        }
+        """);
 
     // The register with the place that a table has the distances from is handed on with all others at a call of a pointer. What
     // is there makes no sense as a function

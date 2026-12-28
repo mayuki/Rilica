@@ -40,14 +40,20 @@ internal sealed partial class MachineCodeBinding
     private readonly Dictionary<int, Function> _reservedStores = [];
 
     /// <summary>
-    /// The functions of a C library and of a compiler's that never come back, whether their C says so or not (what a library
-    /// ends a program with may look as if it could go on).
+    /// The functions of a C library that never come back, for a program that does not define them. (One that does may have
+    /// others by these names.)
     /// </summary>
     private static readonly HashSet<string> s_neverComeBack =
-    [
-        "abort", "exit", "_exit", "_Exit", "quick_exit", "longjmp", "_longjmp", "siglongjmp", "pthread_exit", "thrd_exit", "__assert_fail",
-        "__stack_chk_fail", "__stack_chk_fail_local", "__cxa_throw", "__cxa_rethrow", "_Unwind_Resume",
-    ];
+        ["abort", "exit", "_exit", "_Exit", "quick_exit", "longjmp", "_longjmp", "siglongjmp", "pthread_exit", "thrd_exit", "__assert_fail"];
+
+    /// <summary>
+    /// Those that only compilers call, which have nothing come after such a call. What a library defines by these names may look
+    /// as if it could go on.
+    /// </summary>
+    private static readonly HashSet<string> s_lastOfCompilers = ["__stack_chk_fail", "__stack_chk_fail_local", "__cxa_throw", "__cxa_rethrow", "_Unwind_Resume"];
+
+    /// <summary>The functions of C that machine code calls, and whether they come back.</summary>
+    private readonly Dictionary<Function, bool> _comesBack = new(ReferenceEqualityComparer.Instance);
 
     private static readonly FunctionType s_ofPosition = new() { Return = IRTypes.Void, Params = [IRTypes.I64] };
 
@@ -212,18 +218,34 @@ internal sealed partial class MachineCodeBinding
             return true;
         }
 
-        var function = called.Value.Value is GlobalValue { Resolved: { } resolved } ? EndOfAliases(resolved) as Function : null;
-        if (function is { IsNoReturn: true } || (called is { Offset: 0, Value: GlobalValue { Name: { } name } } && s_neverComeBack.Contains(name)))
+        string? name = called is { Offset: 0, Value: GlobalValue named } ? named.Name : null;
+        if (name is not null && s_lastOfCompilers.Contains(name))
         {
             return false;
         }
 
+        var function = called.Value.Value is GlobalValue { Resolved: { } resolved } ? EndOfAliases(resolved) as Function : null;
         (MachineCodeObject Source, CodePlace Place)? own =
             called is { IsCode: true, Code: var place } ? (source, place)
             : function is not null && _entries.TryGetValue(function, out var entry) ? (entry.Source, entry.Place with { Offset = entry.Place.Offset + (int)called.Value.Offset })
             : null;
-        return own is null || _versions.GetValueOrDefault(own.Value)?.Find(static version => version.Type is null) is not { } version ||
-            !_summaries.TryGetValue(version, out var summary) || summary.Returns;
+        if (own is not null)
+        {
+            return _versions.GetValueOrDefault(own.Value)?.Find(static version => version.Type is null) is not { } version ||
+                !_summaries.TryGetValue(version, out var summary) || summary.Returns;
+        }
+
+        if (function is null or { IsDeclaration: true, IsNoReturn: false })
+        {
+            return name is null || !s_neverComeBack.Contains(name);
+        }
+
+        if (!_comesBack.TryGetValue(function, out bool comesBack))
+        {
+            _comesBack.Add(function, comesBack = !function.IsNoReturn && function.Blocks.Exists(static block => block.Instructions is [.., { Op: Opcode.Ret }]));
+        }
+
+        return comesBack;
     }
 
     private static ParameterAttributes[] AttributesOf(Function function) => [.. function.Arguments.Select(static argument => argument.Attributes)];
