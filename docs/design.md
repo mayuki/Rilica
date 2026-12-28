@@ -2708,6 +2708,7 @@ A method should have few locals: the JIT tracks a limited number and optimizes t
   of the loop are entered with at most 26 numbers and pointers, these addresses among them (with 29 xz ran 4% more instructions), and
   those with calls with at most 10, if the loop calls often. On an Apple M4 zlib's CRC-32 takes 0.76 of the time, xz's 0.89, and WebP's
   encoder 0.99; LAME runs 1 to 5% fewer instructions. The machine code for x64 is the same as without it but for a few methods.
+  Where the JIT does not optimize (tier 0, and methods past its limits), both products are computed at each look-up.
 - **In the branch that uses it.** What only one way behind a jump uses is computed on that way (`ValuesInBranches`, with
   addresses of the host): the last block that all its uses are behind, unless that is in a loop that the value is not in, or
   one that every way leads through. The optimizer computes ahead what is cheap, to join two conditions or for both ways, and
