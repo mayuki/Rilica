@@ -31,7 +31,11 @@ root="$(cd "$here/../.." && pwd)/artifacts/musl-sysroot"
 sysroot="$root/aarch64"
 
 if [ -n "${LLVM_AR:-}" ]; then
-    archiver="$LLVM_AR"
+    # (it is started from other directories below)
+    case "$LLVM_AR" in
+        */*) archiver="$(cd "$(dirname "$LLVM_AR")" && pwd)/$(basename "$LLVM_AR")" ;;
+        *) archiver="$LLVM_AR" ;;
+    esac
 else
     # (The archiver of the clang that is used, then whichever there is. Any will do that keeps members as they are.)
     archiver="$("$clang" -print-prog-name=llvm-ar)"
@@ -48,10 +52,19 @@ else
         rm -rf "$root/source"
         mkdir -p "$root/source"
         curl --fail --location --retry 3 --output "$root/musl.tar.gz" "$release"
-        echo "$sha256  $root/musl.tar.gz" | sha256sum -c - > /dev/null || {
+
+        # (macOS has shasum, Linux and Git Bash have sha256sum)
+        if command -v sha256sum > /dev/null; then
+            actual="$(sha256sum < "$root/musl.tar.gz")"
+        else
+            actual="$(shasum -a 256 < "$root/musl.tar.gz")"
+        fi
+
+        if [ "${actual%% *}" != "$sha256" ]; then
             echo "The archive is not the one this script was written for (SHA-256 $sha256)" >&2
             exit 1
-        }
+        fi
+
         tar -xzf "$root/musl.tar.gz" -C "$root/source"
         rm "$root/musl.tar.gz"
     fi

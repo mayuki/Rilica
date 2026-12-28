@@ -149,6 +149,11 @@ internal sealed class LinuxProgram : IDisposable
     public static LinuxProgram BuildThrowing(string source, AddressModel model, string start = "crt1.o", params string[] exports) =>
         BuildWithLibc(source, start, [start == "crt1.o" ? "_start_c" : "_initialize", .. exports], ExceptionRuntime.ClangOptions, model);
 
+    /// <summary>A C++ program linked with the library of C++ beside that of C (<c>eng/libcxx</c>).</summary>
+    /// <param name="exports">What it exports beside its start.</param>
+    public static LinuxProgram BuildCxx(string source, AddressModel model, string[] clangOptions, string start = "crt1.o", params string[] exports) =>
+        BuildWithLibc(source, start, [start == "crt1.o" ? "_start_c" : "_initialize", .. exports], clangOptions, model, withCxx: true);
+
     /// <summary>A program for an application to run inside of its own process (<see cref="CompilerOptions.Hosted"/>).</summary>
     public static CompiledProgram BuildHosted(string source, params string[] clangOptions) => CompileWithLibc(
         source, ["crt1.o"], ["_start_c"], clangOptions, AddressModel.Host, new WarningLog(), initialize: false, static options =>
@@ -164,16 +169,18 @@ internal sealed class LinuxProgram : IDisposable
         (HostedProgram)program.Assembly.GetType("Rilica.Test.Hosted", throwOnError: true)!.GetProperty("Program")!.GetValue(null)!;
 
     private static LinuxProgram BuildWithLibc(
-        string source, string start, string[] exports, string[] clangOptions, AddressModel model, Action<CompilerOptions>? compile = null)
+        string source, string start, string[] exports, string[] clangOptions, AddressModel model, Action<CompilerOptions>? compile = null, bool withCxx = false)
     {
         var log = new WarningLog();
-        return new LinuxProgram(CompileWithLibc(source, [start], exports, clangOptions, model, log, initialize: true, compile ?? Bind), log);
+        return new LinuxProgram(CompileWithLibc(source, [start], exports, clangOptions, model, log, initialize: true, compile ?? Bind, withCxx), log);
     }
 
     private static CompiledProgram CompileWithLibc(
-        string source, string[] objects, string[] exports, string[] clangOptions, AddressModel model, WarningLog log, bool initialize, Action<CompilerOptions> compile)
+        string source, string[] objects, string[] exports, string[] clangOptions, AddressModel model, WarningLog log, bool initialize, Action<CompilerOptions> compile,
+        bool withCxx = false)
     {
         Assert.SkipWhen(MuslSysroot.Path is null, "The sysroot of musl is not there (eng/musl/build.sh builds it).");
+        Assert.SkipWhen(withCxx && !MuslSysroot.HasCxx, "The library of C++ is not in the sysroot (eng/libcxx/build.sh builds it).");
         var options = new CompiledProgram.Options
         {
             Link = options =>
@@ -186,10 +193,11 @@ internal sealed class LinuxProgram : IDisposable
             Log = log,
             Initialize = initialize,
         };
-        options.Archives.Add(MuslSysroot.ReadLibrary());
-        IR.Module[] modules = clangOptions.Contains("c++")
-            ? [MuslSysroot.CompileFile(source, "program.cc", clangOptions), Clang.CompileToModule(ExceptionRuntime.Source, Clang.TripleAArch64, ["-O2"])]
-            : [MuslSysroot.Compile(source, clangOptions)];
+        options.Archives.AddRange(((string[])(withCxx ? ["libc++.a", "libc++abi.a", "libc.a"] : ["libc.a"])).Select(MuslSysroot.ReadLibrary));
+        IR.Module[] modules =
+            withCxx ? [MuslSysroot.CompileCxx(source, clangOptions)] :
+            clangOptions.Contains("c++") ? [MuslSysroot.CompileFile(source, "program.cc", clangOptions), Clang.CompileToModule(ExceptionRuntime.Source, Clang.TripleAArch64, ["-O2"])] :
+            [MuslSysroot.Compile(source, clangOptions)];
         return CompiledProgram.Build([.. modules, .. objects.Select(MuslSysroot.ReadObject)], options);
     }
 
