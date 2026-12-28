@@ -37,7 +37,14 @@ internal sealed partial class FunctionLifter
     /// What a register has after a call of a function that may change it: with what it had before. (Mostly the function does
     /// not, but that is not known of one that is called through a pointer.)
     /// </summary>
-    private readonly Dictionary<Value, Value> _beforeCall = new(ReferenceEqualityComparer.Instance);
+    private readonly Dictionary<Value, BeforeCall> _beforeCall = new(ReferenceEqualityComparer.Instance);
+
+    /// <summary>What a register had before a call.</summary>
+    /// <param name="Passed">The register at the call; null if what is called did not get it, and so cannot give the same back.</param>
+    private readonly record struct BeforeCall(Value Value, RegisterAt? Passed);
+
+    /// <summary>What the stack pointer was before a call after which it is where the position is that is read then.</summary>
+    private readonly Dictionary<Value, Value> _stackBefore = new(ReferenceEqualityComparer.Instance);
 
     private readonly List<(CodePlace Place, Value Value)> _stackWrites = [];
 
@@ -147,6 +154,7 @@ internal sealed partial class FunctionLifter
     private void ReadStackAgain()
     {
         var position = ReadPosition(MachineCodeFunctions.Stack);
+        _stackBefore.Add(position, _registers.Read(_build.Block, Registers.StackPointer));
         _registers.Write(_build.Block, Registers.StackPointer, position);
         _registers.Write(_build.Block, Registers.StackPosition, position);
     }
@@ -168,7 +176,7 @@ internal sealed partial class FunctionLifter
 
         return known[value] = value switch
         {
-            _ when _beforeCall.TryGetValue(value, out var before) => IsOfStack(before, known),
+            _ when _beforeCall.TryGetValue(value, out var before) => IsOfStack(before.Value, known),
             PhiInst phi => Array.TrueForAll(phi.Operands, operand => IsOfStack(operand, known)),
             Instruction { Op: Opcode.Select, Operands: [_, var one, var other] } => IsOfStack(one, known) && IsOfStack(other, known),
             Instruction { Op: Opcode.Add, Operands: [var left, var right] } => IsOfStack(left, known) || IsOfStack(right, known),

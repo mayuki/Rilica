@@ -48,14 +48,25 @@ internal static class CallingConvention
         .. Enumerable.Range(Registers.FirstVector + 16, 16),
     ];
 
+    /// <summary>
+    /// Whether a general register is one that a function of C keeps for its caller. Functions in machine code that only others
+    /// in machine code call need not.
+    /// </summary>
+    public static bool IsKept(int register) => register is >= 19 and < Registers.LinkRegister;
+
+    /// <summary>Where the arguments of a function are that are in its type.</summary>
+    /// <param name="General">How many of the general registers for arguments are taken; what follows is in the next, or on the stack.</param>
+    /// <param name="Vectors">How many of the vector registers for arguments are.</param>
+    /// <param name="StackSize">The bytes of the stack that arguments are in.</param>
+    /// <param name="Problem">What is not supported, or null.</param>
+    public sealed record PlacesOfArguments(List<PassedScalar>[] Scalars, int General, int Vectors, long StackSize, string? Problem);
+
     /// <summary>Finds the place of each argument.</summary>
     /// <param name="attributes">What is said of the parameters, or nothing of the last ones.</param>
-    /// <param name="stackSize">The bytes of the stack that arguments are in.</param>
-    /// <param name="problem">What is not supported, or null.</param>
-    public static List<PassedScalar>[] Arguments(FunctionType type, ReadOnlySpan<ParameterAttributes> attributes, out long stackSize, out string? problem)
+    public static PlacesOfArguments Arguments(FunctionType type, ReadOnlySpan<ParameterAttributes> attributes)
     {
-        problem = null;
-        stackSize = 0;
+        string? problem = null;
+        long stackSize = 0;
         var result = new List<PassedScalar>[type.Params.Length];
         int general = 0, vectors = 0;
         for (int i = 0; i < result.Length; i++)
@@ -98,7 +109,7 @@ internal static class CallingConvention
             }
         }
 
-        return result;
+        return new PlacesOfArguments(result, general, vectors, stackSize, problem);
     }
 
     /// <summary>Puts an argument on the stack: as it is in memory, from a multiple of 8 bytes on, or of 16 if it is aligned to that.</summary>
@@ -267,9 +278,9 @@ internal static class CallingConvention
     /// <summary>Takes the arguments of a function apart as its type says, for machine code that is to have them.</summary>
     public static TakenArguments Take(InstructionBuilder build, FunctionType type, Argument[] arguments)
     {
-        var places = Arguments(type, [.. arguments.Select(static argument => argument.Attributes)], out long stackSize, out string? problem);
-        var taken = new TakenArguments([], [], stackSize, problem);
-        foreach (var (argument, scalars) in arguments.Zip(places))
+        var places = Arguments(type, [.. arguments.Select(static argument => argument.Attributes)]);
+        var taken = new TakenArguments([], [], places.StackSize, places.Problem);
+        foreach (var (argument, scalars) in arguments.Zip(places.Scalars))
         {
             foreach (var scalar in scalars)
             {
@@ -303,12 +314,22 @@ internal static class CallingConvention
         return result;
     }
 
-    /// <summary>The registers that a function takes arguments from.</summary>
-    public static IEnumerable<int> RegistersOf(FunctionType type, ParameterAttributes[] attributes) =>
-        Arguments(type, attributes, out _, out _)
-            .SelectMany(static scalars => scalars)
-            .Where(static scalar => !scalar.IsOnStack)
-            .SelectMany(RegistersOf);
+    /// <summary>
+    /// The registers that a function takes arguments from. One with variable arguments may have them in any that is left: only
+    /// it knows how many there are, and of which kind.
+    /// </summary>
+    public static IEnumerable<int> RegistersOf(FunctionType type, ParameterAttributes[] attributes)
+    {
+        var places = Arguments(type, attributes);
+        var registers = places.Scalars.SelectMany(static scalars => scalars).Where(static scalar => !scalar.IsOnStack).SelectMany(RegistersOf);
+        return type.IsVarArg
+            ? [
+                .. registers,
+                .. Enumerable.Range(places.General, ArgumentRegisters - places.General),
+                .. Enumerable.Range(Registers.FirstVector + places.Vectors, ArgumentRegisters - places.Vectors),
+            ]
+            : registers;
+    }
 
     /// <summary>The registers that one scalar is in.</summary>
     public static IEnumerable<int> RegistersOf(PassedScalar scalar) =>
@@ -317,10 +338,11 @@ internal static class CallingConvention
     /// <summary>Calls a function of C with what registers and the stack have, and gives back what it returns in registers.</summary>
     /// <param name="read">What a register has.</param>
     /// <param name="stack">The stack pointer.</param>
+    /// <param name="variable">What the function gets for its variable arguments, if it has such (<see cref="ListOf"/>).</param>
     public static List<(int Register, Value Value)> Call(
-        InstructionBuilder build, Value callee, FunctionType type, ParameterAttributes[] attributes, Func<int, Value> read, Func<Value> stack)
+        InstructionBuilder build, Value callee, FunctionType type, ParameterAttributes[] attributes, Func<int, Value> read, Func<Value> stack, Value? variable = null)
     {
-        var places = Arguments(type, attributes, out _, out _);
+        var places = Arguments(type, attributes).Scalars;
         var arguments = new Value[places.Length];
         for (int i = 0; i < arguments.Length; i++)
         {
@@ -334,7 +356,7 @@ internal static class CallingConvention
             arguments[i] = argument;
         }
 
-        var returned = build.Call(callee, type, attributes, arguments);
+        var returned = build.Call(callee, type, attributes, variable is null ? arguments : [.. arguments, variable], hasList: variable is not null);
         var results = new List<(int, Value)>();
         foreach (var scalar in Result(type.Return)!)
         {
@@ -344,15 +366,30 @@ internal static class CallingConvention
         return results;
     }
 
-    /// <summary>What there is of a function's type for which machine code cannot call it yet, or null.</summary>
-    public static string? ProblemOf(FunctionType type, ParameterAttributes[] attributes)
+    /// <summary>
+    /// Makes the list of the variable arguments of a call (AAPCS64's <c>va_list</c>), as the function would of the registers
+    /// that it has saved: with the addresses behind these and behind the arguments of its type on the stack, and how far
+    /// before the end of each kind of registers the next argument is.
+    /// </summary>
+    /// <param name="entry">The first block of the function that calls, which gets the list among its variables.</param>
+    /// <param name="block">The registers (<see cref="RegisterBlock"/>), in which those of a kind are as such a function saves them.</param>
+    /// <param name="stack">The stack pointer.</param>
+    /// <returns>What is passed for such arguments (<see cref="MachineCodeFunctions.List"/>).</returns>
+    public static Value ListOf(InstructionBuilder build, BasicBlock entry, FunctionType type, ParameterAttributes[] attributes, Value block, Value stack)
     {
-        if (type.IsVarArg)
-        {
-            return "a call from machine code of a function that takes any number of arguments";
-        }
+        var places = Arguments(type, attributes);
+        var list = InstructionBuilder.Allocate(entry, IRTypes.Bytes(32), align: 8);
+        Store(0, build.PointerTo(stack, AlignUp(places.StackSize, StackSlot)));
+        Store(8, build.Step(block, RegisterBlock.OffsetOf(ArgumentRegisters)));
+        Store(16, build.Step(block, RegisterBlock.OffsetOf(Registers.FirstVector + ArgumentRegisters)));
+        Store(24, InstructionBuilder.Constant(IRTypes.I32, (places.General - ArgumentRegisters) * 8));
+        Store(28, InstructionBuilder.Constant(IRTypes.I32, (places.Vectors - ArgumentRegisters) * 16));
+        return build.Call(MachineCodeFunctions.List, IRTypes.Pointer, list);
 
-        Arguments(type, attributes, out _, out string? problem);
-        return problem ?? (Result(type.Return) is null ? $"a result of type {type.Return} for machine code" : null);
+        void Store(int offset, Value value) => build.StoreAligned(value, build.Step(list, offset), (int)value.Type.Size);
     }
+
+    /// <summary>What there is of a function's type for which machine code cannot call it, or null.</summary>
+    public static string? ProblemOf(FunctionType type, ParameterAttributes[] attributes) =>
+        Arguments(type, attributes).Problem ?? (Result(type.Return) is null ? $"a result of type {type.Return} for machine code" : null);
 }
