@@ -32,6 +32,11 @@ internal sealed partial class FunctionLowering
             return new Computation(this, call, code).Cast(Opcode.BitCast, product, call.Type);
         }
 
+        if (LogicOf(name.AsSpan(CipherPrefix.Length), operands, new Computation(this, call, code)) is { } logic)
+        {
+            return logic;
+        }
+
         string operation = FusedOperations.Cipher + name[CipherPrefix.Length..];
         if (FusedOperations.MethodOf(operation) is null)
         {
@@ -51,5 +56,26 @@ internal sealed partial class FunctionLowering
                 ? (Map(vector), !place.IsZero)
                 : (Append(code, call, new Instruction { Type = type, Op = Opcode.InsertElement, Operands = [new ConstantUndef { Type = type, IsPoison = true }, number, zero] }), false);
         }
+    }
+
+    /// <summary>
+    /// The instructions for SHA-3, which are two or three plain operations each: other algorithms have them as well, as the folding of a CRC has
+    /// <c>eor3</c>.
+    /// </summary>
+    private static Value? LogicOf(ReadOnlySpan<char> name, Value[] operands, Computation by)
+    {
+        var type = operands[0].Type;
+        return name switch
+        {
+            _ when name.StartsWith("eor3") => by.Do(Opcode.Xor, by.Do(Opcode.Xor, operands[0], operands[1]), operands[2]),
+            _ when name.StartsWith("bcax") => by.Do(Opcode.Xor, operands[0], by.Do(Opcode.And, operands[1], by.Do(Opcode.Xor, operands[2], by.Number(type, UInt128.MaxValue)))),
+            "rax1" => by.Do(Opcode.Xor, operands[0], Turned(operands[1], 1)),
+            "xar" when operands[2] is ConstantInt { ZExtValue: var count } => Turned(by.Do(Opcode.Xor, operands[0], operands[1]), (64 - (int)count) % 64),
+            _ => null,
+        };
+
+        // (to the left, each number of 64 bits)
+        Value Turned(Value value, int count) => count == 0 ? value : by.Do(
+            Opcode.Or, by.Do(Opcode.Shl, value, by.Number(type, (UInt128)count)), by.Do(Opcode.LShr, value, by.Number(type, (UInt128)(64 - count))));
     }
 }
