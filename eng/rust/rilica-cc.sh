@@ -62,13 +62,19 @@ library_of()
 
 # take_linker_option OPTION: an option for the linker behind the compiler (-Wl,OPTION or -Xlinker OPTION)
 whole=
+pushed=
 take_linker_option()
 {
     case "$1" in
         --whole-archive | -whole-archive) whole=1 ;;
         --no-whole-archive | -no-whole-archive) whole= ;;
+        --push-state | -push-state) pushed="$whole,$pushed" ;;
+        --pop-state | -pop-state)
+            whole="${pushed%%,*}"
+            pushed="${pushed#*,}"
+            ;;
         # (these would change the program. The others concern machine code and its files)
-        -u* | -T* | --undefined | --undefined=* | --require-defined* | --script* | --defsym* | --wrap* | --just-symbols*)
+        -l | -u* | -T* | --undefined | --undefined=* | --require-defined* | --script* | --defsym* | --wrap* | --just-symbols*)
             echo "rilica-cc.sh does not support the linker option $1" >&2
             exit 1
             ;;
@@ -82,11 +88,37 @@ while [ "$left" -gt 0 ]; do
     argument="$1"
     shift
     left=$((left - 1))
-    if [ "$argument" = -l ]; then
-        argument="-l$1"
-        shift
-        left=$((left - 1))
-    fi
+    linker_option=
+    case "$argument" in
+        -l)
+            argument="-l$1"
+            shift
+            left=$((left - 1))
+            ;;
+        # (the first option, with the others put back)
+        -Wl,*,*)
+            linker_option="${argument#-Wl,}"
+            set -- "-Wl,${linker_option#*,}" "$@"
+            left=$((left + 1))
+            linker_option="${linker_option%%,*}"
+            ;;
+        -Wl,*) linker_option="${argument#-Wl,}" ;;
+        -Xlinker)
+            linker_option="$1"
+            shift
+            left=$((left - 1))
+            ;;
+    esac
+
+    case "$linker_option" in
+        "") ;;
+        # (what is linked is the same whether the compiler or the linker is given it)
+        -l?* | *.a | *.rlib | *.o | *.bc) argument="$linker_option" ;;
+        *)
+            take_linker_option "$linker_option"
+            continue
+            ;;
+    esac
 
     case "$argument" in
         -o)
@@ -95,18 +127,6 @@ while [ "$left" -gt 0 ]; do
             left=$((left - 1))
             ;;
         -L | -m | -z)
-            shift
-            left=$((left - 1))
-            ;;
-        -Wl,*)
-            options="${argument#-Wl},"
-            while options="${options#,}" && [ -n "$options" ]; do
-                take_linker_option "${options%%,*}"
-                options=",${options#*,}"
-            done
-            ;;
-        -Xlinker)
-            take_linker_option "$1"
             shift
             left=$((left - 1))
             ;;

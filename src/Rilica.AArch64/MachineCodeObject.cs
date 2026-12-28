@@ -194,8 +194,8 @@ public sealed class MachineCodeObject
     private static bool HasLandingPads(ElfSection section) => section.Name is ".gcc_except_table" || section.Name.StartsWith(".gcc_except_table.", StringComparison.Ordinal);
 
     /// <summary>
-    /// Whether every landing pad of the object belongs to Rust, where one with an empty filter only aborts. C++ has the same
-    /// table for a <c>throw()</c> function whose pad calls destructors first.
+    /// Whether every landing pad of the object belongs to Rust, whose <c>compiler_builtins</c> has pads with empty filters
+    /// that no exception ever reaches. C++ has the same table for a <c>throw()</c> function, whose pad may call destructors.
     /// </summary>
     private bool HasOnlyPersonalityOfRust()
     {

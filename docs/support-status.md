@@ -349,7 +349,9 @@ what their packages depend on.
 Nothing of this is decided. It goes by the counts above, and by what the work is taken to be.
 
 1. **C++ exceptions and Rust's unwinding.** The largest gap without a workaround. Both work now
-   ([how](design/compiler-memory-and-calls.md#exceptions-of-the-programs-language)); their cost has not been optimized yet.
+   ([how](design/compiler-memory-and-calls.md#exceptions-of-the-programs-language)). Where nothing throws, they cost no
+   measurable time in realistic programs, and up to 9% (JIT) or 35% (Native AOT) in small loops around a call that may
+   throw.
 2. **Signals of other processes**: `SIGTERM`, `SIGINT`, `SIGHUP`, `SIGCHLD`, `SIGWINCH`. .NET tells of them
    (`PosixSignalRegistration`), and the handlers of a program are called already for those that it sends itself. What
    is missing is the way from the one to the other, in a program that is all of its process. Servers would end in

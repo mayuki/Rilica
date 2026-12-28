@@ -85,9 +85,17 @@ public sealed class RustTests : IDisposable
         string[] all = ["--whole-archive", $"{libraries}/libz.a"];
         Assert.Equal(["compile", .. all, "--whole-archive", "/x/liby.a", .. all, $"{libraries}/libz.a", .. all, "/x/z.o", .. end], given);
 
+        // (what a native linker takes from a compiler may be libraries too)
+        (code, given, error) = Link(
+            "-L", libraries, "-Wl,--whole-archive,-lz,/x/liby.a,--no-whole-archive,/x/z.o,-z,now", "-Xlinker", "-lz",
+            "-Wl,--push-state,--whole-archive", "-lz", "-Wl,--push-state,--no-whole-archive", "-lz", "-Wl,--pop-state", "-lz", "-Wl,--pop-state", "-lz", "-o", output);
+        Assert.Equal((0, ""), (code, error));
+        string[] one = [$"{libraries}/libz.a"];
+        Assert.Equal(["compile", .. all, "--whole-archive", "/x/liby.a", "/x/z.o", .. one, .. all, .. one, .. all, .. one, .. end], given);
+
         // An option that would change the program is not left out silently
         foreach (var (option, arguments) in ((string, string[])[])
-            [("-u", ["-u", "name"]), ("-T", ["-T", "script"]), ("--defsym=a=b", ["-Wl,--gc-sections,--defsym=a=b"]), ("-u", ["-Wl,-u,name"]), ("--wrap=name", ["-Xlinker", "--wrap=name"])])
+            [("-u", ["-u", "name"]), ("-T", ["-T", "script"]), ("--defsym=a=b", ["-Wl,--gc-sections,--defsym=a=b"]), ("-u", ["-Wl,-u,name"]), ("--wrap=name", ["-Xlinker", "--wrap=name"]), ("-l", ["-Wl,-l,z"])])
         {
             (code, _, error) = Link(["-o", output, .. arguments]);
             Assert.Equal((1, $"rilica-cc.sh does not support the linker option {option}\n"), (code, error));
