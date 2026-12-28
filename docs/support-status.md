@@ -4,9 +4,8 @@ What Rilica compiles and what its hosts answer, what they do not, and how one fi
 program can go this way, and what would be worth doing next. How things are made, and why so, is in
 [design.md](design.md); this page links there and does not repeat it.
 
-The state is that of `8a756f4` (2026-12-28) with [#197](https://github.com/mayuki/rilica/pull/197) and
-[#198](https://github.com/mayuki/rilica/pull/198). It was asked of the code and by running it, not taken from memory: [How
-this was found](#how-this-was-found) says how, so that it can be done again.
+The state is that of `51674b7` (2026-12-28). It was asked of the code and by running it, not taken from memory: [How this
+was found](#how-this-was-found) says how, so that it can be done again.
 
 | Word | Meaning |
 |---|---|
