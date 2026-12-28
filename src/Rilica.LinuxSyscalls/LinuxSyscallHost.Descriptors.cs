@@ -224,7 +224,18 @@ public sealed partial class LinuxSyscallHost
             }
         }
 
-        return standard.Stream.Read(new Span<byte>(buffer.Start, (int)buffer.Length));
+        // (a signal that comes now, or has just been left to this thread, is for the others)
+        var thread = CurrentSignals;
+        thread.IsOutOfReach = true;
+        try
+        {
+            LeaveToOthers(thread, ~thread.Mask);
+            return standard.Stream.Read(new Span<byte>(buffer.Start, (int)buffer.Length));
+        }
+        finally
+        {
+            thread.IsOutOfReach = false;
+        }
     }
 
     /// <summary>Reads or writes what may wait for another thread or for the other end.</summary>

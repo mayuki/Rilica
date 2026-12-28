@@ -77,7 +77,8 @@ internal sealed unsafe partial class AssemblyOutliner
     /// <summary>
     /// Finds what is to be assembled of the assembly between the functions. What the linker reads itself stays: other
     /// names for what the module has (<c>.set</c>), of which an assembler could make nothing as they are not in its object,
-    /// and notes. What only says something of a name (<c>.globl</c>) goes where the name goes.
+    /// and notes. So do the versions of a shared library's functions (<c>.symver</c>), which mean nothing in a program that is
+    /// linked as a whole. What only says something of a name (<c>.globl</c>) goes where the name goes.
     /// </summary>
     private void FindModuleAssembly()
     {
@@ -87,7 +88,11 @@ internal sealed unsafe partial class AssemblyOutliner
             return;
         }
 
-        string[] lines = text.Split('\n');
+        // (a line may have several statements, of which a version is to stay alone; in a string or a comment nothing ends one)
+        string[] lines = [.. text.Split('\n').SelectMany(static line =>
+            line.Contains(".symver", StringComparison.Ordinal) && !line.Contains('"') && !line.Contains("//", StringComparison.Ordinal) && !line.Contains("/*", StringComparison.Ordinal)
+                ? line.Split(';')
+                : [line])];
         string[][] words = [.. lines.Select(static line => line.Split([' ', '\t', ','], StringSplitOptions.RemoveEmptyEntries))];
         var aliases = words
             .Where(words => words is [".set", _, var target] && (_module.GetNamedFunction(target).Handle != 0 || _module.GetNamedGlobal(target).Handle != 0))
@@ -95,7 +100,7 @@ internal sealed unsafe partial class AssemblyOutliner
             .ToHashSet(StringComparer.Ordinal);
         bool IsKept(string[] line) => line switch
         {
-            [".ident", ..] => true,
+            [".ident" or ".symver", ..] => true,
             [".set" or ".weak" or ".globl" or ".global" or ".hidden" or ".type" or ".size", ..] => line.Length > 1 && aliases.Contains(line[1]),
             _ => false,
         };

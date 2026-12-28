@@ -43,6 +43,9 @@ internal sealed partial class FunctionCompiler
     /// </summary>
     private const int MostValuesThatChange = 4;
 
+    /// <summary>How many values of a function are set aside around calls at most: a bit for each says where they are.</summary>
+    private const int MostSetAside = 64;
+
     private enum LocalEvent
     {
         Read,
@@ -86,7 +89,7 @@ internal sealed partial class FunctionCompiler
             HashSet<int> own = [], made = [];
             for (int v = 0; v < tracked.Count; v++)
             {
-                if (live.IsOutOf(block.Index, v) && TypeOf(tracked[v]) is CilType.I4 or CilType.I8 or CilType.Ptr && tracked[v].Type is not StructType)
+                if (live.IsOutOf(block.Index, v) && IsHeldInRegister(tracked[v]))
                 {
                     carried.Add(united[v]);
                     if (tracked[v].Parent == block)
@@ -146,13 +149,13 @@ internal sealed partial class FunctionCompiler
         List<Instruction> tracked, int[] number, int[] united, int[] written, Dictionary<long, int> lastRead, Liveness live,
         int[] changing)
     {
-        // A bit for each of them: there are never many, and what is beyond 64 stays as it is
+        // A bit for each of them: there are never many, and what is beyond stays as it is
         int blocks = _function.Blocks.Count;
         var held = Enumerable.Range(0, tracked.Count).Where(v => MaskOf(tracked[v]) != 0).ToArray();
         var made = held.ToLookup(v => tracked[v].Parent.Index);
         var heldInto = live.IntoEach(held);
         ulong MaskOf(Value value) =>
-            value is Instruction instruction && number[instruction.Id] is >= 0 and var v && Array.IndexOf(changing, united[v]) is >= 0 and < 64 and var bit ? 1UL << bit : 0;
+            value is Instruction instruction && number[instruction.Id] is >= 0 and var v && Array.IndexOf(changing, united[v]) is >= 0 and < MostSetAside and var bit ? 1UL << bit : 0;
 
         // What each block does with them, in order. The phis are written on the edges. (A part is no loop, and its calls
         // are as they are)
@@ -374,7 +377,7 @@ internal sealed partial class FunctionCompiler
             return needed;
         }
 
-        int[] LocalsOf(ulong mask) => [.. changing.Where((_, bit) => bit < 64 && (mask >> bit & 1) != 0).Select(v => _slots[tracked[v]][0])];
+        int[] LocalsOf(ulong mask) => [.. changing.Where((_, bit) => bit < MostSetAside && (mask >> bit & 1) != 0).Select(v => _slots[tracked[v]][0])];
     }
 
     /// <summary>

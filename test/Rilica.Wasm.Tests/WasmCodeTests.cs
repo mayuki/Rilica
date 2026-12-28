@@ -1,4 +1,5 @@
 using Rilica.IR;
+using Rilica.Runtime;
 using Rilica.TestSupport;
 
 namespace Rilica.Wasm.Tests;
@@ -134,6 +135,29 @@ public sealed class WasmCodeTests : IClassFixture<WasmCodeTests.Compiled>
         	end_loop
         	end_block
         	local.get	2
+        	end_function
+
+        	# What clang makes at -O0 of a switch whose default is a trap
+        	.globl	one_of_three
+        one_of_three:
+        	.functype	one_of_three (i32) -> (i32)
+        	block
+        	block
+        	block
+        	block
+        	local.get	0
+        	br_table 	{0, 1, 2, 3}
+        	end_block
+        	i32.const	7
+        	return
+        	end_block
+        	i32.const	11
+        	return
+        	end_block
+        	i32.const	13
+        	return
+        	end_block
+        	unreachable
         	end_function
 
         	# A conditional branch that carries a value, which stays on the stack where the branch is not taken:
@@ -436,6 +460,14 @@ public sealed class WasmCodeTests : IClassFixture<WasmCodeTests.Compiled>
     [InlineData(-1, 10)]
     public void BranchesByATableAndCarriesAValueOutOfABlock(int index, int result) =>
         Assert.Equal(result, _program.Call<int>("pick", index));
+
+    /// <summary>WebAssembly's <c>unreachable</c> is an instruction that stops the program, not a place that nothing comes to.</summary>
+    [Fact]
+    public void BranchesByATableToATrap()
+    {
+        Assert.Equal([7, 11, 13], Enumerable.Range(0, 3).Select(index => _program.Call<int>("one_of_three", index)));
+        Assert.All([3, 5, 100, -1], index => Assert.Throws<TrapException>(() => _program.Call<int>("one_of_three", index)));
+    }
 
     [Theory]
     [InlineData(6, 7, 42)]

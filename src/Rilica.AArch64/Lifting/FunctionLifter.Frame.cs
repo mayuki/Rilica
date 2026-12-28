@@ -43,7 +43,10 @@ internal sealed partial class FunctionLifter
     /// <summary>Whether nothing of the machine's stack is left in the function.</summary>
     private bool _isOffStack;
 
-    /// <summary>The variable that the frame is, where it is one: no other thread stores there.</summary>
+    /// <summary>
+    /// The variable that the frame is, or the position of the stack from which its places are, where the function only loads and
+    /// stores at places that the code names: no other thread stores there.
+    /// </summary>
     private Value? _ownFrame;
 
     private void TakeFrame()
@@ -73,6 +76,7 @@ internal sealed partial class FunctionLifter
             if (!_context.HasFrames)
             {
                 // A variable would be on the same stack
+                _ownFrame = position;
                 return;
             }
 
