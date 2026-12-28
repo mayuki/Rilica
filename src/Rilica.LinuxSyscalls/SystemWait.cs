@@ -34,8 +34,22 @@ internal abstract class SystemWait
     /// <summary>What the thread's other waits are ended by, and where it is asked for that any of them ends.</summary>
     public WaitInterruption Waits { get; }
 
-    /// <summary>Whether the thread waits just now, in the system or elsewhere.</summary>
-    public bool IsWaiting => Volatile.Read(ref _state) != Outside || Waits.IsWaiting;
+    /// <summary>Whether the thread waits just now, in the system or elsewhere, and can be woken.</summary>
+    public bool IsWaiting => (Volatile.Read(ref _state) != Outside || Waits.IsWaiting) && !IsOutOfReach;
+
+    /// <summary>
+    /// Whether the thread is in code of others that may wait, out of which nothing brings it before that returns: a stream that
+    /// the caller has set.
+    /// </summary>
+    public bool IsOutOfReach
+    {
+        get => Volatile.Read(ref field);
+        set
+        {
+            Volatile.Write(ref field, value);
+            Interlocked.MemoryBarrier();
+        }
+    }
 
     /// <summary>
     /// Asked on the thread itself when a wait has been interrupted: whether it is to end, or to go on for the rest of its time.
@@ -195,6 +209,12 @@ internal abstract class SystemWait
     /// <summary>Has the system wake the thread: false where there is nothing to be done for that.</summary>
     private bool WakeFromSystem()
     {
+        if (IsOutOfReach)
+        {
+            // (it looks when it is back)
+            return false;
+        }
+
         if (_thread == 0 || !Waits.IsRequested || Interlocked.CompareExchange(ref _state, Held, Inside) != Inside)
         {
             // (where another thread is at it, it is to be seen whether that has done it)

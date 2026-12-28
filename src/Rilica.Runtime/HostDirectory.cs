@@ -11,15 +11,16 @@ internal static partial class HostDirectory
     /// <summary>
     /// Gives a directory another name, as <c>rename</c> does: in place of an empty directory too, and of nothing else.
     /// </summary>
+    /// <param name="replaces">Whether it may take the place of anything, on Windows alone.</param>
     /// <returns>0, or the number of the system's error. On Windows that is Linux's, or an exception of .NET's.</returns>
-    public static int Rename(string from, string to)
+    public static int Rename(string from, string to, bool replaces = true)
     {
         if (OperatingSystem.IsWindows())
         {
             const int NotTheSameDevice = unchecked((int)0x80070011);
             try
             {
-                return RenameOnWindows(from, to);
+                return RenameOnWindows(from, to, replaces);
             }
             catch (IOException exception) when (exception.HResult == NotTheSameDevice)
             {
@@ -33,7 +34,7 @@ internal static partial class HostDirectory
         return rename(from, to) == 0 ? 0 : Marshal.GetLastPInvokeError();
     }
 
-    private static int RenameOnWindows(string from, string to)
+    private static int RenameOnWindows(string from, string to, bool replaces)
     {
         if (IsIn(from, to))
         {
@@ -56,6 +57,13 @@ internal static partial class HostDirectory
         if (!string.Equals(Path.GetPathRoot(from), Path.GetPathRoot(to), StringComparison.OrdinalIgnoreCase))
         {
             return OtherDevice;
+        }
+
+        if (!replaces)
+        {
+            // (which refuses that where there is something)
+            Directory.Move(from, to);
+            return 0;
         }
 
         bool isLink = IsLink(from), isOverLink = IsLink(to), isOverDirectory = !isOverLink && Directory.Exists(to);
