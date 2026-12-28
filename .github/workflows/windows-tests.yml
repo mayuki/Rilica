@@ -1,0 +1,81 @@
+name: Windows tests
+
+on:
+  push:
+    branches: [claude/windows-tests-in-actions]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: ${{ matrix.tests }} (${{ matrix.configuration }}, .NET ${{ matrix.runtime }})
+    runs-on: windows-2025
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        configuration: [Debug, Release]
+        tests: [Compiler, LinuxSyscalls, Cli, AArch64 Linker Llvm Runtime Wasi Wasm]
+        runtime: ['11']
+        include:
+          - { configuration: Release, tests: Compiler, runtime: '10' }
+    env:
+      DOTNET_NOLOGO: 'true'
+      DOTNET_CLI_TELEMETRY_OPTOUT: 'true'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ddfee5a94856a94788b89d550dbf5dfc65758617
+          persist-credentials: false
+
+      - name: Tell what the machine has
+        shell: pwsh
+        run: |
+          Get-CimInstance Win32_Processor | Format-List Name, NumberOfCores, NumberOfLogicalProcessors
+          Get-Volume | Format-Table DriveLetter, FileSystemType, SizeRemaining
+          (Get-Command clang).Source; clang --version
+          "TEMP=$env:TEMP"
+          fsutil 8dot3name query C:
+          dotnet --list-sdks; dotnet --list-runtimes
+          Get-ItemProperty HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\AppModelUnlock -ErrorAction Ignore
+          whoami /priv
+          Get-MpComputerStatus -ErrorAction Ignore | Format-List RealTimeProtectionEnabled, AntivirusEnabled
+
+      - name: Fetch wasi-libc
+        shell: bash
+        run: eng/wasi/fetch-sysroot.sh
+
+      - name: Build musl
+        shell: bash
+        run: eng/musl/build.sh
+
+      - name: Build
+        shell: pwsh
+        run: |
+          foreach ($name in '${{ matrix.tests }}'.Split(' ')) {
+            dotnet build test/Rilica.$name.Tests -c ${{ matrix.configuration }} -v minimal
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
+
+      - name: Test
+        shell: pwsh
+        timeout-minutes: 30
+        run: |
+          if ('${{ matrix.runtime }}' -eq '10') { $env:DOTNET_ROLL_FORWARD = 'Minor' }
+          $failed = 0
+          foreach ($name in '${{ matrix.tests }}'.Split(' ')) {
+            dotnet test --project test/Rilica.$name.Tests -c ${{ matrix.configuration }} --no-build --results-directory results -- --report-xunit-trx --report-xunit-trx-filename "$name-${{ matrix.configuration }}-${{ matrix.runtime }}.trx" --long-running 60 --xunit-diagnostics on
+            if ($LASTEXITCODE) { $failed = 1 }
+          }
+          exit $failed
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: ${{ matrix.tests }}-${{ matrix.configuration }}-${{ matrix.runtime }}
+          path: results
