@@ -89,6 +89,93 @@ public abstract unsafe partial class FusedOperationTests
         }
     }
 
+    /// <summary>
+    /// A vector of six elements has room for eight in its register: its last three are not the register's upper half, for
+    /// which processors have instructions, and what is put behind three does not go there.
+    /// </summary>
+    [Theory]
+    [InlineData(6, 16, false)]
+    [InlineData(6, 16, true)]
+    [InlineData(10, 8, false)]
+    [InlineData(12, 8, true)]
+    [InlineData(14, 8, false)]
+    [InlineData(14, 8, true)]
+    public void VectorsThatFillNoRegisterHaveNoUpperHalf(int count, int bits, bool isSigned)
+    {
+        int half = count / 2;
+        string narrow = $"<{half} x i{bits}>", wide = $"<{half} x i{2 * bits}>", widen = isSigned ? "sext" : "zext";
+        string product = $"""
+            %l = {UpperHalf(count, bits, "%a")}
+            %h = {UpperHalf(count, bits, "%b")}
+            %x = {widen} {narrow} %l to {wide}
+            %y = {widen} {narrow} %h to {wide}
+            %p = mul {wide} %x, %y
+
+            """;
+        string squares = $"{product}%q = mul {wide} %x, %x\n%s = add {wide} %p, %q\n";
+        string difference = $"%l = {UpperHalf(count, bits, "%a")}\n%h = {UpperHalf(count, bits, "%b")}\n%x = {widen} {narrow} %l to {wide}\n%y = {widen} {narrow} %h to {wide}\n%d = sub {wide} %x, %y\n";
+        string[] calls =
+        [
+            .. Run(count, bits, half, 2 * bits, 2 * bits, $"{product}%r = or {wide} %p, {All(half, 2 * bits, 0)}", (i, a, b, _) => a(half + i) * b(half + i), isSigned),
+            .. Run(count, bits, half, 2 * bits, 2 * bits, $"{product}%r = add {wide} %c, %p", (i, a, b, c) => c(i) + (a(half + i) * b(half + i)), isSigned),
+            .. Run(count, bits, half, 2 * bits, 2 * bits, $"{squares}%r = add {wide} %c, %s", (i, a, b, c) => c(i) + (a(half + i) * (a(half + i) + b(half + i))), isSigned),
+            .. Run(count, bits, half, 2 * bits, 2 * bits, $"{difference}%r = add {wide} %c, %d", (i, a, b, c) => c(i) + a(half + i) - b(half + i), isSigned),
+        ];
+
+        Assert.DoesNotContain(calls, static name => name.Contains("Upper", StringComparison.Ordinal));
+    }
+
+    /// <summary>The same of vectors that are cut to half of their bits and put behind each other.</summary>
+    [Theory]
+    [InlineData(3, 32)]
+    [InlineData(6, 16)]
+    [InlineData(7, 16)]
+    public void ElementsThatFillNoRegisterAreCutToBeBehindEachOther(int count, int bits)
+    {
+        int less = bits / 2;
+        string wide = $"<{count} x i{bits}>", narrow = $"<{count} x i{less}>";
+        BigInteger least = -(BigInteger.One << (less - 1)), most = -least - 1;
+        string limits = string.Concat("ab".Select(of => $"""
+            %{of}1 = call {wide} @llvm.smax.v{count}i{bits}({wide} %{of}, {wide} {All(count, bits, least)})
+            %{of}2 = call {wide} @llvm.smin.v{count}i{bits}({wide} %{of}1, {wide} {All(count, bits, most)})
+
+            """));
+        string Cut(string a, string b) => $"""
+            %x = trunc {wide} {a} to {narrow}
+            %y = trunc {wide} {b} to {narrow}
+            %s = {Shuffle(count, less, "%x", "%y", Enumerable.Range(0, 2 * count))}
+            %r = add <{2 * count} x i{less}> %s, %c
+            """;
+
+        // (with a third added, since what is only stored is stored in parts)
+        string[] calls =
+        [
+            .. Run(count, bits, 2 * count, less, less, Cut("%a", "%b"), (i, a, b, c) => (i < count ? a(i) : b(i - count)) + c(i), true),
+            .. Run(count, bits, 2 * count, less, less, limits + Cut("%a2", "%b2"), (i, a, b, c) => Limit(i < count ? a(i) : b(i - count), less, true) + c(i), true),
+        ];
+
+        Assert.DoesNotContain(calls, static name => name.Contains("Upper", StringComparison.Ordinal));
+    }
+
+    /// <summary>The same of elements in another order, which Arm64 has instructions for in 64 bits.</summary>
+    [Theory]
+    [InlineData(3, 16)]
+    [InlineData(5, 8)]
+    [InlineData(6, 8)]
+    [InlineData(7, 8)]
+    public void ElementsThatFillNoRegisterArePutInAnotherOrder(int count, int bits)
+    {
+        Func<int, int>[] places = [i => 2 * i, i => ((2 * i) + 1) % (2 * count), i => ((count + i) / 2) + ((i & 1) * count), i => (i & ~1) + ((i & 1) * count), i => 1 + i, i => count - 1 + i];
+        foreach (var place in places)
+        {
+            string[] calls = Run(
+                count, bits, count, bits, bits, $"%r = {Shuffle(count, bits, "%a", "%b", Enumerable.Range(0, count).Select(place))}",
+                (i, a, b, _) => place(i) < count ? a(place(i)) : b(place(i) - count), false);
+
+            Assert.DoesNotContain(calls, static name => name is "UnzipEven" or "UnzipOdd" or "ZipHigh" or "TransposeEven" or "TransposeOdd" or "ExtractVector64");
+        }
+    }
+
     /// <summary>Products of floating point that are added to a number by one rounding.</summary>
     [Fact]
     public void FusedProductsByOneElement()

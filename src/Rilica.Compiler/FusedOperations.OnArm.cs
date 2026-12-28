@@ -229,7 +229,7 @@ internal sealed partial class FusedOperations
 
     /// <summary>The vector of 128 bits whose upper half a value is, or null.</summary>
     private static Value? UpperOf(Value half) =>
-        half is ShuffleVectorInst { Operands: [{ Type: VectorType { Size: 16 } whole } from, _], Mask: var mask } && 2 * mask.Length == whole.Count && IsInOrder(mask, mask.Length) ? from : null;
+        half is ShuffleVectorInst { Operands: [{ Type: VectorType whole } from, _], Mask: var mask } && SizeOf(whole) == 16 && 2 * mask.Length == whole.Count && IsInOrder(mask, mask.Length) ? from : null;
 
     private static bool IsInOrder(ReadOnlySpan<int> mask, int first)
     {
@@ -368,7 +368,7 @@ internal sealed partial class FusedOperations
             }
 
             // Elements of two vectors of 64 bits, which are put together for this elsewhere
-            if (type.Size == 8 && second is not Constant)
+            if (SizeOf(type) == 8 && second is not Constant)
             {
                 string? method =
                     IsEach(static (i, _) => 2 * i) ? "UnzipEven" :
@@ -432,7 +432,7 @@ internal sealed partial class FusedOperations
     private (string Method, Value[] Operands)? IntoUpperHalf(ShuffleVectorInst shuffle, VectorType type)
     {
         int half = type.Count / 2;
-        if (type.Size != 16 || half < 2 || _stored.Contains(shuffle) || !IsInOrder(shuffle.Mask.AsSpan(0, half), 0) || shuffle.Mask.AsSpan(0, half).Contains(-1))
+        if (SizeOf(type) != 16 || half < 2 || _stored.Contains(shuffle) || !IsInOrder(shuffle.Mask.AsSpan(0, half), 0) || shuffle.Mask.AsSpan(0, half).Contains(-1))
         {
             return null;
         }
