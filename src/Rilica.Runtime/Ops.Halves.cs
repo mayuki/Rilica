@@ -27,9 +27,9 @@ public static unsafe partial class Ops
     /// <summary>The nearest half to the number itself: by way of a float it would be rounded twice.</summary>
     public static int DoubleToHalf(double value) => BitConverter.HalfToUInt16Bits((Half)value);
 
-    public static int F128ToHalf(UInt128 value) => (int)(uint)SoftFloat.Convert(value, BinaryFormat.Quad, BinaryFormat.Half);
+    public static int F128ToHalf(UInt128 value) => (int)(uint)SoftFloat.Convert<QuadFormat, HalfFormat>(value);
 
-    public static int IsClassF16(int value, int mask) => (SoftFloat.ClassOf((ushort)value, BinaryFormat.Half) & mask) != 0 ? 1 : 0;
+    public static int IsClassF16(int value, int mask) => (SoftFloat.ClassOf<HalfFormat>((ushort)value) & mask) != 0 ? 1 : 0;
 
     // ---- Several at once ----
 

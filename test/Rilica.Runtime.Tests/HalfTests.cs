@@ -82,7 +82,7 @@ public class HalfTests
             double middle = (at + next) / 2;
             foreach (double value in (double[])[at, middle, Math.BitIncrement(middle), Math.BitDecrement(middle), Math.BitIncrement(at)])
             {
-                uint expected = (uint)SoftFloat.Convert(BitConverter.DoubleToUInt64Bits(value), BinaryFormat.Double, BinaryFormat.Half);
+                uint expected = (uint)SoftFloat.Convert<DoubleFormat, HalfFormat>(BitConverter.DoubleToUInt64Bits(value));
                 Assert.Equal(expected, (uint)Ops.DoubleToHalf(value));
                 Assert.Equal(expected | 0x8000, (uint)Ops.DoubleToHalf(-value));
                 Assert.Equal(expected, (uint)Ops.F128ToHalf(Ops.F64ToF128(value)));
@@ -114,12 +114,12 @@ public class HalfTests
     /// <summary>The bits of the float that a half is.</summary>
     private static uint SingleOf(uint half) => (half & 0x7FFF) > 0x7C00
         ? ((half & 0x8000) << 16) | 0x7FC00000 | ((half & 0x3FF) << 13)
-        : (uint)SoftFloat.Convert(half, BinaryFormat.Half, BinaryFormat.Single);
+        : (uint)SoftFloat.Convert<HalfFormat, SingleFormat>(half);
 
     /// <summary>The bits of the half that is nearest to a float.</summary>
     private static uint HalfOf(uint single) => (single & 0x7FFFFFFF) > 0x7F800000
         ? ((single >> 16) & 0x8000) | 0x7E00 | ((single >> 13) & 0x3FF)
-        : (uint)SoftFloat.Convert(single, BinaryFormat.Single, BinaryFormat.Half);
+        : (uint)SoftFloat.Convert<SingleFormat, HalfFormat>(single);
 
     private static Vector512<uint> Each(Vector512<uint> values, Func<uint, uint> function)
     {
