@@ -175,6 +175,12 @@ public sealed class SwitchInst : Instruction
 {
     public required BasicBlock DefaultTarget { get; init; }
     public required (ConstantInt Value, BasicBlock Target)[] Cases { get; init; }
+
+    /// <summary>
+    /// Whether the value is always one of the cases, since LLVM's <c>unreachable</c> is where it goes otherwise. WebAssembly's
+    /// instruction of that name is a trap, and so are the blocks for wrong values that Rilica makes itself: with those it is not.
+    /// </summary>
+    public bool IsAlwaysACase { get; init; }
 }
 
 /// <summary><c>indirectbr</c>: operand 0 is the address of the block to go to.</summary>

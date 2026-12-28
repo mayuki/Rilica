@@ -63,6 +63,9 @@ public sealed class MachineCodeObject
     /// <summary>The inline assembly that functions were made of, by their names.</summary>
     private IReadOnlyDictionary<string, string> _texts = new Dictionary<string, string>();
 
+    /// <summary>Whether there is assembly in it that is in a function of C.</summary>
+    internal bool HasInlineAssembly => _texts.Count > 0;
+
     private SeparateFunctions? _separateFunctions;
 
     private MachineCodeObject(string name, MachineCode code)

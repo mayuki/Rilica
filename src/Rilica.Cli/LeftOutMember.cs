@@ -6,14 +6,17 @@ namespace Rilica.Cli;
 /// <param name="Name">Its name for messages.</param>
 /// <param name="What">What it is, as a message goes on after the name and "is".</param>
 /// <param name="Code">Its code where it is an object of AArch64.</param>
-internal sealed record LeftOutMember(string Name, string What, MachineCode? Code)
+/// <param name="Reason">Why it is left out, as a message ends with it; empty where what it is says it.</param>
+internal sealed record LeftOutMember(string Name, string What, MachineCode? Code, string Reason = "")
 {
     /// <summary>Tells what a member is that is neither IR nor an object of WebAssembly.</summary>
     /// <remarks>
-    /// Nothing about it is an error, as long as machine code is only translated where it is asked for: programs are linked
-    /// that do without what such a member has, a damaged one included.
+    /// Nothing about it is an error, a damaged one included: programs are linked that do without what such a member has.
     /// </remarks>
-    public static LeftOutMember Of(string name, ReadOnlyMemory<byte> data)
+    /// <param name="name">Its name for messages.</param>
+    /// <param name="data">Its content.</param>
+    /// <param name="reason">Why it is left out if it is an object of AArch64, which may be linked.</param>
+    public static LeftOutMember Of(string name, ReadOnlyMemory<byte> data, string reason = "")
     {
         if (ElfObject.Identify(data.Span) is not { } identity)
         {
@@ -30,15 +33,31 @@ internal sealed record LeftOutMember(string Name, string What, MachineCode? Code
             var code = MachineCode.Of(ElfObject.Read(data));
             string content = code.Functions.Count switch
             {
-                0 => "without functions, which is linked only with --machine-code lift",
-                1 => "with 1 function, whose machine code is linked only with --machine-code lift",
-                int count => $"with {count} functions, whose machine code is linked only with --machine-code lift",
+                0 => "without functions",
+                1 => "with 1 function",
+                int count => $"with {count} functions",
             };
-            return new LeftOutMember(name, $"{identity} {content}", code);
+            return new LeftOutMember(name, $"{identity} {content}", code, reason);
         }
         catch (ElfException e)
         {
-            return new LeftOutMember(name, $"{identity} that cannot be read ({e.Message})", null);
+            return new LeftOutMember(name, $"{identity} that cannot be read ({e.Message})", null, reason);
         }
+    }
+
+    /// <summary>
+    /// Whether an object is one of those that a C compiler puts before and after a program's own when it links (GCC's and
+    /// LLVM's). They are for programs that start in machine code: a program here has its start from its C library, which calls
+    /// the constructors itself.
+    /// </summary>
+    /// <remarks>
+    /// The names are all that tells them, as they do for lld and GNU ld, which find the order of the constructors by them. What
+    /// is in them is the beginning and the end of functions that the linker is to put together.
+    /// </remarks>
+    public static bool IsOfTheCompiler(string path)
+    {
+        string name = Path.GetFileName(path);
+        return name is "crti.o" or "crtn.o" or "crtfastmath.o" or "crtbegin.o" or "crtbeginS.o" or "crtbeginT.o" or "crtend.o" or "crtendS.o" or
+            "clang_rt.crtbegin.o" or "clang_rt.crtend.o" or "clang_rt.crtbegin-aarch64.o" or "clang_rt.crtend-aarch64.o";
     }
 }
