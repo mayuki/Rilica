@@ -42,12 +42,20 @@ internal static class SoftCiphers
     /// </summary>
     public static Vector128<byte> MixColumnsBack(Vector128<byte> state) => MixColumns(state ^ Double(Double(state ^ InColumn(state, 2))));
 
-    /// <summary>A round but for its key, one of the way back, and the last ones of both, in place.</summary>
+    /// <summary>A round but for its key, and one of the way back.</summary>
     [MethodImpl(MethodImplOptions.NoInlining)]
-    public static void Round(ref Vector128<byte> state) => state = MixColumns(SubstituteAndShift(state));
+    public static Vector128<byte> Round(Vector128<byte> state) => MixColumns(SubstituteAndShift(state));
 
     [MethodImpl(MethodImplOptions.NoInlining)]
-    public static void RoundBack(ref Vector128<byte> state) => state = MixColumnsBack(SubstituteAndShiftBack(state));
+    public static Vector128<byte> RoundBack(Vector128<byte> state) => MixColumnsBack(SubstituteAndShiftBack(state));
+
+    // (the same in place)
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    public static void Round(ref Vector128<byte> state) => state = Round(state);
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    public static void RoundBack(ref Vector128<byte> state) => state = RoundBack(state);
 
     [MethodImpl(MethodImplOptions.NoInlining)]
     public static void SubstituteAndShift(ref Vector128<byte> state) => state = SubstituteAndShift(state);
@@ -96,6 +104,7 @@ internal static class SoftCiphers
     [MethodImpl(MethodImplOptions.NoInlining)]
     public static void MultiplyWithoutCarry(ulong left, ulong right, out Vector128<ulong> product) => product = MultiplyWithoutCarry(left, right);
 
+    [MethodImpl(MethodImplOptions.NoInlining)]
     public static Vector128<ulong> MultiplyWithoutCarry(ulong left, ulong right)
     {
         ulong lower = left & (0 - (right & 1)), upper = 0;

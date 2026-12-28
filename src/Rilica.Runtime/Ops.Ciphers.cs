@@ -34,11 +34,15 @@ public static unsafe partial class Ops
     public static Vector128<byte> AesDecrypt(Vector128<byte> state, Vector128<byte> key) =>
         X86Aes.IsSupported ? X86Aes.Decrypt(state ^ key, Vector128<byte>.Zero) : DecryptInSteps(state, key);
 
-    // Without an instruction of x64's. Native AOT asks at each round whether the processor has it, unless it is told what
-    // processor the program is for: so this asks for nothing again, and is one call. (It changes a copy, since what a method
-    // gives as a vector is written to memory on Linux, where the state would then stay from round to round.)
+    // Without an instruction of x64's. Native AOT asks at each round whether the processor has one, unless it is told what
+    // processor the program is for. So this asks for nothing again and is one call, and leaves the state in its register on
+    // the way with the instruction. Arm64 returns a vector in a register. x64 returns it in memory, and what is given an
+    // address stays there on both ways: that is a variable that nothing else uses, and that is not cleared before.
+
+    private static bool ReturnsVectorsInMemory => X86Base.IsSupported;
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    [SkipLocalsInit]
     private static Vector128<byte> EncryptLastInSteps(Vector128<byte> state, Vector128<byte> key)
     {
         if (Arm.Aes.IsSupported)
@@ -46,12 +50,18 @@ public static unsafe partial class Ops
             return Arm.Aes.Encrypt(state, key);
         }
 
-        state ^= key;
-        SoftCiphers.SubstituteAndShift(ref state);
-        return state;
+        if (!ReturnsVectorsInMemory)
+        {
+            return SoftCiphers.SubstituteAndShift(state ^ key);
+        }
+
+        var changed = state ^ key;
+        SoftCiphers.SubstituteAndShift(ref changed);
+        return changed;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    [SkipLocalsInit]
     private static Vector128<byte> EncryptInSteps(Vector128<byte> state, Vector128<byte> key)
     {
         if (Arm.Aes.IsSupported)
@@ -59,12 +69,18 @@ public static unsafe partial class Ops
             return Arm.Aes.MixColumns(Arm.Aes.Encrypt(state, key));
         }
 
-        state ^= key;
-        SoftCiphers.Round(ref state);
-        return state;
+        if (!ReturnsVectorsInMemory)
+        {
+            return SoftCiphers.Round(state ^ key);
+        }
+
+        var changed = state ^ key;
+        SoftCiphers.Round(ref changed);
+        return changed;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    [SkipLocalsInit]
     private static Vector128<byte> DecryptLastInSteps(Vector128<byte> state, Vector128<byte> key)
     {
         if (Arm.Aes.IsSupported)
@@ -72,12 +88,18 @@ public static unsafe partial class Ops
             return Arm.Aes.Decrypt(state, key);
         }
 
-        state ^= key;
-        SoftCiphers.SubstituteAndShiftBack(ref state);
-        return state;
+        if (!ReturnsVectorsInMemory)
+        {
+            return SoftCiphers.SubstituteAndShiftBack(state ^ key);
+        }
+
+        var changed = state ^ key;
+        SoftCiphers.SubstituteAndShiftBack(ref changed);
+        return changed;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    [SkipLocalsInit]
     private static Vector128<byte> DecryptInSteps(Vector128<byte> state, Vector128<byte> key)
     {
         if (Arm.Aes.IsSupported)
@@ -85,9 +107,14 @@ public static unsafe partial class Ops
             return Arm.Aes.InverseMixColumns(Arm.Aes.Decrypt(state, key));
         }
 
-        state ^= key;
-        SoftCiphers.RoundBack(ref state);
-        return state;
+        if (!ReturnsVectorsInMemory)
+        {
+            return SoftCiphers.RoundBack(state ^ key);
+        }
+
+        var changed = state ^ key;
+        SoftCiphers.RoundBack(ref changed);
+        return changed;
     }
 
     // ---- Rounds one after the other, by which x64 needs no zero and no more than one instruction for each: the key that one adds
@@ -184,10 +211,16 @@ public static unsafe partial class Ops
         : Arm.Aes.IsSupported ? Arm.Aes.PolynomialMultiplyWideningLower(left.GetLower(), right.GetUpper())
         : ProductInSteps(left.GetElement(0), right.GetElement(1));
 
+    /// <summary>One without an instruction, as a round of AES is done without one.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    [SkipLocalsInit]
     private static Vector128<ulong> ProductInSteps(ulong left, ulong right)
     {
-        // (in memory of its own, as in a round of AES)
+        if (!ReturnsVectorsInMemory)
+        {
+            return SoftCiphers.MultiplyWithoutCarry(left, right);
+        }
+
         SoftCiphers.MultiplyWithoutCarry(left, right, out var product);
         return product;
     }
