@@ -27,7 +27,8 @@ internal sealed class TableAddress : Instruction
 /// are looked up from it on Arm64, and as before on other processors, where it would only take a register: the code that is
 /// emitted asks which it is, and the JIT leaves out the other (<c>FunctionCompiler.EmitBaseOfElement</c>).</para>
 /// <para>Each such address is in a register of its own all through the loop. Where none is free it is worse than the sums, for it
-/// is loaded from the stack then, or something else is.</para>
+/// is loaded from the stack then, or something else is. The blocks between where it is computed and the loop are not looked at for
+/// that: there are few, and the code runs through them once for all rounds of the loop.</para>
 /// </remarks>
 internal sealed class TablesBeforeLoops
 {
@@ -46,28 +47,35 @@ internal sealed class TablesBeforeLoops
     private readonly LinkedProgram _program;
     private readonly Function _function;
 
-    // From the outermost to the innermost
-    private readonly List<Loop> _loops = [];
+    // By the block: the loops that it is in, from the outermost to the innermost
+    private readonly List<Loop>[] _loops;
 
     private TablesBeforeLoops(LinkedProgram program, Function function)
     {
         _program = program;
         _function = function;
+        _loops = [.. function.Blocks.Select(static _ => new List<Loop>())];
     }
 
     private sealed class Loop
     {
+        public required int Header { get; init; }
+
         public required IReadOnlySet<int> Blocks { get; init; }
 
         /// <summary>The last block that every way into the loop leads through, and that is in no loop but those around this one.</summary>
-        public required BasicBlock Before { get; init; }
+        public BasicBlock? Before { get; set; }
 
         /// <summary>For how many addresses more there are registers in every block.</summary>
-        public int Room { get; set; }
+        public int Room { get; set; } = int.MaxValue;
 
         /// <summary>The blocks with calls, if the loop goes through them often.</summary>
-        public required HashSet<int> Calls { get; init; }
+        public HashSet<int> Calls { get; } = [];
+
         public Dictionary<(Value Table, long Distance), TableAddress> Tables { get; } = [];
+
+        /// <summary>Notes with how many numbers and pointers a block of the loop is entered.</summary>
+        public void Enter(int block, int held) => Room = Math.Min(Room, (Calls.Contains(block) ? MostOverCalls : MostHeld) - held);
     }
 
     public static void Run(ModuleCompiler module, Function function)
@@ -83,18 +91,12 @@ internal sealed class TablesBeforeLoops
 
     private void Run()
     {
-        FindLoops();
-        if (_loops.Count == 0)
-        {
-            return;
-        }
-
         // The elements by their tables, those first that are looked up in the innermost loops
+        FindLoops();
         var elements = new Dictionary<(Value Table, long Distance), (double Weight, List<GetElementPtrInst> Elements)>();
         foreach (var block in _function.Blocks)
         {
-            int depth = _loops.Count(loop => loop.Blocks.Contains(block.Index));
-            if (depth == 0)
+            if (_loops[block.Index] is not { Count: > 0 and var depth })
             {
                 continue;
             }
@@ -116,31 +118,40 @@ internal sealed class TablesBeforeLoops
             return;
         }
 
+        // With how many numbers and pointers each block is entered
         int[] held = ValuesAtUses.HeldInto(_function);
-        FindRoom(held);
+        for (int block = 0; block < held.Length; block++)
+        {
+            _loops[block].ForEach(loop => loop.Enter(block, held[block]));
+        }
+
         var replaced = new Dictionary<Value, GetElementPtrInst>(ReferenceEqualityComparer.Instance);
         foreach (var (key, (_, others)) in elements.OrderByDescending(static pair => pair.Value.Weight))
         {
             foreach (var element in others)
             {
-                if (_loops.Find(loop => loop.Blocks.Contains(element.Parent.Index) && (loop.Tables.ContainsKey(key) || loop.Room > 0)) is not { } around)
+                if (_loops[element.Parent.Index].Find(loop => loop.Tables.ContainsKey(key) || (loop.Room > 0 && loop.Before is not null)) is not { } around)
                 {
                     continue;
                 }
 
                 if (!around.Tables.TryGetValue(key, out var address))
                 {
-                    around.Tables[key] = address = AddressBefore(around, key.Table, key.Distance);
+                    around.Tables[key] = address = AddressBefore(around.Before!, key.Table, key.Distance);
                     foreach (int block in around.Blocks)
                     {
                         held[block]++;
+                        _loops[block].ForEach(loop => loop.Enter(block, held[block]));
                     }
-
-                    FindRoom(held);
                 }
 
                 replaced[element] = From(address, element);
             }
+        }
+
+        if (replaced.Count == 0)
+        {
+            return;
         }
 
         foreach (var instructions in _function.Blocks.Select(static block => block.Instructions))
@@ -159,41 +170,45 @@ internal sealed class TablesBeforeLoops
         Value Now(Value value) => replaced.TryGetValue(value, out var element) ? element : value;
     }
 
+    /// <summary>Finds the loops around each block, and the block before each loop.</summary>
     private void FindLoops()
     {
         var dominators = new Dominators(_function);
         var loops = dominators.Loops().ToArray();
         double[] frequencies = BlockFrequencies.Of(_function, dominators);
-        int[] calls = [.. _function.Blocks.Where(static block => block.Instructions.Exists(static i => i is CallInst call && FunctionCompiler.IsRealCall(call))).Select(static block => block.Index)];
-        foreach (var loop in loops)
+        foreach (var (header, _, blocks) in loops.OrderByDescending(static loop => loop.Blocks.Count))
         {
-            int before = dominators[loop.Header];
-            while (before != dominators[before] && Array.Exists(loops, other => other.Blocks.Contains(before) && !other.Blocks.Contains(loop.Header)))
+            var loop = new Loop { Header = header, Blocks = blocks };
+            foreach (int block in blocks)
             {
-                before = dominators[before];
+                _loops[block].Add(loop);
             }
 
-            // (the function's first block has none before it)
-            if (before != loop.Header)
+            double calls = 0;
+            foreach (int block in blocks)
             {
-                HashSet<int> withCalls = [.. calls.Where(loop.Blocks.Contains)];
-                _loops.Add(new Loop
+                if (_function.Blocks[block].Instructions.Exists(static i => i is CallInst call && FunctionCompiler.IsRealCall(call)))
                 {
-                    Blocks = loop.Blocks,
-                    Before = _function.Blocks[before],
-                    Calls = withCalls.Sum(block => frequencies[block]) >= Often * frequencies[loop.Header] ? withCalls : [],
-                });
+                    calls += frequencies[block];
+                    loop.Calls.Add(block);
+                }
+            }
+
+            if (calls < Often * frequencies[header])
+            {
+                loop.Calls.Clear();
             }
         }
 
-        _loops.Sort(static (one, other) => other.Blocks.Count.CompareTo(one.Blocks.Count));
-    }
-
-    private void FindRoom(int[] held)
-    {
-        foreach (var loop in _loops)
+        // (in an order where the blocks that dominate one come before it)
+        foreach (var (header, _, _) in loops)
         {
-            loop.Room = loop.Blocks.Min(block => (loop.Calls.Contains(block) ? MostOverCalls : MostHeld) - held[block]);
+            // Where the last block before the loop is in others that end before it, it is the block before the outermost of those
+            var loop = _loops[header].Find(loop => loop.Header == header)!;
+            int before = dominators[header];
+            loop.Before = _loops[before].Find(other => !other.Blocks.Contains(header)) is { } ended ? ended.Before
+                : before == header ? null // (the function's first block has none before it)
+                : _function.Blocks[before];
         }
     }
 
@@ -212,16 +227,17 @@ internal sealed class TablesBeforeLoops
 
     private static bool IsScale(long size) => size is 1 or 2 or 4 or 8;
 
-    private TableAddress AddressBefore(Loop loop, Value table, long distance)
+    /// <summary>The address of a place in a table, computed at the end of a block.</summary>
+    private TableAddress AddressBefore(BasicBlock before, Value table, long distance)
     {
-        var instructions = loop.Before.Instructions;
+        var instructions = before.Instructions;
         var address = new TableAddress
         {
             Type = table.Type,
             Op = Opcode.Freeze,
             Operands = [table],
             Offset = (long)(ulong)_program.Evaluate((Constant)table).Number + distance,
-            Parent = loop.Before,
+            Parent = before,
             Location = instructions[^1].Location,
         };
         instructions.Insert(instructions.Count - 1, address);

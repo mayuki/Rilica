@@ -115,6 +115,7 @@ internal sealed partial class FunctionCompiler
             case Opcode.Freeze when instruction is TableAddress table:
                 EmitPlaceOfTable(table);
                 EmitWhere(isArm: true);
+                _il.Emit(ILOpCode.Conv_u8);
                 break;
 
             case Opcode.Freeze:
@@ -957,6 +958,7 @@ internal sealed partial class FunctionCompiler
             EmitPlaceOfTable(table);
             EmitWhere(isArm: false);
             _il.Emit(ILOpCode.Add);
+            _il.Emit(ILOpCode.Conv_u8);
         }
     }
 

@@ -303,13 +303,14 @@ public unsafe class TablesBeforeLoopsTests
         Assert.Equal(sum, program.Call<long>("structures", 8L));
 
         Assert.Equal(3, Questions(program, "written"));
-        byte[] text = [.. Enumerable.Range(0, 200).Select(static i => (byte)(i * i))];
+        byte[] text = [.. Enumerable.Range(0, 200).Select(static i => (byte)(i * 73))];
         long five = 0, times = 0;
         for (int i = 0; i < text.Length; i++)
         {
             (five, times) = (text[i] & 7) == 5 ? (five + i, times + 1) : (five, times);
         }
 
+        Assert.True(times > 1);
         fixed (byte* p = text)
         {
             Assert.Equal(five * times, program.Call<long>("written", (nint)p, (long)text.Length));
