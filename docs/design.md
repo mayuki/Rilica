@@ -2745,6 +2745,13 @@ A method should have few locals: the JIT tracks a limited number and optimizes t
   the loop. A load goes over one jump if nothing is written behind it in its block. LZ4 runs 2.8% fewer instructions on Arm64
   and Zstandard 1.7%: they look at several places for a match, and find none in most of them. What a value is computed from is
   held longer for it, and to leave it where that takes more registers was no better.
+- **Not at all.** What a load gives is a number of the code where its address is that of a variable that is never written
+  (`constant`) and an offset that is known (`ConstantsInPlace`). LLVM does so within a file, but the coefficients of a C
+  library's `pow`, `exp` and `log` are in files of their own; here the whole program is known. The JIT has such a number in
+  one instruction, or as an operand of one, while Arm64 makes the variable's address first. Integers that take more than two
+  instructions there are loaded as before, and so are addresses, which are known only when the program is loaded, what is not
+  a number (its bits need not stay), and variables with a section of their own. On Arm64 musl's `pow` runs 6 to
+  11% fewer instructions, and its `exp` 12%.
 - **An index that leads to the next.** A loop that goes from element to element by what it finds, as zlib's search for a
   match does (`cur = prev[cur & mask]`), waits for each load before the next. Arm64 extends an index of 32 bits and
   multiplies it by the element's size in the instruction that loads. The JIT has that where the index is the second operand

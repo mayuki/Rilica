@@ -742,6 +742,7 @@ internal sealed partial class ModuleCompiler
         int compiled = 0;
         long codeBytes = 0;
         CountCallSites();
+        var constants = new ConstantsInPlace(Program);
         foreach (var (_, classFunctions) in _classes)
         {
             foreach (var (target, method) in classFunctions)
@@ -763,6 +764,7 @@ internal sealed partial class ModuleCompiler
                     VectorGroups.Run(target.Function);
                     VectorExpansions.Run(target.Function);
                     FunctionLowering.Lower(this, target.Function);
+                    constants.Run(target.Function);
                     IntegersOfTwoWords.Run(target.Function);
                     VectorDivisions.Run(target.Function);
                     VectorIdioms.Run(target.Function);
