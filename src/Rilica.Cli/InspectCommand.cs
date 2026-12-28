@@ -136,6 +136,10 @@ internal static class InspectCommand
                     unsupported.Add(unknown.Description);
                     break;
 
+                case { Op: Opcode.LandingPad or Opcode.Resume }:
+                    unsupported.Add(instruction.Op.ToString());
+                    break;
+
                 case AllocaInst alloca when alloca.Operands[0] is not ConstantInt:
                     notes.Add("alloca of a size that is not constant");
                     break;

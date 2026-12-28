@@ -33,6 +33,24 @@ structure's elements).
   one project. A reader of bitcode written in C# could take its place without anything else changing.
 - **Layout comes with the type.** The reader asks LLVM's data layout for every size and offset once, so nothing
   later has to know the data layout string.
+- **A block ends with a branch,** and nothing but a branch, a `switch` or a return ends one. LLVM's `invoke`, a call
+  that an exception may come out of, is both: it gives a value and goes to one of two blocks. It is read as the call
+  between two marks and an ordinary branch (`Unwinding`), all in the block of the `invoke`:
+
+  ```llvm
+  call void @llvm.rilica.unwind.begin()
+  %result = call i32 @callee(i32 %x)
+  %landed = call i1 @llvm.rilica.unwind.landed()
+  br i1 %landed, label %pad, label %normal
+  ```
+
+  No analysis of the ways through a function needs to know of exceptions so: the block with the landing pad is reached
+  by a branch as any other, and a value it uses is live to the end of the block of the call. `landed` computes nothing.
+  A pass knows neither mark, and takes both for calls that read and write memory, so it moves no load or store over
+  them. What a pass puts at the end of such a block, though, is behind the call, and is not run where an exception came
+  out of it: what the landing pad needs has to be in front of `begin`. `landingpad` (`LandingPadInst`) and `resume` are
+  instructions of the model, which the compiler does not compile yet: a function with one is
+  [reported](#what-is-not-compiled).
 - **Which libLLVM.** The version of the library must be at least that of the clang that wrote the bitcode. It is
   pinned to 22.1.8, the clang that builds Rulidot's kernel (`Directory.Packages.props`); the package of 23 needs a
   libxml2 that current LTS distributions lack. On macOS the package's library does not load: it names Homebrew's z3 by
@@ -2242,6 +2260,14 @@ in memory, in one area for all the calls of a function:
 
 A function that calls nothing does not move the stack pointer. A frame aligned beyond 16 bytes, or a variable of a
 size known only at run time, keeps the stack pointer of entry to restore it.
+
+**An exception that leaves the program** (a trap, one of the host's own that passes through) passes the functions that
+would have given their frames back. So an export notes the stack pointer before the call and puts it back in a `finally`
+(`ModuleCompiler.BeginGuard`): a host that catches the exception and calls the program again finds the stack as it was.
+Without that each such call would take some of the stack for good, until the program wrote below it. A function that
+returns may leave the stack pointer elsewhere than it was, and it stays there: so a host gets room on the program's stack
+for what it passes (`stackAlloc`). The export of a function that calls nothing has none of this, since such a function
+does not move the stack pointer, and the JIT inlines it as before. The other exports take up to a nanosecond more.
 
 `__builtin_frame_address(0)` is the stack pointer. Programs compare it with the address of a variable or with another
 frame's, to end a recursion before the stack does. With addresses of the host it is the address of a local of the method,

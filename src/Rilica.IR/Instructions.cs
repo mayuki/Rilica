@@ -9,6 +9,9 @@ public enum Opcode
     IndirectBr,
     Unreachable,
 
+    /// <summary><c>resume</c>: an exception goes on to the function's caller. Operand 0 is what the landing pad gave that it came to.</summary>
+    Resume,
+
     // Integer arithmetic
     Add,
     Sub,
@@ -69,8 +72,9 @@ public enum Opcode
     InsertElement,
     ShuffleVector,
     Freeze,
+    LandingPad,
 
-    /// <summary>An instruction the toolkit does not compile (invoke, landingpad, callbr, ...).</summary>
+    /// <summary>An instruction the toolkit does not compile (callbr, catchswitch, ...).</summary>
     Unsupported,
 }
 
@@ -158,7 +162,7 @@ public class Instruction : Value
     /// <summary>The position of the instruction in its function, set by <see cref="Function"/> numbering.</summary>
     public int Id { get; set; } = -1;
 
-    public bool IsTerminator => Op is Opcode.Ret or Opcode.Br or Opcode.Switch or Opcode.IndirectBr or Opcode.Unreachable;
+    public bool IsTerminator => Op is Opcode.Ret or Opcode.Br or Opcode.Switch or Opcode.IndirectBr or Opcode.Unreachable or Opcode.Resume;
 
     public override string ToString() => Type.IsVoid ? Op.ToString() : $"%{Name ?? Id.ToString()} = {Op}";
 }
@@ -322,6 +326,18 @@ public sealed class AtomicCmpXchgInst : Instruction
 public sealed class FenceInst : Instruction
 {
     public AtomicOrdering Ordering { get; init; }
+}
+
+/// <summary>
+/// <c>landingpad</c>: what an exception comes to that came out of a call of the function (<see cref="Unwinding"/>). It is the
+/// first instruction of its block, after the phis. Its value is the exception and a number that says which clause took it.
+/// The operands are the clauses, in the order they are asked in: the type of the exceptions that one takes (a null pointer
+/// for all, <c>catch</c>), or an array of the types whose exceptions it lets pass (<c>filter</c>).
+/// </summary>
+public sealed class LandingPadInst : Instruction
+{
+    /// <summary>An exception that no clause takes comes here as well, and goes on afterwards (<see cref="Opcode.Resume"/>).</summary>
+    public required bool IsCleanup { get; init; }
 }
 
 /// <summary>An instruction that is not compiled.</summary>
