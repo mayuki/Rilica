@@ -58,7 +58,8 @@ What is supported and what is not, by instructions, system calls and features of
   system call or read of a volatile variable, or are read from a descriptor (`signalfd`)
   ([docs/design.md](docs/design.md#signals)). Other programs are
   started by `posix_spawn`, `system` and `popen`, but not on Windows, and not by `fork`, of which a program is told when
-  it is compiled. C++ without exceptions works with a libc++ built as bitcode, which `eng/musl` does not make.
+  it is compiled. C++ works with a libc++ and a libc++abi built as bitcode, which `eng/musl` does not make, and so do its
+  exceptions ([docs/design.md](docs/design.md#exceptions-of-the-programs-language)).
 - **Such a program starts by itself.** `rilica compile --executable` makes one assembly of a program and its C library
   that `dotnet program.dll` runs as the process that it is in, with no host to be written for it. It is a command like
   any other: in a pipe it ends when nobody reads it any more, and it has the process's user. busybox with 34 commands

@@ -48,9 +48,8 @@ structure's elements).
   by a branch as any other, and a value it uses is live to the end of the block of the call. `landed` computes nothing.
   A pass knows neither mark, and takes both for calls that read and write memory, so it moves no load or store over
   them. What a pass puts at the end of such a block, though, is behind the call, and is not run where an exception came
-  out of it: what the landing pad needs has to be in front of `begin`. `landingpad` (`LandingPadInst`) and `resume` are
-  instructions of the model, which the compiler does not compile yet: a function with one is
-  [reported](#what-is-not-compiled).
+  out of it, which the compiler sees to. `landingpad` (`LandingPadInst`) and `resume` are instructions of the model until the
+  linker has made of them what is compiled ([Exceptions](#exceptions-of-the-programs-language)).
 - **Which libLLVM.** The version of the library must be at least that of the clang that wrote the bitcode. It is
   pinned to 22.1.8, the clang that builds Rulidot's kernel (`Directory.Packages.props`); the package of 23 needs a
   libxml2 that current LTS distributions lack. On macOS the package's library does not load: it names Homebrew's z3 by
@@ -2090,9 +2089,9 @@ at the call, as a function of the program's own is.
   do: `(sbyte)value`, `(ushort)value`. (For wasm the caller extends.) A `_Bool` is the lowest bit.
 - **An exception passes through the C functions** that are between the method and the call of the export, and the caller
   can catch it. They are methods of .NET like any other, so the process does not end, as it does where an exception
-  reaches native code. But C has nothing that runs on the way: what they were about to give back is not given back, as
-  after a `longjmp` (a mutex that is held, memory, a statement of SQLite's, whose database then cannot be closed). A
-  method that may fail catches, keeps the exception behind `user` and tells the library to stop, where it can be told.
+  reaches native code. But nothing runs on the way, not even what C++ destroys for an exception of its own: what they were
+  about to give back is not given back, as after a `longjmp` (a mutex that is held, memory, a statement of SQLite's, whose
+  database then cannot be closed). A method that may fail catches, keeps the exception behind `user` and tells the library to stop, where it can be told.
 - **A callback may call exports**, on the thread it is called on.
 - **The method has pointers where the program's call has numbers of 64 bits.** ECMA-335 asks that the signature of a
   `calli` is the method's, and these differ in `void*` and `int64`, which every calling convention of a 64-bit machine
@@ -2375,7 +2374,7 @@ place catches it and goes on from there.
   unless the argument is the constant 0. The linker takes it from the library for a program that names `sigsetjmp`; where
   there is none (WASI) the argument is not looked at.
 - **The header is the C library's**: musl's as it is, and wasi-libc's with `-mexception-handling`, which it asks
-  for. Nothing of exceptions is used then, and `libsetjmp.a`, which has that library's functions, is not linked.
+  for. Nothing of WebAssembly's exceptions is used then, and `libsetjmp.a`, which has that library's functions, is not linked.
 - **A function that calls `setjmp` by its name is rewritten** (`JumpTargets`), after every other pass over the IR,
   which so see the function as LLVM made it. The call notes the place in the buffer (`Ops.SaveJump`: which call of the
   function this is, which of its calls of `setjmp`, and how far the stack is taken) and goes on with 0. A new first
@@ -2430,6 +2429,87 @@ What does not work:
 - **`__builtin_setjmp` and `__builtin_longjmp`**: clang has neither for WebAssembly or for Linux on AArch64.
 - **In an object of WebAssembly** the names are imports as before. clang's back end makes of them either calls
   that work nowhere, or the instructions of exceptions, which are not read.
+
+#### Exceptions of the program's language
+
+A `throw` of C++ and a panic of Rust's leave one function after the other until one of them takes it. LLVM writes a call
+that this may happen in as an `invoke`, which names a landing pad: a block that is entered with a pointer to the
+exception and with a number that says what the pad takes it for, and that destroys what the function has, or handles the
+exception, or both. Natively a library walks the frames of the machine's stack for it (libunwind, libgcc) and reads
+tables that the compiler has made for each function. No program can see the frames of .NET's methods, but .NET's own
+exceptions pass them in the same way. So what is thrown is an exception of .NET with a pointer in it (`UnwindException`), and
+a function with a landing pad catches it. It is there for programs of Linux on AArch64.
+
+**Who decides whether a pad takes an exception** is the program's own code: the personality, a function of the language's
+runtime (libc++abi, Rust's `std`) that is given the function's table and the exception. Rilica compiles it as it is, with
+the rest of that runtime, and so knows nothing of the types of C++. What it has to make is what lies between the two:
+
+- **The table** (`LandingTable`, in the form that the Itanium C++ ABI gives and every personality reads). The linker makes
+  it, since it is data with the addresses of types in it, and data has its place before anything is compiled
+  (`Landings`). The place of a call in a function, by which a table is searched, is the number of its pad: the table begins
+  at the function's address and each of the calls is one byte long, as far as the personality can tell.
+- **The functions of the unwinder** (`_Unwind_RaiseException`, `_Unwind_GetLanguageSpecificData`, `_Unwind_SetGR` and the
+  others of the ABI's level 1), which the linker makes where a program refers to them, as it makes `setjmp` (`Unwinder`).
+  They are few lines each. `_Unwind_RaiseException` throws; the others read and write what `__rilica_unwind_land` has in
+  its frame, which asks a personality about one pad: first whether it takes the exception, then what it is entered with. A
+  library that has such functions itself (libunwind) is an error in a program with landing pads: it would find no frames.
+
+A pad that only cleans up is most of them (two thirds in libc++), and is entered by every exception. It has no table, and
+nobody is asked. So C with the `cleanup` attribute, compiled with `-fexceptions`, needs no runtime at all.
+
+**In the method** (`FunctionCompiler.Landings.cs`) an `invoke` is a `try` around the call alone, with a `catch` of
+`UnwindException` that does nothing but keep the exception in a local and leave. What follows is code of the method like any
+other: the exception goes where the pad reads it, the program's stack pointer goes back to where it was at the call, and the
+pad is asked. An exception that it does not take is thrown again there. To throw it out of the handler (`rethrow`) would
+be shorter and keeps the frames of .NET's first throw on the stack, 7 to 15 KB for each function that it passes, until
+somebody takes it: a recursion of some hundred calls was too deep for a thread's 8 MB.
+
+- **A call costs nothing where nothing is thrown** but what it costs the JIT to know less: a value that a pad uses is in
+  memory across the call, and a method with a `try` is not inlined unless it is asked for ([Inlining](#inlining)).
+- **A throw is slow**, as every exception of .NET is: 5 µs to one function further up, and 1.6 µs for each function on the way
+  whose pads do not take it, where native code takes 1.1 and 0.2 µs (.NET 11, x64).
+- **What is behind the call is not run** on the way to the pad, which every pass over the IR would have to know that puts something at
+  the end of a block, for a phi or in front of a loop. None does: `WaysToPads` gives each of the two ways a block of its own
+  first, which such code goes into, and takes the empty ones out at the end. What a pad needs all the same of what is
+  computed behind the call is moved in front of it then. Where that cannot be done, for a load or the call's own result, it is
+  an error of the compilation, and never another value.
+- **`setjmp` in an `invoke`** loses its `try` (`JumpTargets`): it is a place, and throws nothing.
+
+**Whose exception it is.** A process can have several programs, and a program several runs. An exception of one gets into the
+functions of another by a method of C#'s that the one calls and that calls the other. The pointer in it means nothing
+there. So it says which run it is of, by an object that all functions of a run know (the memory, or with addresses of the host
+the table of functions), and passes everybody else's pads. So do the other exceptions of .NET: a `longjmp`, the end of the
+program or of a thread, a trap, and what a method of the host's throws. Nothing is destroyed on their way, as nothing is
+by a `longjmp` or by `exit`; a mutex that a `std::lock_guard` holds stays held, if the program is called again.
+
+**Where nothing takes an exception** it gets to where the host has called the program, and does not leave it. What the host calls
+there is a function that the linker makes, which calls the program's own and has a landing pad for what comes out of it
+(`EntryGuards`), so all that has been said is so there too, in every host. The program's own calls and pointers, and so those of
+`FunctionPointers`, are to the function itself: an exception goes through it to whoever has called it.
+
+- The start of a program or of a library, and the first function of a thread, end the program: `std::terminate` is called with the
+  exception as the one that is handled, so a handler of the program's (`std::set_terminate`) is asked and libc++abi says
+  what was thrown. Where there is no such function it is `abort`, and a trap without that. Natively the program ends without
+  having destroyed anything; here everything on the way has been by then, which C++ allows.
+- An exported function that C# calls ends the exception, as a `catch` around it would: what was thrown is destroyed, and
+  `std::uncaught_exceptions()` counts none. C# has an `UnwindException` that names the type as C++ does
+  (`St12out_of_range`), and can call the library again. A function that C# calls by a pointer, or one with variable
+  arguments, lets the exception itself out. So does the C between a callback and the program, which has no pads:
+  an exception of a comparison of `qsort`'s passes it, where musl ends a native program.
+
+A program that throws nothing has none of these functions, and is compiled as it was.
+
+What does not work:
+
+- **WebAssembly.** The IR of clang's `-fexceptions` is the same there, but the numbers of the two registers by which a
+  personality answers are not: both are -1. `-fwasm-exceptions` is other IR (`catchswitch`). A landing pad is
+  [reported](#what-is-not-compiled) for these targets.
+- **An unwinder that finds more**: `_Unwind_Backtrace` sees no frames, and `_Unwind_ForcedUnwind` (by which glibc ends a
+  thread) fails. `_Unwind_RaiseException` does not come back where nobody takes the exception, so a runtime that does something
+  else than to end the program then does not get to it. musl, libc++abi and Rust's `std` need none of this.
+- **Landing pads in machine code.** An exception passes a function that an object of machine code has. One in which it would
+  destroy something is refused with its object: compilers put the address of its personality in a group of which a program has
+  one (COMDAT), which is an [error](support-status.md#objects-of-other-compilers).
 
 ### Aggregates, and the calling convention of AArch64
 
@@ -3201,6 +3281,8 @@ exception, and in `Environment.StackTrace`, by which Rulidot's host answers the 
   is to run it.
 - `LongJumpException`: a `longjmp` on its way to the function that called `setjmp`
   ([above](#going-back-to-a-place-setjmp-and-longjmp)). A caller sees it only where no such function is there any more.
+- `UnwindException`: an exception of C++ or a panic of Rust's, on its way through the program or out of it
+  ([above](#exceptions-of-the-programs-language)).
 - `MachineCpu`: which instructions a program for AArch64 finds that not every processor has
   ([above](#the-processor-that-a-program-finds)).
 - `TrapException`, `AtomicWaiters`.
@@ -3247,7 +3329,8 @@ runs when `main` returns or `exit` is called, the last registered first.
 
 A program of C++ is linked the same way, with `libc++.a` and `libc++abi.a` before `libc.a`, and compiled with
 `-fno-exceptions`, as the sysroot's libraries are: containers, strings, streams, classes with virtual functions
-and static objects work. An exception that is thrown is not there yet (below).
+and static objects work. Exceptions are there for programs of Linux only
+([above](#exceptions-of-the-programs-language)).
 
 ## musl for Linux on AArch64 (`eng/musl`)
 
@@ -4482,11 +4565,11 @@ What is not as on Linux there:
 ## What is not there yet
 
 - **For a program of Linux on AArch64**: threads in a program with a memory of its own (`pthread_create` fails with
-  `EAGAIN`), `fork`, [other programs](#other-programs) on Windows, `timerfd` and `inotify`, dynamic loading,
-  exceptions of C++ and a libc++ that comes with the sysroot, and most functions in assembly: of their machine code
-  only a part is translated ([What is translated of it](#what-is-translated-of-it)). The compiler tells a call of what
-  is not there ([Calls that cannot work](#calls-that-cannot-work)). Functions that C marks `destructor` are not called
-  at the end, which the linker warns of; those of `atexit` are.
+  `EAGAIN`), `fork`, [other programs](#other-programs) on Windows, `timerfd` and `inotify`, dynamic loading, a libc++
+  that comes with the sysroot, and most functions in assembly: of their machine code only a part is translated ([What
+  is translated of it](#what-is-translated-of-it)). The compiler tells a call of what is not there ([Calls that cannot
+  work](#calls-that-cannot-work)). Functions that C marks `destructor` are not called at the end, which the linker
+  warns of; those of `atexit` are.
 
 - **For a library that is compiled already**: calls of `setjmp` from machine code, constructors in `.init_array`, variables
   of each thread (`.tdata`), sections of which the linker takes one of several (C++), and the functions that compilers call
@@ -4510,9 +4593,9 @@ What is not as on Linux there:
 - **A thread-local variable for each thread in a program with a memory of its own**, or with its state in an object. It
   is compiled as one variable, which all threads have. (Those of a program that an application runs, whose state is an
   object too, do have their own.)
-- **Exceptions and threads**: the kernel has none, and they are
-  reported as not compiled, in bitcode and in an object of WebAssembly alike. So are the instructions of vectors
-  in an object of WebAssembly (`v128`); in bitcode they are compiled ([Vectors](#vectors)).
+- **For WebAssembly, exceptions and threads**: they are reported as not compiled, in bitcode and in an object of WebAssembly
+  alike. So are the instructions of vectors in an object of WebAssembly (`v128`); in bitcode they are compiled
+  ([Vectors](#vectors)).
 - **Functions past what the JIT optimizes that have no parts.** A function is compiled as several methods where
   blocks that one block dominates can be taken out of it ([A function as several
   methods](#a-function-as-several-methods)). One that is a single long block has no such parts and stays one method, which

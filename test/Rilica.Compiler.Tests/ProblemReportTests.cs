@@ -78,12 +78,12 @@ public class ProblemReportTests
     }
 
     [Theory]
-    [InlineData(Clang.TripleAArch64, "-O0")]
-    [InlineData(Clang.TripleAArch64, "-O2")]
+    [InlineData(Clang.Triple, "-O0")]
     [InlineData(Clang.Triple, "-O2")]
+    [InlineData(Clang.Triple32, "-O2")]
     public void ReportsTheLandingPadsOfExceptionsByTheirName(string triple, string optimization)
     {
-        // A destructor that runs as an exception passes, and code that takes one
+        // A destructor that runs as an exception passes, and code that takes one: for WebAssembly
         var error = Assert.Throws<CompileException>(() => CompiledProgram.Build(
             """
             struct guard { ~guard(); long value; };
@@ -95,8 +95,8 @@ public class ProblemReportTests
             new CompiledProgram.Options { Triple = triple, ClangOptions = ["-xc++", "-fexceptions", "-fcxx-exceptions", optimization] }));
 
         Assert.All(error.Problems, static p => Assert.Contains(p.Function, new[] { "passes", "takes" }));
-        Assert.Contains(error.Problems, static p => p.Function == "passes" && p.Message == "the instruction 'landingpad' is not supported");
-        Assert.Contains(error.Problems, static p => p.Function == "takes" && p.Message == "the instruction 'landingpad' is not supported");
-        Assert.All(error.Problems, static p => Assert.Matches("^the instruction '(landingpad|resume)' is not supported$", p.Message));
+        Assert.Contains(error.Problems, static p => p.Function == "passes" && p.Message.StartsWith("the instruction 'landingpad' is not supported: ", StringComparison.Ordinal));
+        Assert.Contains(error.Problems, static p => p.Function == "takes" && p.Message.StartsWith("the instruction 'landingpad' is not supported: ", StringComparison.Ordinal));
+        Assert.All(error.Problems, static p => Assert.Matches("^the instruction '(landingpad|resume)' is not supported: .* aarch64-unknown-linux-musl only$", p.Message));
     }
 }
