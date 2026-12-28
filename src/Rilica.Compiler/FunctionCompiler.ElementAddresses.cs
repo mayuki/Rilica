@@ -51,7 +51,7 @@ internal sealed partial class FunctionCompiler
         }
 
         bool isSigned = extended.Op == Opcode.SExt;
-        EmitValue(element.Operands[0]);
+        EmitBaseOfElement(element);
         EmitValue(index);
         _il.StoreLocal(held);
         _il.LoadLocal(held);

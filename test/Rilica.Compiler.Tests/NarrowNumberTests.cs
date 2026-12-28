@@ -193,4 +193,68 @@ public class NarrowNumberTests
             Assert.Equal((a < 0 ? 1 : 4) + (b < 0 ? 8 : 2), program.Call<int>("signs", x));
         }
     }
+
+    /// <summary>A comparison gives 0 or 1, of which all bits are what is below zero of it. A condition that is a cut number may have more bits.</summary>
+    [Theory]
+    [InlineData("icmp ult i64 %x, %y", true)]
+    [InlineData("or i1 %less, %same", true)]
+    [InlineData("xor i1 %less, true", true)]
+    [InlineData("trunc i64 %x to i1", false)]
+    public void AllBitsOfAConditionAreANegation(string condition, bool isNegated)
+    {
+        using var program = CompiledProgram.Build([ModuleLoader.Load(Encoding.UTF8.GetBytes(
+            $$"""
+            target datalayout = "e-m:e-p:32:32-p10:8:8-p20:8:8-i64:64-n32:64-S128-ni:1:10:20"
+            target triple = "wasm32-unknown-unknown"
+
+            define i64 @long(i64 %x, i64 %y) {
+              %less = icmp ult i64 %x, %y
+              %same = icmp eq i64 %x, %y
+              %c = {{condition}}
+              %r = sext i1 %c to i64
+              ret i64 %r
+            }
+
+            define i32 @int(i64 %x, i64 %y) {
+              %less = icmp ult i64 %x, %y
+              %same = icmp eq i64 %x, %y
+              %c = {{condition}}
+              %r = sext i1 %c to i32
+              ret i32 %r
+            }
+
+            define i128 @wide(i64 %x, i64 %y) {
+              %less = icmp ult i64 %x, %y
+              %same = icmp eq i64 %x, %y
+              %c = {{condition}}
+              %r = sext i1 %c to i128
+              ret i128 %r
+            }
+
+            define i32 @short(i64 %x, i64 %y) {
+              %less = icmp ult i64 %x, %y
+              %same = icmp eq i64 %x, %y
+              %c = {{condition}}
+              %s = sext i1 %c to i16
+              %r = zext i16 %s to i32
+              ret i32 %r
+            }
+            """), "conditions.ll")]);
+
+        foreach (string function in (string[])["long", "int"])
+        {
+            var code = MethodCode.Of(program, function);
+            Assert.Equal(isNegated, code.Contains(OpCodes.Neg));
+            Assert.Equal(!isNegated, code.Contains(OpCodes.Shr));
+        }
+
+        foreach (var (x, y) in ((long, long)[])[(0, 0), (0, 1), (1, 0), (3, 3), (6, -1), (-1, 6), (long.MinValue, long.MaxValue), (7, long.MinValue)])
+        {
+            bool holds = condition[..4] switch { "icmp" => (ulong)x < (ulong)y, "or i" => (ulong)x <= (ulong)y, "xor " => (ulong)x >= (ulong)y, _ => (x & 1) != 0 };
+            Assert.Equal(holds ? -1 : 0, program.Call<long>("long", x, y));
+            Assert.Equal(holds ? -1 : 0, program.Call<int>("int", x, y));
+            Assert.Equal(holds ? UInt128.MaxValue : 0, program.Call<UInt128>("wide", x, y));
+            Assert.Equal(holds ? 0xFFFF : 0, program.Call<int>("short", x, y));
+        }
+    }
 }

@@ -785,6 +785,7 @@ internal sealed partial class ModuleCompiler
                     LateNumbersLast.Run(target.Function);
                     ChoicesWithoutJumps.Run(this, target.Function);
                     ValuesAtUses.Run(this, target.Function);
+                    TablesBeforeLoops.Run(this, target.Function);
                     ValuesInBranches.Run(this, target.Function);
                     JumpTargets.Run(this, target.Function);
 
