@@ -333,18 +333,15 @@ public sealed partial class LinuxSyscallHost
         return false;
     }
 
-    /// <summary>What the system's paths of the process's descriptors begin with. (A container of Linux may do without <c>/dev/fd</c>.)</summary>
-    private static string DescriptorsOfTheSystem => OperatingSystem.IsLinux() ? "/proc/self/fd/" : "/dev/fd/";
-
     /// <summary>Where the system has what a descriptor of the program's is of, or a path of nothing.</summary>
     private string HostPathOf(int number, string[] rest) => Find(number) switch
     {
-        null => DescriptorsOfTheSystem + "none",
+        null => HostKernel.PathsOfDescriptors + "none",
         DirectoryDescriptor directory => string.Join('/', [HostPathOf(directory.Parts), .. rest]),
 
         // (which is behind no directory, as Linux says of a file's too. macOS says of its own that there is nothing)
         _ when rest.Length > 0 => "/dev/null/none",
-        { } open => NumberOfTheSystem(open) is { } own ? DescriptorsOfTheSystem + own : OwnDevice + number,
+        { } open => NumberOfTheSystem(open) is { } own ? HostKernel.PathsOfDescriptors + own : OwnDevice + number,
     };
 
     /// <summary>
@@ -415,7 +412,7 @@ public sealed partial class LinuxSyscallHost
     private string[]? DirectoryOf(int number) => Find(number) switch
     {
         DirectoryDescriptor directory => directory.Parts,
-        { } open when NumberOfTheSystem(open) is { } own && Directory.Exists(DescriptorsOfTheSystem + own) =>
+        { } open when NumberOfTheSystem(open) is { } own && HostKernel.IsDirectory(HostKernel.PathsOfDescriptors + own) =>
             (HostKernel.PathOf(own) ?? "/dev/null/none").Split('/', StringSplitOptions.RemoveEmptyEntries),
         _ => null,
     };
@@ -424,7 +421,7 @@ public sealed partial class LinuxSyscallHost
     private const string OwnDevice = "\0fd/";
 
     /// <summary>Whether a path is a directory's, one of Windows' or one that only the program has.</summary>
-    private bool IsDirectory(string hostPath) => IsOfTheProgramAlone(hostPath) || Directory.Exists(hostPath);
+    private bool IsDirectory(string hostPath) => IsOfTheProgramAlone(hostPath) || HostKernel.IsDirectory(hostPath);
 
     /// <summary>
     /// Whether a host's path is that of a directory which only the program has. (A root that is one directory may be given
@@ -820,7 +817,7 @@ public sealed partial class LinuxSyscallHost
             return 0;
         }
 
-        bool exists = File.Exists(hostPath);
+        bool exists = HostKernel.IsFile(hostPath);
         if ((flags & OpenDirectory) != 0)
         {
             return Error(exists ? LinuxErrno.NotDirectory : LinuxErrno.NoEntry);
@@ -1897,7 +1894,7 @@ public sealed partial class LinuxSyscallHost
 
         if (!IsDirectory(hostPath))
         {
-            return Error(File.Exists(hostPath) ? LinuxErrno.NotDirectory : MissingEntry(hostPath));
+            return Error(HostKernel.IsFile(hostPath) ? LinuxErrno.NotDirectory : MissingEntry(hostPath));
         }
 
         lock (_lock)
@@ -2143,7 +2140,7 @@ public sealed partial class LinuxSyscallHost
 
         // (a link is one whatever it leads to)
         bool isLink = IsLink(hostPath), isDirectory = !isLink && IsDirectory(hostPath);
-        if (!isLink && !isDirectory && !File.Exists(hostPath))
+        if (!isLink && !isDirectory && !HostKernel.IsFile(hostPath))
         {
             return Error(MissingEntry(hostPath));
         }
@@ -2341,7 +2338,7 @@ public sealed partial class LinuxSyscallHost
             : LinkTargetOf(text, parts, hostPath);
         if (EndsAsDirectory(path) || target is null)
         {
-            return Error(IsDirectory(hostPath) || IsDevice(hostPath) || File.Exists(hostPath) ? LinuxErrno.Invalid : MissingEntry(hostPath));
+            return Error(IsDirectory(hostPath) || IsDevice(hostPath) || HostKernel.IsFile(hostPath) ? LinuxErrno.Invalid : MissingEntry(hostPath));
         }
 
         if (length <= 0)

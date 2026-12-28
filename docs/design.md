@@ -117,16 +117,32 @@ same register globals serve that: C code can call `rilica.global.get.NAME` by an
 ## Machine code for AArch64 (`Rilica.AArch64`)
 
 Libraries of C have functions in assembly for AArch64: FFmpeg, dav1d and OpenSSL do for whole inner loops. Their builds
-make ELF objects of it, beside the bitcode of the C. A link leaves these objects out unless it is told to translate them
-(`rilica compile --machine-code lift`, and the same option of `rilica ld`): it says of each how many functions it has,
-and a function that is only there is undefined. **What is translated so far is code that calculates with integers, in general
-registers and in vectors, and the instructions for ciphers** ([What is translated](#what-is-translated-of-it)), which is why
-it has to be asked for.
+make ELF objects of it, beside the bitcode of the C. They are linked like the rest, and what the program uses of them is
+translated: code that calculates, with integers and floating point, in general registers and in vectors, the
+instructions for ciphers, and those for other threads and the system ([What is translated](#what-is-translated-of-it)).
+
+**A program can be linked without them** (`rilica compile --machine-code skip`, and the same option of `rilica ld`). The link
+says of each object how many functions it has, and a function that is only there is undefined, which matters only to a program
+that calls it. That is for programs that the objects keep from being linked, such as one whose C defines a name that an object
+has too. Where a function has an instruction that is not translated, `--machine-code-missing trap` is the smaller step: the
+rest of the objects is in the program then. An error that is of machine code alone names the option that helps.
+
+An object counts as much as a module of C, as with any linker, and nothing is said of what that decides: its definition is
+taken before a weak one of C, a member of machine code that comes first in the archives before a later one of C, and a weak
+reference finds it (`if (fast) fast();`).
+
+Left out in any case, and told of:
+
+- objects for AArch64 among those of a program for WebAssembly, and any object for another processor
+- the objects that a C compiler puts at the start and the end of a link by itself (`crti.o`, `crtbegin.o`, `crtend.o`, `crtn.o`
+  and the variants of them), which are known by their names. They have the beginnings and the ends of functions that a linker
+  puts together, for a start in machine code; the start of a program here is its C library's, which calls the constructors
+  itself.
+
 `rilica inspect` counts the instructions of such objects by the names of their encodings, and the features that they need,
 so that one can see what a library asks for.
 
-Assembly that is written into C goes the same way, and nobody has to ask for it
-([Assembly in C](#assembly-in-c)).
+Assembly that is written into C goes the same way ([Assembly in C](#assembly-in-c)).
 
 What is read is the machine code and not the text of the assembly: that comes in several dialects, and its macros and
 conditions are the assembler's work, which a build has done already.
@@ -366,9 +382,10 @@ A module of IR has assembly in three forms. LLVM's own assembler makes machine c
 - **`asm goto`** may go on at a label of the C. Its function gives the number of the place, and what calls it goes there
   by a `switch`.
 - **A function that is nothing but assembly** (`naked`) is taken as it is, with the returns that it has in it.
-- **Assembly between the functions of a file** (`asm` at the top) defines names, as a file of assembly does. It is
-  linked only with `--machine-code lift`, like such a file. Without that it is passed over, but for the `.set` that the linker
-  reads itself ([The linker](#the-linker-rilicalinker)).
+- **Assembly between the functions of a file** (`asm` at the top) defines names, as a file of assembly does, and is
+  linked like such a file. With `--machine-code skip` it is passed over, but for the `.set` that the linker reads itself
+  ([The linker](#the-linker-rilicalinker)). The versions of a shared library's functions (`.symver`) are passed over always:
+  they mean nothing in a program that is linked as a whole.
 
 Names that only the file knows are in both of its halves. The object that LLVM makes asks for the IR's as for any that
 is defined elsewhere, and no other file is to see them: they get names of their own in the link, which end with a part of
@@ -3362,6 +3379,11 @@ a `LinuxSyscallHost.Run` that returns the exit code.
       itself each time. So is all else in `/proc/self` the process's (`cwd`, `exe`).
     - What a program has started with `posix_spawn` opens by such a path is what the program itself has by the number,
       not what an action before has put there (`adddup2`).
+    - On macOS the host asks for what is open by its number and not by the path (`HostKernel.DescriptorAt`). All
+      processes have one node of a number there: while two ask for `/dev/fd/1` at once, each for its own, `stat` tells
+      one of them now and then of the other's kind, or that there is nothing (3 to 5 of 100 times with 12 processes).
+      What it tells is then also the mode of the file, as on Linux, and not only what the descriptor is open for. And
+      `truncate`, which macOS refuses there, works where the descriptor is open to write.
 - **`/proc/self/auxv`** is the auxiliary vector that the program was started with, the same that `getauxval` reads, on
   every system and also where the root is a directory without it. Libraries look there for what the processor has
   (libdeflate, for its CRC-32 and Adler-32), and Linux's own file would tell them of the host's: the bits of x64's
@@ -3532,9 +3554,13 @@ before each read of a volatile or atomic variable, whatever its type (`SignalLoo
 its address goes elsewhere), of `__rilica_look_for_signals` in `sigaction.c`: that looks at a variable of the
 library's, whose address the host got with the first handler and to which it gives another number whenever a signal
 has come that another thread than the one that sent it may take. Only then it makes a system call, one that does
-nothing. Without `sigaction` in the program nothing is put anywhere. With it, the method is small enough for the JIT
-to put it in line, a load and a jump that is not taken: PostgreSQL's queries take the time that they took without.
-There is no look in every loop: it would cost the short ones, and only a program that is wrong by C's rules needs it.
+nothing. Without `sigaction` in the program nothing is put anywhere. With it, that variable is looked at in place, a
+load and a jump that is not taken, and the function is called only where it is another number than 0: PostgreSQL's
+queries take the time that they took without. (The function is small enough for the JIT to put it in line, but in a
+large function the JIT does that only until its budget is spent. Lua reads such a variable at each call of a function
+and each return, and an eighth of what `fib` ran were these calls.) There is no look in every loop: it would cost the
+short ones, and what a handler writes for a loop to see is volatile or atomic by C's rules. (So a loop that reads
+nothing of the kind and calls nothing, `for (;;) { }`, does not end where a handler would end the program itself.)
 
 The library has one such variable for all threads, and the one that sees it first may not be the one that the signal
 is for. So the number stays until no thread has a signal to take, and each thread keeps the one for which it has
@@ -3554,18 +3580,22 @@ answer, and one that has musl but not `sigaction` has nothing that would call th
 enough for that. It is not put into every program with `syscall`, since each read of a volatile or atomic variable looks
 for signals where it is.
 
-**What is as on Linux.** Each thread has a mask and what was sent to it alone; the rest is for the first thread that
-takes it. A thread that has taken one and does not take the others any more (it waited for one with `sigwait`, or its
-handler blocks them) leaves them to the other threads. A signal below 32 that comes twice before it is taken comes once,
-those from 32 on are queued. While a handler runs its signal is blocked and what `sa_mask` says, `SA_NODEFER`,
-`SA_RESETHAND` and `SA_SIGINFO` do what they do, and what the handler leaves in `uc_sigmask` is the mask afterwards. Of
-several that come at once the handler of the highest runs first, as Linux puts one on top of the other. The calls that
-wait with a mask of their own (`ppoll`, `pselect`, `epoll_pwait`, `sigsuspend`) have it for just as long. A call that
-has moved some bytes says how many; one that has not ends with `EINTR`, or begins anew with `SA_RESTART` where Linux
-does that: reads, writes, connections, locks of files, the `open` of a pipe that has a name, waits for other programs and
-futexes without a time do, `poll`, `select`, `epoll`, sleeping and a socket with `SO_RCVTIMEO` do not. A signal without
-a handler ends the program with 128 and its number, in a process of its own also while it computes; those that would stop
-it are refused.
+**What is as on Linux.** Each thread has a mask and what was sent to it alone. The rest is for one thread that does not
+block it: one that waits for just that signal (`sigwait`), or else the oldest of those that wait and the one that sends
+it. That one is woken, and the others leave the signal to it (`ThreadGroup.LeaveTo`), as they may end a system call
+before it is awake. A first thread that waits to be told to end (`while (!got) pause();`) would wait on if the handler
+ran on the sender's thread. Where none waits that can be woken (all compute, or are in a stream that the caller has
+set), the first that looks takes it. A thread that has taken one and does not take the others any more (it waited for
+one with `sigwait`, or its handler blocks them) leaves them to the other threads. A signal below 32 that comes twice
+before it is taken comes once, those from 32 on are queued. While a handler runs its signal is blocked and what
+`sa_mask` says, `SA_NODEFER`, `SA_RESETHAND` and `SA_SIGINFO` do what they do, and what the handler leaves in
+`uc_sigmask` is the mask afterwards. Of several that come at once the handler of the highest runs first, as Linux puts
+one on top of the other. The calls that wait with a mask of their own (`ppoll`, `pselect`, `epoll_pwait`, `sigsuspend`)
+have it for just as long. A call that has moved some bytes says how many; one that has not ends with `EINTR`, or begins
+anew with `SA_RESTART` where Linux does that: reads, writes, connections, locks of files, the `open` of a pipe that has
+a name, waits for other programs and futexes without a time do, `poll`, `select`, `epoll`, sleeping and a socket with
+`SO_RCVTIMEO` do not. A signal without a handler ends the program with 128 and its number, in a process of its own also
+while it computes; those that would stop it are refused.
 
 **Ending a wait** (`SystemWait`, `WaitInterruption`). What a thread waits in is .NET's own (a futex, a sleep, the host's
 own descriptors), which is woken as any other, or a call of the system's (`read`, `poll`, `flock` of a descriptor of the

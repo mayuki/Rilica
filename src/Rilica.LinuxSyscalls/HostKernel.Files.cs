@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Runtime.InteropServices;
 using Microsoft.Win32.SafeHandles;
 using Rilica.Runtime;
@@ -91,6 +92,27 @@ internal static unsafe partial class HostKernel
     /// <summary>The path of what a descriptor of the process's is of, as the system has it now, or null for what has none.</summary>
     public static string? PathOf(int descriptor) =>
         OperatingSystem.IsLinux() ? new FileInfo($"/proc/self/fd/{descriptor}").LinkTarget : s_isMacOS ? MacOS.PathOf(descriptor) : null;
+
+    /// <summary>What the system's paths of the process's descriptors begin with. (A container of Linux may do without <c>/dev/fd</c>.)</summary>
+    public static readonly string PathsOfDescriptors = OperatingSystem.IsLinux() ? "/proc/self/fd/" : "/dev/fd/";
+
+    /// <summary>
+    /// The descriptor of the process's that a path is of on macOS, or null, also on other systems. All processes have one
+    /// node of a number there (<c>/dev/fd/5</c>), and while two ask for it by the path at once, each for its own, one may be
+    /// told of the other's kind, or <c>EBADF</c>. (<c>stat</c> alone: to open it or to ask by <c>access</c> is safe.)
+    /// </summary>
+    private static SafeFileHandle? DescriptorAt(string path) =>
+        s_isMacOS && path.StartsWith(PathsOfDescriptors, StringComparison.Ordinal)
+            && int.TryParse(path.AsSpan(PathsOfDescriptors.Length), NumberStyles.None, CultureInfo.InvariantCulture, out int number)
+            ? new SafeFileHandle(number, ownsHandle: false) : null;
+
+    /// <summary>Whether there is a directory at a path, also at the end of a link.</summary>
+    public static bool IsDirectory(string path) =>
+        DescriptorAt(path) is { } open ? GetStatus(open, out var status) == 0 && status.IsDirectory : Directory.Exists(path);
+
+    /// <summary>Whether there is anything else than a directory at a path. (A link that leads nowhere is that too.)</summary>
+    public static bool IsFile(string path) =>
+        DescriptorAt(path) is { } open ? GetStatus(open, out var status) == 0 && !status.IsDirectory : File.Exists(path);
 
     /// <summary>Reads at the place that the file has: how many bytes there were, 0 at the end, or an error.</summary>
     public static long ReadFile(SafeFileHandle file, ReadOnlySpan<Buffer> buffers) =>
