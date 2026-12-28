@@ -954,10 +954,10 @@ public sealed class MachineCodeCallTests
                 ret
             1:  ret x15
             kept:
-                // (what is on the stack is not looked up)
+                // (what is in memory of others is not looked up)
                 adr x9, 1f
-                str x9, [sp, #-16]!
-                ldr x9, [sp], #16
+                str x9, [x0]
+                ldr x9, [x0]
                 ret x9
             1:  ret
             others:
@@ -976,8 +976,8 @@ public sealed class MachineCodeCallTests
             int setjmp(u64 *);
             int number;
             void nothing(void) { }
-            void variadic(void), twice(void), data(void), nowhere(void), coroutine(void *), own(void *), by_table(long), inside(void), around(void), either(void *), kept(void), others(void);
-            void run(u64 *b) { printf("%d", number); setjmp(b); variadic(); twice(); data(); nowhere(); coroutine(b); own(b); by_table(1); inside(); around(); either(b); kept(); others(); }
+            void variadic(void), twice(void), data(void), nowhere(void), coroutine(void *), own(void *), by_table(long), inside(void), around(void), either(void *), kept(void *), others(void);
+            void run(u64 *b) { printf("%d", number); setjmp(b); variadic(); twice(); data(); nowhere(); coroutine(b); own(b); by_table(1); inside(); around(); either(b); kept(b); others(); }
             """);
         Assert.Contains("a call from machine code of a function that takes any number of arguments\n      in variadic (test.o, variadic+0x4: of printf)", error.Message);
         Assert.Contains("a call from machine code of a function that returns twice\n      in twice (test.o, twice+0x4: of setjmp)", error.Message);

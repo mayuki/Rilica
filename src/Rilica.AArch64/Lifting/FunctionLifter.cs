@@ -133,9 +133,10 @@ internal sealed partial class FunctionLifter
         public static readonly Findings None = new(new HashSet<(int, int)>(), Stack: null, new Dictionary<CodePlace, (string, string?)>());
     }
 
-    private FunctionLifter(ILiftingContext context, MachineCodeObject source, CodeGraph graph, Function function, IReadOnlyDictionary<RegisterAt, Reference?> expected, Findings findings)
+    private FunctionLifter(
+        ILiftingContext context, MachineCodeObject source, CodeGraph graph, Function function, IReadOnlyDictionary<RegisterAt, Reference?> expected, IReadOnlySet<RegisterAt> doubted, Findings findings)
     {
-        (_context, _source, _graph, _function, _expected, _findings) = (context, source, graph, function, expected, findings);
+        (_context, _source, _graph, _function, _expected, _doubted, _findings) = (context, source, graph, function, expected, doubted, findings);
         _result = CallingConvention.Result(function.FunctionType.Return);
         _build = new InstructionBuilder(context.Builtin);
         _checkedBefore = FindChecks(graph);
@@ -190,26 +191,31 @@ internal sealed partial class FunctionLifter
     {
         // Where a jump goes shows once the function is translated, and there may be more of it then
         Dictionary<CodePlace, List<CodePlace>> jumps = [], calls = [];
-        HashSet<CodePlace> callsOfAny = [], parts = [], lastCalls = [];
+        HashSet<CodePlace> callsOfAny = [], parts = [], lastCalls = [], settled = [];
         Dictionary<RegisterAt, Reference?> expected = [];
+        HashSet<RegisterAt> doubted = [];
         var graph = Follow();
         var findings = Findings.None;
         while (true)
         {
             function.Blocks.Clear();
-            var lifter = new FunctionLifter(context, source, graph, function, expected, findings);
-            var found = lifter.Run();
-            bool isMistaken = lifter._mistakenCalls.Count > 0 || !lastCalls.IsSupersetOf(lifter._lastCalls);
+            var lifter = new FunctionLifter(context, source, graph, function, expected, doubted, findings);
+            var found = lifter.Run(() => lifter.FindJumps(jumps, expected, settled) | lifter.FindCallees(calls, callsOfAny));
+            bool isMistaken = lifter._mistakenCalls.Count > 0 || !lastCalls.IsSupersetOf(lifter._lastCalls) || lifter._doubts.Count > 0;
             if (isMistaken)
             {
-                // (what else was found may be so only with these calls, or with the code after those that do not come back)
+                // (what else was found may be so only with these calls, with the code after those that do not come back, or
+                // with one address where there are several)
                 callsOfAny.UnionWith(lifter._mistakenCalls);
                 lastCalls.UnionWith(lifter._lastCalls);
+                doubted.UnionWith(lifter._doubts);
                 jumps.Clear();
                 calls.Clear();
+                expected.Clear();
+                settled.Clear();
             }
 
-            if (isMistaken || lifter.FindJumps(jumps, expected) | lifter.FindCallees(calls, callsOfAny))
+            if (isMistaken || lifter._isMore)
             {
                 (graph, findings) = (Follow(), Findings.None);
                 continue;
@@ -229,6 +235,18 @@ internal sealed partial class FunctionLifter
                     found.Stack > findings.Stack ? found.Stack : findings.Stack,
                     findings.Problems.UnionBy(found.Problems, static problem => problem.Key).ToDictionary());
             }
+            else if (lifter._fewer.Count > 0)
+            {
+                // (how far a table goes showed only once more was known of the number of the element: it ends, since each time
+                // there are fewer)
+                foreach (var (place, places) in lifter._fewer)
+                {
+                    jumps[place] = places;
+                    settled.Add(place);
+                }
+
+                (graph, findings) = (Follow(), Findings.None);
+            }
             else if (lifter.FindParts(parts))
             {
                 (graph, findings) = (Follow(), Findings.None);
@@ -236,6 +254,12 @@ internal sealed partial class FunctionLifter
             else
             {
                 WaitingLoops.KeepLoads(function, lifter._block, lifter._ownFrame);
+                lifter._elements.ForEach(element => context.NoteTable(element.Section, element.Offset, element.IsOfCall));
+                foreach (var place in lifter._bases)
+                {
+                    context.NoteBase(place);
+                }
+
                 context.NotePassed(function, lifter.Taken(), lifter._given.Select(static given => (given.Register, given.Store)), lifter._calls);
                 return lifter.Summary();
             }
@@ -245,7 +269,8 @@ internal sealed partial class FunctionLifter
             source, entry, jumps, calls, parts, (at, call) => !lastCalls.Contains(at) && context.ComesBack(source, source.ReferenceOf(at, call)));
     }
 
-    private Findings Run()
+    /// <param name="findMore">Looks for more of the function, once all of it is there and before anything of it is changed.</param>
+    private Findings Run(Func<bool> findMore)
     {
         _build.Block = _entry;
         _place = _graph.Blocks[0].Start;
@@ -288,6 +313,8 @@ internal sealed partial class FunctionLifter
 
         GiveRegisters();
         var joinNothing = _registers.Finish(_replaced);
+        _doubts = FindDoubted();
+        _isMore = findMore();
         JumpWithin();
         TakeFrame();
         DropWhatIsKept();

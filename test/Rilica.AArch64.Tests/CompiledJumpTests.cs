@@ -502,6 +502,240 @@ public sealed class CompiledJumpTests
         """,
         model);
 
+    // A comparison says of the number of an element what the bits say that both have
+    [Theory]
+    [MemberData(nameof(Models), MemberType = typeof(MachineCodeProgram))]
+    public void AComparisonOfOtherBitsIsNotTheEndOfATable(AddressModel model) => Check(
+        """
+            .globl signed_byte, byte_of_byte, negative, lower_half, other_half
+            .macro choose table, number
+            adrp x9, \table
+            add x9, x9, :lo12:\table
+            ldrb w10, [x9, \number]
+            adr x11, 5f
+            add x10, x11, w10, uxtb #3
+            br x10
+        5:  mov w0, #10
+            ret
+            mov w0, #11
+            ret
+            mov w0, #12
+            ret
+            mov w0, #13
+            ret
+        1:  mov w0, #-1
+            ret
+            .endm
+
+        signed_byte:
+            // if ((signed char)x > 1 || x > 259) return -1; switch (x)
+            sxtb w8, w0
+            cmp w8, #1
+            b.gt 1f
+            cmp w0, #259
+            b.hi 1f
+            mov w8, w0
+            choose .Lwide, x8
+        byte_of_byte:
+            // if ((signed char)x > 1) return -1; switch ((unsigned char)x)
+            sxtb w8, w0
+            cmp w8, #1
+            b.gt 1f
+            and x8, x0, #0xff
+            choose .Lbytes, x8
+        negative:
+            // if (x > 1) return -1; switch ((unsigned)x)
+            cmp x0, #1
+            b.gt 1f
+            mov w8, w0
+            choose .Lfew, x8
+        lower_half:
+            // (the number is all of the register, but no table has so many elements)
+            cmp w0, #1
+            b.hi 1f
+            choose .Lfew, x0
+        other_half:
+            and x8, x0, #0xffffffff
+            cmp w0, #1
+            b.hi 1f
+            choose .Lfew, x8
+            .section .rodata, "a"
+        .Lwide:
+            .byte 1, 2
+            .fill 254, 1, 0
+            .byte 3, 2, 1, 3
+        .Lbytes:
+            .byte 1, 2
+            .fill 253, 1, 0
+            .byte 3
+        .Lfew: .byte 1, 2, 0, 3
+        """,
+        """
+        long signed_byte(long), byte_of_byte(long), negative(long), lower_half(long), other_half(long);
+        int check(void)
+        {
+            CHECK((int)signed_byte(0) == 11 && (int)signed_byte(1) == 12 && (int)signed_byte(2) == -1 && (int)signed_byte(130) == 10);
+            CHECK((int)signed_byte(256) == 13 && (int)signed_byte(257) == 12 && (int)signed_byte(258) == -1);
+            CHECK((int)byte_of_byte(0) == 11 && (int)byte_of_byte(1) == 12 && (int)byte_of_byte(5) == -1 && (int)byte_of_byte(200) == 10 && (int)byte_of_byte(255) == 13);
+            CHECK((int)negative(0) == 11 && (int)negative(2) == -1 && (int)negative((-1L << 32) + 3) == 13);
+            CHECK((int)lower_half(0) == 11 && (int)lower_half(1) == 12 && (int)lower_half(2) == -1);
+            CHECK((int)other_half(0) == 11 && (int)other_half((5L << 32) + 1) == 12 && (int)other_half(3) == -1);
+            return 0;
+        }
+        """,
+        model);
+
+    [Theory]
+    [MemberData(nameof(Models), MemberType = typeof(MachineCodeProgram))]
+    public void AnElementForWhatNeverComesMayLeadAnywhere(AddressModel model) => Check(
+        """
+            .section .text.last, "ax"
+            .globl masked
+        masked:
+            // switch (x & 9)
+            mov w8, #9
+            and w8, w0, w8
+            adrp x9, .Lmasked
+            add x9, x9, :lo12:.Lmasked
+            ldrb w10, [x9, x8]
+            adr x11, 1f
+            add x10, x11, w10, uxtb #2
+            br x10
+        1:  mov w0, #10
+            ret
+        2:  mov w0, #11
+            ret
+        3:  mov w0, #18
+            ret
+        4:  mov w0, #19
+            ret
+        5:
+            .section .rodata, "a"
+        .Lmasked: .byte 0, (2b - 1b) / 4
+            .fill 6, 1, (5b - 1b) / 4
+            .byte (3b - 1b) / 4, (4b - 1b) / 4
+        """,
+        """
+        int masked(int);
+        int check(void)
+        {
+            CHECK(masked(0) == 10 && masked(1) == 11 && masked(8) == 18 && masked(9) == 19 && masked(6) == 10 && masked(-1) == 19);
+            return 0;
+        }
+        """,
+        model);
+
+    // Only the code behind the first table shows that there is another one in the same place
+    [Theory]
+    [MemberData(nameof(Models), MemberType = typeof(MachineCodeProgram))]
+    public void AnotherTableMayTakeThePlaceOfTheFirst(AddressModel model) => Check(
+        """
+            .globl two_tables, one_from_c, by_distances_too
+        // long f(const unsigned char *codes, long x, const void *(*choose)(const void *, const void *))
+            .macro table name
+            adrp x9, \name
+            add x9, x9, :lo12:\name
+            str x9, [sp, #40]
+            .endm
+            .macro next
+            ldrb w9, [x19], #1
+            ldr x10, [sp, #40]
+            ldr x9, [x10, x9, lsl #3]
+            br x9
+            .endm
+            .macro begin
+            stp x29, x30, [sp, #-48]!
+            stp x19, x20, [sp, #16]
+            str x21, [sp, #32]
+            mov x19, x0
+            mov x20, x1
+            mov x21, x2
+            .endm
+            .macro cases one
+        1:  add x20, x20, #1
+            next
+        2:  lsl x20, x20, #1
+            next
+        4:  sub x20, x20, #3
+            next
+        5:  add x20, x20, x20, lsl #1
+            next
+        6:  table \one
+            next
+        7:  mov x0, x20
+            ldr x21, [sp, #32]
+            ldp x19, x20, [sp, #16]
+            ldp x29, x30, [sp], #48
+            ret
+            .endm
+
+        two_tables:
+            begin
+            table .Lone
+            next
+        3:  table .Ltwo
+            next
+            cases .Lone
+            .section .data.rel.ro, "aw"
+            .p2align 3
+        .Lone: .quad 1b, 2b, 3b, 7b
+        .Ltwo: .quad 4b, 5b, 6b, 7b
+            .text
+
+        one_from_c:
+            begin
+            table .Lthree
+            next
+        3:  adrp x0, .Lthree
+            add x0, x0, :lo12:.Lthree
+            adrp x1, .Lfour
+            add x1, x1, :lo12:.Lfour
+            blr x21
+            str x0, [sp, #40]
+            next
+            cases .Lthree
+            .section .data.rel.ro, "aw"
+        .Lthree: .quad 1b, 2b, 3b, 7b
+        .Lfour: .quad 4b, 5b, 6b, 7b
+            .text
+
+        by_distances_too:
+            // (the place that the first jump goes by the distances from is one of the elements of the others as well)
+            begin
+            table .Lfive
+            cmp x2, #1
+            b.hi 1f
+            adrp x9, .Ldistances
+            add x9, x9, :lo12:.Ldistances
+            ldrb w9, [x9, x2]
+            adr x10, 1f
+            add x9, x10, w9, uxtb #2
+            br x9
+        3:  table .Lsix
+            next
+            cases .Lfive
+            .section .data.rel.ro, "aw"
+        .Lfive: .quad 1b, 2b, 3b, 7b
+        .Lsix: .quad 4b, 5b, 6b, 7b
+            .section .rodata, "a"
+        .Ldistances: .byte 0, (2b - 1b) / 4
+        """,
+        """
+        long two_tables(const unsigned char *, long, const void *(*)(const void *, const void *)), one_from_c(const unsigned char *, long, const void *(*)(const void *, const void *));
+        long by_distances_too(const unsigned char *, long, long);
+        static const void *second(const void *one, const void *other) { return other; }
+        int check(void)
+        {
+            static const unsigned char codes[] = { 0, 1, 2, 1, 0, 2, 0, 1, 2, 0, 3 }, first[] = { 0, 1, 0, 3 };
+            long x = ((((5 + 1) * 2) * 3 - 3) + 1) * 2 - 3;
+            CHECK(two_tables(codes, 5, second) == x && one_from_c(codes, 5, second) == x);
+            CHECK(two_tables(first, 5, second) == 13 && one_from_c(first, 5, second) == 13);
+            CHECK(by_distances_too(codes, 4, 0) == x && by_distances_too(first, 4, 0) == 13 && by_distances_too(first, 3, 1) == 15);
+            return 0;
+        }
+        """,
+        model);
+
     // The addresses in a table are those of places in a function, which shows only once that function is translated
     [Theory]
     [MemberData(nameof(Models), MemberType = typeof(MachineCodeProgram))]

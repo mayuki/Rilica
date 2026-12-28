@@ -341,17 +341,21 @@ element that is neither a place in the code nor 0, which may stand for what ther
 - **A table without a name** is what compilers of C write, one after the other, so that what comes after its end is a place
   in the code as well, of another `switch` or another function. Its end is what the code before the jump says of the
   element's number: a comparison on each way there, or a mask. (Code that is not optimized puts the number into the frame
-  before it compares it, and takes it from there for the jump.) Where nothing is said, what is after the end only makes the
-  function larger.
+  before it compares it, and takes it from there for the jump.) A comparison counts only if it is of all the bits that the
+  number is of: `if ((signed char)x > 5) return;` before a `switch (x)` says nothing of the cases above 255. Where nothing
+  is said, what is after the end only makes the function larger.
 - **The table's address may be older than a call**, since compilers compute it once before a loop, and have it in a register
   that a called function has to leave as it was, or in the frame. Of a call through a pointer nobody knows what it does to
   either. So where a jump is not understood otherwise, it is looked for as if calls left what the calling convention says
   (`x19` to `x29`, and what was stored in the frame last on every way there). What was found by that is not taken on trust:
   after the call the register is compared with what it had before, and what is loaded from the frame with the address that it
-  should be, and the program ends if they differ. After that the value is the known one.
+  should be, and the program ends if they differ. After that the value is the known one. The jump leads to more code, which
+  may store another table's address in the same place of the frame. Then the function is translated anew without this, and
+  the jump is one to another function: pieces of the code are functions of their own, which is slower, but right.
 - **The place that the distances of a table are from** is an address in the code that is no function, though it goes to
   other functions in a register like any other value. So it gets one that ends the program in place of code from the middle of
-  a function, which would be translated with registers that nobody set.
+  a function, which would be translated with registers that nobody set. Only if data has this address as well, such as a
+  table of addresses, the code there is a function.
 - **What only data has the address of** is translated before the data is put in its place, since only the code that jumps
   by a table shows that the addresses in it are not functions.
 
@@ -370,7 +374,8 @@ element that is neither a place in the code nor 0, which may stand for what ther
   other data with a distance to code, of which a warning tells.
 - What comes after a table whose end does not show may be other data, such as the addresses of functions that C calls. So the
   zeros are only put where an element is the jump's for certain: up to the first 0, and up to the next place that something
-  in the object has the address of. What comes after that stays as it is, though the jump could go there.
+  in the object has the address of. What comes after that stays as it is, though the jump could go there. So does a table of
+  addresses if the function has another jump, by an address that it loads, which is not understood: it may go by this table.
 - `adr x30, 1f` and a `ret` elsewhere in the function is a jump of this kind.
 - **Nothing runs after a call that does not come back**: of `abort`, `exit` and such, if the program has no others by
   these names, of `__stack_chk_fail`, of a function that C says it of, or of one whose every way ends in such a call.

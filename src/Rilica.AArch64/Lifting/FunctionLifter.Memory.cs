@@ -105,6 +105,7 @@ internal sealed partial class FunctionLifter
         var at = new RegisterAt(_place, (int)register);
         if (_expected.TryGetValue(at, out var address))
         {
+            _loadsAsExpected.Add((at, (LoadInst)loaded));
             var expected = NumberOf(address);
             _build.Call(MachineCodeFunctions.Expect, IRTypes.Void, loaded, expected);
             return expected;
