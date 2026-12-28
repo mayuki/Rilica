@@ -491,7 +491,7 @@ internal sealed partial class FunctionCompiler
     private static bool IsStatic(AllocaInst alloca) => alloca.Operands[0] is ConstantInt && alloca.Parent.Index == 0;
 
     /// <summary>True for a call that runs code of another function, which may use the stack.</summary>
-    private static bool IsRealCall(CallInst call) => call.Callee is not InlineAsm && call.IntrinsicName is null;
+    internal static bool IsRealCall(CallInst call) => call.Callee is not InlineAsm && call.IntrinsicName is null;
 
     private static long AlignUp(long value, long align) => align <= 1 ? value : (value + align - 1) / align * align;
 
@@ -794,7 +794,12 @@ internal sealed partial class FunctionCompiler
         }
 
         EmitValue(value);
-        if (KnownExtension(value, 0) != extension)
+        var known = KnownExtension(value, 0);
+        if (bits == 1 && extension == Extension.Sign && known == Extension.Zero && type == CilType.I4)
+        {
+            _il.Emit(ILOpCode.Neg);
+        }
+        else if (known != extension)
         {
             EmitExtend(bits, type, extension);
         }
