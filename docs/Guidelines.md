@@ -57,7 +57,9 @@ The projects are in `src` and `test` under the repository root.
   docs
 - Before committing, review whether anything new needs to be specified and write
   it into the docs
-- [design.md](design.md) (and its topic files under `docs/design/`) explains how the toolkit is built and why,
+- [usage.md](usage.md) covers user-facing CLI options and hosting APIs (`--executable`, `--hosted`, `ProgramOptions`,
+  `ProgramNetwork`, and C# library calls), [design.md](design.md) (and its topic files under `docs/design/`) explains
+  how the toolkit is built and why,
   [kernel.md](kernel.md) how a kernel is built with it and what was measured, [programs-benchmark.md](programs-benchmark.md)
   how the benchmark of programs other than a kernel is run and what it measured,
   [support-status.md](support-status.md) what is supported and what is not (a change that adds something of it, or takes

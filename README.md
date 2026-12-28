@@ -263,6 +263,7 @@ Rulidot's `wasm64` Linux kernel (`rilica ld`, `rilica compile --host rulidot`, `
 
 | Document | Topic |
 |---|---|
+| [docs/usage.md](docs/usage.md) | Practical usage guide: CLI options, `--executable`, `--hosted` (`ProgramOptions`, `RunningProgram`, `ProgramNetwork`), and C# library hosting |
 | [docs/support-status.md](docs/support-status.md) | Supported and unsupported IR, C/C++/Rust features, AArch64 NEON/assembly, prebuilt `.a` libraries, and system calls |
 | [docs/design.md](docs/design.md) | Architecture and internals of the IR model, AArch64 lifter, linker, CIL compiler, runtime, and syscall hosts |
 | [docs/programs-benchmark.md](docs/programs-benchmark.md) | Benchmarks across 11 C programs (AArch64 musl, WASI, JIT, ReadyToRun, Native AOT, x64, and Arm64) |
