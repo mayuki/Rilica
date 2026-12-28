@@ -2543,11 +2543,13 @@ A method should have few locals: the JIT tracks a limited number and optimizes t
   the condition of a branch whose two ways are one, an index of elements that have no size. Optimized IR has next to none
   of them. Clang's `-O0` has many: `(void)!write(…)` is a comparison that nothing uses.
 - **At each use.** The IR has a value once, where every use can take it from, and that may be far from some. With addresses
-  of the host three kinds are computed again at each use instead (`ValuesAtUses`): a comparison, the lower 32 bits of a
-  number, and a pointer and a constant. None of them costs more there than a copy: a jump compares by itself, half a
-  register is there with the whole, and the last is one `lea`. Between its place and its uses each took a register, or went
-  to the stack and back where the JIT had none left. LLVM's back ends do the same before they allocate registers
-  (CodeGenPrepare). A value that is called stays, and so does a pointer that an index is added to, as the start of a table
+  of the host four kinds are computed again at each use instead (`ValuesAtUses`): a comparison, the lower 32 bits of a
+  number, a pointer as a number of 64 bits or such a number as a pointer, and a pointer and a constant. None of them costs more there
+  than a copy: a jump compares by itself, half a register is there with the whole, a pointer is the number, and the last is one
+  `lea`. (A pointer and its number are one value in two registers where both are held. Where the pointer is needed no more its number
+  stays the value: LZ4's best compression ran 3% more instructions with the pointer held for it.) Between its place and its uses
+  each took a register, or went to the stack and back where the JIT had none left. LLVM's back ends do the same before they allocate
+  registers (CodeGenPrepare). A value that is called stays, and so does a pointer that an index is added to, as the start of a table
   in a structure is: AArch64 has no address of a pointer, an index and a constant, and one load of LZ4's tables had become
   four instructions. What several phis take from one block is computed there once. bzip2 runs a ninth fewer instructions to
   compress, Zstandard and SQLite 2 to 6%, zlib as many. In a memory of the program's own it is not done: an address that
@@ -2588,7 +2590,8 @@ A method should have few locals: the JIT tracks a limited number and optimizes t
   predicted well, as most are, so it is for the kinds that are cheap this way and that programs decide by data: the amount of
   a number (`llvm.abs`), a value or 0, one of two constants, and of two pointers of which a loop around does not change one,
   as a compressor has them that looks for a match in one of the two halves of its window. What the
-  two are apart is computed before a loop that changes neither, and otherwise where one is chosen. The least and the greatest
+  two are apart is computed before a loop that changes neither, and otherwise where one is chosen. Where only a place in what the
+  chosen one leads to is taken, that place in the other is computed beside the choice, and what is kept or cleared is added to it. The least and the greatest
   of two numbers stay jumps: with 65535 it had LZ4's best compression run 1.7% longer. So do two pointers that both change,
   which took 0.8% there.
 - **Shared locals.** Values whose lifetimes do not overlap share a local. A lifetime is one stretch of the
@@ -2723,6 +2726,17 @@ that is what a program with such a function is to be given; Rulidot precompiles 
 For a JIT-only run, the timing of call counting and loop replacement can also be varied independently.
 [The measurements](programs-benchmark.md#packed-subtraction-and-jit-timing) include a configuration that
 changes both without disabling dynamic PGO. These settings affect the entire process.
+
+### Where a `switch` goes
+
+A `switch` of the IR is one of CIL, with a table of places, from ten runs of cases on (a run is cases that follow each other and go to one
+place), if the values that have one lie close enough together. The JIT's code for one is a comparison with the table's length, a load from the table
+and a jump to an address: nine instructions on Arm64 and seven on x64. So fewer runs are comparisons, of which each halves what is
+left (`FunctionCompiler.EmitSwitchRuns`): two or three find one of four. LLVM makes a table on AArch64 from ten on too. A
+run at the end of what the comparisons before have left is one comparison and not two, and where the program says that there is no other
+value (`default: __builtin_unreachable()`) the last run is not asked for (`SwitchInst.IsAlwaysACase`: LLVM's `unreachable` says so, while
+WebAssembly's is a trap). Zstandard's search for matches asks at each position which of four
+hashes it uses: with this 3% fewer instructions run there.
 
 ### A jump to the address of a block
 
