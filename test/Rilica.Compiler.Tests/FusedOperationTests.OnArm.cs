@@ -13,9 +13,9 @@ public abstract unsafe partial class FusedOperationTests
     /// <summary>A vector of numbers, all the same, as LLVM's assembly has it.</summary>
     private static string All(int count, int bits, BigInteger number) => $"<{string.Join(", ", Enumerable.Repeat($"i{bits} {number}", count))}>";
 
-    /// <summary>A shuffle, by the places that it takes.</summary>
+    /// <summary>A shuffle, by the places that it takes (of a negative one nothing is said).</summary>
     private static string Shuffle(int count, int bits, string first, string? second, IEnumerable<int> places) =>
-        $"shufflevector <{count} x i{bits}> {first}, <{count} x i{bits}> {second ?? "poison"}, <{places.Count()} x i32> <{string.Join(", ", places.Select(static i => $"i32 {i}"))}>";
+        $"shufflevector <{count} x i{bits}> {first}, <{count} x i{bits}> {second ?? "poison"}, <{places.Count()} x i32> <{string.Join(", ", places.Select(static i => i < 0 ? "i32 poison" : $"i32 {i}"))}>";
 
     private static string UpperHalf(int count, int bits, string of) => Shuffle(count, bits, of, null, Enumerable.Range(count / 2, count / 2));
 
@@ -140,6 +140,12 @@ public abstract unsafe partial class FusedOperationTests
             %{of}2 = call {wide} @llvm.smin.v{count}i{bits}({wide} %{of}1, {wide} {All(count, bits, most)})
 
             """));
+        string shifts = string.Concat("ab".Select(of => $"""
+            %{of}3 = lshr {wide} %{of}, {All(count, bits, less - 1)}
+            %{of}4 = add {wide} %{of}, {All(count, bits, 4)}
+            %{of}5 = lshr {wide} %{of}4, {All(count, bits, 3)}
+
+            """));
         string Cut(string a, string b) => $"""
             %x = trunc {wide} {a} to {narrow}
             %y = trunc {wide} {b} to {narrow}
@@ -152,8 +158,40 @@ public abstract unsafe partial class FusedOperationTests
         [
             .. Run(count, bits, 2 * count, less, less, Cut("%a", "%b"), (i, a, b, c) => (i < count ? a(i) : b(i - count)) + c(i), true),
             .. Run(count, bits, 2 * count, less, less, limits + Cut("%a2", "%b2"), (i, a, b, c) => Limit(i < count ? a(i) : b(i - count), less, true) + c(i), true),
+            .. Run(count, bits, 2 * count, less, less, shifts + Cut("%a3", "%b3"), (i, a, b, c) => ((i < count ? a(i) : b(i - count)) >> (less - 1)) + c(i), false),
+            .. Run(count, bits, 2 * count, less, less, shifts + Cut("%a5", "%b5"), (i, a, b, c) => (((i < count ? a(i) : b(i - count)) + 4) >> 3) + c(i), false),
         ];
 
+        Assert.DoesNotContain(calls, static name => name.Contains("Upper", StringComparison.Ordinal));
+
+        // A lower half that has the first elements of the second vector at its end, before all of them, and an upper half that has those of the first
+        int half = 64 / less, filled = half + count;
+        string parts = $"""
+            {limits}%n = trunc {wide} %a to {narrow}
+            %x = add {narrow} %n, {All(count, less, 1)}
+            %y = trunc {wide} %b2 to {narrow}
+
+            """;
+        calls =
+        [
+            .. Run(
+                count, bits, filled, less, less,
+                $"""
+                {parts}%s = {Shuffle(count, less, "%x", "%y", Enumerable.Range(0, 2 * half).Select(i => i < half ? i : i < filled ? count + i - half : -1))}
+                %d = add <{2 * half} x i{less}> %s, {All(2 * half, less, 1)}
+                %r = {Shuffle(2 * half, less, "%d", "%d", Enumerable.Range(0, filled))}
+                """,
+                (i, a, b, _) => (i < count ? a(i) + 1 : Limit(b(i < half ? i - count : i - half), less, true)) + 1, true),
+            .. Run(
+                count, bits, 2 * half, less, less,
+                $"""
+                {parts}%l = add <{2 * half} x i{less}> %c, {All(2 * half, less, 1)}
+                %u = {Shuffle(count, less, "%y", "%x", Enumerable.Range(0, 2 * half).Select(i => i < half ? i : -1))}
+                %s = {Shuffle(2 * half, less, "%l", "%u", Enumerable.Range(0, 2 * half).Select(i => i < half ? i : i + half))}
+                %r = add <{2 * half} x i{less}> %s, {All(2 * half, less, 1)}
+                """,
+                (i, a, b, c) => (i < half ? c(i) : i < filled ? Limit(b(i - half), less, true) - 1 : a(i - filled)) + 2, true),
+        ];
         Assert.DoesNotContain(calls, static name => name.Contains("Upper", StringComparison.Ordinal));
     }
 

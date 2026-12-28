@@ -450,19 +450,20 @@ internal sealed partial class FusedOperations
             rest[i] = place < 0 ? place : place - first;
         }
 
-        if (value is ShuffleVectorInst { Operands: [{ Type.Size: 8 } part, _], Mask: var places } && places.Length == type.Count && IsInOrder(places.AsSpan(0, half), 0) && _uses[value] == 1)
+        if (value is ShuffleVectorInst { Operands: [var part, _], Mask: var places } && ShuffleCombining.SizeOf(part.Type) == 8 && places.Length == type.Count && IsInOrder(places.AsSpan(0, half), 0) && _uses[value] == 1)
         {
             // (a half that is made a whole one only for this shuffle)
             value = part;
         }
 
-        if (value.Type.Size == 16)
+        int size = ShuffleCombining.SizeOf(value.Type);
+        if (size == 16)
         {
             // (the two shuffles are one already)
             return CutOf(value, rest) is (var of, var isUpper) ? Cut(of, isUpper) : null;
         }
 
-        if (!IsInOrder(rest, 0) || value.Type.Size != 8 || _uses[value] != 1)
+        if (!IsInOrder(rest, 0) || size != 8 || _uses[value] != 1)
         {
             return null;
         }

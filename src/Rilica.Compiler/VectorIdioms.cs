@@ -138,7 +138,7 @@ internal sealed class VectorIdioms : FunctionRewriting
             if (Array.TrueForAll(product.Operands, operand => IsWithin(operand, bits, isSigned)) && (isSigned || bits == 32 || type.Size <= 16))
             {
                 var halves = Halves(code, product, bits, isSigned);
-                if (type.Size == 16 && UpperHalves(halves) is { } vectors)
+                if (ShuffleCombining.SizeOf(type) == 16 && UpperHalves(halves) is { } vectors)
                 {
                     return Call(code, isSigned ? SignedUpperProduct : UnsignedUpperProduct, type, vectors);
                 }
@@ -390,7 +390,7 @@ internal sealed class VectorIdioms : FunctionRewriting
         if (ShuffleCombining.SizeOf(shuffle.Type) != 16 || shuffle.Operands is not [Instruction { Op: Opcode.Trunc } first, Instruction { Op: Opcode.Trunc } second] ||
             shuffle.Mask.Where(static (place, i) => place >= 0 && place != i).Any() ||
             shuffle.Mask.Length != 2 * ((VectorType)first.Type).Count ||
-            Limited(first) is not (var name, var one) || Limited(second) is not (var other, var two) || name != other || one.Type.Size != 16 || two.Type.Size != 16)
+            Limited(first) is not (var name, var one) || Limited(second) is not (var other, var two) || name != other || ShuffleCombining.SizeOf(one.Type) != 16 || ShuffleCombining.SizeOf(two.Type) != 16)
         {
             return null;
         }
