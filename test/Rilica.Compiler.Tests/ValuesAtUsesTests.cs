@@ -386,6 +386,102 @@ public unsafe class ValuesAtUsesTests
         }
     }
 
+    /// <summary>
+    /// Counts the numbers of a list in a table (<c>table[list[i]] += i</c>), beside other values that the loop needs in every turn, and
+    /// tells how many times the code multiplies an index by the size of an element.
+    /// </summary>
+    /// <param name="more">Code between the load and the store of an element, whose address is <c>%place</c>.</param>
+    private static int CountAndCompare(string table, int others = 0, string more = "")
+    {
+        var text = new StringBuilder($$"""
+            target datalayout = "e-m:e-i8:8:32-i16:16:32-i64:64-i128:128-n32:64-S128"
+            target triple = "aarch64-unknown-linux-musl"
+            @own = internal global [16 x i32] zeroinitializer, align 4
+
+            define i64 @count(ptr %table, ptr %list, i64 %n) {
+              br label %loop
+            loop:
+              %i = phi i64 [ 0, %0 ], [ %next, %loop ]
+
+            """);
+        for (int i = 0; i < others; i++)
+        {
+            text.Append($"  %o{i} = phi i64 [ {i}, %0 ], [ %m{i}, %loop ]\n");
+        }
+
+        text.Append($"""
+              %from = getelementptr inbounds i8, ptr %list, i64 %i
+              %byte = load i8, ptr %from, align 1
+              %index = zext i8 %byte to i64
+              %place = getelementptr inbounds i32, ptr {table}, i64 %index
+              %was = load i32, ptr %place, align 4
+              {more}
+              %now = trunc i64 %i to i32
+              %is = add i32 %was, %now
+              store i32 %is, ptr %place, align 4
+
+            """);
+        for (int i = 0; i < others; i++)
+        {
+            text.Append($"  %m{i} = mul i64 %o{(i + 1) % others}, {(2 * i) + 3}\n");
+        }
+
+        text.Append("  %next = add i64 %i, 1\n  %again = icmp ne i64 %next, %n\n  br i1 %again, label %loop, label %done\ndone:\n  %s0 = add i64 0, 0\n");
+        for (int i = 0; i < others; i++)
+        {
+            text.Append($"  %s{i + 1} = xor i64 %s{i}, %m{i}\n");
+        }
+
+        text.Append($"  ret i64 %s{others}\n}}\n");
+        if (table != "%table")
+        {
+            text.Append("define i32 @look(i64 %i) {\n  %p = getelementptr i32, ptr @own, i64 %i\n  %r = load i32, ptr %p\n  ret i32 %r\n}\n");
+        }
+
+        using var program = CompiledProgram.Build([ModuleLoader.Load(Encoding.UTF8.GetBytes(text.ToString()), "count.ll")], new CompiledProgram.Options
+        {
+            Link = static options => options.AddressModel = AddressModel.Host,
+        });
+        byte[] list = [3, 1, 3, 15, 0, 3, 1, 9];
+        int[] counts = new int[16], expected = new int[16];
+        long[] values = [.. Enumerable.Range(0, others)];
+        for (int i = 0; i < list.Length; i++)
+        {
+            expected[list[i]] += i;
+            values = [.. values.Select((_, k) => unchecked(values[(k + 1) % others] * ((2 * k) + 3)))];
+        }
+
+        fixed (int* t = counts)
+        fixed (byte* l = list)
+        {
+            Assert.Equal(values.Aggregate(0L, static (all, one) => all ^ one), program.Call<long>("count", (nint)t, (nint)l, (long)list.Length));
+        }
+
+        Assert.Equal(expected, table == "%table" ? counts : [.. Enumerable.Range(0, 16).Select(i => program.Call<int>("look", (long)i))]);
+        return MethodCode.Of(program, "count").CountOf(OpCodes.Mul, OpCodes.Add);
+    }
+
+    [Fact]
+    public void AnElementIsFoundByItsIndexInEachAccess()
+    {
+        // The index is held and not the address, which the instructions that load and store compute
+        Assert.Equal(2, CountAndCompare("%table"));
+        Assert.Equal(3, CountAndCompare("%table", more: "store i32 7, ptr %place, align 4"));
+        Assert.Equal(2, CountAndCompare("%table", others: 16));
+    }
+
+    [Fact]
+    public void TheAddressOfAnElementIsHeldWhereThatIsBetter()
+    {
+        // Where the loop holds more than there are registers for, the pointer to the table would have to be loaded once more. An access of
+        // another size has no instruction that multiplies so, the address itself may be what is used, and that of the program's
+        // own table is a constant away from what is held
+        Assert.Equal(1, CountAndCompare("%table", others: 32));
+        Assert.Equal(1, CountAndCompare("%table", more: "%half = load volatile i16, ptr %place, align 2"));
+        Assert.Equal(1, CountAndCompare("%table", more: "%number = ptrtoint ptr %place to i64\n  %odd = icmp eq i64 %number, 3\n  call void @llvm.assume(i1 %odd)"));
+        Assert.Equal(1, CountAndCompare("@own"));
+    }
+
     [Fact]
     public void AValueIsWhatItWasForEveryWayOutOfABlock()
     {

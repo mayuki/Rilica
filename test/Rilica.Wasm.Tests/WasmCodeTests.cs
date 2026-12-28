@@ -1,4 +1,5 @@
 using Rilica.IR;
+using Rilica.Linker;
 using Rilica.Runtime;
 using Rilica.TestSupport;
 
@@ -513,6 +514,96 @@ public sealed class WasmCodeTests : IClassFixture<WasmCodeTests.Compiled>
     {
         Assert.Equal(42, _program.Call<int>("apply_twice", 21));
         Assert.Equal(42, _program.Call<int>("apply", _program.Call<int>("address_of_thrice"), 14));
+    }
+
+    /// <summary>
+    /// Where pointers have 64 bits the instruction still takes 32: a pointer that is an address of the host is found by its lower half.
+    /// </summary>
+    [Theory]
+    [InlineData(AddressModel.Isolated)]
+    [InlineData(AddressModel.Host)]
+    public void CallsThroughTheLowerHalfOfAPointer(AddressModel model)
+    {
+        using var program = CompiledProgram.Build(
+            [
+                WasmObjectReader.Read(
+                    Clang.Run(
+                        """
+                        	.functype	twice (i32) -> (i32)
+                        	.tabletype	__indirect_function_table, funcref
+                        	.section	.text,"",@
+
+                        	.globl	apply
+                        apply:
+                        	.functype	apply (i64, i32) -> (i32)
+                        	local.get	1
+                        	local.get	0
+                        	i32.wrap_i64
+                        	call_indirect	(i32) -> (i32)
+                        	end_function
+
+                        	.globl	apply_half
+                        apply_half:
+                        	.functype	apply_half (i32, i32) -> (i32)
+                        	local.get	1
+                        	local.get	0
+                        	call_indirect	(i32) -> (i32)
+                        	end_function
+
+                        	# The function that is called is another one after the first round
+                        	.globl	apply_by_turns
+                        apply_by_turns:
+                        	.functype	apply_by_turns (i64, i64, i32) -> (i32)
+                        	.local	i32, i32
+                        	local.get	0
+                        	i32.wrap_i64
+                        	local.set	3
+                        	i32.const	1
+                        	local.set	4
+                        	loop
+                        	local.get	4
+                        	local.get	3
+                        	call_indirect	(i32) -> (i32)
+                        	local.set	4
+                        	local.get	1
+                        	i32.wrap_i64
+                        	local.set	3
+                        	local.get	2
+                        	i32.const	1
+                        	i32.sub
+                        	local.tee	2
+                        	br_if	0
+                        	end_loop
+                        	local.get	4
+                        	end_function
+                        """,
+                        "input.S",
+                        ["-Wa,--no-type-check"],
+                        Clang.Triple),
+                    "input.S"),
+                Clang.CompileToModule(C + " long number_of(int i) { return (long)(i == 2 ? twice : thrice); }", Clang.Triple, []),
+            ],
+            new CompiledProgram.Options { Link = options => options.AddressModel = model });
+        long twice = program.Call<long>("number_of", 2), thrice = program.Call<long>("number_of", 3);
+
+        Assert.Equal(42, program.Call<int>("apply", twice, 21));
+        Assert.Equal(42, program.Call<int>("apply", thrice, 14));
+        Assert.Equal(42, program.Call<int>("apply", twice ^ (1L << 56), 21));
+        Assert.Equal(42, program.Call<int>("apply_half", (int)twice, 21));
+        Assert.Equal(42, program.Call<int>("apply_half", (int)thrice, 14));
+        Assert.Equal(18, program.Call<int>("apply_by_turns", twice, thrice, 3));
+
+        // (null, and what is of no function's type: the data)
+        if (model == AddressModel.Host)
+        {
+            Assert.Throws<NullReferenceException>(() => program.Call<int>("apply", 0L, 1));
+            Assert.Throws<NullReferenceException>(() => program.Call<int>("apply_half", 0, 1));
+        }
+        else
+        {
+            Assert.Throws<TrapException>(() => program.Call<int>("apply", 0L, 1));
+            Assert.Throws<TrapException>(() => program.Call<int>("apply_half", 0, 1));
+        }
     }
 
     [Fact]
