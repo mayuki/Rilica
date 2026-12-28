@@ -60,6 +60,8 @@ internal sealed class LinearProgramMemory : ProgramMemory
 
     protected override Span<byte> At(long address, int length) => _memory.GetSpan(address, length);
 
+    public override (long Size, long Maximum)? Own => (_memory.Size, _memory.Maximum);
+
     protected override long CountFrom(long address) => address < 0 ? 0 : Math.Max(_memory.Size - address, 0);
 
     protected override string ReadString(long address, int maximumLength) => _memory.ReadCString(address, maximumLength);
