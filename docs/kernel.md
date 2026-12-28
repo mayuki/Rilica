@@ -1,3 +1,5 @@
+<!-- Documentation style guide: see docs/Guidelines.md (Documentation / Writing style). -->
+
 # Building Rulidot's kernel
 
 The kernel is Linux with unkernel's `arch/wasm` port: [pithings/unkernel](https://github.com/pithings/unkernel) at the
@@ -44,10 +46,10 @@ clang with the WebAssembly target (and AArch64, for the vDSO of Rulidot's patch 
    ```
 
    `--smp` builds `kw_defconfig` with `kw_smp.config`, and compiles with the state as an object
-   ([design.md](design.md), The state), so that a host can run each CPU as an instance on one memory.
+   ([compiler-packaging.md](design/compiler-packaging.md#the-state), The state), so that a host can run each CPU as an instance on one memory.
 
    `--debug portable` (or `embedded`) builds a kernel whose frames in a stack trace name their C file and line
-   ([design.md](design.md), The lines of the source): the C files are compiled with clang's `-g`, and the lines
+   ([compiler-codegen.md](design/compiler-codegen.md#the-lines-of-the-source), The lines of the source): the C files are compiled with clang's `-g`, and the lines
    are written beside the assembly (`OUT/unkernel.cil.pdb`) or into its file.
 
    The stamps of the banner (`KBUILD_BUILD_USER`, `_HOST`, `_VERSION`, `_TIMESTAMP`, `LOCALVERSION`) are taken from
@@ -101,7 +103,7 @@ The script does what Rulidot's `eng/build-kernel.sh` and `eng/update-kernel.sh` 
 | The kernels | `eng/kernel/build.sh` twice, with `rilica compile --host rulidot --rulidot-runtime Rulidot.Runtime.dll --provider Rulidot.Kernel.Cpu.dll --provider Rulidot.Kernel.Modules.dll --custom-section unkernel.initrd=...` (and a `--provider` for each that the libraries have); the SMP kernel with `--state instance` |
 | The merge | ILRepack (Rulidot's own tool for it) puts the provider assemblies, the libraries and `Rilica.Runtime` into each kernel's assembly |
 
-What [design.md](design.md) says of the assembly's shape (An assembly for Rulidot's host) is what the host needs of
+What [compiler-packaging.md](design/compiler-packaging.md#an-assembly-for-rulidots-host) says of the assembly's shape (An assembly for Rulidot's host) is what the host needs of
 it. Of the kernel, the host needs three things more, and none is a change of the kernel's sources:
 
 - **The functions by which the host speaks with the parts of the kernel's side.** For each of the import modules
@@ -181,9 +183,9 @@ rilica modules LIBRARY.dll... --api Rulidot.Kernel.Modules.dll --output DIR
 | `vmlinux.o` (`ld -r`) | An empty WebAssembly object. modpost and `nm` take it; the final link does not use it (no LTO) |
 | The final link | Links, so that an undefined symbol or a misplaced section stops the build, and writes the bundle |
 | `System.map` (`nm -n vmlinux`) | The bundle's symbol map: data and the script's symbols with their addresses; a function with its number in the table |
-| `vmlinux.map` (`-Map=`, with `CONFIG_VMLINUX_MAP`) | The map of the link, with the columns of wasm-ld's: every piece of data with its module and its symbols ([design.md](design.md), The map) |
+| `vmlinux.map` (`-Map=`, with `CONFIG_VMLINUX_MAP`) | The map of the link, with the columns of wasm-ld's: every piece of data with its module and its symbols ([ir-and-linker.md](design/ir-and-linker.md#the-linker-rilicalinker), The map) |
 | `vmlinux` from `vmlinux.unstripped` (`objcopy`) | A copy: a bundle has no section to strip |
-| The files of assembly (`entry.S`, `head.S`, `usr/initramfs_data.S`, the vDSO's image) | Assembled as before; the linker reads the objects ([design.md](design.md), Objects of WebAssembly) |
+| The files of assembly (`entry.S`, `head.S`, `usr/initramfs_data.S`, the vDSO's image) | Assembled as before; the linker reads the objects ([ir-and-linker.md](design/ir-and-linker.md#objects-of-webassembly-rilicawasm), Objects of WebAssembly) |
 | `global.get current` in inline assembly | A register global of the compiled program |
 | `--shared-memory` (the SMP kernel) | Kept in the bundle: atomic operations are compiled as such, and the link defines `__wasm_init_memory_flag`, the word that guards the memory's initialization, after the kernel's data (the kernel asks its host where it is, and reserves it) |
 | `--max-memory` | Kept in the bundle, for the description of the program that a host reads |
@@ -272,14 +274,14 @@ rilica map OUT/up/vmlinux --compare WASM/kernel/vmlinux.map      # exits with 1 
   (`kw_vdso_start`, `__irf_start` and their ends), which Rilica lists under a name of its own.
 - **The memory is the same but for three things.** A pointer to a function is the function's number in the table,
   and the two linkers number the same 7,646 (8,145) functions in another order
-  ([design.md](design.md), The function table): every pointer that differs names the same function in both. The
+  ([ir-and-linker.md](design/ir-and-linker.md#the-linker-rilicalinker), The function table): every pointer that differs names the same function in both. The
   BPF interpreter's jump table holds the addresses of labels, which each compiler numbers for itself. The banners
   name the linker. (The memory was compared by a script of the moment: wasm-ld's data segments at the addresses of
   its map against `rilica map --image`.)
 - **The banner's length is part of the layout.** `linux_banner` names the linker, and wasm-ld's name is 71
   characters longer than `Rilica 0.1.0 LLD 22.1.8`. For the comparison the host's name of Rilica's build
   (`KBUILD_BUILD_HOST`) was made longer by as much; without that, what follows the banner lies elsewhere.
-- **Two differences were found by it and are gone** ([design.md](design.md), Sections, Layout as wasm-ld's). At
+- **Two differences were found by it and are gone** ([ir-and-linker.md](design/ir-and-linker.md#the-linker-rilicalinker), Sections, Layout as wasm-ld's). At
   first 2,068 of the UP kernel's pieces were at other addresses: the patterns of one list
   (`*(.init.rodata .init.rodata.*)`) were taken one after the other and not as one, and the kernel's empty locks,
   which clang writes as undef, were data where LLVM's back end makes them zeroed data.
@@ -369,7 +371,7 @@ machine. Rulidot's own kernel (the checkout as it is) was run beside it.
   each, most of it the network.
 ## With the lines of the source
 
-`eng/kernel/rulidot/build.sh --debug` builds both kernels with their lines ([design.md](design.md), The lines of
+`eng/kernel/rulidot/build.sh --debug` builds both kernels with their lines ([compiler-codegen.md](design/compiler-codegen.md#the-lines-of-the-source), The lines of
 the source): the kernel's C files are compiled with clang's `-g`, `rilica compile --debug embedded` puts the PDB
 into the assembly's file, and ILRepack carries it into the merged assembly, with the lines of the C# parts. Rulidot
 is unchanged: the runtime's stack traces then name the C file and line of the kernel's frames. The kernel's own
@@ -447,7 +449,7 @@ these numbers had 0.85 for a least and 0.97 for its median), and one build of an
 much. So: this kernel is as fast as Rulidot's own, and a few percent faster in page faults (0.84), `mmap` (0.95), a
 switch between processes (0.89) and opening a file (0.95). These were found on the way:
 
-- **Functions are inlined when the methods say so** ([design.md](design.md), Inlining). The JIT inlined 1% of the
+- **Functions are inlined when the methods say so** ([compiler-codegen.md](design/compiler-codegen.md#inlining), Inlining). The JIT inlined 1% of the
   calls from one function of the kernel to another. With small functions and those with one call marked to be
   inlined, the twelve paths take 4% less without a profile (page faults 13%, `open` and `close` 9%, `fork` 8%) and
   1 to 2% less with one (`fork` and `open` 7%), since a profile lets the JIT inline more of what runs often by
@@ -457,27 +459,27 @@ switch between processes (0.89) and opening a file (0.95). These were found on t
   slower than Rulidot's own, which the profile makes 8% faster. Rulidot's `eng/aot-pgo.cs` makes the profile of
   whatever kernel assemblies are in `kernel/`, these as well, unchanged: it is to be run after the kernels are
   put there, as `eng/update-kernel` does.
-- **A field's offset belongs after the mask** ([design.md](design.md), Memory). Each field's address was masked on
+- **A field's offset belongs after the mask** ([compiler-memory-and-calls.md](design/compiler-memory-and-calls.md#memory), Memory). Each field's address was masked on
   its own, which cost 11% over the twelve paths (1.16 times Rulidot's own before, 1.03 after, without profiles).
-- **A memory of at most 4 GiB needs no mask** ([design.md](design.md), The width of a pointer). The kernel's link
+- **A memory of at most 4 GiB needs no mask** ([compiler-memory-and-calls.md](design/compiler-memory-and-calls.md#the-width-of-a-pointer), The width of a pointer). The kernel's link
   says that its memory may be 1 TiB, and so every pointer is masked to what the memory reserves. A machine of at
   most 4 GiB has a mask of the low 32 bits: built with `--max-memory 4294967296`, the kernels take those of a
   pointer and load no mask, which is 3.9% fewer instructions over the twelve paths ([Counted](#counted)). Rulidot
   gives such a kernel no more than 4 GiB (`--mem 8192`: "this kernel has from 1 MiB to 4096 MiB of memory"), so it
   is a kernel beside the one for any memory, and not the default.
-- **LLVM can optimize the kernel as one module** ([design.md](design.md), Link-time optimization). The kernel's
+- **LLVM can optimize the kernel as one module** ([ir-and-linker.md](design/ir-and-linker.md#link-time-optimization), Link-time optimization). The kernel's
   files are compiled one by one, and a function is inlined only into callers in its own file. Built with `--lto`,
   LLVM links the 1,154 modules of the kernel into one and runs its `-O2` passes over that before the kernel is
   compiled: 2.6% fewer instructions over the twelve paths, and fewer in each ([Counted](#counted)). The kernel is
   40% more CIL and each of the two takes over a minute longer to compile, so it is asked for. It starts and runs
   the twelve paths on one CPU and on two; nothing else of it was tried.
-- **A branch on two conditions is a jump for each** ([design.md](design.md), A branch on two conditions). C's
+- **A branch on two conditions is a jump for each** ([compiler-codegen.md](design/compiler-codegen.md#a-branch-on-two-conditions), A branch on two conditions). C's
   `a && b` reaches the compiler as one branch on both comparisons where the second costs little, and the JIT makes
   a value of each, combines the two and tests the result. As two jumps the kernels run 1.5 to 1.8% fewer
   instructions over the twelve paths, and the one for at most 4 GiB runs them in 2% fewer cycles
   ([Counted](#counted)).
 - **A branch on a comparison compares and jumps, and an exchange on one CPU is one comparison**
-  ([design.md](design.md), A branch on a comparison). These were found by reading the code that the JIT makes of
+  ([compiler-codegen.md](design/compiler-codegen.md#a-branch-on-a-comparison), A branch on a comparison). These were found by reading the code that the JIT makes of
   the whole kernel (every method compiled fully optimized, .NET 10 on x64: 3,043,633 instructions for one CPU) in
   place of counting what twelve paths run, and are counted the same way:
 
@@ -494,12 +496,12 @@ switch between processes (0.89) and opening a file (0.95). These were found on t
   instructions (the exchange is 0.3 to 0.7% of most paths, the rotation 1.6% of `fork`, a comparison that jumps
   none), in cycles that are 0.3 to 0.6% fewer by the least of fifteen runs, which is at the edge of what the
   cycles tell.
-- **The offset of a masked pointer is kept** ([design.md](design.md), The offset of a masked pointer is kept). Two
+- **The offset of a masked pointer is kept** ([compiler-memory-and-calls.md](design/compiler-memory-and-calls.md#memory), The offset of a masked pointer is kept). Two
   in three of the accesses that mask a pointer mask one that an access before them in the function has masked,
   and the JIT finds some of those. With a local for the offset, the kernel that masks runs 0.8% fewer instructions
   in up to 1% fewer cycles. A pointer that is cut to 32 bits has none: with it the kernel for at most 4 GiB ran
   1.6% fewer instructions in as many cycles as without ([Counted](#counted), Instructions that take no time).
-- **A page that is new is written to first** ([design.md](design.md), Memory). A page fault took 1.4 times as
+- **A page that is new is written to first** ([compiler-memory-and-calls.md](design/compiler-memory-and-calls.md#memory), Memory). A page fault took 1.4 times as
   long on this kernel as on Rulidot's own, with fewer instructions. The time was the host's own page faults: one
   for every fourth page fault of the guest on this kernel, and one for two thousand on Rulidot's own. The kernel
   clears a page before it maps it, and .NET reads the first byte of a block that long before it clears it, so
@@ -515,7 +517,7 @@ switch between processes (0.89) and opening a file (0.95). These were found on t
   and copies as this kernel did: 0.61 to 0.73 GB/s, 54,000 faults. The copies that are long take a call more:
   1.7% more instructions for the 32 KiB through a pipe and 0.6% for the page of a file, none for the other ten
   paths. (The host was Linux 6.6 under WSL2; one that gives no large pages has two faults for one at each page.)
-- **Barriers** ([design.md](design.md), Atomic operations). `Interlocked.MemoryBarrier()` is twice as slow in a
+- **Barriers** ([compiler-codegen.md](design/compiler-codegen.md#atomic-operations), Atomic operations). `Interlocked.MemoryBarrier()` is twice as slow in a
   small function as the atomic operation on a word of the stack that the kernel writes its barriers as; a full
   barrier is now an atomic operation on a word of the state. The kernel can also be built without Rulidot's patch
   `0012`: its fences are then compiled as what they are, and the read and write barriers cost nothing on x64. It
@@ -662,9 +664,9 @@ this build's kernel, of the same kernel once more, and of Rulidot's own.
 **Three changes by the counts** (before the first byte of a long block was written first, which the pipe's and the
 file's rows are 1.7% and 0.6% more with). The same linked kernel compiled four ways, as a multiple of Rulidot's own kernel's
 instructions for an operation (five runs in turns, on that machine): as above; with the methods saying what to
-inline ([design.md](design.md), Inlining); with that for a memory of at most 4 GiB (`--max-memory 4294967296`:
-[design.md](design.md), The width of a pointer); and with both and LLVM's passes over the kernel as one module
-(`--lto`: [design.md](design.md), Link-time optimization).
+inline ([compiler-codegen.md](design/compiler-codegen.md#inlining), Inlining); with that for a memory of at most 4 GiB (`--max-memory 4294967296`:
+[compiler-memory-and-calls.md](design/compiler-memory-and-calls.md#the-width-of-a-pointer), The width of a pointer); and with both and LLVM's passes over the kernel as one module
+(`--lto`: [ir-and-linker.md](design/ir-and-linker.md#link-time-optimization), Link-time optimization).
 
 | | Rulidot's own | As above | Functions inlined | And at most 4 GiB | And `--lto` |
 |---|---|---|---|---|---|
@@ -726,7 +728,7 @@ inline ([design.md](design.md), Inlining); with that for a memory of at most 4 G
   branch, which the counts do not show.
 
 **Two more, by the counts and by the cycles.** A branch on two conditions as a jump for each, and the offset of a
-masked pointer kept ([design.md](design.md), A branch on two conditions; The offset of a masked pointer is kept):
+masked pointer kept ([compiler-codegen.md](design/compiler-codegen.md#a-branch-on-two-conditions), A branch on two conditions; [compiler-memory-and-calls.md](design/compiler-memory-and-calls.md#memory), The offset of a masked pointer is kept):
 three kernels before and with them, as a multiple of Rulidot's own kernel's instructions for an operation (five
 runs in turns, on that machine). The kernels before are those of the table above with the first byte of a long
 block written first: the one that masks (Functions inlined), the one for at most 4 GiB, and that one with `--lto`.
@@ -789,7 +791,7 @@ path's runs and of their median, and by the median of the whole run. Two numbers
   of new pages (1.3%). Those are the host's and the C library's, and nothing that the compiler makes shorter.
 
 **Three more, counted apart.** A comparison that jumps, the exchange of one CPU as one comparison and a rotation
-([design.md](design.md), A branch on a comparison; Values, A rotation), which were found in the code of the whole
+([compiler-codegen.md](design/compiler-codegen.md#a-branch-on-a-comparison), A branch on a comparison; Values, A rotation), which were found in the code of the whole
 kernel and not on these paths. The kernel that masks, before and with them, was compiled five more ways from the
 same linked kernel: with the three and the functions marked to be inlined as before (the smaller CIL marks 106
 more), with only the marks moved, and with each of the three alone. The instructions of an operation as a multiple

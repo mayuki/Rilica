@@ -57,12 +57,29 @@ The projects are in `src` and `test` under the repository root.
   docs
 - Before committing, review whether anything new needs to be specified and write
   it into the docs
-- [design.md](design.md) says how the toolkit is built and why, [kernel.md](kernel.md) how a
-  kernel is built with it and what was measured, [programs-benchmark.md](programs-benchmark.md)
+- [usage.md](usage.md) covers user-facing CLI options and hosting APIs (`--executable`, `--hosted`, `ProgramOptions`,
+  `ProgramNetwork`, and C# library calls), [design.md](design.md) (and its topic files under `docs/design/`) explains
+  how the toolkit is built and why,
+  [kernel.md](kernel.md) how a kernel is built with it and what was measured, [programs-benchmark.md](programs-benchmark.md)
   how the benchmark of programs other than a kernel is run and what it measured,
   [support-status.md](support-status.md) what is supported and what is not (a change that adds something of it, or takes
   it away, changes its row there);
   [kernel-direct-cil.md](kernel-direct-cil.md) is the study it started from
+
+### Writing style
+- **Use clear, concise, standard technical English.** Avoid roundabout, archaic, or overly literary phrasing:
+  - Prefer *"an AArch64 Linux program"* over *"a program of Linux on AArch64"*.
+  - Prefer *"a host-addressed program"* / *"a linear-memory program"* over *"a program with addresses of the host"* / *"a program with a memory of its own"*.
+  - Prefer *"a precompiled library"* over *"a library that is compiled already"*, and *"a 128-bit value"* over *"a number of 128 bits"*.
+  - Avoid filler lead-ins (*"what is left is ..."*, *"is what it was"*, unnecessary *"of its own"* or chained relative clauses).
+- **Tighten wording without losing information.** Keep every technical fact, CLI option, symbol/type/method name,
+  numeric measurement, edge case, caveat, and design rationale (*why* and *why not*).
+- **Prefer direct sentences and scannable structure.** Use active voice, short paragraphs, bullet lists, and tables
+  when comparing options or behaviors.
+- **Keep headings and anchors stable.** Avoid renaming existing headings unless necessary; if a heading or file moves,
+  update all cross-document links and anchors pointing to it.
+- **Keep design docs modular.** Place detailed subsystem design in topic files under `docs/design/` and link to them
+  from [design.md](design.md).
 
 ## Coding rules
 - Practice test-driven development (always Red → Green)

@@ -202,7 +202,7 @@ internal sealed class LinuxProgram : IDisposable
     }
 
     /// <summary>Runs the program from its start to its end, and returns the code it ended with.</summary>
-    public int Run() => Host.Run(block => Program.Call("_start_c", Pointer(block)));
+    public int Run() => Within(() => Host.Run(block => Program.Call("_start_c", Pointer(block))));
 
     /// <summary>Starts a library.</summary>
     public void Initialize() => Host.Initialize(block => Program.Call("_initialize", Pointer(block)));
@@ -236,11 +236,11 @@ internal sealed class LinuxProgram : IDisposable
     }
 
     /// <summary>Calls a function of a program without a C library, or of a library.</summary>
-    public T Call<T>(string name, params object[] arguments)
+    public T Call<T>(string name, params object[] arguments) => Within(() =>
     {
         using var scope = Host.Enter();
         return Program.Call<T>(name, arguments);
-    }
+    });
 
     /// <summary>Calls a function that returns a pointer, which is a <see cref="long"/> or a <c>void*</c> by the address model.</summary>
     public long CallForPointer(string name, params object[] arguments)
@@ -249,9 +249,37 @@ internal sealed class LinuxProgram : IDisposable
         return result is nint address ? address : (long)result;
     }
 
+    /// <summary>How many calls of the program's functions have not returned yet.</summary>
+    private int _calls;
+
+    private T Within<T>(Func<T> call)
+    {
+        Interlocked.Increment(ref _calls);
+        try
+        {
+            return call();
+        }
+        finally
+        {
+            Interlocked.Decrement(ref _calls);
+        }
+    }
+
+    /// <summary>Whether the program's memory was given back.</summary>
+    public bool IsDisposed { get; private set; }
+
+    /// <summary>Gives back what the program uses, unless it still runs.</summary>
+    /// <remarks>
+    /// A test that has waited long enough fails, and leaves its program running: nothing stops a thread of .NET. Without its
+    /// memory such a program ends the whole test run by an access violation, and nobody sees which test failed, and why.
+    /// </remarks>
     public void Dispose()
     {
-        Host.Dispose();
-        Program.Dispose();
+        if (Volatile.Read(ref _calls) == 0)
+        {
+            Host.Dispose();
+            Program.Dispose();
+            IsDisposed = true;
+        }
     }
 }
