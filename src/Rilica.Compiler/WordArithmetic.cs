@@ -13,6 +13,8 @@ internal static class WordArithmetic
 
     private static readonly IntType s_truth = FunctionLowering.IntegerOf(1);
 
+    private static readonly IntType s_twoWords = FunctionLowering.IntegerOf(128);
+
     public static ConstantInt Word(ulong value) => new() { Type = Type, Value = value };
 
     private static ConstantInt Truth(bool value) => new() { Type = s_truth, Value = value ? 1u : 0u };
@@ -111,6 +113,66 @@ internal static class WordArithmetic
             var passes = Compare(code, at, IntPredicate.Ult, operation == Opcode.Add ? result : a, b);
             return (result, Resize(code, at, passes, Type, isSigned: false));
         }
+    }
+
+    /// <summary>
+    /// The words of a product, as it is computed by hand: each word of the one by all of the other, added to what is there.
+    /// Nothing is computed for a word that is known to be zero, which the upper half of a number is that was made wider.
+    /// </summary>
+    public static Value[] Product(List<Instruction> code, Instruction at, Value[] first, Value[] second)
+    {
+        var made = new Value[first.Length];
+        Array.Fill(made, Word(0));
+        for (int i = 0; i < made.Length; i++)
+        {
+            if (first[i] is ConstantInt { ZExtValue: 0 })
+            {
+                continue;
+            }
+
+            Value carry = Word(0);
+            for (int j = 0; i + j < made.Length; j++)
+            {
+                // (nothing takes what is above the last)
+                (made[i + j], carry) = i + j == made.Length - 1
+                    ? (Do(code, at, Opcode.Add, Do(code, at, Opcode.Add, Do(code, at, Opcode.Mul, first[i], second[j]), made[i + j]), carry), carry)
+                    : Step(first[i], second[j], made[i + j], carry);
+            }
+        }
+
+        return made;
+
+        // (a product of two words and two words more are never more than two words hold)
+        (Value Low, Value High) Step(Value a, Value b, Value there, Value carry)
+        {
+            Value? sum = b is ConstantInt { ZExtValue: 0 }
+                ? null
+                : FunctionLowering.Append(code, at, new Instruction { Type = s_twoWords, Op = Opcode.Mul, Operands = [Wide(a), Wide(b)] });
+            foreach (var more in (Value[])[there, carry])
+            {
+                if (more is not ConstantInt { ZExtValue: 0 })
+                {
+                    sum = sum is null
+                        ? Wide(more)
+                        : FunctionLowering.Append(code, at, new Instruction { Type = s_twoWords, Op = Opcode.Add, Operands = [sum, Wide(more)] });
+                }
+            }
+
+            if (sum is null)
+            {
+                return (Word(0), Word(0));
+            }
+
+            var above = FunctionLowering.Append(code, at, new Instruction
+            {
+                Type = s_twoWords,
+                Op = Opcode.LShr,
+                Operands = [sum, new ConstantInt { Type = s_twoWords, Value = 64 }],
+            });
+            return (Resize(code, at, sum, Type, isSigned: false), Resize(code, at, above, Type, isSigned: false));
+        }
+
+        Value Wide(Value word) => Resize(code, at, word, s_twoWords, isSigned: false);
     }
 
     /// <summary>
