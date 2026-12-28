@@ -199,6 +199,146 @@ public class CipherTests
         Assert.Equal(Ops.AesDecrypt(state, with), Vector128.Create(Change(program, "perhaps", block, key, 1)));
     }
 
+    // Rounds one after the other: E and D are whole ones, L and M the last ones of both ways
+    private const string Rounds = """
+        #include <arm_neon.h>
+        typedef unsigned char byte;
+        typedef uint8x16_t V;
+        #define E(s, k) vaesmcq_u8(vaeseq_u8(s, k))
+        #define L(s, k) vaeseq_u8(s, k)
+        #define D(s, k) vaesimcq_u8(vaesdq_u8(s, k))
+        #define M(s, k) vaesdq_u8(s, k)
+        #define K(i) vld1q_u8(keys + 16 * (i))
+        #define FUNCTION(name, ...) void name(byte *to, const byte *keys) { V s = vld1q_u8(to); __VA_ARGS__; vst1q_u8(to, s); }
+        static byte room[4096] __attribute__((aligned(16)));
+        byte *place(int at) { return room + at; }
+        void put(int at, int value) { room[at] = value; }
+        int get(int at) { return room[at]; }
+
+        """;
+
+    /// <summary>
+    /// Shapes that rounds come in, with the methods that are called for them and what they are by steps of one round each
+    /// (E, L, D and M as in C, + for a sum with a key, by the numbers of the keys).
+    /// </summary>
+    public static TheoryData<string, string, string> ShapesOfRounds => new()
+    {
+        // The key of the next round is there before a round, or is loaded behind it
+        { "V a = K(0), b = K(1), c = K(2), d = K(3); s = veorq_u8(L(E(E(s, a), b), c), d)", "E0 E1 L2 +3", "AesKeyed AesEncryptKeyedToNext AesEncryptKeyedToNext AesEncryptLastKeyedAndAdd" },
+        { "s = E(s, K(0)); __asm__ volatile(\"\" ::: \"memory\"); s = E(s, K(1)); __asm__ volatile(\"\" ::: \"memory\"); s = L(s, K(2)); __asm__ volatile(\"\" ::: \"memory\"); s = veorq_u8(s, K(3))", "E0 E1 L2 +3", "AesKeyed AesEncryptKeyedToNext AesEncryptKeyedToNext AesEncryptLastKeyedAndAdd" },
+        { "V a = K(0), b = K(1), c = K(2), d = K(3); s = veorq_u8(M(D(D(s, a), b), c), d)", "D0 D1 M2 +3", "AesKeyed AesDecryptKeyedToNext AesDecryptKeyedToNext AesDecryptLastKeyedAndAdd" },
+
+        // Nothing is added in the end, and the state is where the key is written
+        { "V a = K(0), b = K(1); s = E(E(s, a), b)", "E0 E1", "AesKeyed AesEncryptKeyedToNext AesEncryptKeyed" },
+        { "V a = K(0), b = K(1); s = L(b, E(a, s))", "E0 L1", "AesKeyed AesEncryptKeyedToNext AesEncryptLastKeyed" },
+        { "V a = K(0), b = K(1); s = D(D(s, a), b)", "D0 D1", "AesKeyed AesDecryptKeyedToNext AesDecryptKeyed" },
+        { "V a = K(0), b = K(1); s = M(b, D(a, s))", "D0 M1", "AesKeyed AesDecryptKeyedToNext AesDecryptLastKeyed" },
+
+        // Rounds as x64 has them, each with its key behind it (of which LLVM makes AArch64's), a whole round at the end, and a sum
+        // of elements of another size
+        { "V z = vdupq_n_u8(0), a = K(0), b = K(1); s = veorq_u8(E(s, z), a); s = veorq_u8(b, L(s, z))", "E- +0 L- +1", "AesKeyed AesEncryptKeyedToNext AesEncryptLastKeyedAndAdd" },
+        { "V a = K(0), b = K(1); s = veorq_u8(E(s, a), b)", "E0 +1", "AesKeyed AesEncryptKeyedAndAdd" },
+        { "V a = K(0), b = K(1); s = veorq_u8(b, D(s, a))", "D0 +1", "AesKeyed AesDecryptKeyedAndAdd" },
+        { "uint64x2_t a = vreinterpretq_u64_u8(K(1)); s = vreinterpretq_u8_u64(vsubq_u64(veorq_u64(vreinterpretq_u64_u8(L(s, K(0))), a), vdupq_n_u64(0)))", "L0 +1", "AesKeyed AesEncryptLastKeyedAndAdd" },
+
+        // The other way follows, which is no next round, and a round by itself
+        { "V a = K(0), b = K(1); s = M(E(s, a), b)", "E0 M1", "AesEncrypt AesDecryptLast" },
+        { "V a = K(0), b = K(1); s = E(L(s, a), b)", "L0 E1", "AesEncryptLast AesEncrypt" },
+        { "s = E(s, K(0))", "E0", "AesEncrypt" },
+    };
+
+    [Theory]
+    [MemberData(nameof(ShapesOfRounds))]
+    public void RoundsHandTheKeyOfTheNextOneOn(string code, string steps, string calls)
+    {
+        var (state, keys) = StateAndKeys();
+        var expected = state;
+        foreach (string step in steps.Split(' '))
+        {
+            var key = step[1] == '-' ? Vector128<byte>.Zero : keys[step[1] - '0'];
+            expected = step[0] switch
+            {
+                'E' => Ops.AesEncrypt(expected, key),
+                'L' => Ops.AesEncryptLast(expected, key),
+                'D' => Ops.AesDecrypt(expected, key),
+                'M' => Ops.AesDecryptLast(expected, key),
+                _ => expected ^ key,
+            };
+        }
+
+        foreach (var addresses in (ReadOnlySpan<AddressModel>)[AddressModel.Host, AddressModel.Isolated])
+        {
+            using var program = Build("-O2", addresses, Rounds + $"FUNCTION(run, {code})");
+            Assert.Equal(expected, Vector128.Create(Change(program, "run", Bytes([state]), Bytes(keys))));
+            Assert.Equal(calls.Split(' '), MethodCode.CallsOf(program, "run").Where(static name => name.StartsWith("Aes", StringComparison.Ordinal)));
+        }
+    }
+
+    // States that more than the next round takes, blocks that change places with their keys, a key that is made of a round,
+    // a sum of two rounds, and rounds on more ways than one
+    [Fact]
+    public void RoundsThatOthersTakeAsWellStayWhatTheyWere()
+    {
+        using var program = Build(
+            "-O2",
+            AddressModel.Host,
+            Rounds + """
+            FUNCTION(twice, V a = K(0); V b = K(1); V t = E(s, a); s = veorq_u8(E(t, b), vaddq_u8(t, t)))
+            FUNCTION(of_itself, V t = E(s, K(0)); s = E(t, t))
+            FUNCTION(with_a_key_of_rounds, V k = E(K(0), K(1)); s = L(E(E(s, K(2)), k), K(3)))
+            FUNCTION(sum_of_two, s = veorq_u8(E(s, K(0)), L(s, K(1))))
+            FUNCTION(sum_with_its_own, V t = E(s, K(0)); s = veorq_u8(L(t, K(1)), t))
+            void four(byte *to, const byte *keys) {
+              V k0 = K(0), k1 = K(1), k2 = K(2), k3 = K(3), a = vld1q_u8(to), b = vld1q_u8(to + 16), c = vld1q_u8(to + 32), d = vld1q_u8(to + 48);
+              a = E(a, k0); b = E(b, k0); c = E(c, k0); d = E(d, k0);
+              a = E(a, k1); b = E(b, k1); c = E(c, k1); d = E(d, k1);
+              V text = vld1q_u8(to);
+              a = L(a, k2); b = L(b, k2); c = L(c, k2); d = L(d, k2);
+              vst1q_u8(to, veorq_u8(veorq_u8(a, k3), text)); vst1q_u8(to + 16, veorq_u8(b, veorq_u8(k3, a)));
+              vst1q_u8(to + 32, veorq_u8(c, d)); vst1q_u8(to + 48, d);
+            }
+            void ways(byte *to, const byte *keys, int count) {
+              V s = vld1q_u8(to);
+              for (int i = 0; i < count; i++) { s = E(s, K(i)); if (to[i] & 1) { to[i]++; s = E(s, K(1)); } s = E(s, K(0)); }
+              vst1q_u8(to, veorq_u8(L(s, K(count)), K(0)));
+            }
+            """);
+        var (state, k) = StateAndKeys();
+        Assert.Equal(E(E(state, k[0]), k[1]) ^ (E(state, k[0]) + E(state, k[0])), Of("twice"));
+        Assert.Equal(E(E(state, k[0]), E(state, k[0])), Of("of_itself"));
+        Assert.Equal(L(E(E(state, k[2]), E(k[0], k[1])), k[3]), Of("with_a_key_of_rounds"));
+        Assert.Equal(E(state, k[0]) ^ L(state, k[1]), Of("sum_of_two"));
+        Assert.Equal(L(E(state, k[0]), k[1]) ^ E(state, k[0]), Of("sum_with_its_own"));
+
+        Vector128<byte>[] blocks = [state, state + state, ~state, k[2]], ends = Array.ConvertAll(blocks, block => L(E(E(block, k[0]), k[1]), k[2]));
+        Assert.Equal(
+            [ends[0] ^ k[3] ^ state, ends[1] ^ k[3] ^ ends[0], ends[2] ^ ends[3], ends[3]],
+            Numbers<Vector128<byte>>(Change(program, "four", Bytes(blocks), Bytes(k))));
+
+        for (int count = 0; count < 4; count++)
+        {
+            var expected = state;
+            for (int i = 0; i < count; i++)
+            {
+                expected = E(expected, k[i]);
+                expected = E((state[i] & 1) != 0 ? E(expected, k[1]) : expected, k[0]);
+            }
+
+            Assert.Equal(L(expected, k[count]) ^ k[0], Vector128.Create(Change(program, "ways", Bytes([state]), Bytes(k), count)));
+        }
+
+        Vector128<byte> Of(string function) => Vector128.Create(Change(program, function, Bytes([state]), Bytes(k)));
+        static Vector128<byte> E(Vector128<byte> state, Vector128<byte> key) => Ops.AesEncrypt(state, key);
+        static Vector128<byte> L(Vector128<byte> state, Vector128<byte> key) => Ops.AesEncryptLast(state, key);
+    }
+
+    private static (Vector128<byte> State, Vector128<byte>[] Keys) StateAndKeys()
+    {
+        var values = new Vector128<byte>[5];
+        new Random(8).NextBytes(MemoryMarshal.AsBytes(values.AsSpan()));
+        return (values[0], values[1..]);
+    }
+
     /// <summary>What a function makes of the first array that it is given, by pointers to copies of all.</summary>
     private static byte[] Change(CompiledProgram program, string function, params object[] arguments)
     {

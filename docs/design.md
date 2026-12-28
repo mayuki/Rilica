@@ -582,15 +582,18 @@ it for a process, and the auxiliary vector and the machine code both ask there.
   that was built for a processor with SHA-2 and never asks needs `+sha2` on x64, and with it runs there step by step.
 
 **The instructions** are methods of `Ops` (`Ops.Ciphers.cs`), to which the intrinsics of `arm_neon.h` go as well
-(`FunctionLowering.Ciphers.cs`): the translation of machine code makes the same calls of LLVM's intrinsics. On Arm64 each
-is itself. x64's rounds of AES add the key at the end and AArch64's at the start, so `aese` is x64's last round with the key
-added before and zero for its own, and `aese` with an `aesmc` after it, which is what every other round consists of, is
-one instruction too (`FusedOperations.WholeRound`). Of the products of 64 bits x64 has one instruction for any halves, so
-that the halves which C takes out of vectors first stay where they are. Where the processor has nothing, `SoftCiphers`
-computes the same without a table and without a branch on what it computes on, since the time that these take would tell of
-the key. (That holds where the processor has vectors for .NET at all, as all of x64 and Arm64 have. Without them .NET
-compares element by element, and may branch.) It is slow (12 MB of AES in a second, 90 MB of SHA-256), and no library comes
-to it that asks before.
+(`FunctionLowering.Ciphers.cs`): the translation of machine code makes the same calls of LLVM's intrinsics. On Arm64
+each is itself. x64's rounds of AES add the key at the end and AArch64's at the start, so `aese` is x64's last round
+with the key added before and zero for its own, and `aese` with an `aesmc` after it, which is what every other round
+consists of, is one instruction too (`FusedOperations.WholeRound`). Where one round follows another in a block, or
+something is added to the last one, that key (or what is added) is what x64's round adds (`CipherRounds`): then there is
+neither a zero nor an instruction for the key, but for the first round. What goes from round to round is the state with
+the key of the next one on x64 and the state alone on Arm64, and only the methods of `Ops` know which. Of the products
+of 64 bits x64 has one instruction for any halves, so that the halves which C takes out of vectors first stay where they
+are. Where the processor has nothing, `SoftCiphers` computes the same without a table and without a branch on what it
+computes on, since the time that these take would tell of the key. (That holds where the processor has vectors for .NET
+at all, as all of x64 and Arm64 have. Without them .NET compares element by element, and may branch.) It is slow (12 MB
+of AES in a second, 90 MB of SHA-256), and no library comes to it that asks before.
 
 **Before the first of them** in a function (`FunctionLifter.Ciphers.cs`) it is checked that they are there, and not again on
 the ways on which it was. The check is a call of a small function, so that the code around it stays one block, and what

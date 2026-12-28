@@ -106,6 +106,33 @@ public class CipherTests
         uint Substitute(uint word) => steps.EncryptLast(Vector128.Create(word).AsByte(), Vector128<byte>.Zero).AsUInt32().ToScalar();
     }
 
+    /// <summary>Rounds that hand the state on with the key of the next one, or without: the same as each by itself, whatever comes last.</summary>
+    [Fact]
+    public void RoundsOneAfterTheOtherAreEachByItself()
+    {
+        var random = new Random(3);
+        for (int i = 0; i < 50; i++)
+        {
+            var values = new Vector128<byte>[5];
+            random.NextBytes(MemoryMarshal.AsBytes(values.AsSpan()));
+            var (state, first, second, third, added) = (values[0], values[1], values[2], values[3], values[4]);
+
+            var keyed = Ops.AesEncryptKeyedToNext(Ops.AesEncryptKeyedToNext(Ops.AesKeyed(state, first), first, second), second, third);
+            var expected = Ops.AesEncrypt(Ops.AesEncrypt(state, first), second);
+            Assert.Equal(Ops.AesEncrypt(expected, third), Ops.AesEncryptKeyed(keyed, third));
+            Assert.Equal(Ops.AesEncrypt(expected, third) ^ added, Ops.AesEncryptKeyedAndAdd(keyed, third, added));
+            Assert.Equal(Ops.AesEncryptLast(expected, third), Ops.AesEncryptLastKeyed(keyed, third));
+            Assert.Equal(Ops.AesEncryptLast(expected, third) ^ added, Ops.AesEncryptLastKeyedAndAdd(keyed, third, added));
+
+            keyed = Ops.AesDecryptKeyedToNext(Ops.AesDecryptKeyedToNext(Ops.AesKeyed(state, first), first, second), second, third);
+            expected = Ops.AesDecrypt(Ops.AesDecrypt(state, first), second);
+            Assert.Equal(Ops.AesDecrypt(expected, third), Ops.AesDecryptKeyed(keyed, third));
+            Assert.Equal(Ops.AesDecrypt(expected, third) ^ added, Ops.AesDecryptKeyedAndAdd(keyed, third, added));
+            Assert.Equal(Ops.AesDecryptLast(expected, third), Ops.AesDecryptLastKeyed(keyed, third));
+            Assert.Equal(Ops.AesDecryptLast(expected, third) ^ added, Ops.AesDecryptLastKeyedAndAdd(keyed, third, added));
+        }
+    }
+
     [Fact]
     public void AProductWithoutCarryIsASumOfShiftedNumbers()
     {

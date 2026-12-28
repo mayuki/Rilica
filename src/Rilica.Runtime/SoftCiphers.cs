@@ -42,6 +42,19 @@ internal static class SoftCiphers
     /// </summary>
     public static Vector128<byte> MixColumnsBack(Vector128<byte> state) => MixColumns(state ^ Double(Double(state ^ InColumn(state, 2))));
 
+    /// <summary>A round but for its key, one of the way back, and the last ones of both, in place.</summary>
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    public static void Round(ref Vector128<byte> state) => state = MixColumns(SubstituteAndShift(state));
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    public static void RoundBack(ref Vector128<byte> state) => state = MixColumnsBack(SubstituteAndShiftBack(state));
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    public static void SubstituteAndShift(ref Vector128<byte> state) => state = SubstituteAndShift(state);
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    public static void SubstituteAndShiftBack(ref Vector128<byte> state) => state = SubstituteAndShiftBack(state);
+
     /// <summary>For each byte the one that is some places after it in its column.</summary>
     private static Vector128<byte> InColumn(Vector128<byte> state, int places) =>
         ((state.AsUInt32() >>> (8 * places)) | (state.AsUInt32() << (32 - (8 * places)))).AsByte();
@@ -79,6 +92,9 @@ internal static class SoftCiphers
     }
 
     // ---- Products of polynomials ----
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    public static void MultiplyWithoutCarry(ulong left, ulong right, out Vector128<ulong> product) => product = MultiplyWithoutCarry(left, right);
 
     public static Vector128<ulong> MultiplyWithoutCarry(ulong left, ulong right)
     {
