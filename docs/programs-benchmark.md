@@ -1231,6 +1231,19 @@ Three interpreters are past the JIT's limits and compiled as several methods: SQ
 In `pcre2.words` the place where a try of the pattern returns to is a part, which is called at each of them. An estimate from the function alone
 cannot tell that. PCRE2 is not one of the script's programs: it is 10.44, `pcre2_match` with four patterns over the first MB of the input.
 
+### Threads and locks
+
+Threads that a C program starts ([Threads](design/linux-syscalls.md#threads)), on a 4-core Xeon at 2.1 GHz, against native C with glibc:
+
+| | Rilica | Native |
+|---|---:|---:|
+| Starting and joining a thread | 200 µs | 45 µs |
+| Locking and unlocking an uncontended mutex | 19 to 24 ns | 16 ns |
+| Locking and unlocking a mutex that 4 threads contend for | 235 ns | 58 ns |
+| Waking a thread through a condition variable and being woken by it | 15 µs | 11 µs |
+| Reading a clock, on one thread | 52 ns | 27 ns |
+| Reading a clock, on each of four threads | 62 ns | 30 ns |
+
 ### Compiled ahead with a measured profile
 
 Native AOT takes counts of an earlier run (`<MibcFile Include="..." />` in the project that publishes the program), by which

@@ -44,7 +44,7 @@ the rest). `Rilica.Wasi` implements those imports.
   Paths are resolved component by component and traversal outside the directory fails with `ENOTCAPABLE`. Existing host
   symlinks are followed regardless of target, and creating symlinks is disallowed—the host does not sandbox directories
   containing outward symlinks. Directory `path_rename` matches the
-  [host of Linux system calls](linux-syscalls.md#the-host-of-linux-system-calls-rilicalinuxsyscalls).
+  [host of Linux system calls](linux-syscalls.md#files-and-paths).
 - **Errors.** Host failures (missing files, out-of-bounds pointers) return `WasiErrno`. Sockets and signals return
   `ENOTSUP`.
 - **Exit.** `proc_exit` throws `WasiExitException`, which `WasiHost.Run` converts into the returned exit code without

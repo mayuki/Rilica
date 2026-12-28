@@ -16,9 +16,9 @@ In `isolated` mode, a pointer is an offset into linear memory. Each memory acces
 `Memory + (pointer & MemoryMask) + displacement` with no bounds check: `LinearMemory` reserves the entire reachable
 address space, so out-of-bounds accesses fault instead of reaching host memory. Constant layout addresses are not
 masked. `unaligned.` and `volatile.` prefixes are emitted whenever the IR requires them. Each function loads the memory
-base address and mask into locals once and caches masked pointer offsets for subsequent accesses (see "Caching masked
-pointer offsets" under [The width of a pointer](#the-width-of-a-pointer)). Programs whose memory never exceeds 4 GiB
-omit the mask.
+base address and mask into locals once and caches masked pointer offsets for subsequent accesses
+([Displacements and masked pointers](#displacements-and-masked-pointers)). Programs whose memory never exceeds 4 GiB
+omit the mask ([The width of a pointer](#the-width-of-a-pointer)).
 
 **Data prefetch.** For `llvm.prefetch` with cache type 1, the compiler converts the pointer to a host address just like
 a load and calls `Ops.Prefetch`. The hint neither reads nor writes program memory, and even a hint past the end of
@@ -66,6 +66,63 @@ allocates a single huge page. Writing the first byte beforehand (for blocks over
 source byte, omitted for `memmove` when destination starts inside source) makes the first access a write. Fills with a
 computed value are left alone because the JIT emits a write-only loop. Kernel gains are reported under
 [Speed](../kernel.md#speed) in kernel.md.
+
+### Displacements and masked pointers
+
+**Displacement factoring.** Constant `getelementptr` offsets (such as struct fields) are split out from the base pointer
+(`FunctionCompiler.PlanAddresses`), which is masked before adding the displacement:
+
+```text
+p->second                     ldarg p; ldloc mask; and; conv.u; ldloc memory; add;  ldc.i4 8; add;  ldind.i8
+```
+
+The masked base of `p` is then identical across all fields of `*p`, computed once (the JIT CSEs some cases and the
+compiler caches the rest: "Caching masked pointer offsets"), and the displacement folds into the memory-access
+instruction. Previously, each field masked `(p + 8) & mask` independently, costing 11% across twelve kernel paths. An
+indexed-plus-constant address (`&a[i].field`) used only by memory accesses omits the constant from the base and adds it
+at each access. Frame variables sit at constant offsets from the frame address, which is masked once on function entry.
+
+`(p + 8) & mask` and `(p & mask) + 8` differ only when the sum wraps past the memory span: the former wrapped into low
+memory, whereas the latter faults in the guard. Displacements are therefore factored out only when below the unmapped
+low-memory region (`CompilerOptions.UnusedLowMemory`, `--unused-low-memory`) — by default the lowest address assigned by
+the linker, capped at 64 KiB (matching Rulidot's kernel compiler). Negative displacements (e.g., from a field back to
+its enclosing struct) and larger ones are still added before masking. Setting 0 disables displacement factoring.
+
+**Caching masked pointer offsets.** `p & mask` is identical for every access through `p`, and functions reuse the same
+pointers repeatedly: in a kernel, two out of three masked accesses re-mask a pointer already masked earlier in the same
+function, and the JIT misses some in long methods. Any pointer used by two or more loads or stores (an argument or
+computed value; constant addresses and frame variables need no mask) receives a local for its masked offset
+(`FunctionCompiler.PlanKeptOffsets`): masking accesses write the local, and any access reached with the local written
+along all paths reads it instead.
+
+```text
+p->first = p->second          ldarg p; ldloc mask; and; conv.u; stloc k;  ldloc k; ldloc memory; add;
+                              ldloc k; ldloc memory; add;  ldc.i4 8; add;  ldind.i8;  stind.i8
+```
+
+- **Availability analysis.** Standard available-expressions dataflow determines which accesses read the local: a block's
+  entry set is the intersection of its predecessors' exit sets (empty at the entry block), and its exit set adds
+  pointers masked by its own loads and stores. A pointer defined in a block is killed at block entry (in a loop, the
+  local holds the previous iteration's offset). A local is allocated only if at least one access reads it.
+- **Kept across calls.** The JIT keeps the local in a callee-saved register or stack slot. Dropping cached offsets at
+  calls increased kernel instruction counts by 0.2%.
+- **Masking only.** Truncating or zero-extending a 32-bit offset is a register move handled during CPU register renaming
+  at zero latency. Caching truncated/widened offsets on a ≤4 GiB kernel ran 1.6% fewer instructions in the same cycles
+  while increasing local counts (612 methods exceeded 32 locals — blocking JIT inlining — versus 293). Those offsets are
+  therefore recomputed per access.
+- **Written by loads and stores only.** Block copies/fills and atomic operations read cached offsets but never write
+  them: they are rare and each would require the same soundness checks below.
+- **Soundness checks.** Reading an unwritten local would yield an unchecked offset, so emission verifies the plan rather
+  than trusting it blindly. An access writes the local only in straight-line code (`ILBuilder.IsStraight`: no prior jump
+  skips over it or leaves the block; the second condition of a short-circuit branch is excluded — see
+  [A branch on two conditions](compiler-codegen.md#a-branch-on-two-conditions)). Every planned write must execute before
+  block exit, or the compiler aborts with an internal error. Methods with cached offsets enable `InitLocals` (unlike
+  other methods, where every local is written before read) so any path the JIT cannot prove initialized defaults to
+  offset 0 inside linear memory. The JIT omits zeroing for locals it sees written first, adding zero instructions on a
+  kernel.
+
+For a masking kernel, offset caching reduces instruction counts by 0.8% and cycles by 0.5–1.2% across its twelve
+benchmark paths — at the limit of cycle measurement resolution ([Counted](../kernel.md#counted)).
 
 ## Addresses of the host
 
@@ -148,8 +205,8 @@ without a C library), an uncontended mutex lock/unlock takes 16 ns (native musl:
 can use .NET's allocator instead ([A `malloc` that is .NET's](linux-syscalls.md#a-malloc-that-is-nets)).
 
 Caller-owned threads do not notify the library when they exit. musl's per-thread memory is reclaimed after thread exit
-([The host of Linux system calls](linux-syscalls.md#the-host-of-linux-system-calls-rilicalinuxsyscalls)), but
-`pthread_key_create` destructors are not called and any mutex still held stays locked.
+([Threads](linux-syscalls.md#threads)), but `pthread_key_create` destructors are not called and any mutex still held
+stays locked.
 
 **Thread-local variables** (`_Thread_local`, `__thread`) give each thread its own initialized copy on first access, as
 natively. No C library is required, and musl's TLS mechanism (`__tls_get_addr`, the block behind the thread pointer) is
@@ -276,78 +333,8 @@ intrinsics support this in musl:
   parameters of one kind or a 128-bit parameter still trap. Ordinary indirect calls do not use this: enabling it
   globally slowed `qsort` by 10–20% because a non-throwing mismatch path forces the JIT to preserve registers.
 
-**Stack size.** Each thread gets at least 8 MiB; otherwise `min(32 * requested, 256 MiB)`, or `requested` if larger.
-musl defaults to 128 KiB and programs request as little as 16 KiB based on native code, whereas managed method frames
-are larger (especially before tier-1 optimization) and the JIT itself uses the same stack. Unused stack pages consume
-virtual address space rather than physical memory. Under a virtual memory limit (`ulimit -v`), each thread receives
-`max(requested, 8 MiB)`: larger stacks would restrict thread count and eventually exhaust address space for .NET itself,
-terminating the process. Deeply recursive threads may overflow there where native threads would not. If a larger stack
-is refused for another reason — such as Linux `vm.overcommit_memory = 2`, which accounts unused pages — thread creation
-retries once with `max(requested, 8 MiB)`; fewer threads can run than natively because earlier threads already hold
-large stacks. Caller-allocated stacks (`pthread_attr_setstack`) are ignored except for their size.
-
-**Linux distribution .NET builds.** On Linux distributions that build .NET against the system's libunwind (such as
-Ubuntu 26.04; Microsoft's official build bundles its own copy), the process can crash with
-`Internal CLR error. (0x80131506)` shortly after starting its first threads. This is not a program bug: libunwind 1.8
-has a first-use initialization race triggered by the CLR when handling exceptions or performing on-stack replacement in
-loops. To avoid it, the host throws and catches one exception before spawning the first thread
-(`LinuxSyscallHost.UnwindOnce`), just as `rilica` does for itself. Without this workaround, 26 of 2,000 runs starting
-16 threads simultaneously crashed; with it, none did. It takes about 1 ms and is skipped by single-threaded programs.
-In a library, it is not guaranteed to prevent the race if application threads already exist (they can hit the same path
-regardless of calling the library); applications running on affected builds that spawn many threads at once can throw
-and catch an exception up front.
-
-**Thread exit.** A thread finishes when its start function returns or `pthread_exit` is called at any depth. It runs
-cleanup handlers and TLS key destructors, removes itself from musl's list, and wakes joiners. `pthread_exit` unwinds
-using a .NET exception (`LinuxExitException`), as `exit` does in a non-process-owning program, so intervening C#
-`finally` blocks run. If a caller-owned thread invokes `pthread_exit` inside a library, that exception propagates to the
-caller and the thread keeps running.
-
-**Program exit (hosted).** Calling `exit` on any thread, or returning from `main`, terminates the program and causes
-`Run` to return the exit code. If the initial thread calls `pthread_exit`, other threads continue and the program exits
-when the last thread finishes. .NET threads cannot be killed externally: threads waiting on another thread or a timer
-wake and exit immediately, while others exit at their next syscall or [signal](linux-syscalls.md#signals) check. A
-thread blocked in a read or accept exits once that completes, and a pure compute loop never exits; program resources
-stay alive until the last thread finishes (`LinuxSyscallHost._users`), even after the host is disposed. Unhandled
-faults on a thread (traps, null dereferences) surface as exceptions from `Run`.
-
-**Program exit (standalone process, `--executable`, `--main`).** Linux terminates all threads simultaneously, so native
-threads may safely access `main`'s stack until exit without joining before `main` calls `exit`. Under .NET, compute
-threads continue running for several milliseconds during process shutdown. Therefore no thread unwinds or exits: the
-exiting thread and any thread making a subsequent syscall park in place (`HostProcess.Stay`), while the process's
-initial thread — which waits exclusively for this — resumes with the exit code (`HostProcess.End`). `ProgramStart.Run`
-returns that exit code regardless of which thread or signal ended the program, allowing custom hosts to run post-exit
-code (errors flushing host streams on shutdown throw there). (Parked threads and their stack reservations persist for
-the lifetime of the process, even if a custom host continues running.) Intervening C# callbacks that call into `exit`
-do not run `finally` blocks, matching `Environment.Exit`. A fault on any thread terminates the process immediately with
-that thread's stack trace.
-
-**Library threads.** Threads spawned by a library do not belong to any export call: they continue running after the
-export returns, as natively, until they exit on their own or the host is disposed. They are background threads and do
-not keep the process alive. Calling `exit` or faulting on them raises an unhandled exception and terminates the process.
-
-**Thread cancellation** (`pthread_cancel`) uses musl's own [signal](linux-syscalls.md#signals) (`SIGCANCEL`) to
-interrupt blocking waits. Natively, musl's handler inspects the instruction pointer to determine whether the thread is
-at a POSIX cancellation point; here, `syscall_cp.c` calls the handler directly and passes a flag instead of an address.
-Non-cancellation calls (such as `fread`, or any call while cancellation is disabled) and calls that have already
-returned partial data continue so read data is not lost; the next cancellation point terminates the thread.
-Asynchronous cancellation (`PTHREAD_CANCEL_ASYNCHRONOUS`) takes effect at the next signal check, since a managed method
-cannot be asynchronously interrupted.
-
-**Thread identity and scheduling.** `gettid` derives from .NET's `ManagedThreadId`; the initial thread of a standalone
-process uses the process PID, matching programs that check for the main thread that way. Setting the calling thread's
-name (`prctl`, `pthread_setname_np`) also sets the .NET thread's name for debuggers; naming another thread relies on
-`/proc`, which is not available. Available CPU count (`sched_getaffinity`, `sysconf`, `nproc`) matches what .NET
-reports. The current CPU can be queried but not pinned, and scheduling is
-[left to the OS](linux-syscalls.md#the-host-of-linux-system-calls-rilicalinuxsyscalls). Each thread inherits its
-parent's [signal](linux-syscalls.md#signals) mask.
-
-**Performance** on a 2.1 GHz 4-core Xeon compared against native C with glibc: thread spawn and join 200 µs (45);
-uncontended mutex lock/unlock 19–24 ns (16); 4-thread contended mutex 235 ns (58); condition-variable wake round-trip
-15 µs (11); clock query 52 ns single-threaded and 62 ns across four threads (27 and 30).
-
-CPython's `threading`, `queue`, and thread-local test suites pass as natively except for tests calling `fork` or
-`setrlimit`. So do the FFmpeg CLI with threads, llama.cpp, Valkey with four I/O threads, and libuv's thread pool.
+The host's side is described under [Threads](linux-syscalls.md#threads): stack sizes, how threads and programs end,
+cancellation, and scheduling.
 
 ## Callbacks
 
@@ -460,8 +447,8 @@ on pointer size.
 An unsigned 32-bit pointer is always below 4 GiB, and guarded memory reserves at least 4 GiB plus a 4 GiB guard region
 regardless of actual size (`LinearMemory.TryAllocateGuarded`). No masking is required — saving one operation on every
 non-constant memory access — and pointers in data are half as large. The displacement is added after zero-extending for
-the same reason it is added after masking ("Displacement factoring", later in this section): overflow lands in the guard
-region rather than wrapping to address 0.
+the same reason it is added after masking ([Displacements and masked pointers](#displacements-and-masked-pointers)):
+overflow lands in the guard region rather than wrapping to address 0.
 
 All pointer arithmetic uses the target pointer width (`ModuleCompiler.PointerType`): `getelementptr` offsets regardless
 of index width, stack frames, dynamic allocas, and variadic argument addresses. Function table indices are widened when
@@ -492,61 +479,6 @@ when configured: `Module.Initialize` and `Attach` reject any memory that exceeds
 so the host refuses to create an oversized machine, and `SetMemory` throws for an oversized memory regardless. Limits
 above 4 GiB (or none) have no effect: a kernel's default link sets 1 TiB, so kernels mask unless built for 4 GiB or
 less.
-
-**Displacement factoring.** Constant `getelementptr` offsets (such as struct fields) are split out from the base pointer
-(`FunctionCompiler.PlanAddresses`), which is masked before adding the displacement:
-
-```text
-p->second                     ldarg p; ldloc mask; and; conv.u; ldloc memory; add;  ldc.i4 8; add;  ldind.i8
-```
-
-The masked base of `p` is then identical across all fields of `*p`, computed once (the JIT CSEs some cases and the
-compiler caches the rest: "Caching masked pointer offsets"), and the displacement folds into the memory-access
-instruction. Previously, each field masked `(p + 8) & mask` independently, costing 11% across twelve kernel paths. An
-indexed-plus-constant address (`&a[i].field`) used only by memory accesses omits the constant from the base and adds it
-at each access. Frame variables sit at constant offsets from the frame address, which is masked once on function entry.
-
-`(p + 8) & mask` and `(p & mask) + 8` differ only when the sum wraps past the memory span: the former wrapped into low
-memory, whereas the latter faults in the guard. Displacements are therefore factored out only when below the unmapped
-low-memory region (`CompilerOptions.UnusedLowMemory`, `--unused-low-memory`) — by default the lowest address assigned by
-the linker, capped at 64 KiB (matching Rulidot's kernel compiler). Negative displacements (e.g., from a field back to
-its enclosing struct) and larger ones are still added before masking. Setting 0 disables displacement factoring.
-
-**Caching masked pointer offsets.** `p & mask` is identical for every access through `p`, and functions reuse the same
-pointers repeatedly: in a kernel, two out of three masked accesses re-mask a pointer already masked earlier in the same
-function, and the JIT misses some in long methods. Any pointer used by two or more loads or stores (an argument or
-computed value; constant addresses and frame variables need no mask) receives a local for its masked offset
-(`FunctionCompiler.PlanKeptOffsets`): masking accesses write the local, and any access reached with the local written
-along all paths reads it instead.
-
-```text
-p->first = p->second          ldarg p; ldloc mask; and; conv.u; stloc k;  ldloc k; ldloc memory; add;
-                              ldloc k; ldloc memory; add;  ldc.i4 8; add;  ldind.i8;  stind.i8
-```
-
-- **Availability analysis.** Standard available-expressions dataflow determines which accesses read the local: a block's
-  entry set is the intersection of its predecessors' exit sets (empty at the entry block), and its exit set adds
-  pointers masked by its own loads and stores. A pointer defined in a block is killed at block entry (in a loop, the
-  local holds the previous iteration's offset). A local is allocated only if at least one access reads it.
-- **Kept across calls.** The JIT keeps the local in a callee-saved register or stack slot. Dropping cached offsets at
-  calls increased kernel instruction counts by 0.2%.
-- **Masking only.** Truncating or zero-extending a 32-bit offset is a register move handled during CPU register renaming
-  at zero latency. Caching truncated/widened offsets on a ≤4 GiB kernel ran 1.6% fewer instructions in the same cycles
-  while increasing local counts (612 methods exceeded 32 locals — blocking JIT inlining — versus 293). Those offsets are
-  therefore recomputed per access.
-- **Written by loads and stores only.** Block copies/fills and atomic operations read cached offsets but never write
-  them: they are rare and each would require the same soundness checks below.
-- **Soundness checks.** Reading an unwritten local would yield an unchecked offset, so emission verifies the plan rather
-  than trusting it blindly. An access writes the local only in straight-line code (`ILBuilder.IsStraight`: no prior jump
-  skips over it or leaves the block; the second condition of a short-circuit branch is excluded — see
-  [A branch on two conditions](compiler-codegen.md#a-branch-on-two-conditions)). Every planned write must execute before
-  block exit, or the compiler aborts with an internal error. Methods with cached offsets enable `InitLocals` (unlike
-  other methods, where every local is written before read) so any path the JIT cannot prove initialized defaults to
-  offset 0 inside linear memory. The JIT omits zeroing for locals it sees written first, adding zero instructions on a
-  kernel.
-
-For a masking kernel, offset caching reduces instruction counts by 0.8% and cycles by 0.5–1.2% across its twelve
-benchmark paths — at the limit of cycle measurement resolution ([Counted](../kernel.md#counted)).
 
 ## The stack
 
@@ -839,111 +771,10 @@ byte-for-byte identical.
   lower `llvm.load.relative` to a load and an addition.
 
 For inline assembly in C, the compiler recognizes specific single-instruction templates used by libraries: `umaddl`
-(32×32-bit product added to 64-bit, used by xxHash), CRC instructions (used by zlib), and thread instructions (used by
-mimalloc), both described later in this section. All other inline assembly is
-[translated from machine code](aarch64.md#assembly-in-c). Clang auto-vectorizes for AArch64 by default — including
-vectors wider than hardware registers ([Vectors](compiler-codegen.md#vectors)) — with no flag needed;
-`-march=armv8-a+nosimd` disables it. Results match, and non-compute libraries perform similarly, whereas arithmetic
-loops run several times slower without SIMD ([programs-benchmark.md](../programs-benchmark.md)). Plain `char` is
-unsigned, as on all AArch64 targets.
-
-**NEON intrinsics (`arm_neon.h`)** compile as written. Clang lowers most of the header to plain IR; remaining
-`llvm.aarch64.neon.*` intrinsics are lowered to portable IR before compilation (`FunctionLowering.Neon.cs`), following
-Arm's reference semantics per element: saturating sums and products, halving adds, shifts with possibly negative counts,
-narrowing operations, integer conversions with each rounding mode, pairwise and across-vector reductions, interleaved
-structure loads and stores (load/store plus shuffles), and table lookups (`tbl`, `tbx`, using one `Shuffle` per 16 bytes
-of table). The resulting code runs on any CPU supported by .NET via JIT SIMD rather than AArch64-specific instructions.
-Reciprocal and reciprocal-square-root estimates (`FunctionLowering.NeonFloats.cs`) reproduce Arm's exact bit results
-rather than higher precision so outputs match AArch64 hardware; each uses a division and is slower than dividing
-directly. Floating-point operations always round to nearest, and the saturation flag (`FPSR.QC`) is not tracked.
-
-All baseline ARMv8-A `arm_neon.h` intrinsics are supported, including half-precision vector moves and conversions
-(`float16x4_t`: `vcvt_f16_f32`). Among optional `-march=armv8-a+…` extensions, the compiler supports: half-precision
-arithmetic (`+fp16`: `vfmaq_f16` and related intrinsics, plus scalar `arm_fp16.h`), byte dot products (`+dotprod`:
-`vdotq_s32`; `+i8mm`: `vusdotq_s32`, `vmmlaq_s32`), `vqrdmlahq_s16` and its family (`armv8.1-a`), CRC, crypto (`+crypto`:
-`vaeseq_u8`, `vmull_p64`, `vsha256hq_u32`), and SHA-3 (`+sha3`: `veor3q_u8`, `vbcaxq_u8`, `vrax1q_u64`, `vxarq_u64` —
-two or three basic operations each, also used in CRC folding). Other extensions are reported as unsupported: SHA-512,
-SM3, SM4, complex numbers, `bfloat16_t` products, and SVE. Runtime feature queries (`getauxval(AT_HWCAP)`) report the
-same capabilities that [machine code sees](aarch64.md#the-processor-that-a-program-finds). (Scalar fixed-point FP16
-conversions such as `vcvth_n_f16_s32` and `vcvth_n_s64_f16` operate on the low 16 bits — or clamp to 16-bit bounds —
-even when the integer type is 32 or 64 bits: Arm's header specification maps them all to 16-bit instructions, which
-clang emits. Upper bits are zero-filled, so `-5` becomes `65531` in an `int32_t`, matching hardware.)
-
-**Four-way byte dot products** map directly to the hardware instruction on Arm64. On x64 with AVX-VNNI, they use
-`vpdpbusd` (unsigned × signed bytes), synthesizing the other sign combinations by shifting one factor by 128 and
-subtracting the bias; without AVX-VNNI, they use two 16-bit `pmaddwd` operations (even bytes and odd bytes). Because
-.NET lacks a mixed-sign dot-product intrinsic on Arm64, the mixed variant uses two regular dot products there. Matrix
-multiplies lower to two four-way dot products on every CPU.
-
-**CRC instructions** (`crc32b`, `h`, `w`, and `x` for 8- to 64-bit data, and `crc32cb` through `crc32cx` for the
-Castagnoli polynomial) are compiled from `arm_acle.h` and single-instruction inline assembly (`InlineAssembly.TryParse`).
-Clang enables them with `-march=armv8-a+crc` (defining `__ARM_FEATURE_CRC32` for libraries that check it). They call
-runtime helpers (`Ops.Crc32.cs`) dispatched by host capability:
-
-| | AArch64 | x64 | Fallback |
-|---|---|---|---|
-| `crc32w`, `crc32x` | hardware instruction | two carryless multiplies (`Pclmulqdq`) | byte-at-a-time table |
-| `crc32b`, `crc32h` | hardware instruction | table (faster than carryless multiply for small inputs) | table |
-| `crc32cb` … `crc32cx` | hardware instruction | SSE 4.2 instruction | .NET `BitOperations.Crc32C` |
-
-On x64, `crc32x` takes about 12 cycles with a loop-carried dependency on the previous checksum. C code written for fast
-hardware `crc32x` does not slice or unroll across words. Therefore, a loop that only applies `crc32x` across memory
-words gets a pre-loop call that processes most iterations in parallel (`ChecksumLoops`, `Ops.Crc32Words`): four
-independent carryless-multiply streams fold 16-byte chunks 16 or 64 bytes forward.
-
-- The original loop stays intact. The pre-loop call processes an even number of iterations guaranteed to be followed by
-  at least one more, leaving at least one iteration for the loop. Memory bounds are never exceeded, and post-loop values
-  come from the loop's final iteration.
-- Eligibility is checked at run time (`Ops.Crc32Turns`): disabled on AArch64, without `Pclmulqdq`, and for fewer than
-  four iterations (where the loop is faster).
-- Matching loops must be a single basic block with one non-volatile, non-atomic 8-byte load advancing by 8 bytes per
-  iteration, whose loaded word feeds only the CRC, whose CRC feeds only the next iteration, and whose exit compares a
-  constant-stride counter against a loop-invariant bound. Loops with stores, calls, backward strides, intermediate CRC
-  uses, `crc32cx`, or clang unrolling are left unchanged.
-- Applied only in `--address-model host`. In linear memory, each pointer is masked, so consecutive loop addresses need
-  not be contiguous in host memory.
-
-Programs such as zlib store a 32-bit CRC in a 64-bit `unsigned long`. On AArch64 this is free because `crc32x` zeroes
-the upper 32 bits of its destination register, but the JIT does not rely on that and emits an extra zero-extension on
-the dependency chain, making the loop a third slower on an Apple M4. `ChecksumSums` therefore narrows a 64-bit
-CRC-carrying phi to 32 bits whenever every incoming value fits in 32 bits (a checksum, zero-extended value, constant,
-masked `&`, or `|`/`^` of such values). Subsequent checksums consume it directly, and other uses zero-extend it. This
-applies in both address models and only to checksum phis.
-
-zlib's CRC timings by input size are in programs-benchmark.md
-([The CRC of zlib](../programs-benchmark.md#the-crc-of-zlib)).
-
-**Thread and synchronization instructions** are supported as single-instruction inline assembly (no operands other than
-`mrs`'s result; anything else is reported) and clang intrinsics (`arm_acle.h`, `__builtin_thread_pointer`):
-
-| Instruction | Lowering |
-|---|---|
-| `yield`, `wfe`, `isb` | `Ops.Pause`: `yield` on Arm64, `pause` on x64, no-op elsewhere |
-| `sev`, `sevl`, other `arm_acle.h` hints | No-op |
-| `dmb`, `dsb` (any kind) | Full memory barrier, like `fence seq_cst` ([Atomic operations](compiler-codegen.md#atomic-operations)) |
-| `mrs x0, tpidr_el0`, `llvm.thread.pointer` | musl's thread pointer |
-
-`wfe` sleeps until another core signals an event, but may wake spuriously and is always used inside a retry loop; not
-sleeping is valid, and `sev` then has no waiter to wake. `isb` flushes the instruction pipeline (meaningless in CIL) and
-appears in spin loops only as a delay because `yield` is a no-op on many Arm CPUs. `__builtin___clear_cache`
-(`llvm.clear_cache`), which flushes caches after emitting machine code, is a no-op because no program-generated machine
-code executes here.
-
-Spin loops re-read shared state after each pause using plain loads (relying on the C compiler barrier), which the .NET
-JIT would otherwise hoist out of the loop, causing an infinite spin. `Ops.Pause` therefore includes a load barrier
-(`Volatile.ReadBarrier`), which is a no-op on x64 and `dmb ishld` on Arm64.
-
-Loops containing only a C compiler barrier (`__asm__("" ::: "memory")`, or a hint lowered to no-op) also emit
-`Volatile.ReadBarrier`, but only when multiple threads can call the program: `--address-model host` with static state
-(`ModuleCompiler.KeepsCompilerBarriers`). Elsewhere they are no-ops — a kernel has thousands of them and uses volatile
-loads for cross-thread reads, which the JIT preserves. Empty assembly templates without a `"memory"` clobber (used only
-to hide a value from the optimizer) are no-ops everywhere.
-
-On macOS, running child processes while a thread spins in such a loop can hang indefinitely due to a .NET runtime bug
-([dotnet/runtime#134669](https://github.com/dotnet/runtime/issues/134669)) that also affects C# spin loops: the signal
-used by the GC to suspend a thread making no calls can be lost if a child process exits at the same instant.
-
-The thread pointer is whatever musl's `__get_tp` returns, obtained through the sysroot helper `__rilica_get_tp` (pulled
-in by the linker when either form appears). It is unique per thread, constant for the thread's lifetime, and never 0
-(new threads attach to musl there), pointing to musl's thread structure as natively. Without musl, both forms are
-reported as unsupported. Writing `tpidr_el0` (`msr`) is unsupported.
+(32×32-bit product added to 64-bit, used by xxHash), [CRC instructions](compiler-codegen.md#crc-instructions) (used by
+zlib), and [thread instructions](compiler-codegen.md#thread-and-synchronization-instructions) (used by mimalloc). All
+other inline assembly is [translated from machine code](aarch64.md#assembly-in-c). Clang auto-vectorizes for AArch64 by
+default — including vectors wider than hardware registers ([Vectors](compiler-codegen.md#vectors)) — with no flag
+needed; `-march=armv8-a+nosimd` disables it. Results match, and non-compute libraries perform similarly, whereas
+arithmetic loops run several times slower without SIMD ([programs-benchmark.md](../programs-benchmark.md)). Plain `char`
+is unsigned, as on all AArch64 targets.

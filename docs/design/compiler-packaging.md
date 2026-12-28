@@ -269,30 +269,13 @@ All other publishing modes require the SDK anyway.
 
 Normally, a .NET application launches a CLI tool such as `ffmpeg` as a child process, communicates over pipes, and reads
 its exit code. `rilica compile --hosted NAMESPACE.CLASS` compiles such a program into a class that runs inside the
-application's own process, repeatedly and concurrently:
+application's own process, repeatedly and concurrently.
+[In-process hosted programs](../usage.md#in-process-hosted-programs---hosted) in the usage guide has the command, the
+API, and examples.
 
-```sh
-rilica compile program.bc $MUSL/lib/crt1.o $MUSL/lib/libc.a --hosted Media.Tool -o Media.Tool.dll
-```
-
-```csharp
-int exitCode = await Media.Tool.RunAsync(["-i", "in.wav", "out.flac"], cancellationToken);
-```
-
-- **Generated API.** Output is a single assembly exposing one static class and nothing else:
-
-  ```csharp
-  public static class Tool
-  {
-      public static HostedProgram Program { get; }
-      public static Task<int> RunAsync(IReadOnlyList<string> arguments, CancellationToken cancellationToken = default);
-      public static Task<int> RunAsync(ProgramOptions options, CancellationToken cancellationToken = default);
-      public static RunningProgram Start(ProgramOptions options);
-  }
-  ```
-
-  These methods mirror `HostedProgram`, allowing an application to pass around a hosted program without naming its
-  concrete type. All implementation is C# in `Rilica.LinuxSyscalls`
+- **Generated API.** Output is a single assembly exposing one static class and nothing else (`Program`, `RunAsync`, and
+  `Start`). Its methods mirror `HostedProgram`, allowing an application to pass around a hosted program without naming
+  its concrete type. All implementation is C# in `Rilica.LinuxSyscalls`
   ([A program inside of an application](linux-syscalls.md#a-program-inside-of-an-application)); none of it is generated
   IL, just as with [standalone executables](#a-program-that-starts-by-itself).
 - **Per-run state.** Each run has its own instance state (`StateMode.Instance`) holding its data image and function

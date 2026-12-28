@@ -42,18 +42,18 @@ hardware: a 6-byte big-endian header field becomes `llvm.bswap.i48`, and a bit-c
 reverses 64 bits and shifts right by 16. Products of 33 to 63 bits can exceed 64 bits, so overflow checks use 128-bit
 arithmetic.
 
-**One of two values.** A `select` emits a branch over an assignment: the false value is stored into a local, and when
+**Conditional selects.** A `select` emits a branch over an assignment: the false value is stored into a local, and when
 the condition holds, the true value overwrites it (`FunctionCompiler.EmitSelect`). The JIT lowers this to a conditional
 move only outside loops; inside loops it keeps the branch because a conditional move can serialize iterations
 (`optIfConversion`, "Skipping if-conversion inside loop"), and the JIT has no other path to emit one (some in-loop
-choices use arithmetic instead: Where values are held, A choice in a loop). This matches the code the JIT produced when
-inlining the old `Ops.Select32` helper, but everywhere: once a method hits the JIT's local limit, it stops inlining
-helpers (Inlining, The JIT's limits), which previously turned `select` into a call in the largest functions. All three
-operands are evaluated before the branch because an inline operand may be a call. 32- and 64-bit `llvm.umin`, `umax`,
-`smin`, and `smax` compile the same way, and constant-count funnel shifts (`llvm.fshl`, `fshr` with two values) compile
-to two shifts and an `or`. 8- and 16-bit min/max are branchless: the 32-bit difference is masked by its sign
-(`d = a - b; min = b + (d & (d >> 31))`). These operate on image pixels and audio samples whose ordering is
-unpredictable; a 9-point sorting filter runs in 0.35 of its previous time.
+selects use arithmetic instead: "Branchless selects in loops" under [Where values are held](#in-loops)). This matches
+the code the JIT produced when inlining the old `Ops.Select32` helper, but everywhere: once a method hits the JIT's
+local limit, it stops inlining helpers ("The JIT's limits" under [Inlining](#inlining)), which previously turned
+`select` into a call in the largest functions. All three operands are evaluated before the branch because an inline
+operand may be a call. 32- and 64-bit `llvm.umin`, `umax`, `smin`, and `smax` compile the same way, and constant-count
+funnel shifts (`llvm.fshl`, `fshr` with two values) compile to two shifts and an `or`. 8- and 16-bit min/max are
+branchless: the 32-bit difference is masked by its sign (`d = a - b; min = b + (d & (d >> 31))`). These operate on image
+pixels and audio samples whose ordering is unpredictable; a 9-point sorting filter runs in 0.35 of its previous time.
 
 The target local is the value's own local (`FunctionCompiler.TryEmitChoice`), and selected values are never evaluated
 inline at their use ([Where values are held](#where-values-are-held)). The JIT spills non-empty evaluation stacks across
@@ -221,6 +221,8 @@ settings request them.
 | Wider than `--widest-vector` (default 256 bits) | Multiple vectors of that width (the last may be narrower) |
 | `fp128`, and integers of any other width | One scalar value per element |
 
+### Representation
+
 - **Vectors narrower than their container** (`<2 x i32>`, `<3 x float>`, `<4 x i8>`) occupy the lower lanes; upper lanes
   are undefined. Element-wise ops may leave arbitrary values there, while whole-vector ops (reductions, mask extraction,
   loads, stores) inspect only the active lanes. Loads and stores access only the vector's exact bytes using
@@ -239,12 +241,18 @@ settings request them.
   vectors of `i48` in color-lookup loops, and loops over `_BitInt(12)` produce `<8 x i12>`. These compile element by
   element. Loops are no slower than scalar code when only some values use such widths, and 1.5x slower when all do
   (`_BitInt(7)`). Sub-byte widths are not loaded or stored (C never generates them).
+- **Vector storage and signatures** match other values: typed locals, or the CIL evaluation stack between producer and
+  consumer. Functions may accept and return vectors, except exports called by Rulidot's host (whose signature format has
+  no vector type).
 - **Direct calls** cover arithmetic, bitwise ops, uniform shifts, comparisons, `select`, width and integer/float
   conversions, min/max, saturating sums, `abs`, `sqrt`, roundings, `fma`, sums and other reductions, element
   extract/insert, and `shufflevector` splats, slices, concatenations, or 1- or 2-vector `Shuffle`. Container width
   changes use `GetLower`, `GetUpper`, `ToVector256Unsafe`, and similar methods. Operators are used whenever available:
   `Vector128.Add` and similar static methods are ordinary methods the JIT must inline, so in a method with hundreds of
   them it hits its inlining limit and emits calls, whereas operators are recognized directly.
+
+### Shuffles, loads, and stores
+
 - **Shuffles** are emitted per 128-bit output chunk using single-instruction patterns where possible (`ShufflePlan`,
   `Ops.VectorShuffles.cs`): interleaving (`punpckl`, `zip1`), deinterleaving (`packuswb` on masked lanes, `uzp1`),
   transposes, sliding extraction across two vectors (`palignr`, `ext`), half-vector mixes (`shufps`), and positional
@@ -260,11 +268,34 @@ settings request them.
   the upper half directly (`uxtl2`, `uaddw2`)—avoiding a cross-vector slide. Shuffles wider than 128 bits emit both
   full-width and per-128-bit code gated on `Vector256.IsHardwareAccelerated` (`EmitByWidth`), which the JIT folds at
   compile time; without hardware 256-bit vectors (such as on Arm64), `Vector256.Shuffle` falls back to a scalar loop.
+- **3- and 4-element interleaved structures** (`VectorGroups`, before lowering, while vectors are whole). Image loops
+  read 64 bytes and extract every fourth byte per color channel via full-vector shuffles, then re-interleave on store.
+  LLVM emits `ld4`/`st4` on AArch64 and tailored shuffles on x64. Here all channels are deinterleaved together in shared
+  steps: remaining operations load and store 128-bit chunks, permute lanes, and join pairs and halves (`ElementGroups`).
+  Single-point column accesses (`ld4`/`st4` of a lane) read or write 16-to-64-bit integers first (`PointLanes`). Whole
+  point loads and stores with no other uses become `Ops.VectorLoadPoints` and `Ops.VectorStorePoints`: Arm64 emits
+  `ld3`, `ld4`, `st3`, and `st4` (where shuffles took three to four times as many instructions), while other CPUs run
+  the same shuffles as before. `VectorGroups` matches clang-vectorized loops, and lowering reuses them for `arm_neon.h`
+  intrinsics, including single 3-element point stores (`st3` of a lane, `Ops.VectorStorePoint`).
 - **Adjacent 64-bit vector stores** are merged into one 128-bit store (`JoinedStores`, host-addressed mode). Many x64
   CPUs forward store data only from a single store, so loading a full coefficient row written in two halves stalls
   waiting for both (an Apple M4 does not stall and still saves an instruction). The JIT pairs consecutive stores into
   `stp`, but here the second value is computed in between. Arm64 emits a paired-register store
   (`Ops.VectorStoreHalves`); x64 combines the halves first.
+- **Single-element memory transfers** bypass general-purpose registers (`pinsrw`, lane `ld1` and `st1`) when unshared,
+  and stay in place if immediately followed by a store. Broadcast scalars are not pre-splatted into a vector.
+- **Scalar into lane 0** (4- or 8-byte loads, `insertelement` into undef) uses `CreateScalar` to zero upper lanes. The
+  upper lanes are meaningless, but Arm64 lane insertion otherwise waits on the register's previous value.
+- **Extracting lane 0 as an integer** uses `Ops.VectorFirst`, calling `Sse2.ConvertToInt32` explicitly rather than
+  `ToScalar` or `GetElement`. The .NET 10.0 x64 JIT miscompiles `Vector128.CreateScalarUnsafe(x).AsInt64().ToScalar()`
+  on a register-resident `double` to `mov rax, xmm0` (moving the wrong register); because small vectors are read as
+  floating point, unoptimized copies between variables were corrupted. .NET 11 fixes this. Variable-index `GetElement`
+  collapses to `ToScalar` when the JIT sees index 0, so small vectors shift the whole vector and extract as an integer,
+  while larger vectors read from memory (`Ops.VectorElement`). Indices are clamped within vector bounds because LLVM
+  allows out-of-bounds indices on unused results without throwing.
+
+### Narrowing, widening, and sums
+
 - **Widening idioms** (`VectorIdioms`, `Ops.VectorProducts.cs`). IR lacks a 16×16→32-bit vector multiply, expressing it
   as `mul` on widened vectors (two 32-bit multiplies on x64, ten cycles each). This pass detects and lowers them to
   16-bit multiplies (`pmullw` + `pmulhw`, or `pmaddwd`; `smull` on Arm64), along with high-half products (`pmulhw`),
@@ -273,6 +304,12 @@ settings request them.
   Sums of two products fuse into one operation (`pmaddwd` on interleaved operands; `smull` + `smlal`), including with a
   rounding constant or a subtracted second product whose constant sign can be flipped. Halving sums (with or without +1
   rounding) lower to `pavgb` or `pavgw` (`urhadd`, `uhadd`).
+- **Multi-step widening (4x or 8x)** into multiple vectors (`zext <16 x i8> to <16 x i32>`) runs in stages
+  (`FunctionLowering.ComputeInSteps`): 16 bytes → two 16-bit vectors → four 32-bit vectors, rather than extracting and
+  double-widening each quarter separately. Upper halves of 128-bit vectors widen in place (`uxtl2`, `punpckhbw` with
+  zeros), and no stage builds a >128-bit vector that the next stage would immediately split, because moving the upper
+  half of a 256-bit register costs three cycles on x64. Narrowing and narrower-element comparisons step similarly when
+  128 bits is the widest vector.
 - **Narrowing 32-bit computations to 16 bits** (`NarrowComputations`, before lowering). C promotes bytes and shorts to
   32 bits, and clang keeps 32-bit vectors when it cannot prove upper bits are zero (e.g., `abs(left - right)` for image
   edges has no known zero bits). This pass tracks per-vector value bounds and how many low bits remain exact in 16 bits.
@@ -282,6 +319,8 @@ settings request them.
   signed or unsigned 16-bit ranges. The entire subgraph between widening and truncation is narrowed together, or left
   unchanged if any consumer needs a 32-bit vector—halving vector count and replacing `pmulld` with `pmullw`. Vectors of
   128 bits or less are skipped since narrowing would not reduce vector count.
+- **Narrowing vectors wider than 128 bits** to a half, quarter, or eighth (`Ops.VectorCuts.cs`) emits one instruction
+  with AVX-512, and the runtime's `Narrow` on halves otherwise.
 - **Horizontal accumulation loops** (`ElementSums`, before lowering; `Ops.VectorSums.cs`). `sum += bytes[i]` becomes 16
   lane-wise 32-bit sums in IR, summed after the loop: each byte is widened twice and accumulated into one of four
   vectors. Because all lanes are summed at the end, lane assignment does not matter, so every 16 bytes accumulate into
@@ -291,6 +330,52 @@ settings request them.
   Only these inputs may feed the accumulator, and no intermediate lane sum may be observed. 64-bit accumulators apply
   when four terms cannot overflow 32 bits. LLVM backends do the same (`X86PartialReduction`), and from clang 22 onward,
   targets with `udot` emit `llvm.vector.partial.reduce.add` directly, compiled the same way.
+
+### Other operations
+
+- **Integer reductions** (`llvm.vector.reduce.*`) on power-of-two lane counts fold the upper half onto the lower half
+  until one lane remains; sums use `Vector128.Sum`. Floating-point min and max fold the same way using runtime vector
+  operations; any remaining lanes for non-power-of-two lengths fold one by one.
+- **Whole-vector tests** (`Ops.VectorTests.cs`): testing whether every lane is non-zero, testing shared set bits
+  (`cmtst`), and finding horizontal min/max (`umaxv`) map to single Arm64 instructions.
+- **First true lane** (`llvm.experimental.cttz.elts`, emitted by LLVM 22's vectorizer—and thus by `--lto` regardless of
+  which clang compiled the source—for early-exit search loops) lowers to the trailing-zero count of the integer bitmask.
+- **Division by a uniform constant** for 8-, 16-, or 32-bit lanes is lowered before `VectorIdioms` (`VectorDivisions`)
+  to a high-half multiply or shift, with remainder computed from the quotient. No CPU has integer vector division, and
+  clang leaves it to backends: e.g., a 9-point mean emits `udiv <8 x i16>` by 9.
+- **Multi-operation intrinsics** are expanded before wide-vector lowering (`VectorExpansions`), since operand element
+  widths may differ. Vector `lrint` and `lround` (from clang-vectorized loops) become rounding followed by saturating
+  conversion: out-of-range values clamp to the extreme integer and NaN produces 0, matching AArch64 (C leaves this
+  unspecified). Three-way comparisons (`llvm.scmp`, `llvm.ucmp`, from `(a > b) - (a < b)`) lower to the difference of
+  two masks.
+- **Hardware-specialized runtime helpers** (`Ops.VectorElements.cs`) handle per-lane variable shifts, bit counts
+  (`ctpop`, `ctlz`, `cttz`), `bitreverse`, and `round` (halfway away from zero). .NET has no `Vector128<T>` APIs for
+  these, so element-generic helpers use AVX2, AVX-512, or Arm64 instructions where supported and whole-vector fallbacks
+  otherwise. An x64 CPU without AVX2 (the Native AOT default unless overridden) only has uniform shifts: 32- and 64-bit
+  vectors shift by each lane's count in turn and combine, while 16-bit vectors multiply by powers of two from a `pshufb`
+  byte table. Shifts by the lane width or more yield 0 or the sign bit (LLVM yields poison; .NET operators take counts
+  modulo width).
+- **Fused multiply-add** (`llvm.fma`, including `vfmaq_f32` from `arm_neon.h`) is one instruction on Arm64 and x64 with
+  FMA. Native AOT compiles for non-FMA x64 by default (unless `IlcInstructionSet` is set) and treats `Fma.IsSupported`
+  as a compile-time constant, causing .NET's method to spill lanes to memory and call the C library per lane. The
+  runtime avoids this (`Ops.VectorProductsAndSums.cs`):
+  - `float` vectors multiply and add in `double`, which holds the exact product. Double-rounding (to `double` then
+    `float`) differs from single rounding only when the `double` lands midway between two floats (detectable from the
+    extra bits) or underflows into `float` subnormals; only those rare cases call the C library. Scalar `float` calls
+    the C library directly: glibc dispatches dynamically to hardware FMA, which is faster than conversions and checks.
+  - `double` FMA whose factors are both `float` values or integers up to 24 bits also has an exact product, so plain
+    multiply-and-add yields the same result and .NET's `MultiplyAddEstimate` is exact. `FloatsAsDoubles.cs` detects
+    these, including across loop-carried vector shifts (as in FLAC autocorrelation).
+  - Other `double` values call the C library in registers.
+- **Element-by-element lowering** (`FunctionLowering`) handles operations no CPU vectorizes: non-constant integer
+  division and remainder, `frem`, 64-bit integer-to-`float` conversions (going through `double` would round twice), and
+  vectorized C library functions (`llvm.pow.v2f64`, from clang-vectorized loops). Ordered floating-point reductions
+  (`llvm.vector.reduce.fadd`) round after each lane sequentially and also compile as a scalar chain. Previously these
+  used runtime loops taking vector addresses (retained in `Ops.Vectors.cs` for older assemblies, no longer emitted): a
+  4-product sum was a call plus a switch loop, ~40 instructions instead of 4.
+
+### Arm64 instructions
+
 - **Arm64 single-instruction fusions** (`FusedOperations`, final vector pass; `Ops.VectorFusions.cs`,
   `Ops.VectorNeon.cs`). Most extra instructions in `arm_neon.h` programs vs. native code came from unfused steps:
   widening add/sub/mul/shift (`uaddw`, `usubl2`, `umull`, `ushll`), multiply-add and shift-add (`mla`, `smlal`, `usra`),
@@ -324,77 +409,40 @@ settings request them.
   optimizing methods above 2,000 blocks, so an unsplittable block emits at most one sixth that many guards and uses the
   fallback for the rest. Across all 3,512 vector-in/vector-out functions of `arm_neon.h` tested individually, Arm64 runs
   7,423 instructions vs. 14,204 before (3,921 native).
-- **Whole-vector tests** (`Ops.VectorTests.cs`): testing whether every lane is non-zero, testing shared set bits
-  (`cmtst`), and finding horizontal min/max (`umaxv`) map to single Arm64 instructions.
-- **3- and 4-element interleaved structures** (`VectorGroups`, before lowering, while vectors are whole). Image loops
-  read 64 bytes and extract every fourth byte per color channel via full-vector shuffles, then re-interleave on store.
-  LLVM emits `ld4`/`st4` on AArch64 and tailored shuffles on x64. Here all channels are deinterleaved together in shared
-  steps: remaining operations load and store 128-bit chunks, permute lanes, and join pairs and halves (`ElementGroups`).
-  Single-point column accesses (`ld4`/`st4` of a lane) read or write 16-to-64-bit integers first (`PointLanes`). Whole
-  point loads and stores with no other uses become `Ops.VectorLoadPoints` and `Ops.VectorStorePoints`: Arm64 emits
-  `ld3`, `ld4`, `st3`, and `st4` (where shuffles took three to four times as many instructions), while other CPUs run
-  the same shuffles as before. `VectorGroups` matches clang-vectorized loops, and lowering reuses them for `arm_neon.h`
-  intrinsics, including single 3-element point stores (`st3` of a lane, `Ops.VectorStorePoint`).
-- **Single-element memory transfers** bypass general-purpose registers (`pinsrw`, lane `ld1` and `st1`) when unshared,
-  and stay in place if immediately followed by a store. Broadcast scalars are not pre-splatted into a vector.
-- **Division by a uniform constant** for 8-, 16-, or 32-bit lanes is lowered before `VectorIdioms` (`VectorDivisions`)
-  to a high-half multiply or shift, with remainder computed from the quotient. No CPU has integer vector division, and
-  clang leaves it to backends: e.g., a 9-point mean emits `udiv <8 x i16>` by 9.
-- **Multi-operation intrinsics** are expanded before wide-vector lowering (`VectorExpansions`), since operand element
-  widths may differ. Vector `lrint` and `lround` (from clang-vectorized loops) become rounding followed by saturating
-  conversion: out-of-range values clamp to the extreme integer and NaN produces 0, matching AArch64 (C leaves this
-  unspecified). Three-way comparisons (`llvm.scmp`, `llvm.ucmp`, from `(a > b) - (a < b)`) lower to the difference of
-  two masks.
-- **Narrowing vectors wider than 128 bits** to a half, quarter, or eighth (`Ops.VectorCuts.cs`) emits one instruction
-  with AVX-512, and the runtime's `Narrow` on halves otherwise.
-- **Multi-step widening (4x or 8x)** into multiple vectors (`zext <16 x i8> to <16 x i32>`) runs in stages
-  (`FunctionLowering.ComputeInSteps`): 16 bytes → two 16-bit vectors → four 32-bit vectors, rather than extracting and
-  double-widening each quarter separately. Upper halves of 128-bit vectors widen in place (`uxtl2`, `punpckhbw` with
-  zeros), and no stage builds a >128-bit vector that the next stage would immediately split, because moving the upper
-  half of a 256-bit register costs three cycles on x64. Narrowing and narrower-element comparisons step similarly when
-  128 bits is the widest vector.
-- **Scalar into lane 0** (4- or 8-byte loads, `insertelement` into undef) uses `CreateScalar` to zero upper lanes. The
-  upper lanes are meaningless, but Arm64 lane insertion otherwise waits on the register's previous value.
-- **Extracting lane 0 as an integer** uses `Ops.VectorFirst`, calling `Sse2.ConvertToInt32` explicitly rather than
-  `ToScalar` or `GetElement`. The .NET 10.0 x64 JIT miscompiles `Vector128.CreateScalarUnsafe(x).AsInt64().ToScalar()`
-  on a register-resident `double` to `mov rax, xmm0` (moving the wrong register); because small vectors are read as
-  floating point, unoptimized copies between variables were corrupted. .NET 11 fixes this. Variable-index `GetElement`
-  collapses to `ToScalar` when the JIT sees index 0, so small vectors shift the whole vector and extract as an integer,
-  while larger vectors read from memory (`Ops.VectorElement`). Indices are clamped within vector bounds because LLVM
-  allows out-of-bounds indices on unused results without throwing.
-- **Hardware-specialized runtime helpers** (`Ops.VectorElements.cs`) handle per-lane variable shifts, bit counts
-  (`ctpop`, `ctlz`, `cttz`), `bitreverse`, and `round` (halfway away from zero). .NET has no `Vector128<T>` APIs for
-  these, so element-generic helpers use AVX2, AVX-512, or Arm64 instructions where supported and whole-vector fallbacks
-  otherwise. An x64 CPU without AVX2 (the Native AOT default unless overridden) only has uniform shifts: 32- and 64-bit
-  vectors shift by each lane's count in turn and combine, while 16-bit vectors multiply by powers of two from a `pshufb`
-  byte table. Shifts by the lane width or more yield 0 or the sign bit (LLVM yields poison; .NET operators take counts
-  modulo width).
-- **Fused multiply-add** (`llvm.fma`, including `vfmaq_f32` from `arm_neon.h`) is one instruction on Arm64 and x64 with
-  FMA. Native AOT compiles for non-FMA x64 by default (unless `IlcInstructionSet` is set) and treats `Fma.IsSupported`
-  as a compile-time constant, causing .NET's method to spill lanes to memory and call the C library per lane. The
-  runtime avoids this (`Ops.VectorProductsAndSums.cs`):
-  - `float` vectors multiply and add in `double`, which holds the exact product. Double-rounding (to `double` then
-    `float`) differs from single rounding only when the `double` lands midway between two floats (detectable from the
-    extra bits) or underflows into `float` subnormals; only those rare cases call the C library. Scalar `float` calls
-    the C library directly: glibc dispatches dynamically to hardware FMA, which is faster than conversions and checks.
-  - `double` FMA whose factors are both `float` values or integers up to 24 bits also has an exact product, so plain
-    multiply-and-add yields the same result and .NET's `MultiplyAddEstimate` is exact. `FloatsAsDoubles.cs` detects
-    these, including across loop-carried vector shifts (as in FLAC autocorrelation).
-  - Other `double` values call the C library in registers.
-- **Element-by-element lowering** (`FunctionLowering`) handles operations no CPU vectorizes: non-constant integer
-  division and remainder, `frem`, 64-bit integer-to-`float` conversions (going through `double` would round twice), and
-  vectorized C library functions (`llvm.pow.v2f64`, from clang-vectorized loops). Ordered floating-point reductions
-  (`llvm.vector.reduce.fadd`) round after each lane sequentially and also compile as a scalar chain. Previously these
-  used runtime loops taking vector addresses (retained in `Ops.Vectors.cs` for older assemblies, no longer emitted): a
-  4-product sum was a call plus a switch loop, ~40 instructions instead of 4.
-- **Integer reductions** (`llvm.vector.reduce.*`) on power-of-two lane counts fold the upper half onto the lower half
-  until one lane remains; sums use `Vector128.Sum`. Floating-point min and max fold the same way using runtime vector
-  operations; any remaining lanes for non-power-of-two lengths fold one by one.
-- **Vector storage and signatures** match other values: typed locals, or the CIL evaluation stack between producer and
-  consumer. Functions may accept and return vectors, except exports called by Rulidot's host (whose signature format has
-  no vector type).
-- **First true lane** (`llvm.experimental.cttz.elts`, emitted by LLVM 22's vectorizer—and thus by `--lto` regardless of
-  which clang compiled the source—for early-exit search loops) lowers to the trailing-zero count of the integer bitmask.
+
+### NEON intrinsics
+
+The intrinsics of `arm_neon.h` compile as written. Clang lowers most of the header to plain IR; remaining
+`llvm.aarch64.neon.*` intrinsics are lowered to portable IR before compilation (`FunctionLowering.Neon.cs`), following
+Arm's reference semantics per element: saturating sums and products, halving adds, shifts with possibly negative counts,
+narrowing operations, integer conversions with each rounding mode, pairwise and across-vector reductions, interleaved
+structure loads and stores (load/store plus shuffles), and table lookups (`tbl`, `tbx`, using one `Shuffle` per 16 bytes
+of table). The resulting code runs on any CPU supported by .NET via JIT SIMD rather than AArch64-specific instructions.
+Reciprocal and reciprocal-square-root estimates (`FunctionLowering.NeonFloats.cs`) reproduce Arm's exact bit results
+rather than higher precision so outputs match AArch64 hardware; each uses a division and is slower than dividing
+directly. Floating-point operations always round to nearest, and the saturation flag (`FPSR.QC`) is not tracked.
+
+All baseline ARMv8-A `arm_neon.h` intrinsics are supported, including half-precision vector moves and conversions
+(`float16x4_t`: `vcvt_f16_f32`). Among optional `-march=armv8-a+…` extensions, the compiler supports: half-precision
+arithmetic (`+fp16`: `vfmaq_f16` and related intrinsics, plus scalar `arm_fp16.h`), byte dot products (`+dotprod`:
+`vdotq_s32`; `+i8mm`: `vusdotq_s32`, `vmmlaq_s32`), `vqrdmlahq_s16` and its family (`armv8.1-a`), CRC, crypto
+(`+crypto`: `vaeseq_u8`, `vmull_p64`, `vsha256hq_u32`), and SHA-3 (`+sha3`: `veor3q_u8`, `vbcaxq_u8`, `vrax1q_u64`,
+`vxarq_u64` — two or three basic operations each, also used in CRC folding). Other extensions are reported as
+unsupported: SHA-512, SM3, SM4, complex numbers, `bfloat16_t` products, and SVE. Runtime feature queries
+(`getauxval(AT_HWCAP)`) report the same capabilities that
+[machine code sees](aarch64.md#the-processor-that-a-program-finds). (Scalar fixed-point FP16 conversions such as
+`vcvth_n_f16_s32` and `vcvth_n_s64_f16` operate on the low 16 bits — or clamp to 16-bit bounds — even when the integer
+type is 32 or 64 bits: Arm's header specification maps them all to 16-bit instructions, which clang emits. Upper bits
+are zero-filled, so `-5` becomes `65531` in an `int32_t`, matching hardware.)
+
+**Four-way byte dot products** map directly to the hardware instruction on Arm64. On x64 with AVX-VNNI, they use
+`vpdpbusd` (unsigned × signed bytes), synthesizing the other sign combinations by shifting one factor by 128 and
+subtracting the bias; without AVX-VNNI, they use two 16-bit `pmaddwd` operations (even bytes and odd bytes). Because
+.NET lacks a mixed-sign dot-product intrinsic on Arm64, the mixed variant uses two regular dot products there. Matrix
+multiplies lower to two four-way dot products on every CPU.
+
+### Vector width
+
 - **Vectors wider than `--widest-vector`** (e.g., `<16 x i64>` from 16-wide byte loops with 64-bit indices, or
   `<64 x i64>` for 64 bytes at once) are split before compilation (`FunctionLowering`) like aggregate leaves, hiding
   them from later passes. Parameters, return values, loads, stores, phis, and whole-vector `select` split into 256-bit
@@ -416,6 +464,8 @@ settings request them.
   | Native AOT on x64 | 128, since wider vectors are disabled unless `IlcInstructionSet` enables them: 0.76x as long as 512 on `image` paths, 0.92x on libwebp |
   | On Arm64 | 128 (its hardware width) |
 
+### Vector limitations
+
 Unsupported and reported as errors: masked loads, stores, and gathers (`llvm.masked.*`), loading/storing or
 creating-from-integer `i1` vectors, non-standard element widths (`<4 x i24>`), scalable vectors (`<vscale x 4 x i32>`,
 SVE), and non-element-wise intrinsics on vectors wider than `--widest-vector` (`llvm.vector.splice`,
@@ -430,6 +480,46 @@ Known limitations:
 - **Missing Arm64 instructions:** 3- and 4-vector `tbl`, `addhn`, and lane `ld3`.
 - **Loop address stepping:** advancing a pointer (`p += 3`) instead of recomputing from the loop counter each iteration.
   LLVM's backend does this after IR, whereas the JIT handles only constant-scaled counters with no other terms.
+
+## CRC instructions
+
+The CRC instructions (`crc32b`, `h`, `w`, and `x` for 8- to 64-bit data, and `crc32cb` through `crc32cx` for the
+Castagnoli polynomial) are compiled from `arm_acle.h` and single-instruction inline assembly
+(`InlineAssembly.TryParse`). Clang enables them with `-march=armv8-a+crc` (defining `__ARM_FEATURE_CRC32` for libraries
+that check it). They call runtime helpers (`Ops.Crc32.cs`) dispatched by host capability:
+
+| | AArch64 | x64 | Fallback |
+|---|---|---|---|
+| `crc32w`, `crc32x` | hardware instruction | two carryless multiplies (`Pclmulqdq`) | byte-at-a-time table |
+| `crc32b`, `crc32h` | hardware instruction | table (faster than carryless multiply for small inputs) | table |
+| `crc32cb` … `crc32cx` | hardware instruction | SSE 4.2 instruction | .NET `BitOperations.Crc32C` |
+
+On x64, `crc32x` takes about 12 cycles with a loop-carried dependency on the previous checksum. C code written for fast
+hardware `crc32x` does not slice or unroll across words. Therefore, a loop that only applies `crc32x` across memory
+words gets a pre-loop call that processes most iterations in parallel (`ChecksumLoops`, `Ops.Crc32Words`): four
+independent carryless-multiply streams fold 16-byte chunks 16 or 64 bytes forward.
+
+- The original loop stays intact. The pre-loop call processes an even number of iterations guaranteed to be followed by
+  at least one more, leaving at least one iteration for the loop. Memory bounds are never exceeded, and post-loop values
+  come from the loop's final iteration.
+- Eligibility is checked at run time (`Ops.Crc32Turns`): disabled on AArch64, without `Pclmulqdq`, and for fewer than
+  four iterations (where the loop is faster).
+- Matching loops must be a single basic block with one non-volatile, non-atomic 8-byte load advancing by 8 bytes per
+  iteration, whose loaded word feeds only the CRC, whose CRC feeds only the next iteration, and whose exit compares a
+  constant-stride counter against a loop-invariant bound. Loops with stores, calls, backward strides, intermediate CRC
+  uses, `crc32cx`, or clang unrolling are left unchanged.
+- Applied only in `--address-model host`. In linear memory, each pointer is masked, so consecutive loop addresses need
+  not be contiguous in host memory.
+
+Programs such as zlib store a 32-bit CRC in a 64-bit `unsigned long`. On AArch64 this is free because `crc32x` zeroes
+the upper 32 bits of its destination register, but the JIT does not rely on that and emits an extra zero-extension on
+the dependency chain, making the loop a third slower on an Apple M4. `ChecksumSums` therefore narrows a 64-bit
+CRC-carrying phi to 32 bits whenever every incoming value fits in 32 bits (a checksum, zero-extended value, constant,
+masked `&`, or `|`/`^` of such values). Subsequent checksums consume it directly, and other uses zero-extend it. This
+applies in both address models and only to checksum phis.
+
+zlib's CRC timings by input size are in programs-benchmark.md
+([The CRC of zlib](../programs-benchmark.md#the-crc-of-zlib)).
 
 ## Inlining
 
@@ -458,11 +548,11 @@ the plan runs after all method bodies are compiled.
 
 - Methods with more than 32 locals are never inlined (33 were rejected, and the same is assumed for parameters), so they
   are not marked for inlining.
-- A compiled method may use up to 90% of the JIT's tracked-local capacity (922 of 1,024: `lvaHaveManyLocals(0.9f)` during
-  inlining), counting inlined locals, argument temporaries, and JIT-generated temporaries. Past that point, the JIT
-  inlines *nothing* else into that method—including runtime helpers—turning helper operations into calls (`select` and
-  min/max avoid helpers for this reason: One of two values). This is the limit actually reached; the JIT's inlining time
-  budget ("inline exceeds budget") was never hit.
+- A compiled method may use up to 90% of the JIT's tracked-local capacity (922 of 1,024: `lvaHaveManyLocals(0.9f)`
+  during inlining), counting inlined locals, argument temporaries, and JIT-generated temporaries. Past that point, the
+  JIT inlines *nothing* else into that method—including runtime helpers—turning helper operations into calls (`select`
+  and min/max avoid helpers for this reason: "Conditional selects" under [Values](#values)). This is the limit actually
+  reached; the JIT's inlining time budget ("inline exceeds budget") was never hit.
 
 Method local counts are estimated from JIT event traces (`MethodJitInliningFailed` with reason, under
 `DOTNET_EventPipeConfig=Microsoft-Windows-DotNETRuntime:0x1010:5`): the method's own locals and parameters, plus 3 per
@@ -543,21 +633,60 @@ Floating-point loops compare raw bits because `NaN != NaN` would loop indefinite
 In single-threaded mode, `cmpxchg` compiles to a load, a conditional branch on comparison, and a store on the equal
 branch ([A branch on a comparison](#a-branch-on-a-comparison)).
 
+### Thread and synchronization instructions
+
+Thread and synchronization instructions are supported as single-instruction inline assembly (no operands other than
+`mrs`'s result; anything else is reported) and clang intrinsics (`arm_acle.h`, `__builtin_thread_pointer`):
+
+| Instruction | Lowering |
+|---|---|
+| `yield`, `wfe`, `isb` | `Ops.Pause`: `yield` on Arm64, `pause` on x64, no-op elsewhere |
+| `sev`, `sevl`, other `arm_acle.h` hints | No-op |
+| `dmb`, `dsb` (any kind) | Full memory barrier, like `fence seq_cst` ([Atomic operations](#atomic-operations)) |
+| `mrs x0, tpidr_el0`, `llvm.thread.pointer` | musl's thread pointer |
+
+`wfe` sleeps until another core signals an event, but may wake spuriously and is always used inside a retry loop; not
+sleeping is valid, and `sev` then has no waiter to wake. `isb` flushes the instruction pipeline (meaningless in CIL) and
+appears in spin loops only as a delay because `yield` is a no-op on many Arm CPUs. `__builtin___clear_cache`
+(`llvm.clear_cache`), which flushes caches after emitting machine code, is a no-op because no program-generated machine
+code executes here.
+
+Spin loops re-read shared state after each pause using plain loads (relying on the C compiler barrier), which the .NET
+JIT would otherwise hoist out of the loop, causing an infinite spin. `Ops.Pause` therefore includes a load barrier
+(`Volatile.ReadBarrier`), which is a no-op on x64 and `dmb ishld` on Arm64.
+
+Loops containing only a C compiler barrier (`__asm__("" ::: "memory")`, or a hint lowered to no-op) also emit
+`Volatile.ReadBarrier`, but only when multiple threads can call the program: `--address-model host` with static state
+(`ModuleCompiler.KeepsCompilerBarriers`). Elsewhere they are no-ops — a kernel has thousands of them and uses volatile
+loads for cross-thread reads, which the JIT preserves. Empty assembly templates without a `"memory"` clobber (used only
+to hide a value from the optimizer) are no-ops everywhere.
+
+On macOS, running child processes while a thread spins in such a loop can hang indefinitely due to a .NET runtime bug
+([dotnet/runtime#134669](https://github.com/dotnet/runtime/issues/134669)) that also affects C# spin loops: the signal
+used by the GC to suspend a thread making no calls can be lost if a child process exits at the same instant.
+
+The thread pointer is whatever musl's `__get_tp` returns, obtained through the sysroot helper `__rilica_get_tp` (pulled
+in by the linker when either form appears). It is unique per thread, constant for the thread's lifetime, and never 0
+(new threads attach to musl there), pointing to musl's thread structure as natively. Without musl, both forms are
+reported as unsupported. Writing `tpidr_el0` (`msr`) is unsupported.
+
 ## Where values are held
 
 Methods should minimize locals: the JIT tracks a fixed number well and optimizes the rest poorly.
 
-- **On the stack.** A single-use value in the same block is evaluated inline at its use unless an intervening
+### At their uses
+
+- **On the evaluation stack.** A single-use value in the same block is evaluated inline at its use unless an intervening
   instruction could interfere: loads do not cross writes, calls do not cross reads or writes, and barriers block
   everything. Nesting is capped at 100 values (`MaxDepth`) before allocating a local, because the compiler recurses on
   its own stack and chains of 10,000 additions overflowed it.
-- **Nowhere.** Unused pure instructions are omitted along with their inline operands. Side-effecting instructions
+- **Unused values.** Unused pure instructions are omitted along with their inline operands. Side-effecting instructions
   (calls, volatile loads, atomic loads) remain in place with their result discarded. Unused operands of an instruction
   (`LeavesOut`) are also dropped—such as the condition of a branch whose targets are identical, or an index into
   zero-sized elements. Optimized IR rarely contains these, while clang `-O0` produces many (e.g., `(void)!write(…)`
   leaves an unused comparison).
-- **At each use.** IR defines a value once, often far from its uses. In host-addressed mode, four cheap kinds are
-  recomputed at each use (`ValuesAtUses`): comparisons, low 32-bit truncations, 64-bit pointer/integer casts, and
+- **Recomputed at each use.** IR defines a value once, often far from its uses. In host-addressed mode, four cheap kinds
+  are recomputed at each use (`ValuesAtUses`): comparisons, low 32-bit truncations, 64-bit pointer/integer casts, and
   pointer-plus-constant offsets. None costs more than a copy: branches compare directly, 32-bit subregisters come free
   with 64-bit registers, pointers are integers, and pointer-plus-constant is one `lea`. (Holding both a pointer and its
   integer puts one value in two registers; when the pointer is no longer needed, keeping only its integer avoids
@@ -572,41 +701,44 @@ Methods should minimize locals: the JIT tracks a fixed number well and optimizes
   phis from the same predecessor are computed once there. This cuts instructions by one ninth for bzip2 compression, 2
   to 6% for Zstandard and SQLite, and similarly for zlib. It is disabled in linear memory, where a base address shared
   by nearby accesses is masked once.
-- **In each access.** Element addresses (`&p[i]`) that are both loaded and stored (such as `count[symbol]++`) are also
-  recomputed per access by `ValuesAtUses` (like CodeGenPrepare): hardware loads fold base and scaled index
-  (`ldr w5, [x0, x3, lsl #2]`), whereas holding the address adds an instruction. Because this keeps the index (and
-  extends the base pointer's lifetime) instead of the address, it applies only when the element size matches the access
-  size, the pointer is already needed there for something else, and the block has no more live-in integers and pointers
-  than fit in registers (`MostHeld`): LZ4's best compression ran 3% more instructions with 35 to 42 live-ins. On Arm64,
-  progressive JPEG decode runs 3.2% fewer instructions, Zstandard and Brotli 1 to 2%, OpenJPEG 1.2%, and Zstandard's
-  byte-counting loop drops to 0.86x instructions.
-- **Before the loop.** Static table addresses indexed inside loops (`TablesBeforeLoops`, host-addressed mode):
-  `crc_table[k][byte]` sits at a constant distance from the program's data base register. x64 loads
-  `[data + 4 * index + distance]`, whereas Arm64 lacks that addressing mode and adds `distance` separately, which the
-  JIT fails to hoist because it places `distance` after the index (`fgMorphSmpOp`). The table address is therefore
-  hoisted to the end of the last block dominating all entries into the loop on Arm64 only (elsewhere it would waste a
-  register). Because one assembly runs on all CPUs, each lookup computes
-  `hoisted * AdvSimd.IsSupported + computed * !AdvSimd.IsSupported`; the JIT folds the constant during import and drops
-  the zeroed term. Hoisting applies while loop blocks have at most 26 live-in integers and pointers including hoisted
-  addresses (at 29, xz ran 4% more instructions), and at most 10 for blocks with calls when the loop calls frequently.
-  On an Apple M4, zlib's CRC-32 takes 0.76 of its time, xz's 0.89, and WebP's encoder 0.99; LAME runs 1 to 5% fewer
-  instructions. x64 machine code is identical except in a few methods. When the JIT does not optimize (tier 0, and
-  methods past its limits), both products run on every lookup.
-- **In the branch that uses it.** Values used on only one side of a branch are sunk into that branch
-  (`ValuesInBranches`, host-addressed mode)—specifically, to the deepest block dominating all uses, unless that block is
-  in a loop the value is not in or is reached by every path. This mirrors LLVM's MachineSink (which the JIT lacks),
-  undoing eager hoisting for combined conditions or shared paths; loop values used only after the loop sink out of it. A
-  load sinks across one branch if nothing writes after it in its block. On Arm64, LZ4 runs 2.8% fewer instructions and
-  Zstandard 1.7% (both test several match candidates that usually miss). Sinking extends operand lifetimes; skipping
-  sinks that used more registers gave no improvement.
-- **Not at all.** Loads from immutable (`constant`) globals at known offsets are folded directly into code
+- **Element addresses in each access.** Element addresses (`&p[i]`) that are both loaded and stored (such as
+  `count[symbol]++`) are also recomputed per access by `ValuesAtUses` (like CodeGenPrepare): hardware loads fold base
+  and scaled index (`ldr w5, [x0, x3, lsl #2]`), whereas holding the address adds an instruction. Because this keeps the
+  index (and extends the base pointer's lifetime) instead of the address, it applies only when the element size matches
+  the access size, the pointer is already needed there for something else, and the block has no more live-in integers
+  and pointers than fit in registers (`MostHeld`): LZ4's best compression ran 3% more instructions with 35 to 42
+  live-ins. On Arm64, progressive JPEG decode runs 3.2% fewer instructions, Zstandard and Brotli 1 to 2%, OpenJPEG 1.2%,
+  and Zstandard's byte-counting loop drops to 0.86x instructions.
+- **Sunk into a branch.** Values used on only one side of a branch are sunk into that branch (`ValuesInBranches`,
+  host-addressed mode)—specifically, to the deepest block dominating all uses, unless that block is in a loop the value
+  is not in or is reached by every path. This mirrors LLVM's MachineSink (which the JIT lacks), undoing eager hoisting
+  for combined conditions or shared paths; loop values used only after the loop sink out of it. A load sinks across one
+  branch if nothing writes after it in its block. On Arm64, LZ4 runs 2.8% fewer instructions and Zstandard 1.7% (both
+  test several match candidates that usually miss). Sinking extends operand lifetimes; skipping sinks that used more
+  registers gave no improvement.
+- **Constant loads.** Loads from immutable (`constant`) globals at known offsets are folded directly into code
   (`ConstantsInPlace`). LLVM does this within one file, but C library coefficients for `pow`, `exp`, and `log` live in
   separate files; here the whole program is visible. The JIT embeds such constants in one instruction or immediate
   operand, whereas Arm64 otherwise builds the variable's address first. Integers needing more than two instructions on
   Arm64, addresses (known only at load time), non-numeric data (whose bits need not be preserved), and variables with a
   custom section stay as loads. On Arm64, musl's `pow` runs 6 to 11% fewer instructions and `exp` 12% fewer.
-- **An index that leads to the next.** Pointer-chasing loops such as zlib's match search (`cur = prev[cur & mask]`)
-  wait serially on each load. Arm64 folds 32-bit index extension and scaling into the load, and the JIT uses it when the
+
+### In loops
+
+- **Table addresses before the loop.** Static table addresses indexed inside loops (`TablesBeforeLoops`, host-addressed
+  mode): `crc_table[k][byte]` sits at a constant distance from the program's data base register. x64 loads
+  `[data + 4 * index + distance]`, whereas Arm64 lacks that addressing mode and adds `distance` separately, which the
+  JIT fails to hoist because it places `distance` after the index (`fgMorphSmpOp`). The table address is therefore
+  hoisted to the end of the last block dominating all entries into the loop on Arm64 only (elsewhere it would waste a
+  register). Because one assembly runs on all CPUs, each lookup computes `hoisted * AdvSimd.IsSupported + computed *
+  !AdvSimd.IsSupported`; the JIT folds the constant during import and drops the zeroed term. Hoisting applies while loop
+  blocks have at most 26 live-in integers and pointers including hoisted addresses (at 29, xz ran 4% more instructions),
+  and at most 10 for blocks with calls when the loop calls frequently. On an Apple M4, zlib's CRC-32 takes 0.76 of its
+  time, xz's 0.89, and WebP's encoder 0.99; LAME runs 1 to 5% fewer instructions. x64 machine code is identical except
+  in a few methods. When the JIT does not optimize (tier 0, and methods past its limits), both products run on every
+  lookup.
+- **Pointer-chasing indices.** Pointer-chasing loops such as zlib's match search (`cur = prev[cur & mask]`) wait
+  serially on each load. Arm64 folds 32-bit index extension and scaling into the load, and the JIT uses it when the
   index is the second operand of the addition—but the JIT swaps operands to evaluate the more register-heavy side first,
   turning `cur & mask` into a separate `ubfiz` stalling every iteration. Local indices are not swapped, so the index is
   stored into the same local the load will overwrite (`TryEmitElementAddress`), whose old value was just consumed. To
@@ -614,7 +746,7 @@ Methods should minimize locals: the JIT tracks a fixed number well and optimizes
   (`conv.ovf.u8.un; pop`—32-to-64-bit unsigned conversion, which cannot overflow) is placed between them. Applied only
   in host-addressed mode when source and destination locals match; elsewhere it saved a non-critical instruction while
   adding one on x64.
-- **A product of a loop's counter.** Innermost-loop multiples of a loop counter (`&p[i * 3]`, or a field of 24-byte
+- **Loop-counter strength reduction.** Innermost-loop multiples of a loop counter (`&p[i * 3]`, or a field of 24-byte
   `a[i]`) are strength-reduced to loop variables incremented by the stride each iteration (`SteppedProducts`, analogous
   to LLVM loop strength reduction). Factors of 1, 2, 4, and 8 fold into loads and other powers of two are shifts, while
   other factors need a 3-cycle multiply on 2 or 3 execution units. The JIT's `StrengthReductionContext` only handles
@@ -623,14 +755,41 @@ Methods should minimize locals: the JIT tracks a fixed number well and optimizes
   SQLite and libwebp on an Apple M4. Therefore this pass handles products only, at most four per loop, excluding loops
   with calls or needing more than 16 preheader instructions (shared subexpressions are computed once). Host-addressed
   mode only: linear memory masks every access anyway.
-- **A product without its lower bits.** Speech and audio fixed-point filters compute `(int)(((long)a * b) >> 16)` in
-  serial chains. Arm64 fuses widening and multiplication into `smull` when both operands are widened inside the product,
-  but the JIT hoists loop-invariant widening out of the loop (unpreventable in CIL), leaving separate widening, 64-bit
+- **Branchless selects in loops.** The JIT emits conditional select instructions (`csel`, `cmov`) only outside loops
+  ([Conditional selects](#values)), skipping every block that can reach itself. Every in-loop `select` thus remained a
+  branch, costing up to ~50 instructions on data-dependent mispredictions. In host-addressed mode, `ChoicesWithoutJumps`
+  computes `b + ((a - b) & mask)` instead (for integers up to 32 bits, `mask` is the sign of their 64-bit difference).
+  Because this adds two or three instructions over a well-predicted branch, it applies only to cheap, data-dependent
+  cases: absolute value (`llvm.abs`), value-or-zero, two constants, and two pointers where one is loop-invariant (e.g.,
+  compressors searching either half of a window). The difference is hoisted before loops invariant in both operands;
+  when only an offset into the chosen pointer is accessed, that offset is applied to the base and the masked delta
+  added. Min and max stay branches (making them branchless with 65535 slowed LZ4's best compression by 1.7%), as do two
+  loop-varying pointers (0.8% slower there).
+- **Loop-latch duplication.** LLVM loops share one latch (step and compare) targeted by every `continue`. Native
+  compilers place the latch before the loop header so each iteration takes one jump (to the latch or back to the
+  header). The JIT assumes 50/50 branch probability (`ThreeOptLayout`), placing the latch after one predecessor and
+  forcing all other paths through two taken jumps (to the latch, then to the header)—four times as often as native code,
+  hurting Apple M4 which initiates at most one taken jump per cycle. CIL cannot express branch probabilities. In
+  host-addressed mode, `EndsOfLoops` copies the latch (up to four instructions plus branch, unless the latch heads an
+  inner loop) into unconditional predecessors, leaving conditional predecessors sharing one latch that the JIT places
+  before the header (unless the backedge needs its own block to reload a register). Loops are selected conservatively:
+  an unconditional predecessor must run roughly as often as the likeliest conditional branch (`BlockFrequencies`), or
+  half the other conditions' savings must outweigh it in loops entered with at most 24 integers and pointers.
+  Duplicating for every loop gave Brotli's match search 1.3x as many jumps, and in LZ4's best compression (42+ live
+  values) shifted register allocation for 5% more instructions; loops entered with more than 36 values stay unchanged
+  unless no conditional branch targets the latch (in which case every path except one gets a copy, saving a jump
+  unconditionally). Copies preserve single-value latch phis so they store before the branch rather than on the backedge.
+
+### Products, sums, and bit fields
+
+- **High bits of a product.** Speech and audio fixed-point filters compute `(int)(((long)a * b) >> 16)` in serial
+  chains. Arm64 fuses widening and multiplication into `smull` when both operands are widened inside the product, but
+  the JIT hoists loop-invariant widening out of the loop (unpreventable in CIL), leaving separate widening, 64-bit
   multiply, and shift. Shifting `a` left by 31 and `b` left by 33 minus the cut count produces the result as the upper
   half of a 128-bit product (`CutProducts`, `Ops.MultiplyAndCut`: `sbfiz; smulh`), with `b` prescaled once where it is
   computed. Opus speech encoding runs 0.984x instructions and 5% faster on an Apple M4. On other CPUs, the helper runs
   the original multiply and shift.
-- **The order of a sum.** Associative chains of `+`, `^`, `|`, or `&` can be reordered, yet source order often places
+- **Reassociated sums.** Associative chains of `+`, `^`, `|`, or `&` can be reordered, yet source order often places
   loop-carried dependencies first: xz's 8-table CRC-32 starts with the four lookups depending on the previous iteration,
   stalling the CPU while the other four lookups are ready early. `LateNumbersLast` reorders chains by estimated
   readiness so late values combine last (like LLVM's `MachineCombiner`; the JIT keeps input order). Readiness is
@@ -638,76 +797,58 @@ Methods should minimize locals: the JIT tracks a fixed number well and optimizes
   per pass, while stepped addresses barely slip. Chains stay unchanged if reordering saves no cycles, remain linear
   chains (the JIT linearizes trees anyway via `fgMoveOpsLeft`), keep constants last (matching the JIT), and place a
   non-multiplied, non-shifted operand first when available (so Arm64 folds products and shifts into subsequent adds).
-- **Some bits of a number at another place.** LLVM shifts before masking: `(x << 1) & 0x1fffffffe` is twice the low half
-  of `x`. The JIT emits Arm64's single `ubfiz` only when truncation precedes the shift via a conversion, so
-  `EmitCutAndShift` truncates to 8, 16, or 32 bits before shifting (Argon2 runs 0.91x instructions). Bitfield-indexed
-  lookups (`table[(x >> 8) & 0xff]`) shift and mask directly to the entry offset (`EmitScaledBits`) instead of letting
-  the JIT truncate, extend, and shift—used for entries larger than 8 bytes (such as interpreter variables) and smaller
-  entries when the address also has a constant offset (e.g., the second of several tables), since without an offset the
-  shift folds into the access. Low-bit extractions stay unchanged there because x64 folds both shift and constant offset
-  into the memory operand and would otherwise gain an instruction.
-- **A choice in a loop.** CPUs provide conditional select instructions (`csel`, `cmov`), which the JIT emits for
-  branches over assignments only outside loops (`optIfConversion` skips blocks that can reach themselves). Every
-  in-loop `select` thus remained a branch, costing up to ~50 instructions on data-dependent mispredictions. In
-  host-addressed mode, `ChoicesWithoutJumps` computes `b + ((a - b) & mask)` instead (for integers up to 32 bits,
-  `mask` is the sign of their 64-bit difference). Because this adds two or three instructions over a well-predicted
-  branch, it applies only to cheap, data-dependent cases: absolute value (`llvm.abs`), value-or-zero, two constants, and
-  two pointers where one is loop-invariant (e.g., compressors searching either half of a window). The difference is
-  hoisted before loops invariant in both operands; when only an offset into the chosen pointer is accessed, that offset
-  is applied to the base and the masked delta added. Min and max stay branches (making them branchless with 65535 slowed
-  LZ4's best compression by 1.7%), as do two loop-varying pointers (0.8% slower there).
-- **The end of a loop.** LLVM loops share one latch (step and compare) targeted by every `continue`. Native compilers
-  place the latch before the loop header so each iteration takes one jump (to the latch or back to the header). The JIT
-  assumes 50/50 branch probability (`ThreeOptLayout`), placing the latch after one predecessor and forcing all other
-  paths through two taken jumps (to the latch, then to the header)—four times as often as native code, hurting Apple M4
-  which initiates at most one taken jump per cycle. CIL cannot express branch probabilities. In host-addressed mode,
-  `EndsOfLoops` copies the latch (up to four instructions plus branch, unless the latch heads an inner loop) into
-  unconditional predecessors, leaving conditional predecessors sharing one latch that the JIT places before the header
-  (unless the backedge needs its own block to reload a register). Loops are selected conservatively: an unconditional
-  predecessor must run roughly as often as the likeliest conditional branch (`BlockFrequencies`), or half the other
-  conditions' savings must outweigh it in loops entered with at most 24 integers and pointers. Duplicating for every
-  loop gave Brotli's match search 1.3x as many jumps, and in LZ4's best compression (42+ live values) shifted register
-  allocation for 5% more instructions; loops entered with more than 36 values stay unchanged unless no conditional branch
-  targets the latch (in which case every path except one gets a copy, saving a jump unconditionally). Copies preserve
-  single-value latch phis so they store before the branch rather than on the backedge.
+- **Shifted bit fields.** LLVM shifts before masking: `(x << 1) & 0x1fffffffe` is twice the low half of `x`. The JIT
+  emits Arm64's single `ubfiz` only when truncation precedes the shift via a conversion, so `EmitCutAndShift` truncates
+  to 8, 16, or 32 bits before shifting (Argon2 runs 0.91x instructions). Bitfield-indexed lookups
+  (`table[(x >> 8) & 0xff]`) shift and mask directly to the entry offset (`EmitScaledBits`) instead of letting the JIT
+  truncate, extend, and shift: `&base[(code >> 16) & 0xff]` with 16-byte elements becomes
+  `base + ((code >> 12) & 0xff0)`. Otherwise the JIT emits two shifts, and its Arm64 additions cannot fold element
+  scaling like LLVM's. This is used for entries larger than 8 bytes (such as interpreter variables) and smaller entries
+  when the address also has a constant offset (e.g., the second of several tables), since without an offset the shift
+  folds into the access. Low-bit extractions stay unchanged there because x64 folds both shift and constant offset into
+  the memory operand and would otherwise gain an instruction.
+
+### In locals
+
 - **Shared locals.** Values with non-overlapping lifetimes share locals. Lifetimes are single contiguous spans found by
   block-level liveness and allocated in one pass. `Liveness` walks backward from reading blocks to the defining block
   and records spans of blocks where the value is live-in: most values in large functions live one or two blocks, while
   persistent ones span thousands consecutively. A 32,000-branch function compiles in 5 seconds instead of 3 minutes with
   per-block bitvectors (where values with gaps at thousands of early returns have identical bits).
-- **A local for each value** (host-addressed mode). Shared locals are written at multiple sites, so the JIT treats them
-  as one variable with one weight and spills them on register eviction even in read-only loops. Single-definition locals
+- **One local per value** (host-addressed mode). Shared locals are written at multiple sites, so the JIT treats them as
+  one variable with one weight and spills them on register eviction even in read-only loops. Single-definition locals
   are stored once at definition if not kept in a register all the time (`lvSingleDefRegCandidate` in `lsra.cpp`) and
   evicted for free afterward. A phi and its coalesced inputs count as one value here. This reduces Arm64 instructions by
   up to 1.6%, libwebp lossless decode time by 9% on an Apple M4, and Zstandard decompression by 3 to 4%. Exceeding the
   JIT's local capacity is worse than sharing, so functions exceeding 450 estimated locals
-  (`InliningOptions.RootLocalsNotShared`, using the estimate from Inlining, The JIT's limits: `HasTooManyLocals`)
+  (`InliningOptions.RootLocalsNotShared`, using the estimate described under [Inlining](#inlining): `HasTooManyLocals`)
   recompile with shared locals. Functions exceeding 32 dedicated locals that fit within 32 when shared
   (`IsInlinedWithFewLocals`) also try shared locals, keeping them only if the resulting CIL fits the inlining threshold.
   Directly recursive functions always share locals: until tier-1 optimization kicks in (taking several calls and a
   moment), every local occupies stack frame space (368 bytes for 40 values vs. 64 bytes shared), which would bloat deep
   initial recursion. Mutually recursive cycles are not detected and use larger frames until optimized.
-- **A copy of what several ways choose.** A phi assigned along multiple paths before a loop and read inside the loop
-  still has multiple definitions. `ValuesWrittenOnce` copies it once in its block so subsequent code uses a
-  single-definition local. PCRE2 runs up to 2% fewer instructions on Arm64 and up to 2.5% faster on an Apple M4. Loop
-  phis are not copied (adding a per-iteration move and possible store; xz ran 4% more instructions with it), nor are
-  phis in methods using shared locals.
+- **Copies of phis before loops.** A phi assigned along multiple paths before a loop and read inside the loop still has
+  multiple definitions. `ValuesWrittenOnce` copies it once in its block so subsequent code uses a single-definition
+  local. PCRE2 runs up to 2% fewer instructions on Arm64 and up to 2.5% faster on an Apple M4. Loop phis are not copied
+  (adding a per-iteration move and possible store; xz ran 4% more instructions with it), nor are phis in methods using
+  shared locals.
 - **Phis.** Each phi is a local assigned along each incoming edge. Edge copies execute in parallel: when one reads what
   another writes, all sources are read first.
-- **A phi and its values in one local.** A source variable assigned along multiple paths becomes a phi at merge points,
-  requiring edge copies. Coalescing holds a phi and its incoming values (and transitively everything coalesced with
-  them) in one local whenever neither is live while the other is written, restoring the original variable and
-  eliminating edge copies. In SSA form, two values interfere iff one is live where the other is defined—with a phi
-  defined at block entry and an edge writing it after the predecessor's last instruction reads, solely on that edge.
-  Interference is checked precisely using block live-in/live-out sets and last-use positions, not linear-scan spans.
-  Because only values in the same block can interfere, large coalesced sets test only overlapping blocks. Loop-carried
-  values coalesce first. Functions carrying dozens of variables across hundreds of blocks were previously mostly copies:
-  bzip2's resumable decoder dropped from 105,029 bytes of CIL and 2,086 locals to 21,295 bytes and 88 locals.
+- **Phi coalescing.** A source variable assigned along multiple paths becomes a phi at merge points, requiring edge
+  copies. Coalescing holds a phi and its incoming values (and transitively everything coalesced with them) in one local
+  whenever neither is live while the other is written, restoring the original variable and eliminating edge copies. In
+  SSA form, two values interfere iff one is live where the other is defined—with a phi defined at block entry and an
+  edge writing it after the predecessor's last instruction reads, solely on that edge. Interference is checked precisely
+  using block live-in/live-out sets and last-use positions, not linear-scan spans. Because only values in the same block
+  can interfere, large coalesced sets test only overlapping blocks. Loop-carried values coalesce first. Functions
+  carrying dozens of variables across hundreds of blocks were previously mostly copies: bzip2's resumable decoder
+  dropped from 105,029 bytes of CIL and 2,086 locals to 21,295 bytes and 88 locals.
 
 The UP kernel had at most 246 locals per method even before phi coalescing (9.7 on average, including 1.7 cached
-masked-pointer offsets: "Caching masked pointer offsets" under
-[The width of a pointer](compiler-memory-and-calls.md#the-width-of-a-pointer)), and no method hits any limit where the
-JIT disables optimization. `KeepValuesOnStack` and `ShareLocals` disable these passes for compiler diagnostics.
+masked-pointer offsets:
+[Displacements and masked pointers](compiler-memory-and-calls.md#displacements-and-masked-pointers)), and no method hits
+any limit where the JIT disables optimization. `KeepValuesOnStack` and `ShareLocals` disable these passes for compiler
+diagnostics.
 
 ## A function as several methods
 
@@ -848,9 +989,9 @@ eliminate much of this overhead, while the JIT does not, so the compiler transfo
   to pointers used exclusively for loads and stores.
 - **Redundant zero assignments** (`ValuesKnownOnWays`): after `if (trap) trap = f();`, removes LLVM's redundant
   assignment of 0 to `trap` on the path where it is already 0.
-- **Folding element size into bitfield masks** (`FunctionCompiler.EmitScaledBits`): `&base[(code >> 16) & 0xff]` with
-  16-byte elements becomes `base + ((code >> 12) & 0xff0)`. Otherwise the JIT emits two shifts, and its Arm64 additions
-  cannot fold element scaling like LLVM's. Sizes up to 8 bytes stay unchanged because they fold into memory accesses.
+- **Folding element size into bitfield masks** (`FunctionCompiler.EmitScaledBits`): operand decoding shifts and masks
+  directly to the offset of a variable, as described for "Shifted bit fields" under
+  [Products, sums, and bit fields](#products-sums-and-bit-fields).
 
 The remaining gap vs. native code is the JIT's own: `switch` still bounds-checks its index despite the mask, and adds
 table offsets to a base address—10 instructions on Arm64 vs. 5 natively.
