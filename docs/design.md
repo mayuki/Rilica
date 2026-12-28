@@ -117,16 +117,32 @@ same register globals serve that: C code can call `rilica.global.get.NAME` by an
 ## Machine code for AArch64 (`Rilica.AArch64`)
 
 Libraries of C have functions in assembly for AArch64: FFmpeg, dav1d and OpenSSL do for whole inner loops. Their builds
-make ELF objects of it, beside the bitcode of the C. A link leaves these objects out unless it is told to translate them
-(`rilica compile --machine-code lift`, and the same option of `rilica ld`): it says of each how many functions it has,
-and a function that is only there is undefined. **What is translated so far is code that calculates with integers, in general
-registers and in vectors, and the instructions for ciphers** ([What is translated](#what-is-translated-of-it)), which is why
-it has to be asked for.
+make ELF objects of it, beside the bitcode of the C. They are linked like the rest, and what the program uses of them is
+translated: code that calculates, with integers and floating point, in general registers and in vectors, the
+instructions for ciphers, and those for other threads and the system ([What is translated](#what-is-translated-of-it)).
+
+**A program can be linked without them** (`rilica compile --machine-code skip`, and the same option of `rilica ld`). The link
+says of each object how many functions it has, and a function that is only there is undefined, which matters only to a program
+that calls it. That is for programs that the objects keep from being linked, such as one whose C defines a name that an object
+has too. Where a function has an instruction that is not translated, `--machine-code-missing trap` is the smaller step: the
+rest of the objects is in the program then. An error that is of machine code alone names the option that helps.
+
+An object counts as much as a module of C, as with any linker, and nothing is said of what that decides: its definition is
+taken before a weak one of C, a member of machine code that comes first in the archives before a later one of C, and a weak
+reference finds it (`if (fast) fast();`).
+
+Left out in any case, and told of:
+
+- objects for AArch64 among those of a program for WebAssembly, and any object for another processor
+- the objects that a C compiler puts at the start and the end of a link by itself (`crti.o`, `crtbegin.o`, `crtend.o`, `crtn.o`
+  and the variants of them), which are known by their names. They have the beginnings and the ends of functions that a linker
+  puts together, for a start in machine code; the start of a program here is its C library's, which calls the constructors
+  itself.
+
 `rilica inspect` counts the instructions of such objects by the names of their encodings, and the features that they need,
 so that one can see what a library asks for.
 
-Assembly that is written into C goes the same way, and nobody has to ask for it
-([Assembly in C](#assembly-in-c)).
+Assembly that is written into C goes the same way ([Assembly in C](#assembly-in-c)).
 
 What is read is the machine code and not the text of the assembly: that comes in several dialects, and its macros and
 conditions are the assembler's work, which a build has done already.
@@ -366,9 +382,10 @@ A module of IR has assembly in three forms. LLVM's own assembler makes machine c
 - **`asm goto`** may go on at a label of the C. Its function gives the number of the place, and what calls it goes there
   by a `switch`.
 - **A function that is nothing but assembly** (`naked`) is taken as it is, with the returns that it has in it.
-- **Assembly between the functions of a file** (`asm` at the top) defines names, as a file of assembly does. It is
-  linked only with `--machine-code lift`, like such a file. Without that it is passed over, but for the `.set` that the linker
-  reads itself ([The linker](#the-linker-rilicalinker)).
+- **Assembly between the functions of a file** (`asm` at the top) defines names, as a file of assembly does, and is
+  linked like such a file. With `--machine-code skip` it is passed over, but for the `.set` that the linker reads itself
+  ([The linker](#the-linker-rilicalinker)). The versions of a shared library's functions (`.symver`) are passed over always:
+  they mean nothing in a program that is linked as a whole.
 
 Names that only the file knows are in both of its halves. The object that LLVM makes asks for the IR's as for any that
 is defined elsewhere, and no other file is to see them: they get names of their own in the link, which end with a part of
