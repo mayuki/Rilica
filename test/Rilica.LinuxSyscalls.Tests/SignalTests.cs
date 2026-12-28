@@ -2211,6 +2211,180 @@ public sealed class SignalTests : IDisposable
         Check(program, "1 1\n");
     }
 
+    /// <summary>
+    /// One that has looked for signals and goes on to wait is not seen to wait yet. A signal that comes just then is for the
+    /// first thread, as far as anybody can tell. That one computes and may not look for long, so the other is to be woken.
+    /// </summary>
+    [Fact]
+    public void ASignalEndsAWaitThatIsAboutToBegin()
+    {
+        const string Source =
+            """
+            #include <pthread.h>
+            #include <semaphore.h>
+            #include <signal.h>
+            #include <stdio.h>
+            #include <time.h>
+            #include <unistd.h>
+
+            enum { Turns = 2000 };
+            static _Atomic int turn, handled;
+            static sem_t is_over;
+
+            // (neither atomic nor volatile: where such a variable is read, the thread looks for signals)
+            int ends;
+            unsigned long number = 1;
+
+            static void handler(int signal) { handled++; }
+
+            static void step(void) { for (int i = 0; i < 1000; i++) number = number * 6364136223846793005 + (number >> 7); }
+            static void (*volatile computes)(void) = step;
+
+            static void *waits(void *unused)
+            {
+                for (;;) {
+                    turn++;
+                    while (sem_wait(&is_over)) { }
+                }
+            }
+
+            static void *sends(void *unused)
+            {
+                // (fewer where many others compute)
+                int late = 0;
+                time_t end = time(0) + 10;
+                for (int i = 1; i <= Turns && !late && time(0) < end; i++) {
+                    while (turn < i) { }
+                    for (volatile int pause = i % 64 * 16; pause > 0; pause--) { }
+                    time_t sent = time(0);
+                    kill(getpid(), SIGUSR1);
+                    while (handled < i && !(late = time(0) > sent + 10)) { }
+                    sem_post(&is_over);
+                }
+                printf(late ? "late\n" : "in time\n");
+                __atomic_store_n(&ends, 1, __ATOMIC_SEQ_CST);
+                return 0;
+            }
+
+            int main(void)
+            {
+                pthread_t sender, waiter;
+                sigset_t signals;
+                sem_init(&is_over, 0, 0);
+                signal(SIGUSR1, handler);
+                raise(SIGUSR1);
+                handled = 0;
+                pthread_create(&waiter, 0, waits, 0);
+                sigemptyset(&signals);
+                sigaddset(&signals, SIGUSR1);
+                pthread_sigmask(SIG_BLOCK, &signals, 0);
+                pthread_create(&sender, 0, sends, 0);
+                pthread_sigmask(SIG_UNBLOCK, &signals, 0);
+                for (void (*step)(void) = computes; !ends;) step();
+                return 0;
+            }
+            """;
+        using var program = Build(Source, AddressModel.Host);
+        Check(program, "in time\n");
+    }
+
+    /// <summary>
+    /// A thread that is about to wait is woken for a signal that another one takes as well. If that one has it first, the
+    /// wait goes on for the rest of its time, and the program sees nothing of it.
+    /// </summary>
+    [Fact]
+    public void AWaitThatIsWokenForNothingGoesOn()
+    {
+        const string Source =
+            """
+            #include <errno.h>
+            #include <poll.h>
+            #include <pthread.h>
+            #include <semaphore.h>
+            #include <signal.h>
+            #include <stdio.h>
+            #include <sys/epoll.h>
+            #include <time.h>
+            #include <unistd.h>
+
+            enum { Kinds = 4, Turns = 60, Time = 5 };
+            static _Atomic int turn, handled, is_over;
+            static _Thread_local int handled_here;
+            static int wrong[Kinds], early[Kinds];
+
+            static void handler(int signal) { handled_here++, handled++; }
+
+            static long now(int clock)
+            {
+                struct timespec time;
+                clock_gettime(clock, &time);
+                return time.tv_sec * 1000000000 + time.tv_nsec;
+            }
+
+            static int wait_for(int kind, int epoll, sem_t *never)
+            {
+                struct epoll_event event;
+                struct timespec time = { 0, Time * 1000000 };
+                long end = now(CLOCK_REALTIME) + time.tv_nsec;
+                struct timespec until = { end / 1000000000, end % 1000000000 };
+                switch (kind) {
+                    case 0: turn++; return poll(0, 0, Time);
+                    case 1: turn++; return epoll_wait(epoll, &event, 1, Time);
+                    case 2: turn++; return nanosleep(&time, 0);
+                    default: turn++; return sem_timedwait(never, &until) != -1 || errno != ETIMEDOUT;
+                }
+            }
+
+            static void *waits(void *unused)
+            {
+                int epoll = epoll_create1(0);
+                sem_t never;
+                sem_init(&never, 0, 0);
+                for (int i = 0; i < Kinds * Turns; i++) {
+                    int before = handled_here, kind = i / Turns;
+                    long from = now(CLOCK_MONOTONIC);
+                    int result = wait_for(kind, epoll, &never);
+                    long took = now(CLOCK_MONOTONIC) - from;
+                    if (handled_here == before) wrong[kind] += result != 0, early[kind] += took < 2 * 1000000;
+                }
+                is_over = 1;
+                return 0;
+            }
+
+            static void *sends(void *unused)
+            {
+                for (int i = 1; i <= Kinds * Turns; i++) {
+                    while (turn < i) { }
+                    for (volatile int pause = i % 60 * 16; pause > 0; pause--) { }
+                    kill(getpid(), SIGUSR1);
+                }
+                return 0;
+            }
+
+            int main(void)
+            {
+                pthread_t sender, waiter;
+                sigset_t signals;
+                sigaction(SIGUSR1, &(struct sigaction) { .sa_handler = handler }, 0);
+                raise(SIGUSR1);
+                pthread_create(&waiter, 0, waits, 0);
+                sigemptyset(&signals);
+                sigaddset(&signals, SIGUSR1);
+                pthread_sigmask(SIG_BLOCK, &signals, 0);
+                pthread_create(&sender, 0, sends, 0);
+                pthread_sigmask(SIG_UNBLOCK, &signals, 0);
+
+                // (it looks for signals wherever it reads the variable)
+                while (!is_over) { }
+                pthread_join(waiter, 0);
+                pthread_join(sender, 0);
+                for (int i = 0; i < Kinds; i++) printf("%d %d\n", wrong[i], early[i]);
+            }
+            """;
+        using var program = Build(Source, AddressModel.Host);
+        Check(program, "0 0\n0 0\n0 0\n0 0\n");
+    }
+
     /// <summary>A thread that reads a stream of the caller's cannot be woken: a signal is not left to it, but for whoever looks.</summary>
     [Fact]
     public void ASignalIsNotLeftToAThreadThatNothingWakes()

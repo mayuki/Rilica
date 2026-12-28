@@ -112,7 +112,8 @@ public sealed partial class LinuxSyscallHost
     private void Raise(in SignalInfo signal, ThreadGroup group, ThreadSignals? to = null, ThreadSignals? sender = null)
     {
         ThreadSignals? taker;
-        bool endsProgram, isLookedFor;
+        List<ThreadSignals> woken;
+        bool endsProgram;
         lock (_signalLock)
         {
             ulong bit = SignalSet.Of(signal.Number);
@@ -134,13 +135,11 @@ public sealed partial class LinuxSyscallHost
             }
 
             _signals++;
-            if (to is null)
-            {
-                group.LeaveTo(taker, bit, sender, isAnother);
-            }
 
+            // (a thread that blocks it looks for it when it does so no longer. Woken before, it would go on with its wait, and
+            // the system counts the time of a socket, SO_RCVTIMEO, from the beginning then)
+            woken = to is null ? group.LeaveTo(taker, bit, sender, isAnother) : isTaken || (to.Awaited & bit) != 0 ? [to] : [];
             endsProgram = effect == SignalEffect.End && isTaken;
-            isLookedFor = isTaken || (taker is not null && (taker.Awaited & bit) != 0);
             if (isTaken && taker != CurrentThread?.Signals)
             {
                 group.HaveProgramLook();
@@ -156,47 +155,38 @@ public sealed partial class LinuxSyscallHost
             EndProgram(128 + signal.Number);
         }
 
-        // (a thread that blocks it looks for it when it does so no longer. Woken before, it would go on with its wait, and the
-        // system counts the time of a socket, SO_RCVTIMEO, from the beginning then)
-        if (isLookedFor)
+        Wake(woken);
+    }
+
+    private static void Wake(List<ThreadSignals> threads)
+    {
+        foreach (var thread in threads)
         {
-            taker!.Waits.Request();
+            thread.Waits.Request();
         }
     }
 
     /// <summary>Has a thread look again that takes a signal which came for another one, whose mask is not what it was.</summary>
     private void FindOtherTakers(ThreadGroup group)
     {
-        var takers = new List<ThreadSignals>();
+        var woken = new List<ThreadSignals>();
         lock (_signalLock)
         {
             for (ulong left = group.Pending.Set; left != 0; left &= left - 1)
             {
                 ulong signal = left & ~(left - 1);
                 // (one that was woken may be on its way: it is no longer seen to wait then, but nobody else is to have the signal)
-                var taker = group.FindChosen(signal);
-                if (taker is null)
-                {
-                    taker = group.FindTaker(signal);
-                    group.LeaveTo(taker, signal);
-                }
-
-                if (taker is not null && !takers.Contains(taker))
-                {
-                    takers.Add(taker);
-                }
+                List<ThreadSignals> takers = group.FindChosen(signal) is { } chosen ? [chosen] : group.LeaveTo(group.FindTaker(signal), signal);
+                woken.AddRange(takers.Except(woken));
             }
 
-            if (takers.Count > 0)
+            if (woken.Count > 0)
             {
                 group.HaveProgramLook();
             }
         }
 
-        foreach (var taker in takers)
-        {
-            taker.Waits.Request();
-        }
+        Wake(woken);
     }
 
     /// <summary>
