@@ -4264,6 +4264,10 @@ What is not as on a machine of its own:
 - **What this machine has besides its loopback addresses is the system's**: who connects to `192.168.1.5` from inside reaches
   what listens there in the system, unless a program has bound a socket to just that address.
 - **A connection is there or refused at once**, also for a socket that does not wait: no `EINPROGRESS`.
+- **The port of a socket can change once**: one that a program has bound to any port (0), and has asked for its number, has
+  another when it connects to an address outside, since the system chooses that one.
+- **The application's `Stream` closes both ways at once.** A program that reads to the end before it answers cannot be given that
+  end alone. (The type behind that `Stream` can be made public with a method for it, and what there is stays as it is.)
 - Sockets under a path (`AF_UNIX`) are files of the program's, as ever.
 
 The tests are one C program of what sockets do (`ProgramNetworkTests`), which runs with Linux's own sockets and with these, and
