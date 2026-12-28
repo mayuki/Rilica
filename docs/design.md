@@ -4104,7 +4104,8 @@ What is not as on Linux there:
 
 - **For a library that is compiled already**: calls of `setjmp` from machine code, constructors in `.init_array`, variables
   of each thread (`.tdata`), sections of which the linker takes one of several (C++), and the functions that compilers call
-  by themselves (`__udivti3`, `__clear_cache`, `__aarch64_ldadd8_rel`).
+  by themselves (`__udivti3`, `__floatditf`, `__clear_cache`, `__aarch64_ldadd8_rel`). What was compiled with the headers
+  of glibc also calls functions that musl does not have, such as `__printf_chk`.
 
 - **For a program that starts by itself**: the settings of its terminal (`tcgetattr`), so that no program reads keys
   as they are pressed, and names of files that are not UTF-8.
