@@ -142,6 +142,10 @@ internal sealed class LinuxProgram : IDisposable
             options.PublicTypes.AddRange(publicTypes);
         });
 
+    /// <summary>A C++ program with the little runtime for its exceptions (<see cref="ExceptionRuntime"/>), linked with musl.</summary>
+    public static LinuxProgram BuildThrowing(string source, AddressModel model, string start = "crt1.o", params string[] exports) =>
+        BuildWithLibc(source, start, [start == "crt1.o" ? "_start_c" : "_initialize", .. exports], ExceptionRuntime.ClangOptions, model);
+
     /// <summary>A program for an application to run inside of its own process (<see cref="CompilerOptions.Hosted"/>).</summary>
     public static CompiledProgram BuildHosted(string source, params string[] clangOptions) => CompileWithLibc(
         source, ["crt1.o"], ["_start_c"], clangOptions, AddressModel.Host, new WarningLog(), initialize: false, static options =>
@@ -180,7 +184,10 @@ internal sealed class LinuxProgram : IDisposable
             Initialize = initialize,
         };
         options.Archives.Add(MuslSysroot.ReadLibrary());
-        return CompiledProgram.Build([MuslSysroot.Compile(source, clangOptions), .. objects.Select(MuslSysroot.ReadObject)], options);
+        IR.Module[] modules = clangOptions.Contains("c++")
+            ? [MuslSysroot.CompileFile(source, "program.cc", clangOptions), Clang.CompileToModule(ExceptionRuntime.Source, Clang.TripleAArch64, ["-O2"])]
+            : [MuslSysroot.Compile(source, clangOptions)];
+        return CompiledProgram.Build([.. modules, .. objects.Select(MuslSysroot.ReadObject)], options);
     }
 
     /// <summary>Runs the program from its start to its end, and returns the code it ended with.</summary>

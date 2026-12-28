@@ -260,7 +260,7 @@ compile.SetAction(result =>
 
         // (a program that has no such function is told so by the compiler, which says what it is for)
         options.Start = starts;
-        request.ExportsIfDefined.Add("_initialize");
+        request.ExportsIfDefined.Add(ProgramTargets.StartOfLibrary);
     }
 
     string? cpu = result.GetValue(machineCpu);
