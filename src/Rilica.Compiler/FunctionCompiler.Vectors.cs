@@ -2412,8 +2412,15 @@ internal sealed partial class FunctionCompiler
                 EmitVector(arguments[0], type);
                 EmitVector(arguments[1], type);
                 EmitVector(arguments[2], type);
-                bool isOfFloats = CilTypes.LaneOf(type) == Lane.F64 && FloatsAsDoubles.IsFloat(arguments[0]) && FloatsAsDoubles.IsFloat(arguments[1]);
-                _il.EmitToken(ILOpCode.Call, _module.Ops(isOfFloats ? "VectorMultiplyAddOfFloats" : "VectorMultiplyAdd", vector, vector, vector, vector), 3, 1);
+                if (CilTypes.LaneOf(type) == Lane.F64 && FloatsAsDoubles.IsFloat(arguments[0]) && FloatsAsDoubles.IsFloat(arguments[1]))
+                {
+                    // One instruction, or a product and a sum where there is none: the product has all its digits, so that the sum is the
+                    // only thing that is rounded in both
+                    VecMethod(width, "MultiplyAddEstimate", vector, [vector, vector, vector]);
+                    break;
+                }
+
+                _il.EmitToken(ILOpCode.Call, _module.Ops("VectorMultiplyAdd", vector, vector, vector, vector), 3, 1);
                 break;
             }
 

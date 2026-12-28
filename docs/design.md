@@ -1579,8 +1579,8 @@ of more than 128 bits as well where the source has the types or the vectorizer i
     A float alone goes there as well: the function of glibc asks the processor when it runs, and one call takes less time than the
     conversions and the tests of one.
   - Doubles whose factors are both floats, or integers of up to 24 bits, have all digits of the product too, so that an ordinary
-    product and sum is the same number. The compiler finds them (`FloatsAsDoubles.cs`), also where a loop moves them from one vector
-    to the next, as FLAC's autocorrelation does.
+    product and sum is the same number, and .NET's `MultiplyAddEstimate`, which does one or the other, is exact. The compiler finds them
+    (`FloatsAsDoubles.cs`), also where a loop moves them from one vector to the next, as FLAC's autocorrelation does.
   - Other doubles go to the C library in registers.
 - **By elements** (`FunctionLowering`): what no processor does with all of a vector at once is computed of one element after
   the other, each taken out of its vector, and the results are put into one. These are division and remainder by what is not such a

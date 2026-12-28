@@ -16,16 +16,22 @@ internal static class FloatsAsDoubles
     {
         // (a value that is asked for again is one if all others are: a loop only passes it on)
         var seen = new HashSet<Value>(ReferenceEqualityComparer.Instance);
+        int lookedAt = 0;
         return Is(value);
 
         bool Is(Value value)
         {
+            if (++lookedAt > MostLookedAt)
+            {
+                return false;
+            }
+
             if (value is Constant constant)
             {
                 return IsConstantFloat(constant);
             }
 
-            if (value is not Instruction instruction || seen.Count == MostLookedAt)
+            if (value is not Instruction instruction)
             {
                 return false;
             }
@@ -41,7 +47,7 @@ internal static class FloatsAsDoubles
                 CallInst { IntrinsicName: { } name } call when name.StartsWith("llvm.fabs.", StringComparison.Ordinal) => Is(call.Operands[0]),
                 { Op: Opcode.Select } => Is(instruction.Operands[1]) && Is(instruction.Operands[2]),
                 { Op: Opcode.InsertElement or Opcode.ShuffleVector } => Is(instruction.Operands[0]) && Is(instruction.Operands[1]),
-                { Op: Opcode.ExtractElement or Opcode.FNeg or Opcode.Freeze } => Is(instruction.Operands[0]),
+                { Op: Opcode.ExtractElement or Opcode.FNeg } => Is(instruction.Operands[0]),
                 { Op: Opcode.FPExt } => ElementOf(instruction.Operands[0].Type) is FloatType { Bits: <= 32 },
                 { Op: Opcode.SIToFP or Opcode.UIToFP } => ElementOf(instruction.Operands[0].Type) is IntType { Bits: <= 24 },
                 _ => false,

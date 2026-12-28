@@ -38,6 +38,7 @@ public unsafe class FusedProductTests
     [InlineData("sitofp i32 %i to double", false)]
     [InlineData("fadd double %d, 0.0", false)]
     [InlineData("fneg double %x", true)]
+    [InlineData("freeze double %x", false)]
     [InlineData("call double @llvm.fabs.f64(double %x)", true)]
     [InlineData("select i1 %c, double %x, double -1.5", true)]
     [InlineData("select i1 %c, double %x, double 0.1", false)]
@@ -63,7 +64,7 @@ public unsafe class FusedProductTests
 
     /// <summary>The products of FLAC's autocorrelation: what is read is moved on through vectors from round to round.</summary>
     [Theory]
-    [InlineData("fpext float %f to double", "VectorMultiplyAddOfFloats")]
+    [InlineData("fpext float %f to double", "MultiplyAddEstimate")]
     [InlineData("load double, ptr %at", "VectorMultiplyAdd")]
     public void AFactorThatALoopMovesOnIsAFloatIfAllAre(string read, string called)
     {
@@ -97,7 +98,7 @@ public unsafe class FusedProductTests
               ret void
             }
             """);
-        Assert.Equal([called, called], MethodCode.CallsOf(program, "run").Where(static name => name.StartsWith("VectorMultiplyAdd", StringComparison.Ordinal)));
+        Assert.Equal([called, called], MethodCode.CallsOf(program, "run").Where(static name => name is "VectorMultiplyAdd" or "MultiplyAddEstimate"));
         if (called == "VectorMultiplyAdd")
         {
             return;

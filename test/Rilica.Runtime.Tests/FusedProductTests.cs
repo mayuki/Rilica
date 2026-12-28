@@ -92,9 +92,9 @@ public class FusedProductTests
             expected = [.. Enumerable.Range(0, 8).Select(i => Math.FusedMultiplyAdd(left[i], right[i], addend[i]))];
             Assert.Equal(expected, Enumerable.Range(0, 8).Select(i => (left[i] * right[i]) + addend[i]));
             (a, b) = (Vector512.Create(left), Vector512.Create(right));
-            Assert.Equal(Vector512.Create(expected), Ops.VectorMultiplyAddOfFloats(a, b, c));
-            Assert.Equal(Vector512.Create(expected).GetLower(), Ops.VectorMultiplyAddOfFloats(a.GetLower(), b.GetLower(), c.GetLower()));
-            Assert.Equal(Vector512.Create(expected).GetLower().GetLower(), Ops.VectorMultiplyAddOfFloats(a.GetLower().GetLower(), b.GetLower().GetLower(), c.GetLower().GetLower()));
+            Assert.Equal(Vector512.Create(expected), Vector512.MultiplyAddEstimate(a, b, c));
+            Assert.Equal(Vector512.Create(expected).GetLower(), Vector256.MultiplyAddEstimate(a.GetLower(), b.GetLower(), c.GetLower()));
+            Assert.Equal(Vector512.Create(expected).GetLower().GetLower(), Vector128.MultiplyAddEstimate(a.GetLower().GetLower(), b.GetLower().GetLower(), c.GetLower().GetLower()));
             Assert.Equal(expected[0], Ops.MultiplyAddOfFloatsF64(left[0], right[0], addend[0]));
 
             float[] x = [.. Enumerable.Range(0, 16).Select(_ => random.NextSingle() - 0.5f)], y = [.. x.Reverse()], z = [.. x.Select(static f => f * f)];

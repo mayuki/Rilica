@@ -13,19 +13,16 @@ namespace Rilica.Runtime;
 /// with <c>vfmaq_f32</c> took 4 to 8 times as long as by the JIT.
 /// </para>
 /// <para>
-/// So vectors of floats are computed as doubles there, the products of doubles that are floats (<c>OfFloats</c>) are added as any others, and other
-/// doubles go to the C library in registers.
+/// So vectors of floats are computed as doubles there, the products of doubles that are floats are added as any others
+/// (<c>MultiplyAddEstimate</c>, which the compiler calls itself for vectors), and other doubles go to the C library in registers.
+/// </para>
+/// <para>
+/// The question is written out in each method and is no property: the JIT drops a branch on <c>IsSupported</c> while it reads the method, but on what a
+/// call gives only after both sides are in the caller, which then loads each factor into a register of its own and copies the sum.
 /// </para>
 /// </content>
 public static unsafe partial class Ops
 {
-    /// <summary>Whether the processor may be asked for a product and a sum rounded once. An x64 processor without it is one that Native AOT compiles for.</summary>
-    private static bool FusesProducts
-    {
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        get => Fma.IsSupported || !Sse2.IsSupported;
-    }
-
     // (a single one goes to the C library, whose function asks the processor when it runs, in less time than two conversions and the tests take)
     public static float MultiplyAddF32(float left, float right, float addend) => MathF.FusedMultiplyAdd(left, right, addend);
 
@@ -34,22 +31,18 @@ public static unsafe partial class Ops
     /// <summary>The same where both factors are floats: their product has all its digits, so that only the sum is rounded.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static double MultiplyAddOfFloatsF64(double left, double right, double addend) =>
-        FusesProducts ? Math.FusedMultiplyAdd(left, right, addend) : (left * right) + addend;
+        double.MultiplyAddEstimate(left, right, addend);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static Vector128<float> VectorMultiplyAdd(Vector128<float> left, Vector128<float> right, Vector128<float> addend) =>
-        FusesProducts ? Vector128.FusedMultiplyAdd(left, right, addend) : MultiplyAddByDoubles(left, right, addend);
+        Fma.IsSupported || !Sse2.IsSupported ? Vector128.FusedMultiplyAdd(left, right, addend) : MultiplyAddByDoubles(left, right, addend);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static Vector128<double> VectorMultiplyAdd(Vector128<double> left, Vector128<double> right, Vector128<double> addend) =>
-        FusesProducts ? Vector128.FusedMultiplyAdd(left, right, addend)
+        Fma.IsSupported || !Sse2.IsSupported ? Vector128.FusedMultiplyAdd(left, right, addend)
         : Vector128.Create(
             Math.FusedMultiplyAdd(left.ToScalar(), right.ToScalar(), addend.ToScalar()),
             Math.FusedMultiplyAdd(left.GetElement(1), right.GetElement(1), addend.GetElement(1)));
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public static Vector128<double> VectorMultiplyAddOfFloats(Vector128<double> left, Vector128<double> right, Vector128<double> addend) =>
-        FusesProducts ? Vector128.FusedMultiplyAdd(left, right, addend) : (left * right) + addend;
 
     // (wider ones are done in halves where the compiler of the CIL has no such vectors)
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -79,14 +72,6 @@ public static unsafe partial class Ops
         : Vector512.Create(
             VectorMultiplyAdd(left.GetLower(), right.GetLower(), addend.GetLower()),
             VectorMultiplyAdd(left.GetUpper(), right.GetUpper(), addend.GetUpper()));
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public static Vector256<double> VectorMultiplyAddOfFloats(Vector256<double> left, Vector256<double> right, Vector256<double> addend) =>
-        FusesProducts ? VectorMultiplyAdd(left, right, addend) : (left * right) + addend;
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public static Vector512<double> VectorMultiplyAddOfFloats(Vector512<double> left, Vector512<double> right, Vector512<double> addend) =>
-        FusesProducts ? VectorMultiplyAdd(left, right, addend) : (left * right) + addend;
 
     /// <summary>The products and sums of floats, computed as doubles.</summary>
     /// <remarks>
