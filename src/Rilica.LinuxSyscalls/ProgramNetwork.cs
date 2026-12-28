@@ -135,7 +135,7 @@ public sealed class ProgramNetwork
             Task hasChanged;
             lock (Lock)
             {
-                if (_places.Find(place => place.IsListening && place.Address.Port == port && (program is null || place.Ends == program.Descriptors)) is { } place)
+                if (FindListener(place => place.Address.Port == port && (program is null || place.Ends == program.Descriptors)) is { } place)
                 {
                     return place;
                 }
@@ -234,16 +234,23 @@ public sealed class ProgramNetwork
     {
         Debug.Assert(Lock.IsHeldByCurrentThread);
         address = address.Reached;
-        found = _places.Find(place => place.IsListening && place.Address == address)
-            ?? (address.IsLoopback ? _places.Find(place => place.IsListening && place.Takes(address)) : null);
-        if (found is { IsShared: true })
-        {
-            // (of several with SO_REUSEPORT each has its turn)
-            _places.Remove(found);
-            _places.Add(found);
-        }
-
+        found = FindListener(place => place.Address == address) ?? (address.IsLoopback ? FindListener(place => place.Takes(address)) : null);
         return found is not null;
+    }
+
+    /// <summary>The first of those that listen, and one that has room for a connection where there is one.</summary>
+    private NetworkPlace? FindListener(Predicate<NetworkPlace> takes) =>
+        _places.Find(place => place.IsListening && !place.IsFull && takes(place)) ?? _places.Find(place => place.IsListening && takes(place));
+
+    /// <summary>Has the next connection go to another one of those who share a place's address (<c>SO_REUSEPORT</c>).</summary>
+    internal void EndTurn(NetworkPlace place)
+    {
+        Debug.Assert(Lock.IsHeldByCurrentThread);
+        if (place.IsShared)
+        {
+            _places.Remove(place);
+            _places.Add(place);
+        }
     }
 
     /// <summary>A port that nobody is bound to, for one who does not say which.</summary>

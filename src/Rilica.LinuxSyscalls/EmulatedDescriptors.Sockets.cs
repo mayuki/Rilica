@@ -333,6 +333,7 @@ internal sealed unsafe partial class EmulatedDescriptors
 
         private bool IsStream => Type == SystemSockets.Stream;
         public bool IsConnected => _connection is Connection.Made or Connection.MadeUntold;
+        public bool IsConnecting => _connection == Connection.Begun;
 
         protected override bool IsListening => _isListening;
 

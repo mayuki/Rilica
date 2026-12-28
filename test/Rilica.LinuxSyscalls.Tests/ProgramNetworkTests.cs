@@ -22,6 +22,7 @@ public sealed class ProgramNetworkTests(ProgramNetworkTests.SocketsProgram socke
             #include <netinet/in.h>
             #include <netinet/tcp.h>
             #include <poll.h>
+            #include <pthread.h>
             #include <signal.h>
             #include <stdio.h>
             #include <stdlib.h>
@@ -355,11 +356,12 @@ public sealed class ProgramNetworkTests(ProgramNetworkTests.SocketsProgram socke
                 FAILS(connects(s, four), ECONNREFUSED);
                 CHECK(binds(s, at("0.0.0.0", 80)) == 0 && listen(s, 1) == 0 && close(s) == 0 && close(l) == 0);
 
-                /* one for IPv6 alone does not go to an address of IPv4 either */
+                /* one for IPv6 alone does not go to an address of IPv4 either, and does not have one */
                 l = socket(AF_INET6, SOCK_STREAM, 0);
                 set(l, IPPROTO_IPV6, IPV6_V6ONLY, 1);
                 CHECK(inet_pton(AF_INET6, "::ffff:127.0.0.1", &six.sin6_addr) == 1);
                 FAILS(connect(l, (void *)&six, sizeof six), ENETUNREACH);
+                FAILS(bind(l, (void *)&six, sizeof six), EINVAL);
                 CHECK(close(l) == 0);
 
                 /* any number may wait to be accepted, and the first bytes may come with the connection */
@@ -501,6 +503,99 @@ public sealed class ProgramNetworkTests(ProgramNetworkTests.SocketsProgram socke
                 return 0;
             }
 
+            /* Two that listen at one port, each of which answers whoever connects by its number, until one is to end */
+            static int shares(int port)
+            {
+                struct pollfd p[2];
+                for (int i = 0; i < 2; i++)
+                {
+                    int l = opened();
+                    set(l, SOL_SOCKET, SO_REUSEPORT, 1);
+                    CHECK(binds(l, at("127.0.0.1", port)) == 0 && listen(l, 5) == 0);
+                    p[i] = (struct pollfd){ l, POLLIN };
+                }
+
+                CHECK(write(1, "ready", 5) == 5);
+                for (;;)
+                {
+                    CHECK(poll(p, 2, -1) > 0);
+                    for (char i = 0; i < 2; i++)
+                    {
+                        if (p[i].revents)
+                        {
+                            int s = accept(p[i].fd, 0, 0);
+                            CHECK(s >= 0 && write(s, &i, 1) == 1 && close(s) == 0);
+                        }
+                    }
+                }
+            }
+
+            /* One thread connects, or has the socket have a port, and the other one does something else with it meanwhile */
+            struct race { int s, does, port, error; pthread_barrier_t *starts; };
+
+            static void *races_on(void *argument)
+            {
+                struct race *r = argument;
+                pthread_barrier_wait(r->starts);
+                int result = r->does == 0 ? connects(r->s, at("127.0.0.1", r->port)) : r->does == 1 ? listen(r->s, 5)
+                    : r->does == 2 ? setsockopt(r->s, SOL_SOCKET, SO_KEEPALIVE, &(int){ 1 }, sizeof(int)) : binds(r->s, at("127.0.0.1", r->port));
+                r->error = result < 0 ? errno : 0;
+                return 0;
+            }
+
+            static int race(int s, int one, int port, int other, int other_port, int *other_error)
+            {
+                pthread_t t[2];
+                pthread_barrier_t starts;
+                struct race r[] = { { s, one, port, 0, &starts }, { s, other, other_port, 0, &starts } };
+                CHECK(pthread_barrier_init(&starts, 0, 2) == 0);
+                for (int i = 0; i < 2; i++) CHECK(pthread_create(&t[i], 0, races_on, &r[i]) == 0);
+                for (int i = 0; i < 2; i++) CHECK(pthread_join(t[i], 0) == 0);
+                *other_error = r[1].error;
+                return r[0].error;
+            }
+
+            static int races(int port, int free)
+            {
+                enum { CONNECT, LISTEN, SET, BIND };
+                struct sockaddr_in a = at("127.0.0.1", port), inside = at("127.0.0.1", 0);
+                int l = listens(&a), n = listens(&inside), other;
+                for (int i = 0; i < 300; i++)
+                {
+                    /* it connects or listens, and not both */
+                    int s = opened(), error = race(s, CONNECT, port, LISTEN, 0, &other);
+                    CHECK(error == 0 ? other == EINVAL : error == EISCONN && other == 0);
+                    CHECK(number(s, SOL_SOCKET, SO_ACCEPTCONN) == (error != 0));
+                    if (error == 0) CHECK((error = accept(l, 0, 0)) >= 0 && close(error) == 0);
+                    else CHECK(connects(error = opened(), name(s)) == 0 && close(error) == 0);
+                    CHECK(close(s) == 0);
+
+                    /* it connects to one of two, and who is late may wait for that and be told the same */
+                    s = opened(), error = race(s, CONNECT, port, CONNECT, ntohs(inside.sin_port), &other);
+                    CHECK(error == 0 || other == 0);
+                    error = error ? error : other;
+                    CHECK(error == 0 || error == EISCONN || error == EALREADY);
+                    CHECK((error = accept(peer(s).sin_port == a.sin_port ? l : n, 0, 0)) >= 0 && close(error) == 0 && close(s) == 0);
+
+                    /* what is set is so, whenever that was */
+                    s = opened();
+                    CHECK(race(s, CONNECT, port, SET, 0, &other) == 0 && other == 0 && number(s, SOL_SOCKET, SO_KEEPALIVE) == 1);
+                    CHECK((error = accept(l, 0, 0)) >= 0 && close(error) == 0 && close(s) == 0);
+
+                    /* who listens is found where it says that it is */
+                    s = opened();
+                    set(s, SOL_SOCKET, SO_REUSEADDR, 1);
+                    error = race(s, BIND, free, LISTEN, 0, &other);
+                    CHECK(error == 0 || (error == EINVAL && other == 0));
+                    CHECK(other == 0 || other == EINVAL);
+                    CHECK(number(s, SOL_SOCKET, SO_ACCEPTCONN) == (other == 0));
+                    if (other == 0) CHECK(connects(error = opened(), name(s)) == 0 && close(error) == 0);
+                    CHECK(close(s) == 0);
+                }
+
+                return 0;
+            }
+
             /* Finds the addresses of a name as a server does for whom it is to ask */
             static int find(const char *name)
             {
@@ -528,6 +623,8 @@ public sealed class ProgramNetworkTests(ProgramNetworkTests.SocketsProgram socke
                 if (!strcmp(does, "get")) return get(argv[2], atoi(argv[3]));
                 if (!strcmp(does, "uses")) return uses(atoi(argv[2]), atoi(argv[3]), atoi(argv[4]), atoi(argv[5]), atoi(argv[6]));
                 if (!strcmp(does, "lingers")) return lingers(atoi(argv[2]));
+                if (!strcmp(does, "shares")) return shares(atoi(argv[2]));
+                if (!strcmp(does, "races")) return races(atoi(argv[2]), atoi(argv[3]));
                 if (!strcmp(does, "find")) return find(argv[2]);
                 if (!strcmp(does, "message")) return message(atoi(argv[2]));
                 if (!strcmp(does, "inside")) return inside(), 0;
@@ -859,6 +956,25 @@ public sealed class ProgramNetworkTests(ProgramNetworkTests.SocketsProgram socke
         await using var last = await network.ConnectAsync(80, Cancellation);
     }
 
+    [Fact]
+    public async Task ReachesEachWhoSharesAPort()
+    {
+        var output = new Pipe();
+        await using var program = _program.Start(new ProgramOptions { Arguments = ["shares", "80"], Network = new ProgramNetwork(), StandardOutput = output.Writer.AsStream() });
+        await output.Reader.ReadAtLeastAsync(5, Cancellation).AsTask().WaitAsync(s_patience, Cancellation);
+        int[] reached = new int[2];
+        for (int i = 0; i < 10; i++)
+        {
+            byte[] number = new byte[1];
+            await program.WaitForListenerAsync(80, Cancellation);
+            await using var stream = await program.ConnectAsync(80, Cancellation);
+            await stream.ReadExactlyAsync(number, Cancellation).AsTask().WaitAsync(s_patience, Cancellation);
+            reached[number[0]]++;
+        }
+
+        Assert.Equal([5, 5], reached);
+    }
+
     // ---- The operating system's network beside it ----
 
     [Fact]
@@ -938,6 +1054,16 @@ public sealed class ProgramNetworkTests(ProgramNetworkTests.SocketsProgram socke
         Assert.Equal((0, ""), (await run.WaitAsync(s_patience, Cancellation), TextOf(error)));
         Assert.Throws<ArgumentException>(() => network.Listen(port));
         Assert.Throws<ArgumentOutOfRangeException>(() => new ProgramNetwork { SystemPorts = [0] });
+    }
+
+    [Fact]
+    public async Task IsOneThingForSeveralThreads()
+    {
+        int port = FindFreePort(), free = FindFreePort();
+        using var error = new MemoryStream();
+        var options = new ProgramOptions { Arguments = ["races", $"{port}", $"{free}"], StandardError = error, Network = new ProgramNetwork { SystemPorts = [port, free] } };
+        int exitCode = await _program.RunAsync(options, Cancellation).WaitAsync(s_patience, Cancellation);
+        Assert.Equal((0, ""), (exitCode, TextOf(error)));
     }
 
     [Fact]

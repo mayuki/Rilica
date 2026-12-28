@@ -30,6 +30,12 @@ internal sealed unsafe partial class EmulatedDescriptors
         /// <summary>What this one has become, whose watches are its own.</summary>
         private volatile SocketFile? _become;
 
+        /// <summary>
+        /// Whether a thread is about to have it be one of the system's, for which that is asked without the lock: nobody else has it be
+        /// bound, listen or connect until that has gone well or not.
+        /// </summary>
+        private volatile bool _isBecoming;
+
         /// <summary>The address that it is bound to, and whether the program has left the port to others.</summary>
         private NetworkPlace? _place;
         private bool _hasAnyPort;
@@ -101,17 +107,20 @@ internal sealed unsafe partial class EmulatedDescriptors
             bool isOfSystem = network.IsOfSystem(at.Port);
             lock (Lock)
             {
-                errno = Take(at, isOfSystem);
+                errno = at.IsInternet && !IsInternet && IsSet(Internet6Level, Internet6Only) ? LinuxErrno.Invalid : Take(at, isOfSystem);
                 if (errno != LinuxErrno.None || !isOfSystem)
                 {
                     return -(long)errno;
                 }
+
+                _isBecoming = true;
             }
 
             long result = BecomeSystemSocket(address);
-            if (result < 0)
+            lock (Lock)
             {
-                lock (Lock)
+                _isBecoming = false;
+                if (result < 0)
                 {
                     Leave();
                 }
@@ -123,7 +132,7 @@ internal sealed unsafe partial class EmulatedDescriptors
         /// <summary>Has the socket have an address, with the lock.</summary>
         private LinuxErrno Take(NetworkAddress address, bool isOfSystem = false)
         {
-            if (_place is not null || _become is not null || IsClosed)
+            if (_place is not null || _become is not null || _isBecoming || IsClosed)
             {
                 return IsClosed ? LinuxErrno.BadDescriptor : LinuxErrno.Invalid;
             }
@@ -214,44 +223,25 @@ internal sealed unsafe partial class EmulatedDescriptors
                 return result;
             }
 
-            KeyValuePair<(int Level, int Name), byte[]>[] options;
-            lock (Lock)
-            {
-                options = [.. Remembered];
-            }
-
-            Set(options);
-            result = address.IsEmpty ? 0 : socket!.Bind(address);
-            if (result >= 0)
+            // (another thread may set an option meanwhile, which is told too)
+            KeyValuePair<(int Level, int Name), byte[]>[] told = [], options;
+            bool isBound = address.IsEmpty;
+            while (true)
             {
                 lock (Lock)
                 {
-                    if (_become is null && !IsClosed)
+                    options = [.. Remembered.Except(told)];
+                    if (IsClosed)
+                    {
+                        result = -(long)LinuxErrno.BadDescriptor;
+                    }
+                    else if (options.Length == 0 && isBound)
                     {
                         Become(socket!);
+                        return 0;
                     }
-                    else
-                    {
-                        // (another thread was first)
-                        result = -(long)(IsClosed ? LinuxErrno.BadDescriptor : LinuxErrno.IsConnected);
-                    }
-
-                    options = [.. Remembered.Except(options)];
                 }
-            }
 
-            if (result < 0)
-            {
-                socket!.Close();
-                return result;
-            }
-
-            // (what another thread has set meanwhile)
-            Set(options);
-            return 0;
-
-            void Set(KeyValuePair<(int Level, int Name), byte[]>[] options)
-            {
                 foreach (var ((level, name), value) in options)
                 {
                     // (the program was told that they are set, and what one does that the system does not have is seen by nobody)
@@ -259,6 +249,19 @@ internal sealed unsafe partial class EmulatedDescriptors
                     {
                         socket!.SetOption(level, name, start, value.Length);
                     }
+                }
+
+                told = [.. told, .. options];
+                if (result >= 0 && !isBound)
+                {
+                    result = socket!.Bind(address);
+                    isBound = true;
+                }
+
+                if (result < 0)
+                {
+                    socket!.Close();
+                    return result;
                 }
             }
         }
@@ -272,8 +275,9 @@ internal sealed unsafe partial class EmulatedDescriptors
             bool isInside = isNamed && to.Reached.IsLoopback && !network.IsOfSystem(to.Port);
             if (_become is SystemSocket socket)
             {
-                // (one that has tried another address before does not reach the system's by this one either)
-                return isInside && !socket.IsConnected ? -(long)LinuxErrno.ConnectionRefused : socket.Connect(address);
+                // (one that has tried another address before does not reach what is inside)
+                return !isInside || socket.IsConnected ? socket.Connect(address)
+                    : -(long)(_isBecoming || socket.IsConnecting ? LinuxErrno.Already : LinuxErrno.ConnectionRefused);
             }
 
             NetworkAddress? own;
@@ -282,6 +286,11 @@ internal sealed unsafe partial class EmulatedDescriptors
                 if (_become is not null || IsListening || IsClosed)
                 {
                     return -(long)(IsClosed ? LinuxErrno.BadDescriptor : LinuxErrno.IsConnected);
+                }
+
+                if (_isBecoming)
+                {
+                    return -(long)LinuxErrno.Already;
                 }
 
                 if (errno != LinuxErrno.None || !isNamed)
@@ -316,48 +325,60 @@ internal sealed unsafe partial class EmulatedDescriptors
 
                 // (the system chooses a port of its own where the program has left that open)
                 own = _place is not { } mine ? null : _hasAnyPort ? mine.Address with { Port = 0 } : mine.Address;
+                _isBecoming = true;
             }
 
             Span<byte> name = stackalloc byte[SystemSockets.MaximumAddress];
             long result = BecomeSystemSocket(name[..(own?.Write(name, Family) ?? 0)]);
-            if (result < 0)
+            if (result >= 0)
             {
-                return result;
+                lock (Lock)
+                {
+                    Leave();
+                }
+
+                result = _become!.Connect(address);
             }
 
-            lock (Lock)
-            {
-                Leave();
-            }
-
-            return _become!.Connect(address);
+            _isBecoming = false;
+            return result;
         }
 
         public override long Listen(int backlog)
         {
-            if (_become is SystemSocket socket && socket.Listen(backlog) is < 0 and var error)
-            {
-                return error;
-            }
-
+            SystemSocket? socket;
             lock (Lock)
             {
-                // (one of the system's listens where it was bound to a port that is the system's, and not where it has connected; and
-                // another thread may be about to have it be one)
-                if (_become is LocalSocket || (_become is null ? _place is { IsOfSystem: true } : _place is null))
+                // (one of the system's listens where it was bound to a port that is the system's, and not where it has connected)
+                socket = _become as SystemSocket;
+                if (_isBecoming || _become is LocalSocket || (socket is not null && _place is not { IsOfSystem: true }))
                 {
                     return -(long)LinuxErrno.Invalid;
                 }
 
-                var errno = _place is null ? Take(NetworkAddress.AnyOf(IsInternet, 0)) : LinuxErrno.None;
-                if (errno == LinuxErrno.None && !IsListening)
+                if (socket is null)
                 {
-                    errno = network.TryListen(_place!) ? LinuxErrno.None : LinuxErrno.AddressInUse;
-                    Changed(All);
+                    return -(long)ListenHere();
                 }
-
-                return -(long)errno;
             }
+
+            long result = socket.Listen(backlog);
+            lock (Lock)
+            {
+                return result < 0 ? result : -(long)ListenHere();
+            }
+        }
+
+        private LinuxErrno ListenHere()
+        {
+            var errno = _place is null ? Take(NetworkAddress.AnyOf(IsInternet, 0)) : LinuxErrno.None;
+            if (errno == LinuxErrno.None && !IsListening)
+            {
+                errno = network.TryListen(_place!) ? LinuxErrno.None : LinuxErrno.AddressInUse;
+                Changed(All);
+            }
+
+            return errno;
         }
 
         public override long Accept(Span<byte> address, out int length, bool nonBlocking, out HostDescriptor? accepted)
@@ -614,6 +635,7 @@ internal sealed unsafe partial class EmulatedDescriptors
         LocalSocket one = NewEnd(), other = place.Ends.NewEnd();
         (one.Peer, other.Peer) = (other, one);
         place.Arrivals.Enqueue(new(other, from, to));
+        _network!.EndTurn(place);
         place.HasArrived();
         return one;
     }

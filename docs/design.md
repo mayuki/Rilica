@@ -4229,7 +4229,8 @@ string page = await client.GetStringAsync("http://localhost/");
   (`ECONNRESET`). 212,992 bytes are under way at most in each direction, and take memory only while they are.
 - **Nobody is kept waiting for room in the queue of a server** (`listen`), whatever number it has given: 4,096 connections can
   be there that it has not taken yet, as many as Linux has at most (`net.core.somaxconn`), and the next one is refused. Each keeps
-  what was sent, also when who has made it is gone.
+  what was sent (at most 212,992 bytes), also when who has made it is gone, so that a server that takes nobody can cost the application
+  about 1 GB. Of several that share a port (`SO_REUSEPORT`) each has its turn.
 - **Options are kept and told again**, and change nothing: there is no network whose packets `TCP_NODELAY` could send
   earlier. What would promise something is refused (`ENOPROTOOPT`): that the system encrypts (`TCP_ULP`), or tells when it
   is done with a buffer (`SO_ZEROCOPY`).
@@ -4271,6 +4272,8 @@ What is not as on a machine of its own:
 - **A socket that has tried an address outside is the system's from then on**, also where nobody was there. It does not reach what is
   inside after that (`ECONNREFUSED`), and does not listen there (`EINVAL`). On Linux it can do both. Who tries one address after
   another with a new socket for each, as programs mostly do, does not see it.
+- **On Windows and macOS a port of `SystemPorts` stays open in the system after a `shutdown`** of who listens there, until that is closed:
+  only Linux closes the port of a socket that is still there. Who connects from outside meanwhile waits for an answer.
 - **The port that a socket gets as it connects is its own only by name**: another one can be bound to it (Linux: `EADDRINUSE`).
 - **The application's `Stream` closes both ways at once.** A program that reads to the end before it answers cannot be given that
   end alone. (The type behind that `Stream` can be made public with a method for it, and what there is stays as it is.)
