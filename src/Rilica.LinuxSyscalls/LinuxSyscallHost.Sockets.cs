@@ -15,6 +15,9 @@ public sealed partial class LinuxSyscallHost
     /// <summary>Where the path begins in an address of a socket that has one (<c>struct sockaddr_un</c>).</summary>
     private const int PathAt = 2;
 
+    /// <summary>The size of an address of IPv4, which is the smaller one of the internet's (<c>struct sockaddr_in</c>).</summary>
+    private const int InternetSize = 16;
+
     /// <summary>What the program has bound a socket to, where that is a path: its own words, and not the host's path.</summary>
     private sealed class SocketName
     {
@@ -28,6 +31,9 @@ public sealed partial class LinuxSyscallHost
     /// <see cref="Log"/>. No other setting keeps a program from the network, a <see cref="RootDirectory"/> neither.
     /// </summary>
     public bool HasNetwork { get; set; }
+
+    /// <summary>The network inside of the application that the program has in place of this machine's, or null.</summary>
+    private ProgramNetwork? Network { get; set; }
 
     private bool _toldOfNetwork;
 
@@ -61,7 +67,8 @@ public sealed partial class LinuxSyscallHost
 
     private long MakeSocket(long family, long type, long protocol)
     {
-        if (family != FamilyUnix && !HasNetwork)
+        // (a network inside of the application knows itself what it has without the system's)
+        if (family != FamilyUnix && !HasNetwork && (Network is null || family is not (FamilyInternet or FamilyInternet6)))
         {
             return RefuseNetwork();
         }
@@ -214,6 +221,13 @@ public sealed partial class LinuxSyscallHost
             return Error(errno);
         }
 
+        if (Network is { } network && IsForMessages(socket) && size >= InternetSize
+            && BinaryPrimitives.ReadUInt16LittleEndian(bytes) is FamilyInternet or FamilyInternet6
+            && NetworkAddress.Read(bytes).Port is not 0 and var port && !network.IsOfSystem(port))
+        {
+            return RefusePort(port);
+        }
+
         using (directory)
         {
             long result = socket.Underlying.Bind(bytes[..size]);
@@ -234,6 +248,24 @@ public sealed partial class LinuxSyscallHost
         _memory.GetSpan(address, (int)length).CopyTo(name);
         socket.Name.Bound = name[..(PathAt + PathOf(name).Length + 1)];
         return 0;
+    }
+
+    private static unsafe bool IsForMessages(SystemDescriptor socket)
+    {
+        const int SocketType = 3;
+        int type = 0, length = sizeof(int);
+        return socket.Underlying.GetOption(SocketLevel, SocketType, &type, ref length) >= 0 && type == SystemSockets.Datagram;
+    }
+
+    /// <summary>
+    /// Refuses a port for messages (UDP) where the program has a network of its own: that has none, and the system's would be
+    /// open to others though nobody has said so.
+    /// </summary>
+    private long RefusePort(int port)
+    {
+        Log($"Rilica.LinuxSyscalls: the program asks for the UDP port {port}, which a {nameof(ProgramNetwork)} does not have (EACCES): "
+            + $"{nameof(ProgramNetwork)}.{nameof(ProgramNetwork.SystemPorts)} gives it that of the system");
+        return Error(LinuxErrno.Access);
     }
 
     private long ConnectSocket(long descriptor, long address, long length)

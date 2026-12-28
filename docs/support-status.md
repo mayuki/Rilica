@@ -241,7 +241,8 @@ On Windows and macOS it always fails, and so does `shm_open`, of which nothing w
 | Semaphores and shared memory with a name (`sem_open`, `shm_open`) | Yes; the first within the process | No: `ENOENT` | No | No |
 | Segments of memory with a key | The system's | Within the process | Within the process | Within the process |
 | Sockets, `epoll` | The system's | [By `poll`](design.md#where-the-system-is-not-linux) | By `poll` | By `WSAPoll` |
-| Interfaces of the network, `AF_NETLINK`, `AF_PACKET`, `cmsg` | Yes | No | No | No |
+| Interfaces of the network, `AF_NETLINK`, `AF_PACKET`, `cmsg` | Yes, but for a program with a `ProgramNetwork` | No | No | No |
+| [A network inside of an application](design.md#a-network-inside-of-an-application) | TCP; UDP is the system's | The same | The same, for connections inside alone | The same |
 | Modes and owners of files | Yes | Yes | Yes | Only whether a file can be written |
 | Pipes with a name (`mkfifo`) | Yes | Yes | Yes | No: `EPERM` |
 | The room of a file system (`statfs`) | Yes | Yes | No: `ENOSYS` | Yes, but for the number of files |
@@ -288,8 +289,9 @@ By the project's owner. Not to be begun without being asked for:
 | **More of prebuilt static libraries** than calls with any number of arguments | 2026-12-28 | Those calls alone were chosen of what was missing |
 
 Chosen by the owner as a first stage, and not decided against: [programs inside of an
-application](design.md#a-program-inside-of-an-application) are run and stopped, and have their streams (2026-12-27). A
-network and files of a program's own and a limit of its memory are later stages, which wait to be asked for.
+application](design.md#a-program-inside-of-an-application) are run and stopped, and have their streams (2026-12-27).
+[A network inside of the application](design.md#a-network-inside-of-an-application) was the second (2026-12-28).
+Files of a program's own and a limit of its memory are later ones, which wait to be asked for.
 
 Chosen while the thing was made, for the reason given. The owner was not asked, or not for this alone, so each is open
 to change:
