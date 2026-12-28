@@ -11,6 +11,9 @@ from.
 
 ## Status
 
+What is supported and what is not, by instructions, system calls and features of languages, is in
+[docs/support-status.md](docs/support-status.md). What works so far:
+
 - The UP kernel that Rulidot uses (Linux 7.3.8, unkernel's patch series and Rulidot's patches) builds through
   Kbuild with Rilica as its linker, and compiles to an assembly: 1,159 modules, 23,412 functions, in about 7 seconds
   after the C files are compiled. The SMP kernel builds and compiles the same way. Neither needs a change of the
@@ -52,9 +55,9 @@ from.
   ([docs/design.md](docs/design.md#going-back-to-a-place-setjmp-and-longjmp)). Lua passes its tests so. Threads
   (`pthread_create`, C11's) are .NET's, in a program whose pointers are addresses of the process. Signals that a program
   sends itself and its timer (`setitimer`) have their handlers called at its next system call or read of a volatile
-  variable, or are read from a descriptor (`signalfd`) ([docs/design.md](docs/design.md#signals)). Processes do not work
-  yet, and a program that starts one is told so when it is compiled. C++ without exceptions
-  works with a libc++ built as bitcode, which `eng/musl` does not make.
+  variable, or are read from a descriptor (`signalfd`) ([docs/design.md](docs/design.md#signals)). Other programs are
+  started by `posix_spawn`, `system` and `popen`, but not on Windows, and not by `fork`, of which a program is told when
+  it is compiled. C++ without exceptions works with a libc++ built as bitcode, which `eng/musl` does not make.
 - **Such a program starts by itself.** `rilica compile --executable` makes one assembly of a program and its C library
   that `dotnet program.dll` runs as the process that it is in, with no host to be written for it. It is a command like
   any other: in a pipe it ends when nobody reads it any more, and it has the process's user. busybox with 34 commands
