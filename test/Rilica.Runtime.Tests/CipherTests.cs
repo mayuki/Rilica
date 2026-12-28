@@ -35,7 +35,27 @@ public class CipherTests
             static (state, key) => SoftCiphers.SubstituteAndShiftBack(state ^ key),
             static (state, key) => SoftCiphers.MixColumnsBack(SoftCiphers.SubstituteAndShiftBack(state ^ key)),
             SoftCiphers.MixColumnsBack),
+        ["soft, whole rounds"] = new(
+            static (state, key) => SoftCiphers.SubstituteAndShift(state ^ key),
+            static (state, key) => SoftCiphers.Round(state ^ key),
+            static (state, key) => SoftCiphers.SubstituteAndShiftBack(state ^ key),
+            static (state, key) => SoftCiphers.RoundBack(state ^ key),
+            SoftCiphers.MixColumnsBack),
+        ["soft, in place"] = new(
+            static (state, key) => InPlace(SoftCiphers.SubstituteAndShift, state ^ key),
+            static (state, key) => InPlace(SoftCiphers.Round, state ^ key),
+            static (state, key) => InPlace(SoftCiphers.SubstituteAndShiftBack, state ^ key),
+            static (state, key) => InPlace(SoftCiphers.RoundBack, state ^ key),
+            SoftCiphers.MixColumnsBack),
     };
+
+    private delegate void Change(ref Vector128<byte> state);
+
+    private static Vector128<byte> InPlace(Change change, Vector128<byte> state)
+    {
+        change(ref state);
+        return state;
+    }
 
     [Theory]
     [InlineData("pairs", 16)]
@@ -44,6 +64,10 @@ public class CipherTests
     [InlineData("one by one", 32)]
     [InlineData("soft", 16)]
     [InlineData("soft", 32)]
+    [InlineData("soft, whole rounds", 16)]
+    [InlineData("soft, whole rounds", 32)]
+    [InlineData("soft, in place", 16)]
+    [InlineData("soft, in place", 32)]
     public void TheRoundsOfAesAreTheCipher(string name, int sizeOfKey)
     {
         var steps = s_aes[name];
@@ -106,6 +130,33 @@ public class CipherTests
         uint Substitute(uint word) => steps.EncryptLast(Vector128.Create(word).AsByte(), Vector128<byte>.Zero).AsUInt32().ToScalar();
     }
 
+    /// <summary>Rounds that hand the state on with the key of the next one, or without: the same as each by itself, whatever comes last.</summary>
+    [Fact]
+    public void RoundsOneAfterTheOtherAreEachByItself()
+    {
+        var random = new Random(3);
+        for (int i = 0; i < 50; i++)
+        {
+            var values = new Vector128<byte>[5];
+            random.NextBytes(MemoryMarshal.AsBytes(values.AsSpan()));
+            var (state, first, second, third, added) = (values[0], values[1], values[2], values[3], values[4]);
+
+            var keyed = Ops.AesEncryptKeyedToNext(Ops.AesEncryptKeyedToNext(Ops.AesKeyed(state, first), first, second), second, third);
+            var expected = Ops.AesEncrypt(Ops.AesEncrypt(state, first), second);
+            Assert.Equal(Ops.AesEncrypt(expected, third), Ops.AesEncryptKeyed(keyed, third));
+            Assert.Equal(Ops.AesEncrypt(expected, third) ^ added, Ops.AesEncryptKeyedAndAdd(keyed, third, added));
+            Assert.Equal(Ops.AesEncryptLast(expected, third), Ops.AesEncryptLastKeyed(keyed, third));
+            Assert.Equal(Ops.AesEncryptLast(expected, third) ^ added, Ops.AesEncryptLastKeyedAndAdd(keyed, third, added));
+
+            keyed = Ops.AesDecryptKeyedToNext(Ops.AesDecryptKeyedToNext(Ops.AesKeyed(state, first), first, second), second, third);
+            expected = Ops.AesDecrypt(Ops.AesDecrypt(state, first), second);
+            Assert.Equal(Ops.AesDecrypt(expected, third), Ops.AesDecryptKeyed(keyed, third));
+            Assert.Equal(Ops.AesDecrypt(expected, third) ^ added, Ops.AesDecryptKeyedAndAdd(keyed, third, added));
+            Assert.Equal(Ops.AesDecryptLast(expected, third), Ops.AesDecryptLastKeyed(keyed, third));
+            Assert.Equal(Ops.AesDecryptLast(expected, third) ^ added, Ops.AesDecryptLastKeyedAndAdd(keyed, third, added));
+        }
+    }
+
     [Fact]
     public void AProductWithoutCarryIsASumOfShiftedNumbers()
     {
@@ -119,6 +170,8 @@ public class CipherTests
             Assert.Equal(Product(left[1], right[1]), Ops.MultiplyWithoutCarryUpper(left, right));
             Assert.Equal(Product(left[0], right[1]), Ops.MultiplyWithoutCarryLowerUpper(left, right));
             Assert.Equal(Product(left[0], right[1]), SoftCiphers.MultiplyWithoutCarry(left[0], right[1]));
+            SoftCiphers.MultiplyWithoutCarry(left[1], right[0], out var product);
+            Assert.Equal(Product(left[1], right[0]), product);
         }
 
         ulong Next(int i) => i < 49 ? edges[i % edges.Length] : (ulong)random.NextInt64(long.MinValue, long.MaxValue);
