@@ -4310,6 +4310,8 @@ What is not as on Linux there:
   only.
 - **The interfaces of the network** cannot be asked for (`SIOCGIFADDR` and so on: `ENODEV`), and neither `AF_NETLINK`
   nor `AF_PACKET` is there.
+- **A socket whose connection was refused** connects to nothing else on macOS (`EISCONN`), as in any program there. On Linux it
+  does; most programs make a new one.
 - **What is beside a message** (`cmsg`: `IP_PKTINFO`, timestamps) is refused where it is sent and not there where it is
   received.
 - **Options** that only say how fast something is to be (`TCP_CORK`, `TCP_QUICKACK`, `TCP_DEFER_ACCEPT`) are taken and do

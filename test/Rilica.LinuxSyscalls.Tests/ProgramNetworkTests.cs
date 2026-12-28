@@ -428,7 +428,7 @@ public sealed class ProgramNetworkTests(ProgramNetworkTests.SocketsProgram socke
             }
 
             /* Connects to the system by a socket that was used as any other until then, and reads to the end */
-            static int uses(int port, int closed, int hidden)
+            static int uses(int port, int closed, int hidden, int again)
             {
                 struct epoll_event got, event = { EPOLLIN };
                 struct sockaddr_in to = at("127.0.0.1", port);
@@ -453,7 +453,8 @@ public sealed class ProgramNetworkTests(ProgramNetworkTests.SocketsProgram socke
                 s = opened();
                 FAILS(connects(s, at("127.0.0.1", closed)), ECONNREFUSED);
                 FAILS(connects(s, at("127.0.0.1", hidden)), ECONNREFUSED);
-                CHECK(connects(s, to) == 0);
+                if (again) CHECK(connects(s, to) == 0);
+                else FAILS(connects(s, to), EISCONN);
                 return 0;
             }
 
@@ -482,7 +483,7 @@ public sealed class ProgramNetworkTests(ProgramNetworkTests.SocketsProgram socke
                 const char *does = argv[1];
                 if (!strcmp(does, "echo")) return echo(atoi(argv[2]));
                 if (!strcmp(does, "get")) return get(argv[2], atoi(argv[3]));
-                if (!strcmp(does, "uses")) return uses(atoi(argv[2]), atoi(argv[3]), atoi(argv[4]));
+                if (!strcmp(does, "uses")) return uses(atoi(argv[2]), atoi(argv[3]), atoi(argv[4]), atoi(argv[5]));
                 if (!strcmp(does, "find")) return find(argv[2]);
                 if (!strcmp(does, "message")) return message(atoi(argv[2]));
                 if (!strcmp(does, "inside")) return inside(), 0;
@@ -822,7 +823,10 @@ public sealed class ProgramNetworkTests(ProgramNetworkTests.SocketsProgram socke
         using var error = new MemoryStream();
         using var hidden = new TcpListener(IPAddress.Loopback, 0);
         hidden.Start();
-        string[] ports = [$"{port}", $"{closed}", $"{((IPEndPoint)hidden.LocalEndpoint).Port}"];
+
+        // (a socket of macOS that was refused once does not connect any more, also in a program of C)
+        string again = OperatingSystem.IsMacOS() ? "0" : "1";
+        string[] ports = [$"{port}", $"{closed}", $"{((IPEndPoint)hidden.LocalEndpoint).Port}", again];
         run = _program.RunAsync(
             new ProgramOptions { Arguments = ["uses", .. ports], StandardError = error, Network = network, SystemSockets = systemSockets }, Cancellation);
         using (var accepted = await listener.AcceptTcpClientAsync(Cancellation).AsTask().WaitAsync(s_patience, Cancellation))
