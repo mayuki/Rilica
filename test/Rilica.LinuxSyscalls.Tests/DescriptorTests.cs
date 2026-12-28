@@ -129,7 +129,57 @@ public abstract class DescriptorTests(AddressModel model) : IDisposable
         }
     }
 
-    /// <summary>Takes the line in which a program says the port it listens at.</summary>
+    /// <summary>With <c>SO_LINGER</c> and a time, for which the close may wait.</summary>
+    [Fact]
+    public async Task AreClosedWithSomethingToSendYet()
+    {
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        using var program = Build(
+            $$"""
+            #include <arpa/inet.h>
+            #include <stdio.h>
+            #include <sys/socket.h>
+            #include <unistd.h>
+            int main(void)
+            {
+                static char block[65536];
+                struct sockaddr_in at = { .sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_LOOPBACK), .sin_port = htons({{((IPEndPoint)listener.LocalEndpoint).Port}}) };
+                struct linger linger = { 1, 20 };
+                int s = socket(AF_INET, SOCK_STREAM, 0), count, sent = 0;
+                if (connect(s, (struct sockaddr *)&at, sizeof at) || setsockopt(s, SOL_SOCKET, SO_LINGER, &linger, sizeof linger)) return 1;
+                while ((count = send(s, block, sizeof block, MSG_DONTWAIT)) > 0) sent += count;
+                printf("%d\n", sent);
+                fflush(stdout);
+                return close(s) ? 2 : 0;
+            }
+            """);
+        using var sent = new PortStream();
+        program.Host.StandardOutput = sent;
+        var run = OwnThread.Run(program.Run);
+        var read = OwnThread.Run(() =>
+        {
+            using var client = listener.AcceptTcpClient();
+            int count = 0, all = sent.Port.GetAwaiter().GetResult();
+            byte[] buffer = new byte[65536];
+
+            // (the program closes it meanwhile, or waits in that)
+            Thread.Sleep(500);
+            for (var stream = client.GetStream(); stream.Read(buffer) is > 0 and var length;)
+            {
+                count += length;
+            }
+
+            return (count, all);
+        });
+
+        // (the program keeps the socket open otherwise as long as its host is there)
+        var (count, all) = await read.WaitAsync(TimeSpan.FromSeconds(15), TestContext.Current.CancellationToken);
+        Assert.Equal(all, count);
+        Assert.Equal(0, await run);
+    }
+
+    /// <summary>Takes the line in which a program says a number: the port it listens at.</summary>
     private sealed class PortStream : MemoryStream
     {
         private readonly TaskCompletionSource<int> _port = new(TaskCreationOptions.RunContinuationsAsynchronously);
