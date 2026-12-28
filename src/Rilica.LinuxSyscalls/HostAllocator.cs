@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 
 namespace Rilica.LinuxSyscalls;
@@ -12,24 +13,34 @@ namespace Rilica.LinuxSyscalls;
 /// (<see cref="NativeMemory.AlignedFree"/>) and one for the others. So the aligned ones are written down. Nothing is written
 /// into or before a block, which .NET code may give back by itself; and as few blocks as possible are looked up, since
 /// few programs align any: an aligned block begins at a multiple of <see cref="LeastAlignment"/>, and until there is a
-/// first one, nothing is looked up at all.
+/// first one, nothing is looked up at all. A program that aligns a few (Rust's runtime does) has them counted by some bits
+/// of their addresses, so that of the many others hardly one is looked up.
 /// </remarks>
 internal static unsafe class HostAllocator
 {
     /// <summary>What an aligned block is aligned to at least. Of the other blocks, which are at multiples of 16, one in four is as well.</summary>
     private const int LeastAlignment = 64;
 
-    /// <summary>
-    /// Whether there has been an aligned block. (Not how many there are, which all threads would have to write; and apart
-    /// from their table, so that to read it initializes nothing.)
-    /// </summary>
-    private static bool s_hasAligned;
-
+    // (apart from the counts, so that to read those initializes nothing)
     private static class Aligned
     {
         /// <summary>The aligned blocks that the programs have not given back, with their sizes.</summary>
         public static readonly ConcurrentDictionary<long, nuint> Blocks = new();
     }
+
+    /// <summary>How many of the aligned blocks there are at addresses with the same bits: where there are none, a block is no aligned one.</summary>
+    [InlineArray(Length)]
+    private struct Counts
+    {
+        public const int Length = 1024;
+
+        private int _first;
+
+        /// <summary>The place of an address.</summary>
+        public static int Of(long block) => (int)((ulong)(block / LeastAlignment * 0x9E37_79B9) >> 16) & (Length - 1);
+    }
+
+    private static Counts s_counts;
 
     // (An error is an exception with .NET, and a null pointer for a program)
 
@@ -63,11 +74,9 @@ internal static unsafe class HostAllocator
         {
             long block = (long)NativeMemory.AlignedAlloc((nuint)size, (nuint)Math.Max((ulong)alignment, LeastAlignment));
             Aligned.Blocks[block] = (nuint)size;
-            if (!s_hasAligned)
-            {
-                Volatile.Write(ref s_hasAligned, true);
-            }
 
+            // (whoever gives the block back has it from this thread, and so sees that it is counted)
+            Interlocked.Increment(ref s_counts[Counts.Of(block)]);
             return block;
         }
         catch (OutOfMemoryException)
@@ -106,6 +115,7 @@ internal static unsafe class HostAllocator
         // (it is written off before it is free, when another thread may be given the same address)
         if (MayBeAligned(block) && Aligned.Blocks.TryRemove(block, out _))
         {
+            Interlocked.Decrement(ref s_counts[Counts.Of(block)]);
             NativeMemory.AlignedFree((void*)block);
             return;
         }
@@ -165,5 +175,5 @@ internal static unsafe class HostAllocator
         }
     }
 
-    private static bool MayBeAligned(long block) => (block & (LeastAlignment - 1)) == 0 && s_hasAligned;
+    private static bool MayBeAligned(long block) => (block & (LeastAlignment - 1)) == 0 && s_counts[Counts.Of(block)] != 0;
 }
