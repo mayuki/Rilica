@@ -41,7 +41,7 @@ Full support matrix and limitations: [docs/support-status.md](docs/support-statu
   ([docs/design/compiler-memory-and-calls.md](docs/design/compiler-memory-and-calls.md#exceptions-of-the-programs-language)),
   running llama.cpp with native-matching output and passing the 18 tested cases (C++ without exceptions also works on
   WebAssembly). Rust works on Arm64 Linux with its standard library built as bitcode, including unwinding panics
-  (`catch_unwind`); `cargo run` and `cargo test` work through a linker script for rustc
+  (`catch_unwind`); `cargo run` and `cargo test` work through a linker wrapper script
   ([docs/usage.md](docs/usage.md#rust-programs)). Rust's own `core` and `alloc` tests pass, as do all 1,292 tests of
   quiche, which includes BoringSSL. Unsupported IR and missing symbols are reported upfront per function rather than
   silently miscompiled.
@@ -107,14 +107,8 @@ rilica compile shapes.bc "$MUSL/lib/crt1.o" "$MUSL/lib/libc++.a" "$MUSL/lib/libc
     "$MUSL/lib/libc.a" --executable -o shapes.dll
 ```
 
-For Rust, `eng/rust/rilica-cc.sh` serves as rustc's linker (see [Rust programs](docs/usage.md#rust-programs) for the
-toolchain, libraries, and crates with C or C++ code):
-
-```sh
-export RUSTC_BOOTSTRAP=1
-export RUSTFLAGS="-Clinker=$PWD/eng/rust/rilica-cc.sh -Clinker-plugin-lto -Ctarget-feature=-outline-atomics"
-cargo +1.98.0 run --release --target aarch64-unknown-linux-musl -Zbuild-std=std,panic_unwind -Zbuild-std-features=
-```
+For Rust, `eng/rust/rilica-cc.sh` serves as rustc's linker, so that `cargo run` and `cargo test` work; see
+[Rust programs](docs/usage.md#rust-programs).
 
 `hello.dll` bundles what it uses from `Rilica.Runtime` and `Rilica.LinuxSyscalls`, writes `hello.runtimeconfig.json`
 beside it, and runs on Linux, Windows, and macOS with the host process's arguments, environment, streams, files, and

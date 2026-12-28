@@ -99,7 +99,7 @@ error with their name:
 |---|---|---|---|
 | C++ without exceptions | Yes | | With LLVM's libc++ as bitcode: `eng/libcxx` builds it for Linux, and wasi-sdk's sysroot has it. Not there are `std::execution::par`, the time zones of `<chrono>`, `std::osyncstream`, `import std`, and with clang 18 and 19 `std::jthread` ([why](design/linux-syscalls.md#the-library-of-c-englibcxx)) |
 | **C++ exceptions**, and destructors that run as one passes | Partly | For WebAssembly an error (`landingpad`, `resume`) | [As exceptions of .NET](design/compiler-memory-and-calls.md#exceptions-of-the-programs-language), for Linux on AArch64. One that nothing catches destroys what it passes before `std::terminate` is called. C# gets an `UnwindException` |
-| **Rust** with `panic=unwind` (`catch_unwind`) or `panic=abort` | Yes | | On AArch64 Linux, with [`eng/rust`](design/linux-syscalls.md#rust-programs-engrust) as the linker, the standard library built as bitcode (`-Zbuild-std`), and a rustc whose LLVM matches Rilica's (1.98) |
+| **Rust** with `panic=unwind` (`catch_unwind`) or `panic=abort` | Yes | | On AArch64 Linux, with [`eng/rust`](design/linux-syscalls.md#rust-programs-engrust) as the linker, the standard library built as bitcode (`-Zbuild-std`), and a rustc whose LLVM is not newer than Rilica's (up to 1.98) |
 | Rust backtraces (`RUST_BACKTRACE`, `std::backtrace`) | No | Empty, or `unsupported backtrace` | The unwinder reports no frames |
 | `std::process::Command` with `uid`, `gid`, `groups`, or `pre_exec`, or with a changed `PATH` for a program named without a path | No | `ENOSYS` | Rust's `std` uses `fork` for these. Other commands work |
 | Rust's unstable `carryless_mul` | No | Error (`llvm.clmul`) | |
@@ -168,7 +168,7 @@ for libraries without sources: bitcode is smaller and faster.
 | Calls of `printf`, `open` and others with any number of arguments | Yes | |
 | `switch` by a table | Yes | Error for two rare forms, where the code does not show which table it is or where it ends. A trap for one that compilers do not write: entries of two bytes that are read at any byte (`ldrh w9, [x10, x0]`) and overlap |
 | A function of the program's own named `__stack_chk_fail`, `__cxa_throw`, `__cxa_rethrow` or `_Unwind_Resume` that comes back to machine code | No | Trap: they are taken for functions that never do |
-| `setjmp`, thread-local variables (`.tdata`), constructors (`.init_array`), C++ templates (COMDAT) and landing pads | Not planned | Error. Landing pads that only abort (Rust's `extern "C"` functions) are accepted |
+| `setjmp`, thread-local variables (`.tdata`), constructors (`.init_array`), C++ templates (COMDAT) and landing pads | Not planned | Error. Landing pads of Rust that only abort (those of `extern "C"` functions) are accepted |
 | What gcc or clang have in a library of their own: `__int128` division, `long double`, `__clear_cache`, atomic operations out of line | Not planned | Error. The last goes with `-mno-outline-atomics` |
 | Functions of glibc alone (`__printf_chk`, which `-D_FORTIFY_SOURCE` makes) | No | Error: a name that nothing defines |
 

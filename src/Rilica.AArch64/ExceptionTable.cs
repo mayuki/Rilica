@@ -10,10 +10,10 @@ internal static class ExceptionTable
     private const int Alignment = 4;
 
     /// <summary>
-    /// Whether every landing pad of a section belongs to a function that lets no exception pass (C++'s <c>throw()</c>, Rust's
-    /// <c>extern "C"</c>), and therefore only ends the program. Also false for a table of an unusual form.
+    /// Whether every landing pad of a section has a filter without types and nothing else: no exception may pass its function
+    /// (Rust's <c>extern "C"</c>, and <c>throw()</c> before C++17). Also false for a table of an unusual form.
     /// </summary>
-    public static bool OnlyEndsTheProgram(ElfSection section)
+    public static bool HasOnlyEmptyFilters(ElfSection section)
     {
         // (a relocation is the address of a type that a pad catches)
         if (section.Relocations.Count > 0)
@@ -57,7 +57,7 @@ internal static class ExceptionTable
         int actions = at + size;
         while (at < actions)
         {
-            if (!TryRead(data, ref at, out _) || !TryRead(data, ref at, out _) || !TryRead(data, ref at, out int pad) || !TryRead(data, ref at, out int action))
+            if (!TryRead(data, ref at, out _) || !TryRead(data, ref at, out _) || !TryRead(data, ref at, out int pad) || !TryRead(data, ref at, out int action) || at > actions)
             {
                 return false;
             }

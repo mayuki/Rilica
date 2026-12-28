@@ -797,12 +797,13 @@ What does not work:
   return to take custom action). musl, libc++abi, and Rust's `std` require none of these.
 - **Landing pads in machine code.** Exceptions unwind cleanly through functions from AArch64 machine-code objects, but
   objects with landing pads that run destructors or catch exceptions are an
-  [error](../support-status.md#objects-of-other-compilers). `ExceptionTable` reads the object's LSDA tables and accepts
-  one kind of pad: a filter without types, which no exception may pass and which therefore only aborts. rustc emits it
-  for `extern "C"` functions, so Rust's `compiler_builtins` (always machine code, and needed even by `f64::cbrt`) links.
-  An exception reaching such a function propagates instead of aborting; the functions of `compiler_builtins` call
-  nothing that throws. clang compiles `noexcept` to a catch-all pad, which the table does not distinguish from any
-  other handler, so such objects are rejected.
+  [error](../support-status.md#objects-of-other-compilers). One kind of pad is accepted: a filter without types in an
+  object whose only personality function is Rust's. rustc emits it for `extern "C"` functions, which no panic may leave,
+  and aborts there. Rust's `compiler_builtins` (always machine code, and needed even by `f64::cbrt`) therefore links. An
+  exception reaching such a function propagates instead of aborting; the functions of `compiler_builtins` call nothing
+  that throws. `ExceptionTable` recognizes the filter in the object's LSDA tables. The tables do not tell what C++ pads
+  do: a C++14 `throw()` function has the same filter, but its pad may run destructors first, and `noexcept` compiles to
+  the same catch-all pad as a handler. Such objects are rejected.
 
 ## Aggregates, and the calling convention of AArch64
 

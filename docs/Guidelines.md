@@ -14,9 +14,9 @@ The projects are in `src` and `test` under the repository root.
 			- programs: the drivers of the libraries that are timed as programs (zlib, Zstandard, LZ4, bzip2, SQLite), what they share, and the hosts that run them
 		- executable: the project that has the .NET SDK make a file that the system starts of a program that `rilica compile --executable` wrote. It is not in Rilica.slnx, since it builds only with such a program named
 		- kbuild: the tools a kernel's build runs for Rilica
-		- libcxx: the script that adds LLVM's libc++ to the sysroot of musl, as bitcode
+		- libcxx: the script that builds LLVM's libc++ as bitcode into the musl sysroot
 		- musl: the script that builds musl as bitcode for Linux on AArch64, the files that take the place of its assembly, and the list of the functions that do not work, which its headers warn of
-		- rust: the linker for rustc that gives what it links to `rilica compile`
+		- rust: the linker wrapper script for rustc, which calls `rilica compile`
 		- kernel: the script that builds a kernel
 			- rulidot: the build of the kernels that Rulidot's host starts, and the C that goes into them for it
 	- docs

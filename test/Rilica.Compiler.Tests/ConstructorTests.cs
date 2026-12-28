@@ -130,6 +130,23 @@ public class ConstructorTests
     }
 
     [Theory]
+    [InlineData(".preinit_array")]
+    [InlineData(".init_array.first")]
+    [InlineData(".ctors")]
+    [InlineData(".ctors.65435")]
+    [InlineData(".fini_array")]
+    [InlineData(".fini_array.101")]
+    [InlineData(".dtors")]
+    public void ASectionWhoseFunctionsAreNotCalledIsWarnedOf(string section)
+    {
+        var logger = new ListLogger();
+        var linker = new Linker.Linker(new LinkOptions { ExportAllFunctions = true }, logger);
+        linker.Add(Clang.CompileToModule($"static void f(void) {{ }} __attribute__((used, section(\"{section}\"))) static void (*const listed)(void) = f;"));
+        linker.Link();
+        Assert.Contains(logger.Messages, message => message.Level == LogLevel.Warning && message.Text.Contains($"in the section {section} name are not called", StringComparison.Ordinal));
+    }
+
+    [Theory]
     [InlineData("LISTED int number = 7;")]
     [InlineData("static void takes(int value) { } LISTED void (*const listed)(int) = takes;")]
     public void AnEntryThatIsNoConstructorIsAnError(string source)

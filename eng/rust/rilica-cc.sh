@@ -29,30 +29,50 @@ case "${1:-}" in
         ;;
 esac
 
-# The directories to search for libraries, one per line
+# The directories to search for libraries, one per line (without the opening parentheses of its patterns, bash 3.2, the
+# shell of macOS, would end the substitution at the first pattern)
 directories="$(
     while [ $# -gt 0 ]; do
         case "$1" in
-            -L)
+            (-L)
                 shift
                 echo "$1"
                 ;;
-            -L*) echo "${1#-L}" ;;
+            (-L*) echo "${1#-L}" ;;
         esac
         shift
     done
     echo "$sysroot/lib"
 )"
 
-# library_of NAME: the archive that -lNAME refers to
+# library_of NAME: the archive that -lNAME refers to (-l:FILE names a file)
 library_of()
 {
+    case "$1" in
+        :*) file="${1#:}" ;;
+        *) file="lib$1.a" ;;
+    esac
     echo "$directories" | while IFS= read -r directory; do
-        if [ -f "$directory/lib$1.a" ]; then
-            echo "$directory/lib$1.a"
+        if [ -f "$directory/$file" ]; then
+            echo "$directory/$file"
             break
         fi
     done
+}
+
+# take_linker_option OPTION: an option for the linker behind the compiler (-Wl,OPTION or -Xlinker OPTION)
+whole=
+take_linker_option()
+{
+    case "$1" in
+        --whole-archive | -whole-archive) whole=1 ;;
+        --no-whole-archive | -no-whole-archive) whole= ;;
+        # (these would change the program. The others concern machine code and its files)
+        -u* | -T* | --undefined | --undefined=* | --require-defined* | --script* | --defsym* | --wrap* | --just-symbols*)
+            echo "rilica-cc.sh does not support the linker option $1" >&2
+            exit 1
+            ;;
+    esac
 }
 
 # Takes each argument from the front, and appends those that are for rilica
@@ -62,6 +82,12 @@ while [ "$left" -gt 0 ]; do
     argument="$1"
     shift
     left=$((left - 1))
+    if [ "$argument" = -l ]; then
+        argument="-l$1"
+        shift
+        left=$((left - 1))
+    fi
+
     case "$argument" in
         -o)
             output="$1"
@@ -72,6 +98,19 @@ while [ "$left" -gt 0 ]; do
             shift
             left=$((left - 1))
             ;;
+        -Wl,*)
+            options="${argument#-Wl},"
+            while options="${options#,}" && [ -n "$options" ]; do
+                take_linker_option "${options%%,*}"
+                options=",${options#*,}"
+            done
+            ;;
+        -Xlinker)
+            take_linker_option "$1"
+            shift
+            left=$((left - 1))
+            ;;
+        -u* | -T*) take_linker_option "$argument" ;;
         # (musl is linked below, and rilica provides the unwinder's functions. rustc has both only as machine code)
         -lc | -lm | -lpthread | -ldl | -lrt | -lutil | -lunwind | -lgcc | -lgcc_eh | -lgcc_s) ;;
         # (crates ask for gcc's C++ library by default, which LLVM's replaces here)
@@ -86,17 +125,18 @@ while [ "$left" -gt 0 ]; do
         -l*)
             library="$(library_of "${argument#-l}")"
             if [ -z "$library" ]; then
-                echo "There is no lib${argument#-l}.a" >&2
+                echo "There is no library for $argument" >&2
                 exit 1
             fi
 
-            set -- "$@" "$library"
+            set -- "$@" ${whole:+--whole-archive} "$library"
             ;;
         # (startup files for machine code)
         crt*.o | rcrt1.o | Scrt1.o | */self-contained/*.o) ;;
         --*) set -- "$@" "$argument" ;;
         # (options for native linkers)
         -*) ;;
+        *.a | *.rlib) set -- "$@" ${whole:+--whole-archive} "$argument" ;;
         *) set -- "$@" "$argument" ;;
     esac
 done

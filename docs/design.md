@@ -42,9 +42,9 @@ Program.dll  →  Rilica.Runtime (memory, function table, helpers), or embedded 
   with C's `destructor` attribute are not run on exit (the linker warns), while `atexit` handlers are.
 
 - **Precompiled libraries**: `setjmp` calls from machine code, `.init_array` constructors, per-thread variables
-  (`.tdata`), COMDAT/merged sections and landing pads (C++), and compiler runtime helpers (`__udivti3`,
-  `__floatditf`, `__clear_cache`, `__aarch64_ldadd8_rel`). Objects compiled against glibc headers also call functions absent from musl, such as
-  `__printf_chk`.
+  (`.tdata`), COMDAT/merged sections (C++), landing pads that catch exceptions or run destructors, and compiler runtime
+  helpers (`__udivti3`, `__floatditf`, `__clear_cache`, `__aarch64_ldadd8_rel`). Objects compiled against glibc headers
+  also call functions absent from musl, such as `__printf_chk`.
 
 - **Standalone executables**: terminal settings (`tcgetattr`), so programs cannot read raw keypresses, and non-UTF-8
   file names.

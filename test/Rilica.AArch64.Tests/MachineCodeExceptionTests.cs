@@ -73,6 +73,45 @@ public sealed class MachineCodeExceptionTests
         }
         """;
 
+    /// <summary>
+    /// A function of C++ that lets no exception pass (<c>throw()</c> before C++17) has a table like that of Rust, but its pad
+    /// calls the destructors of the function before it ends the program.
+    /// </summary>
+    [Fact]
+    public void APadOfCppWithAnEmptyFilterIsRefused()
+    {
+        const string Source =
+            """
+            struct Guard { int n; ~Guard(); };
+            extern "C" int between(int (*f)(int), int n) throw() { Guard guard{n}; return f(n) + 1; }
+            """;
+        byte[] code = Clang.Run(Source, "between.cc", ["-x", "c++", "-O2", "-std=c++14"], Clang.TripleAArch64);
+        var problem = Assert.Throws<LinkException>(
+            () => MachineCodeProgram.Build([.. ExceptionRuntime.Modules(Program + "extern \"C\" void _ZN5GuardD1Ev() { }"), MachineCodeObject.Read(code, "between.o")]).Dispose());
+        Assert.Contains("between.o: the section .gcc_except_table: landing pads", problem.Message, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("FF 9C 0D 01 08 0C 08 20 01 14 10 00 00 7F 00 00 00 00 00 00", true)]
+    [InlineData("FF 9B 05 01 01 00 00 00 00", false)] // (the call sites end within an entry)
+    public void ATableIsReadOnlyIfItIsWellFormed(string table, bool isAccepted)
+    {
+        var section = new ElfSection
+        {
+            Index = 1,
+            Name = ".gcc_except_table",
+            Type = ElfSectionType.ProgBits,
+            Flags = ElfSectionFlags.Allocate,
+            Data = Convert.FromHexString(table.Replace(" ", "", StringComparison.Ordinal)),
+            Size = 0,
+            Alignment = 4,
+            ElementSize = 0,
+            Link = 0,
+            Info = 0,
+        };
+        Assert.Equal(isAccepted, ExceptionTable.HasOnlyEmptyFilters(section));
+    }
+
     private const string OfRustToo = """extern "C" [[noreturn]] void stop() { __builtin_trap(); }""";
 
     [Theory]

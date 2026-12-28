@@ -77,8 +77,24 @@ public sealed class RustTests : IDisposable
         (code, given, _) = Link($"@{_directory}/arguments");
         Assert.Equal((0, string.Join('\n', ["compile", $"{_directory}/main.o", .. end])), (code, string.Join('\n', given)));
 
+        // (rustc gives a library this way whose members are all wanted, and one whose name is not made of lib and .a)
+        (code, given, error) = Link(
+            "-L", libraries, "-Wl,--whole-archive", "-lz", "-Wl,--no-whole-archive", "-Wl,--whole-archive,-Bstatic", "/x/liby.a", "-l:libz.a", "-Wl,-Bdynamic,--no-whole-archive",
+            "-l", "z", "-Xlinker", "--whole-archive", "-lz", "/x/z.o", "-Xlinker", "--no-whole-archive", "-Xlinker", "-O1", "-o", output);
+        Assert.Equal((0, ""), (code, error));
+        string[] all = ["--whole-archive", $"{libraries}/libz.a"];
+        Assert.Equal(["compile", .. all, "--whole-archive", "/x/liby.a", .. all, $"{libraries}/libz.a", .. all, "/x/z.o", .. end], given);
+
+        // An option that would change the program is not left out silently
+        foreach (var (option, arguments) in ((string, string[])[])
+            [("-u", ["-u", "name"]), ("-T", ["-T", "script"]), ("--defsym=a=b", ["-Wl,--gc-sections,--defsym=a=b"]), ("-u", ["-Wl,-u,name"]), ("--wrap=name", ["-Xlinker", "--wrap=name"])])
+        {
+            (code, _, error) = Link(["-o", output, .. arguments]);
+            Assert.Equal((1, $"rilica-cc.sh does not support the linker option {option}\n"), (code, error));
+        }
+
         (code, _, error) = Link("-o", output, "-lnothing");
-        Assert.Equal((1, "There is no libnothing.a\n"), (code, error));
+        Assert.Equal((1, "There is no library for -lnothing\n"), (code, error));
         File.Delete($"{sysroot}/lib/libc++.a");
         (code, _, error) = Link("-o", output, "-lc++");
         Assert.Equal((1, $"There is no library of C++ in {sysroot}: eng/libcxx/build.sh adds it\n"), (code, error));

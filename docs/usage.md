@@ -72,11 +72,14 @@ add `-p:IlcInstructionSet=x86-64-v3` (or `x86-64-v3%2caes` for AES-heavy code); 
 musl sysroot (or `RILICA_MUSL_SYSROOT` naming another). It is a shell script, tested on Linux.
 
 ```sh
-# Rust 1.98 is the newest version whose LLVM matches Rilica's
+# Rust 1.98 is the newest version whose LLVM is not newer than Rilica's
 rustup toolchain install 1.98.0 --component rust-src
 
+# In Rilica's directory ($PWD)
 export RUSTC_BOOTSTRAP=1
 export RUSTFLAGS="-Clinker=$PWD/eng/rust/rilica-cc.sh -Clinker-plugin-lto -Ctarget-feature=-outline-atomics"
+
+# In the crate's directory
 cargo +1.98.0 run --release --target aarch64-unknown-linux-musl \
     -Zbuild-std=std,panic_unwind -Zbuild-std-features=
 ```
@@ -91,7 +94,7 @@ cargo +1.98.0 run --release --target aarch64-unknown-linux-musl \
   `RUSTFLAGS`. The script passes every `--option` on to `rilica compile`.
 - **Libraries for C#:** build a `staticlib` crate with the same options and pass `libNAME.a` to `rilica compile` as in
   [Calling libraries from C#](#calling-libraries-from-c). The script is not involved. Exported functions must catch their
-  panics (`catch_unwind`); a panic that leaves one ends the program.
+  panics (`catch_unwind`): a panic that leaves one aborts, and C# receives a `LinuxExitException` with exit code 134.
 
 Crates that compile C or C++ in a build script need clang and the sysroot's headers:
 
@@ -103,7 +106,8 @@ export CFLAGS_aarch64_unknown_linux_musl="-emit-llvm -nostdinc $SYSTEM"
 export CXXFLAGS_aarch64_unknown_linux_musl="-emit-llvm -nostdinc -isystem $MUSL/include/c++/v1 $SYSTEM"
 ```
 
-See [design/linux-syscalls.md](design/linux-syscalls.md#rust-programs-engrust) for how it works and what is missing.
+See [design/linux-syscalls.md](design/linux-syscalls.md#rust-programs-engrust) for how it works, and
+[support-status.md](support-status.md#c-c-and-rust) for what is missing.
 
 ## In-process hosted programs (`--hosted`)
 

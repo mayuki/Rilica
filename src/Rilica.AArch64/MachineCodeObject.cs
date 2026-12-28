@@ -193,6 +193,25 @@ public sealed class MachineCodeObject
 
     private static bool HasLandingPads(ElfSection section) => section.Name is ".gcc_except_table" || section.Name.StartsWith(".gcc_except_table.", StringComparison.Ordinal);
 
+    /// <summary>
+    /// Whether every landing pad of the object belongs to Rust, where one with an empty filter only aborts. C++ has the same
+    /// table for a <c>throw()</c> function whose pad calls destructors first.
+    /// </summary>
+    private bool HasOnlyPersonalityOfRust()
+    {
+        // (the other relocations of the section are those to the code and the tables of the object itself)
+        string[] personalities =
+        [
+            .. from section in Code.Object.Sections
+               where section.Name == ".eh_frame"
+               from relocation in section.Relocations
+               let symbol = relocation.Symbol
+               where symbol is { Place: ElfSymbolPlace.Undefined } || symbol?.Name.StartsWith(PersonalityPrefix, StringComparison.Ordinal) == true
+               select symbol.Name,
+        ];
+        return personalities.Length > 0 && personalities.All(static name => name is "rust_eh_personality" or PersonalityPrefix + "rust_eh_personality");
+    }
+
     /// <summary>Whether a section is a COMDAT group that holds anything but the address of a personality.</summary>
     private bool IsGroup(ElfSection section) =>
         section.Type == ElfSectionType.Group &&
@@ -201,6 +220,7 @@ public sealed class MachineCodeObject
     /// <summary>Notes the sections that mean something to a linker which is not done here.</summary>
     private void CheckSections()
     {
+        bool isOfRust = HasOnlyPersonalityOfRust();
         foreach (var section in Code.Object.Sections)
         {
             bool isAllocated = (section.Flags & ElfSectionFlags.Allocate) != 0;
@@ -208,7 +228,7 @@ public sealed class MachineCodeObject
                 section.Type is ElfSectionType.InitArray or ElfSectionType.FiniArray or ElfSectionType.PreinitArray ||
                 (isAllocated && section.Name is ".init" or ".fini" or ".ctors" or ".dtors") ? "functions that run at the start or the end of the program"
                 : IsGroup(section) ? "a group of which a program has one (COMDAT)"
-                : HasLandingPads(section) && !ExceptionTable.OnlyEndsTheProgram(section) ? "landing pads, by which an exception enters machine code"
+                : HasLandingPads(section) && !(isOfRust && ExceptionTable.HasOnlyEmptyFilters(section)) ? "landing pads, by which an exception enters machine code"
                 : isAllocated && (section.Flags & ElfSectionFlags.ThreadLocal) != 0 ? "variables of each thread"
                 : null;
             if (problem is not null && section.Size > 0)

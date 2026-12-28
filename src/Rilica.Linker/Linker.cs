@@ -652,6 +652,7 @@ public sealed class Linker
     {
         var constructors = new List<(ulong Priority, Function Function)>();
         int destructors = 0;
+        var notCalled = new SortedSet<string>(StringComparer.Ordinal);
         foreach (var module in _modules)
         {
             foreach (var variable in module.Globals)
@@ -676,6 +677,12 @@ public sealed class Linker
                         }
                     }
 
+                    continue;
+                }
+
+                if (IsInSectionThatIsNotCalled(variable))
+                {
+                    notCalled.Add(variable.Section!);
                     continue;
                 }
 
@@ -714,6 +721,11 @@ public sealed class Linker
             // (clang makes these of C's destructor attribute alone: C++ registers its destructors with __cxa_atexit)
             _logger.LogWarning(
                 "{Count} function(s) of llvm.global_dtors (C's destructor attribute) are not called when the program ends: this is not supported", destructors);
+        }
+
+        foreach (string section in notCalled)
+        {
+            _logger.LogWarning("The functions that variables in the section {Section} name are not called when the program starts or ends: this is not supported", section);
         }
 
         _symbols.TryGetValue(CallConstructorsSymbol, out var symbol);
@@ -773,20 +785,32 @@ public sealed class Linker
     /// The priority of the constructors that a variable in <c>.init_array</c> names, or null for any other variable. Natively
     /// the startup code calls the functions in that section, and Rust has no other way to declare a constructor.
     /// </summary>
-    /// <remarks>With a linker script the program finds the section by symbols of the script, and calls the functions itself.</remarks>
     private ulong? PriorityOfSection(GlobalVariable variable)
     {
-        const string Section = ".init_array";
         const ulong Usual = 65535;
-        if (_options.Script is not null || variable is not { IsDeclaration: false, Linkage: not Linkage.AvailableExternally, Section: { } section } || !section.StartsWith(Section, StringComparison.Ordinal))
-        {
-            return null;
-        }
-
-        return section.Length == Section.Length ? Usual
-            : section[Section.Length] == '.' && ulong.TryParse(section.AsSpan(Section.Length + 1), NumberStyles.None, CultureInfo.InvariantCulture, out ulong priority) ? priority
+        return !IsInSection(variable, Constructors) ? null
+            : variable.Section!.Length == Constructors.Length ? Usual
+            : ulong.TryParse(variable.Section.AsSpan(Constructors.Length + 1), NumberStyles.None, CultureInfo.InvariantCulture, out ulong priority) ? priority
             : null;
     }
+
+    private const string Constructors = ".init_array";
+
+    /// <summary>
+    /// Whether a variable is in another of the sections whose functions a native program calls when it starts or ends, or in
+    /// <c>.init_array</c> with a suffix that is no priority.
+    /// </summary>
+    private bool IsInSectionThatIsNotCalled(GlobalVariable variable) =>
+        PriorityOfSection(variable) is null &&
+        SectionsOfStartAndEnd.Any(name => IsInSection(variable, name));
+
+    private static readonly string[] SectionsOfStartAndEnd = [Constructors, ".preinit_array", ".fini_array", ".ctors", ".dtors"];
+
+    /// <summary>Whether the program has a variable in a section NAME or NAME.SUFFIX.</summary>
+    /// <remarks>With a linker script the program finds the section by symbols of the script, and calls the functions itself.</remarks>
+    private bool IsInSection(GlobalVariable variable, string name) =>
+        _options.Script is null && variable is { IsDeclaration: false, Linkage: not Linkage.AvailableExternally, Section: { } section } &&
+        section.StartsWith(name, StringComparison.Ordinal) && (section.Length == name.Length || section[name.Length] == '.');
 
     // ---- Jumps ----
 
