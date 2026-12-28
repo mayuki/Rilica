@@ -194,7 +194,7 @@ called.
 | Memory | `mmap`, `munmap`, `mprotect`, `madvise`, `msync`, `brk`, `mremap`, `shmget`, `shmat`, `shmctl`, `shmdt` | `MAP_FIXED` is refused (`ENOTSUP`), and `mremap` always (`ENOMEM`), for which C libraries copy. `mprotect` counts only for mapped files and shared pages |
 | Waiting | `epoll_create1`, `epoll_ctl`, `epoll_pwait`, `ppoll`, `pselect6`, `eventfd2`, `signalfd4`, `futex`, `nanosleep`, `clock_nanosleep` | |
 | Pipes and sockets | `pipe2`, `socket`, `socketpair`, `bind`, `listen`, `accept`, `accept4`, `connect`, `getsockname`, `getpeername`, `sendto`, `recvfrom`, `sendmsg`, `recvmsg`, `recvmmsg`, `setsockopt`, `getsockopt`, `shutdown` | Descriptors cannot be sent through a socket (`SCM_RIGHTS`). Options that are not known are refused |
-| Signals | `rt_sigaction`, `rt_sigprocmask`, `rt_sigpending`, `rt_sigsuspend`, `rt_sigtimedwait`, `rt_sigqueueinfo`, `sigaltstack`, `kill`, `tkill`, `tgkill`, `setitimer`, `getitimer` | [Those that the program sends itself](design/linux-syscalls.md#signals), and in a program that is all of its process [those of other processes](design/linux-syscalls.md#signals-of-other-processes). On Windows these are Ctrl+C, Ctrl+Break and the end of the console. `ITIMER_REAL` alone |
+| Signals | `rt_sigaction`, `rt_sigprocmask`, `rt_sigpending`, `rt_sigsuspend`, `rt_sigtimedwait`, `rt_sigqueueinfo`, `sigaltstack`, `kill`, `tkill`, `tgkill`, `setitimer`, `getitimer` | [Those that the program sends itself](design/linux-syscalls.md#signals), and in standalone executables [those from other processes](design/linux-syscalls.md#signals-of-other-processes), which depend on the [system](#by-system). `ITIMER_REAL` alone |
 | Processes | `execve`, `execveat`, `wait4`, `waitid`, `getpid`, `getppid`, `getpgid`, `getsid`, `exit`, `exit_group`; `posix_spawn` by a number of the host's own | [Not on Windows](design/linux-syscalls.md#other-programs). `execveat` with `AT_EMPTY_PATH` alone |
 | Users | `getuid`, `geteuid`, `getgid`, `getegid`, `getresuid`, `getresgid`, `getgroups` | |
 | Limits and counts | `prlimit64`, `getrusage`, `times`, `sysinfo` | Of the limits the number of descriptors and the size of core files can be set. The others can be set to what they are, else `EPERM` |
@@ -239,6 +239,7 @@ On Windows and macOS it always fails, and so does `shm_open`, of which nothing w
 | | Linux x64, Arm64 | macOS Arm64 | macOS x64 | Windows |
 |---|---|---|---|---|
 | Other programs | Yes | Yes | No | No: `ENOSYS` |
+| [Signals from other processes](design/linux-syscalls.md#signals-of-other-processes), in standalone executables | Yes | Yes, except `SIGUSR1` | No | Console events only: Ctrl+C (`SIGINT`), Ctrl+Break (`SIGQUIT`), closing the window (`SIGHUP`), shutdown (`SIGTERM`) |
 | Files in memory, locks that other processes see | Yes | Yes | No: SQLite's WAL fails, and every lock is given | Yes; in memory only with addresses of the host |
 | Semaphores and shared memory with a name (`sem_open`, `shm_open`) | Yes; the first within the process | No: `ENOENT` | No | No |
 | Segments of memory with a key | The system's | Within the process | Within the process | Within the process |
@@ -273,8 +274,9 @@ Nothing tells of these, neither when the program is compiled nor when it runs.
 | `fetestexcept` | Always 0: no division by zero, no overflow is told | |
 | `mprotect` of memory without a file | Returns 0, and the memory stays as it was. A guard page guards nothing | On purpose ([why](design/linux-syscalls.md#the-host-of-linux-system-calls-rilicalinuxsyscalls)) |
 | A handler for `SIGSEGV` | Is taken and never called: an access near null ends the program with an exception of .NET | |
-| A handler for `SIGABRT`, `SIGPIPE`, `SIGSTKFLT`, one of real time, or `SIGUSR1` on macOS, that another process sends | Is taken and never called: .NET or the host needs the signal | Sent by the program itself, all have their handlers called. Those of other processes that do: [Signals of other processes](design/linux-syscalls.md#signals-of-other-processes) |
-| A handler for `SIGWINCH` on Windows | Is taken and never called: Windows does not tell of it | |
+| A handler for `SIGILL`, `SIGTRAP`, `SIGABRT`, `SIGBUS`, `SIGFPE`, `SIGSEGV`, `SIGPIPE`, `SIGSTKFLT`, real-time signals, or (on macOS) `SIGUSR1`, when another process sends the signal | Is accepted and never called: .NET or the host needs the signal | Handlers do run for these signals when the program sends them to itself. [Signals of other processes](design/linux-syscalls.md#signals-of-other-processes) lists the other differences |
+| A handler for `SIGWINCH` on Windows | Is accepted and never called: Windows does not report console resizes | |
+| A handler for any signal from another process on Intel macOS | Is accepted and never called: `kill` and Ctrl+C terminate the process | |
 | `__builtin_return_address(0)` | 0 | |
 | A program that makes machine code (`mmap` with `PROT_EXEC`) | The pages are there, and the first call of what is in them is a trap | A JIT has to be switched off, as PCRE2's |
 | A garbage collector that looks through the stack | Misses what is only in a variable of CIL, in a program with a memory of its own. MicroPython loses objects so. With addresses of the host it finds them | |
@@ -333,11 +335,11 @@ another way. The second is what was found with some 25 large programs that were 
 | `sched_setscheduler`, `sched_setparam`, which musl itself refuses | 12 (1%) | None |
 | `fetestexcept` and its like; `fesetround` | 3; 0 | None |
 
-459 of the 876 (52%) refer to nothing of all this. (Handlers for signals are there, and not in the table: 384 of the
-876, 44%, set some.) Of the others, some need one thing alone: 31 `dlopen`, 21 the settings of a terminal, and 20
-something among the small system calls (those from `setrlimit` on, and those for the administration of a system).
-Before `statfs`, `mkfifo`, `getpriority`, `fchdir`, `sysinfo` and the others beside them were there, 394 referred to
-nothing that was missing, and before the exceptions of C++, which 98 (11%) have, 412.
+459 of the 876 (52%) refer to nothing of all this. (384 of the 876, 44%, install signal handlers. These are supported,
+so the table does not list them.) Of the others, some need one thing alone: 31 `dlopen`, 21 the settings of a
+terminal, and 20 something among the small system calls (those from `setrlimit` on, and those for the administration
+of a system). Before `statfs`, `mkfifo`, `getpriority`, `fchdir`, `sysinfo` and the others beside them were there, 394
+referred to nothing that was missing, and before the exceptions of C++, which 98 (11%) have, 412.
 
 Alpine's `community` has more C++ than its `main`: 1,523 of 4,425 projects with machine code (34%) need libstdc++, by
 what their packages depend on.
