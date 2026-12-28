@@ -117,31 +117,16 @@ internal static unsafe class HostAllocator
     /// How many bytes of a block are the program's: what it asked for where that is written down, and what the C library
     /// says of the others.
     /// </summary>
-    /// <exception cref="NotSupportedException">The C library has no function that says it.</exception>
-    public static long UsableSizeOf(long block)
-    {
-        if (OperatingSystem.IsLinux())
-        {
-            return UsableSizeOnLinux(block);
-        }
-
-        if (MayBeAligned(block) && Aligned.Blocks.TryGetValue(block, out nuint size))
-        {
-            return (long)size;
-        }
-
-        nint usableSize = SystemAllocator.UsableSize;
-        return usableSize != 0 ? (long)((delegate* unmanaged[Cdecl]<void*, nuint>)usableSize)((void*)block) : throw NoUsableSize();
-    }
-
-    /// <summary>The same without telling the garbage collector that this thread is away.</summary>
     /// <remarks>
     /// <para>Linux's function reads a few words beside the block. A program that keeps count of its memory (QuickJS) asks at each malloc and
-    /// free, and to tell the garbage collector each time takes longer than the answer. Windows' and macOS' may wait for a lock of the heap,
-    /// and a thread that is not away must not: the collector would wait for it.</para>
-    /// <para>It is a method of its own since the JIT prepares the frame of a method for a call that tells the collector when the method is
-    /// entered, whether that call is made or not.</para>
+    /// free, and to tell the garbage collector each time that this thread is away takes longer than the answer. Windows' and macOS' may
+    /// wait for a lock of the heap, and a thread that is not away must not: the collector would wait for it.</para>
+    /// <para>So there are two calls, and they are in methods of their own. The JIT prepares the frame of a method for a call that tells the
+    /// collector when the method is entered, whether the call is made or not.</para>
     /// </remarks>
+    /// <exception cref="NotSupportedException">The C library has no function that says it.</exception>
+    public static long UsableSizeOf(long block) => OperatingSystem.IsLinux() ? UsableSizeOnLinux(block) : UsableSizeElsewhere(block);
+
     private static long UsableSizeOnLinux(long block)
     {
         if (MayBeAligned(block) && Aligned.Blocks.TryGetValue(block, out nuint size))
@@ -151,6 +136,17 @@ internal static unsafe class HostAllocator
 
         nint usableSize = SystemAllocator.UsableSize;
         return usableSize != 0 ? (long)((delegate* unmanaged[Cdecl, SuppressGCTransition]<void*, nuint>)usableSize)((void*)block) : throw NoUsableSize();
+    }
+
+    private static long UsableSizeElsewhere(long block)
+    {
+        if (MayBeAligned(block) && Aligned.Blocks.TryGetValue(block, out nuint size))
+        {
+            return (long)size;
+        }
+
+        nint usableSize = SystemAllocator.UsableSize;
+        return usableSize != 0 ? (long)((delegate* unmanaged[Cdecl]<void*, nuint>)usableSize)((void*)block) : throw NoUsableSize();
     }
 
     private static NotSupportedException NoUsableSize() => new(
