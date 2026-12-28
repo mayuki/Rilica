@@ -76,4 +76,27 @@ public class ProblemReportTests
         Assert.Equal("where", problem.Function);
         Assert.Contains("llvm.thread.pointer", problem.Message);
     }
+
+    [Theory]
+    [InlineData(Clang.TripleAArch64, "-O0")]
+    [InlineData(Clang.TripleAArch64, "-O2")]
+    [InlineData(Clang.Triple, "-O2")]
+    public void ReportsTheLandingPadsOfExceptionsByTheirName(string triple, string optimization)
+    {
+        // A destructor that runs as an exception passes, and code that takes one
+        var error = Assert.Throws<CompileException>(() => CompiledProgram.Build(
+            """
+            struct guard { ~guard(); long value; };
+            extern "C" long may_throw(long);
+            extern "C" long passes(long v) { guard g{v}; return may_throw(v) + g.value; }
+            extern "C" long takes(long v) { try { return may_throw(v); } catch (...) { return 1; } }
+            extern "C" long fine(long v) { return may_throw(v) + 1; }
+            """,
+            new CompiledProgram.Options { Triple = triple, ClangOptions = ["-xc++", "-fexceptions", "-fcxx-exceptions", optimization] }));
+
+        Assert.All(error.Problems, static p => Assert.Contains(p.Function, new[] { "passes", "takes" }));
+        Assert.Contains(error.Problems, static p => p.Function == "passes" && p.Message == "the instruction 'landingpad' is not supported");
+        Assert.Contains(error.Problems, static p => p.Function == "takes" && p.Message == "the instruction 'landingpad' is not supported");
+        Assert.All(error.Problems, static p => Assert.Matches("^the instruction '(landingpad|resume)' is not supported$", p.Message));
+    }
 }

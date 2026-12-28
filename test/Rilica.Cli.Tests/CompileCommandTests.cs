@@ -291,4 +291,24 @@ public sealed class CompileCommandTests : IDisposable
         Assert.Equal(1, Compile("host.dll", "--address-model", "host", option, value));
         Assert.False(File.Exists(At("host.dll")));
     }
+
+    [Fact]
+    public void InspectNamesTheLandingPadsOfExceptionsAsNotSupported()
+    {
+        string path = Path.Combine(_directory, "guard.bc");
+        File.WriteAllBytes(path, Clang.CompileToBitcode(
+            "struct guard { ~guard(); long value; }; long may_throw(long); long passes(long v) { guard g{v}; return may_throw(v) + g.value; }",
+            Clang.TripleAArch64, ["-xc++", "-fexceptions"]));
+        var output = new StringWriter { NewLine = "\n" };
+
+        Assert.Equal(0, InspectCommand.Run([path], output));
+        Assert.Contains(
+            """
+            Not supported (2 kinds):
+                      1  LandingPad
+                      1  Resume
+            """,
+            output.ToString(),
+            StringComparison.Ordinal);
+    }
 }

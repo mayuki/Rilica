@@ -336,6 +336,15 @@ public sealed class Function : GlobalValue
     /// <summary>The IR says the function seldom runs (<c>cold</c>).</summary>
     public bool IsCold { get; init; }
 
+    /// <summary>The IR says that no exception comes out of the function (<c>nounwind</c>).</summary>
+    public bool IsNoUnwind { get; init; }
+
+    /// <summary>
+    /// The function of the language's runtime that says which of this function's landing pads takes an exception
+    /// (<c>personality</c>), or null where the function has no landing pad.
+    /// </summary>
+    public Value? Personality { get; set; }
+
     /// <summary>The source file the function was compiled from, or null when there is no debug information.</summary>
     public string? SourceFile { get; init; }
 
