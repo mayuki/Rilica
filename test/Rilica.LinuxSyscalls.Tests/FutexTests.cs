@@ -20,7 +20,7 @@ public sealed class FutexTests : IDisposable
         #include <time.h>
         #include <unistd.h>
         #define CHECK(condition) do { if (!(condition)) { printf("line %d: %s (errno %d)\n", __LINE__, #condition, errno); exit(1); } } while (0)
-        enum { WAIT = 0, WAKE = 1, WAIT_BITSET = 9, WAKE_BITSET = 10, PRIVATE = 128, REALTIME = 256, MS = 1000000 };
+        enum { WAIT = 0, WAKE = 1, REQUEUE = 3, WAIT_BITSET = 9, WAKE_BITSET = 10, PRIVATE = 128, REALTIME = 256, MS = 1000000 };
         static int word;
 
         static long now(int clock) { struct timespec t; clock_gettime(clock, &t); return t.tv_sec * 1000000000 + t.tv_nsec; }
@@ -70,6 +70,19 @@ public sealed class FutexTests : IDisposable
             CHECK(futex(WAIT_BITSET, 0, at(0), 0) == EINVAL && futex(WAKE_BITSET, 1, 0, 0) == EINVAL);
             CHECK(futex(WAIT_BITSET, 0, &(struct timespec) { 0, 1000 * MS }, ~0u) == EINVAL);
             CHECK(syscall(SYS_futex, &word, WAKE_BITSET, 1, 0, 0, ~0u) == 0);
+            CHECK(futex(WAIT | REALTIME, 0, at(1), ~0u) == ENOSYS && futex(WAKE | REALTIME, 1, 0, 0) == ENOSYS && futex(WAKE_BITSET | REALTIME, 1, 0, ~0u) == ENOSYS);
+            CHECK(futex(WAIT | 512, 0, at(1), ~0u) == ENOSYS && futex(WAKE | 512, 1, 0, 0) == ENOSYS && futex(REQUEUE | 512, 1, 0, 0) == ENOSYS);
+
+            /* What is not aligned as a word is none */
+            for (int i = 1; i < 4; i++)
+            {
+                CHECK(syscall(SYS_futex, (char *)&word + i, WAKE, 1, 0, 0, 0) == -1 && errno == EINVAL);
+                CHECK(syscall(SYS_futex, (char *)&word + i, WAIT, 0, at(1), 0, 0) == -1 && errno == EINVAL);
+                CHECK(syscall(SYS_futex, &word, REQUEUE, 0, 1l, (char *)&word + i, 0) == -1 && errno == EINVAL);
+            }
+
+            CHECK(syscall(SYS_futex, &word, REQUEUE, -1, 1l, &word, 0) == -1 && errno == EINVAL);
+            CHECK(syscall(SYS_futex, &word, REQUEUE, 1, -1l, &word, 0) == -1 && errno == EINVAL);
 
             /* That of the other is how long it takes */
             long begun = now(CLOCK_MONOTONIC);
@@ -112,6 +125,41 @@ public sealed class FutexTests : IDisposable
                 CHECK(__atomic_load_n(&awake, __ATOMIC_SEQ_CST) == THREADS - i);
             }
             CHECK(now(CLOCK_MONOTONIC) - begun < 15000l * MS);
+            return 0;
+        }
+        """, AddressModel.Host);
+
+    [Fact]
+    public void WakesAsManyAsItSays() => Check(
+        """
+        static void *wait(void *bits)
+        {
+            while (!__atomic_load_n(&word, __ATOMIC_SEQ_CST) && futex(WAIT_BITSET, 0, 0, (unsigned)(long)bits)) { }
+            return 0;
+        }
+
+        /* (a thread may not wait yet) */
+        static long wake(long count, unsigned bits)
+        {
+            long woken;
+            while (!(woken = syscall(SYS_futex, &word, WAKE_BITSET | PRIVATE, count, 0, 0, bits))) usleep(1000);
+            return woken;
+        }
+
+        int main(void)
+        {
+            enum { THREADS = 6 };
+            long bits[] = { 2, 1, 1, 1, 1, 1 };
+            pthread_t threads[THREADS];
+            for (int i = 0; i < THREADS; i++) CHECK(!pthread_create(&threads[i], 0, wait, (void *)bits[i]));
+            CHECK(wake(THREADS, 2 | 8) == 1 && !pthread_join(threads[0], 0));
+
+            /* A number of 32 bits, and one is woken in any case */
+            CHECK(wake(1, 1) == 1 && wake(0x100000001, 1) == 1 && wake(0, 1) == 1 && wake(-1, 1) == 1);
+            CHECK(syscall(SYS_futex, &word, WAKE_BITSET | PRIVATE, THREADS, 0, 0, ~1u) == 0);
+            CHECK(wake(THREADS, ~0u) == 1);
+            for (int i = 1; i < THREADS; i++) CHECK(!pthread_join(threads[i], 0));
+            CHECK(syscall(SYS_futex, &word, WAKE, THREADS, 0, 0, 0) == 0);
             return 0;
         }
         """, AddressModel.Host);
