@@ -8,6 +8,10 @@ namespace Rilica.Runtime;
 /// that was machine code calls it, which knows no types. After the program's own functions there may be entries for
 /// callbacks: methods of its caller's, which are given one while the program runs.
 /// </summary>
+/// <remarks>
+/// Where the program's pointers are addresses of the host, a pointer to a function is the address of its entry. The entries are
+/// before the program's data then, the first next to it: how far one is from the data does not depend on how many there are.
+/// </remarks>
 public sealed unsafe class FunctionTable : IDisposable
 {
     /// <summary>The size of an entry in bytes, and the shift that multiplies by it.</summary>
@@ -22,6 +26,9 @@ public sealed unsafe class FunctionTable : IDisposable
     /// <summary>The type of an entry that holds no function.</summary>
     public const int NoType = -1;
 
+    // Entry 0, how far the next is from each, and the memory of the entries where that is not the program's
+    private readonly byte* _first;
+    private readonly int _step = EntrySize;
     private byte* _entries;
 
     // The callbacks: an entry that never had one is taken first, and then those that were freed, in the order in which
@@ -45,17 +52,52 @@ public sealed unsafe class FunctionTable : IDisposable
         int size = checked(functions + callbacks);
         Size = size;
         _firstCallback = _nextCallback = functions;
-        _entries = (byte*)NativeMemory.AlignedAlloc((nuint)Math.Max(size, 1) * EntrySize, EntrySize);
-        for (int i = 0; i < size; i++)
+        _first = _entries = (byte*)NativeMemory.AlignedAlloc((nuint)Math.Max(size, 1) * EntrySize, EntrySize);
+        Clear();
+    }
+
+    /// <summary>A table whose entries' addresses are the program's pointers to its functions.</summary>
+    /// <param name="data">Where the program's data begins, before which there is room for the entries.</param>
+    public FunctionTable(nint data, int functions, int callbacks)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(functions);
+        ArgumentOutOfRangeException.ThrowIfNegative(callbacks);
+        Size = checked(functions + callbacks);
+        _firstCallback = _nextCallback = functions;
+        _first = (byte*)data - EntrySize;
+        _step = -EntrySize;
+        Clear();
+    }
+
+    private void Clear()
+    {
+        for (int i = 0; i < Size; i++)
         {
             Set(i, 0, NoType);
         }
     }
 
+    private byte* EntryAt(long index) => _first + (index * _step);
+
+    /// <summary>The number of the entry that a pointer of the program's is of, or -1 for a pointer to nothing of the table.</summary>
+    private long NumberOf(long pointer)
+    {
+        if (_step < 0)
+        {
+            long distance = (nint)_first - pointer;
+            pointer = distance % EntrySize == 0 ? distance / EntrySize : -1;
+        }
+
+        return (ulong)pointer < (ulong)Size ? pointer : -1;
+    }
+
+    /// <summary>What a pointer of the program's to the function of an entry is.</summary>
+    private long PointerTo(int index) => _step < 0 ? (nint)EntryAt(index) : index;
+
     public int Size { get; }
 
     /// <summary>The address of entry 0.</summary>
-    public nint Address => (nint)_entries;
+    public nint Address => (nint)_first;
 
     public void Set(int index, nint function, int type) => Set(index, function, type, shape: 0);
 
@@ -63,7 +105,7 @@ public sealed unsafe class FunctionTable : IDisposable
     public void Set(int index, nint function, int type, int shape)
     {
         ArgumentOutOfRangeException.ThrowIfGreaterThanOrEqual((uint)index, (uint)Size);
-        byte* entry = _entries + ((long)index << EntryShift);
+        byte* entry = EntryAt(index);
         *(nint*)entry = function;
         *(int*)(entry + TypeOffset) = type;
         *(int*)(entry + ShapeOffset) = shape;
@@ -76,25 +118,27 @@ public sealed unsafe class FunctionTable : IDisposable
     public nint GetFunction(int index)
     {
         ArgumentOutOfRangeException.ThrowIfGreaterThanOrEqual((uint)index, (uint)Size);
-        return *(nint*)(_entries + ((long)index << EntryShift));
+        return *(nint*)EntryAt(index);
     }
 
     public int GetType(int index)
     {
         ArgumentOutOfRangeException.ThrowIfGreaterThanOrEqual((uint)index, (uint)Size);
-        return *(int*)(_entries + ((long)index << EntryShift) + TypeOffset);
+        return *(int*)(EntryAt(index) + TypeOffset);
     }
 
     /// <summary>What machine code that calls a pointer goes by: 0 also for a pointer that is no function.</summary>
-    public int GetShape(long index) =>
-        (ulong)index < (ulong)Size ? *(int*)(_entries + (index << EntryShift) + ShapeOffset) : 0;
+    public int GetShape(long pointer) => NumberOf(pointer) is >= 0 and var index ? *(int*)(EntryAt(index) + ShapeOffset) : 0;
 
     /// <summary>
-    /// Gives a method of the program's caller a number that the program calls it by. Several threads may do so at once.
+    /// Gives a method of the program's caller a pointer that the program calls it by. Several threads may do so at once.
     /// </summary>
     /// <param name="function">The method, by its address (<c>&amp;Method</c>).</param>
     /// <param name="type">The number of its type.</param>
     /// <exception cref="InvalidOperationException">Every entry for callbacks has one.</exception>
+    public long CreateCallback(nint function, int type) => PointerTo(AddCallback(function, type));
+
+    /// <summary>The same as the number of the entry.</summary>
     public int AddCallback(nint function, int type)
     {
         ArgumentNullException.ThrowIfNull((void*)function);
@@ -111,24 +155,25 @@ public sealed unsafe class FunctionTable : IDisposable
         }
     }
 
-    /// <summary>Takes a callback's number back: a call of it is an error until another callback has it. 0 is none.</summary>
-    /// <exception cref="ArgumentException">The number is not one of a callback that is there.</exception>
-    public void RemoveCallback(long index)
+    /// <summary>Takes a callback's pointer back: a call of it is an error until another callback has it. 0 is none.</summary>
+    /// <exception cref="ArgumentException">The pointer is not one to a callback that is there.</exception>
+    public void RemoveCallback(long pointer)
     {
-        if (index == 0)
+        if (pointer == 0)
         {
             return;
         }
 
         lock (_lock)
         {
-            if (index < _firstCallback || index >= Size || GetType((int)index) == NoType)
+            long index = NumberOf(pointer);
+            if (index < _firstCallback || GetType((int)index) == NoType)
             {
-                throw new ArgumentException($"{index} is not the number of a callback, or it was freed already.", nameof(index));
+                throw new ArgumentException($"{(_step < 0 ? $"0x{pointer:x}" : pointer)} is not the pointer to a callback, or it was freed already.", nameof(pointer));
             }
 
             // (the address stays: a thread that has just seen the type goes there, and not to 0)
-            *(int*)(_entries + (index << EntryShift) + TypeOffset) = NoType;
+            *(int*)(EntryAt(index) + TypeOffset) = NoType;
             _freed.Enqueue((int)index);
         }
     }

@@ -152,7 +152,8 @@ internal sealed partial class ModuleCompiler
         else
         {
             UnreachableToken = Ops("Unreachable", exception);
-            IndirectCallTrapToken = Ops("IndirectCallTrap", exception, SigType.Int64, SigType.NativeInt, SigType.Int32, SigType.Int32);
+            IndirectCallTrapToken = Ops(
+                UsesHostAddresses ? "PointerCallTrap" : "IndirectCallTrap", exception, SigType.Int64, SigType.NativeInt, SigType.Int32, SigType.Int32);
             IndirectCallTrapTakesType = true;
             AtomicWait32Token = Ops("AtomicWait32", SigType.Int32, SigType.NativeInt, SigType.Int32, SigType.Int64);
             AtomicNotifyToken = Ops("AtomicNotify", SigType.Int32, SigType.NativeInt, SigType.Int32);
@@ -241,8 +242,8 @@ internal sealed partial class ModuleCompiler
 
     /// <summary>
     /// The method that makes the exception of a call through a pointer that names no function of the type called:
-    /// of the pointer, the table's address and its size, and of the type's number where
-    /// <see cref="IndirectCallTrapTakesType"/>.
+    /// of the pointer, the table's address (or the data's, before which it is: <see cref="PlaceOfTableField"/>) and its
+    /// size, and of the type's number where <see cref="IndirectCallTrapTakesType"/>.
     /// </summary>
     public int IndirectCallTrapToken { get; }
 
@@ -274,7 +275,11 @@ internal sealed partial class ModuleCompiler
     /// <summary>The method that says how many bytes a memory has.</summary>
     public int MemorySizeGetter => Writer.GetMemberReference(MemoryType, "get_Size", Signature.Method(SigType.Int64, [], hasThis: true));
 
-    public FieldDef TableField { get; private set; } = null!;
+    /// <summary>The address of the function table, or null where pointers to functions are the addresses of their entries.</summary>
+    public FieldDef? TableField { get; private set; }
+
+    /// <summary>The field by which the function table is found: its address, or that of the data, before which it is.</summary>
+    public FieldDef PlaceOfTableField => TableField ?? MemoryField;
     public FieldDef FunctionsField { get; private set; } = null!;
 
     /// <summary>
@@ -411,7 +416,8 @@ internal sealed partial class ModuleCompiler
         {
             if (!_typeIds.TryGetValue(signature.Key, out int id))
             {
-                _typeIds[signature.Key] = id = _typeIds.Count;
+                // (from 1 where a pointer to anything is looked at as one to an entry: zeros are no function of any type)
+                _typeIds[signature.Key] = id = _typeIds.Count + (UsesHostAddresses ? 1 : 0);
                 _types.Add(signature);
             }
 
@@ -827,7 +833,11 @@ internal sealed partial class ModuleCompiler
             MemoryObjectField = AddStateField("LinearMemory", SigType.Class(MemoryType));
         }
 
-        TableField = AddStateField("Table", SigType.NativeInt);
+        if (!UsesHostAddresses)
+        {
+            TableField = AddStateField("Table", SigType.NativeInt);
+        }
+
         FunctionsField = AddStateField("Functions", SigType.Class(TableType));
         BarrierField = AddStateField("Barrier", SigType.Int32);
         ScanRegisterGlobals();
@@ -1390,28 +1400,52 @@ internal sealed partial class ModuleCompiler
             Store(MemoryObjectField!, () => il.LoadArgument(0));
         }
 
-        Store(FunctionsField, () =>
+        if (UsesHostAddresses && !loadImage)
         {
-            il.LoadConstant(TableSize - _callbackSlots);
-            if (_callbackSlots == 0)
+            // The table is a part of the data: each state that has these has the functions in it as well
+            Store(FunctionsField, () =>
             {
-                il.EmitToken(ILOpCode.Newobj, Writer.GetMemberReference(TableType, ".ctor", Signature.Method(SigType.Void, [SigType.Int32], hasThis: true)), 1, 1);
-            }
-            else
+                il.LoadArgument(0);
+                il.EmitToken(ILOpCode.Ldfld, FunctionsField.Token, 1, 1);
+            });
+        }
+        else
+        {
+            Store(FunctionsField, () =>
             {
-                il.LoadConstant(_callbackSlots);
-                il.EmitToken(ILOpCode.Newobj, Writer.GetMemberReference(TableType, ".ctor", Signature.Method(SigType.Void, [SigType.Int32, SigType.Int32], hasThis: true)), 2, 1);
+                List<SigType> parameters = [];
+                if (UsesHostAddresses)
+                {
+                    // (the place first: with an object, that is loaded from what is on top of the stack)
+                    Load(MemoryField);
+                    parameters.Add(SigType.NativeInt);
+                }
+
+                il.LoadConstant(TableSize - _callbackSlots);
+                parameters.Add(SigType.Int32);
+                if (UsesHostAddresses || _callbackSlots > 0)
+                {
+                    il.LoadConstant(_callbackSlots);
+                    parameters.Add(SigType.Int32);
+                }
+
+                il.EmitToken(
+                    ILOpCode.Newobj, Writer.GetMemberReference(TableType, ".ctor", Signature.Method(SigType.Void, [.. parameters], hasThis: true)), parameters.Count, 1);
+            });
+            if (TableField is not null)
+            {
+                Store(TableField, () =>
+                {
+                    Load(FunctionsField);
+                    il.EmitToken(ILOpCode.Callvirt, Getter(TableType, "get_Address", SigType.NativeInt), 1, 1);
+                });
             }
-        });
-        Store(TableField, () =>
-        {
-            Load(FunctionsField);
-            il.EmitToken(ILOpCode.Callvirt, Getter(TableType, "get_Address", SigType.NativeInt), 1, 1);
-        });
-        foreach (var fill in fills.Append(importsFill))
-        {
-            Load(FunctionsField);
-            il.EmitToken(ILOpCode.Call, fill.Token, 1, 0);
+
+            foreach (var fill in fills.Append(importsFill))
+            {
+                Load(FunctionsField);
+                il.EmitToken(ILOpCode.Call, fill.Token, 1, 0);
+            }
         }
 
         if (imageLength > 0 && loadImage && !UsesHostAddresses)

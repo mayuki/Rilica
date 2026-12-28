@@ -1,0 +1,70 @@
+namespace Rilica.Runtime.Tests;
+
+/// <summary>The function table as the runtime makes it: by itself, where pointers are numbers, and before a program's data.</summary>
+public unsafe class FunctionTableTests
+{
+    private const long DataSize = 100;
+
+    /// <summary>A program's data with room for a table of 3 functions and 2 callbacks before it, as the compiler asks for.</summary>
+    private static nint CreateData() => Ops.CreateImage(0, 0, 0, 0, DataSize, alignment: 64, before: 128);
+
+    [Fact]
+    public void APointerIsTheAddressOfAnEntryBeforeTheData()
+    {
+        nint data = CreateData();
+        var table = new FunctionTable(data, functions: 3, callbacks: 2);
+        Assert.Equal((0, 5), ((int)(data % 64), table.Size));
+        Assert.All(Enumerable.Range(0, 5), i => Assert.Equal(FunctionTable.NoType, table.GetType(i)));
+
+        // The entries are one before the other, and the data is as it was
+        table.Set(1, 1001, type: 7, shape: 3);
+        table.Set(2, 1002, type: 8);
+        nint one = data - 32, two = data - 48;
+        Assert.Equal(1001, *(nint*)one);
+        Assert.Equal(7, *(int*)(one + FunctionTable.TypeOffset));
+        Assert.Equal(1002, *(nint*)two);
+        Assert.Equal((1001, 7), (table.GetFunction(1), table.GetType(1)));
+        Assert.False(new ReadOnlySpan<byte>((void*)data, (int)DataSize).ContainsAnyExcept((byte)0));
+
+        // What machine code asks is asked by the pointer, whatever that is
+        Assert.Equal((3, 0), (table.GetShape(one), table.GetShape(two)));
+        Assert.All([0, one + 1, one - 1, data, data - 96, 1, long.MinValue, long.MaxValue], pointer => Assert.Equal(0, table.GetShape(pointer)));
+        Ops.ReleaseImage(data, DataSize, before: 128);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ACallbackHasAPointerUntilItIsFreed(bool isBeforeData)
+    {
+        nint data = isBeforeData ? CreateData() : 0;
+        using var table = isBeforeData ? new FunctionTable(data, functions: 3, callbacks: 2) : new FunctionTable(functions: 3, callbacks: 2);
+        long first = table.CreateCallback(1001, type: 5), second = table.CreateCallback(1002, type: 5);
+        Assert.Equal(isBeforeData ? (data - 64, data - 80) : (3, 4), (first, second));
+        Assert.Equal((1001, 1002), (table.GetFunction(3), table.GetFunction(4)));
+        Assert.Throws<InvalidOperationException>(() => table.CreateCallback(1003, type: 5));
+
+        // Null is none. What is not a callback's is refused, a function of the program's own too, and one that was freed
+        table.RemoveCallback(0);
+        table.RemoveCallback(first);
+        Assert.Equal((FunctionTable.NoType, 5), (table.GetType(3), table.GetType(4)));
+        long own = isBeforeData ? data - 48 : 2, past = isBeforeData ? data - 96 : 5;
+        Assert.All([first, own, past, second + 1, -1], pointer => Assert.Throws<ArgumentException>("pointer", () => table.RemoveCallback(pointer)));
+        Assert.Equal(first, table.CreateCallback(1003, type: 6));
+        Assert.Equal((1003, 6), (table.GetFunction(3), table.GetType(3)));
+    }
+
+    [Fact]
+    public void ACallThatCannotBeMadeSaysWhy()
+    {
+        nint data = CreateData();
+        var table = new FunctionTable(data, functions: 3, callbacks: 2);
+        table.Set(1, 1001, type: 7);
+        string Of(long pointer) => Assert.IsType<TrapException>(Ops.PointerCallTrap(pointer, data, table.Size, expectedType: 9)).Message;
+
+        Assert.Contains("null", Of(0));
+        Assert.Contains("function 1 has type #7, and the call is of type #9", Of(data - 32));
+        Assert.Contains("entry 2 of the table is empty", Of(data - 48));
+        Assert.All([data, data + 8, data - 24, data - 96, -1], pointer => Assert.Contains($"0x{pointer:x} is no function", Of(pointer)));
+    }
+}

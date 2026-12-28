@@ -2,6 +2,7 @@ using System.Reflection;
 using System.Reflection.Metadata;
 using Rilica.Compiler.Emit;
 using Rilica.IR;
+using Rilica.Linker;
 
 namespace Rilica.Compiler;
 
@@ -96,15 +97,33 @@ internal sealed partial class ModuleCompiler
         }
 
         // (local 0 is the function's entry of the table)
-        LoadNumber();
-        il.LoadConstant((long)TableSize);
-        il.Branch(ILOpCode.Bge_un, fail);
-        LoadTable();
-        LoadNumber();
-        il.Emit(ILOpCode.Conv_u);
-        il.LoadConstant(4);
-        il.Emit(ILOpCode.Shl);
-        il.Emit(ILOpCode.Add);
+        if (UsesHostAddresses)
+        {
+            // (whoever calls so has no type to go by, and may be told what is wrong: it is no call that has to be fast)
+            LoadTable();
+            il.Emit(ILOpCode.Conv_u8);
+            LoadNumber();
+            il.Emit(ILOpCode.Sub);
+            il.LoadConstant((long)LinkedProgram.TableEntrySize);
+            il.Emit(ILOpCode.Sub);
+            il.LoadConstant((long)TableSize * LinkedProgram.TableEntrySize);
+            il.Branch(ILOpCode.Bge_un, fail);
+            LoadNumber();
+            il.Emit(ILOpCode.Conv_u);
+        }
+        else
+        {
+            LoadNumber();
+            il.LoadConstant((long)TableSize);
+            il.Branch(ILOpCode.Bge_un, fail);
+            LoadTable();
+            LoadNumber();
+            il.Emit(ILOpCode.Conv_u);
+            il.LoadConstant(4);
+            il.Emit(ILOpCode.Shl);
+            il.Emit(ILOpCode.Add);
+        }
+
         il.StoreLocal(0);
         il.LoadLocal(0);
         il.LoadConstant(8);
@@ -184,11 +203,11 @@ internal sealed partial class ModuleCompiler
             if (HasStateArgument)
             {
                 il.LoadArgument(call.Parameters.Length);
-                il.EmitToken(ILOpCode.Ldfld, TableField.Token, 1, 1);
+                il.EmitToken(ILOpCode.Ldfld, PlaceOfTableField.Token, 1, 1);
             }
             else
             {
-                il.EmitToken(ILOpCode.Ldsfld, TableField.Token, 0, 1);
+                il.EmitToken(ILOpCode.Ldsfld, PlaceOfTableField.Token, 0, 1);
             }
         }
     }

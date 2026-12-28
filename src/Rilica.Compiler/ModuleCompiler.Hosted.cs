@@ -218,7 +218,8 @@ internal sealed partial class ModuleCompiler
         il.LoadArgument(0);
         il.EmitToken(ILOpCode.Ldfld, MemoryField.Token, 1, 1);
         il.LoadConstant(Program.MemoryEnd);
-        il.EmitToken(ILOpCode.Call, Ops("ReleaseImage", SigType.Void, SigType.NativeInt, SigType.Int64), 2, 0);
+        il.LoadConstant(RoomForTable);
+        il.EmitToken(ILOpCode.Call, Ops("ReleaseImage", SigType.Void, SigType.NativeInt, SigType.Int64, SigType.Int64), 3, 0);
         il.Emit(ILOpCode.Ret);
         _releaseInstance.Body = il.Assemble();
     }
