@@ -447,12 +447,12 @@ internal static class SoftFloat
                 : Zero<TFormat>(isNegative);
         }
 
-        // The dividend is made less than the divisor, so that the quotient of it with 128 zeros after it has 128 digits
-        ulong high = a.High, low = a.Low, rest = 0;
+        // The dividend is made less than the divisor, so that the quotient of it with 128 zeros after it has 128 digits. No format has
+        // so many that one is lost by it
+        ulong high = a.High, low = a.Low;
         int exponent = a.Exponent - b.Exponent;
         if (high > b.High || (high == b.High && low >= b.Low))
         {
-            rest = low << 63;
             low = (low >> 1) | (high << 63);
             high >>= 1;
         }
@@ -461,7 +461,7 @@ internal static class SoftFloat
             exponent--;
         }
 
-        ulong upper = DivideOnce(ref high, ref low, rest, b.High, b.Low), lower = DivideOnce(ref high, ref low, 0, b.High, b.Low);
+        ulong upper = DivideOnce(ref high, ref low, 0, b.High, b.Low), lower = DivideOnce(ref high, ref low, 0, b.High, b.Low);
         return Round<TFormat>(isNegative, upper, lower | ((high | low) != 0 ? 1UL : 0), exponent);
     }
 
