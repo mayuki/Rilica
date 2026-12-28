@@ -143,7 +143,7 @@ public class QuadArithmeticTests
             if (!b.Digits.IsZero)
             {
                 AssertSame(a.Digits.IsZero ? sign : Nearest(a.Digits, a.Exponent - b.Exponent, b.Digits), Ops.DivideF128(left, right), $"quotient {what}");
-                if (Math.Abs(a.Exponent - b.Exponent) < 400)
+                if (Math.Abs(a.Exponent - b.Exponent) < 400 || round % 100 == 0)
                 {
                     int common = Math.Min(a.Exponent, b.Exponent);
                     var rest = BigInteger.Remainder(a.Digits << (a.Exponent - common), b.Digits << (b.Exponent - common));
@@ -212,13 +212,19 @@ public class QuadArithmeticTests
             AssertSame(digits.IsZero ? value : Nearest(digits, exponent + power, 1), Ops.ScaleF128(value, power), $"{what} * 2^{power}");
 
             // The root is within half of its last digit: the squares of the numbers half a digit from it are around the number
+            // (below a power of two the numbers are twice as near to each other)
             if (digits.Sign > 0)
             {
                 var (root, last) = Exact(Ops.SqrtF128(value));
-                Assert.True(SumOf((((root * 2) - 1) * ((root * 2) - 1), (2 * last) - 2), (-digits, exponent)).Digits.Sign <= 0, $"root {what}");
-                Assert.True(SumOf((((root * 2) + 1) * ((root * 2) + 1), (2 * last) - 2), (-digits, exponent)).Digits.Sign >= 0, $"root {what}");
+                BigInteger under = (root * 4) - (root.IsPowerOfTwo ? 1 : 2), over = (root * 4) + 2;
+                Assert.True(SumOf((under * under, (2 * last) - 4), (-digits, exponent)).Digits.Sign <= 0, $"root {what}");
+                Assert.True(SumOf((over * over, (2 * last) - 4), (-digits, exponent)).Digits.Sign >= 0, $"root {what}");
             }
         }
+
+        // The root of the number before 1 is that number
+        UInt128 beforeOne = ((UInt128)Bias << FractionBits) - 1;
+        Assert.Equal(beforeOne, Ops.SqrtF128(beforeOne));
     }
 
     [Fact]

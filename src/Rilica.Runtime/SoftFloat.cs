@@ -540,31 +540,35 @@ internal static class SoftFloat
             return left;
         }
 
-        // Digit by digit, each number one place down so that twice what is left has room
-        ulong high = a.High >> 1, low = (a.Low >> 1) | (a.High << 63), divisorHigh = b.High >> 1, divisorLow = (b.Low >> 1) | (b.High << 63);
-        for (int places = a.Exponent - b.Exponent; ; places--)
+        ulong high = a.High, low = a.Low;
+        if (high > b.High || (high == b.High && low >= b.Low))
         {
-            if (high > divisorHigh || (high == divisorHigh && low >= divisorLow))
-            {
-                high -= divisorHigh + (low < divisorLow ? 1UL : 0);
-                low -= divisorLow;
-                if ((high | low) == 0)
-                {
-                    return Zero<TFormat>(IsNegative<TFormat>(left));
-                }
-            }
+            high -= b.High + (low < b.Low ? 1UL : 0);
+            low -= b.Low;
+        }
 
-            if (places == 0)
-            {
-                break;
-            }
+        // What is left is below the divisor now: 64 places at a time, and the rest of them before the last step
+        int places = a.Exponent - b.Exponent;
+        for (; places >= 64; places -= 64)
+        {
+            DivideOnce(ref high, ref low, 0, b.High, b.Low);
+        }
 
-            high = (high << 1) | (low >> 63);
-            low <<= 1;
+        if (places > 0)
+        {
+            ulong next = low << places;
+            low = (low >> (64 - places)) | (high << places);
+            high >>= 64 - places;
+            DivideOnce(ref high, ref low, next, b.High, b.Low);
+        }
+
+        if ((high | low) == 0)
+        {
+            return Zero<TFormat>(IsNegative<TFormat>(left));
         }
 
         (high, low, int up) = Normalize(high, low);
-        return Round<TFormat>(IsNegative<TFormat>(left), high, low, b.Exponent + 1 - up);
+        return Round<TFormat>(IsNegative<TFormat>(left), high, low, b.Exponent - up);
     }
 
     /// <summary>The integer a number is rounded to, as a number of the format (<c>floor</c>, <c>trunc</c>, <c>rint</c>, ...).</summary>
