@@ -1,3 +1,5 @@
+<!-- Documentation style guide: see docs/Guidelines.md (Documentation / Writing style). -->
+
 # The kernel straight to CIL: Research & Design
 
 > This is a copy of `docs/kernel-direct-cil.md` of [mayuki/Rulidot](https://github.com/mayuki/Rulidot) with its

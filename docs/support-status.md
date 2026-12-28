@@ -1,3 +1,5 @@
+<!-- Documentation style guide: see docs/Guidelines.md (Documentation / Writing style). -->
+
 # What is supported
 
 What Rilica compiles and what its hosts answer, what they do not, and how one finds out. It is to tell whether a
@@ -39,8 +41,8 @@ What is missing shows in one of these ways, from the earliest to the latest. The
 
 | | What one sees |
 |---|---|
-| **Error** | `rilica compile` writes no assembly, and lists all that it does not compile with the functions that have it ([What is not compiled](design.md#what-is-not-compiled)), or the names that nothing defines. Each function of a file of bitcode counts, whether something calls it or not; of machine code only what something uses |
-| **Warning** | It compiles, and names the function that calls what cannot work ([Calls that cannot work](design.md#calls-that-cannot-work)). `--unsupported-calls error` makes these errors |
+| **Error** | `rilica compile` writes no assembly, and lists all that it does not compile with the functions that have it ([What is not compiled](design/compiler-packaging.md#what-is-not-compiled)), or the names that nothing defines. Each function of a file of bitcode counts, whether something calls it or not; of machine code only what something uses |
+| **Warning** | It compiles, and names the function that calls what cannot work ([Calls that cannot work](design/compiler-packaging.md#calls-that-cannot-work)). `--unsupported-calls error` makes these errors |
 | **`ENOSYS`** | The system call fails, and `the system call N is not supported (ENOSYS)` is written once to the standard error, or to `LinuxSyscallHost.Log` |
 | **Refused** | It fails with another error (`ENOTSUP`, `EPERM`, `ENOMEM`), as on a Linux that does not allow it. Mostly nothing is written |
 | **Trap** | The program ends with an exception of .NET, in the middle of its run |
@@ -54,7 +56,7 @@ One function was compiled for each instruction, type and intrinsic. What is not 
 
 | | | On a hit | Where it comes from |
 |---|---|---|---|
-| `invoke`, `landingpad`, `resume` | For `aarch64-*-linux-*`: [yes](design.md#exceptions-of-the-programs-language). For WebAssembly: no | Error | C++ with exceptions, Rust with `panic=unwind`, C's `cleanup` attribute with `-fexceptions` |
+| `invoke`, `landingpad`, `resume` | For `aarch64-*-linux-*`: [yes](design/compiler-memory-and-calls.md#exceptions-of-the-programs-language). For WebAssembly: no | Error | C++ with exceptions, Rust with `panic=unwind`, C's `cleanup` attribute with `-fexceptions` |
 | `catchswitch`, `catchpad`, `catchret`, `cleanuppad`, `cleanupret` | No | Error | C++ for WebAssembly's own exceptions, and for Windows |
 | `atomicrmw` with `uinc_wrap`, `udec_wrap`, `usub_cond`, `usub_sat` | No | Error | Hardly anything in C |
 | Atomic operations on more than 8 bytes: `cmpxchg`, `atomicrmw`, `load atomic`, `store atomic` | No | Error. The last two compile for a program that one thread runs, and in a function that nothing uses | `_Atomic __int128`, `_Atomic long double`, lists without a lock that keep a counter beside a pointer |
@@ -95,14 +97,14 @@ error with their name:
 
 | | | On a hit | |
 |---|---|---|---|
-| C++ without exceptions | Yes | | With LLVM's libc++ as bitcode: `eng/libcxx` builds it for Linux, and wasi-sdk's sysroot has it. Not there are `std::execution::par`, the time zones of `<chrono>`, `std::osyncstream`, `import std`, and with clang 18 and 19 `std::jthread` ([why](design.md#the-library-of-c-englibcxx)) |
-| **C++ exceptions**, and destructors that run as one passes | Partly | For WebAssembly an error (`landingpad`, `resume`) | [As exceptions of .NET](design.md#exceptions-of-the-programs-language), for Linux on AArch64. One that nothing catches destroys what it passes before `std::terminate` is called. C# gets an `UnwindException` |
+| C++ without exceptions | Yes | | With LLVM's libc++ as bitcode: `eng/libcxx` builds it for Linux, and wasi-sdk's sysroot has it. Not there are `std::execution::par`, the time zones of `<chrono>`, `std::osyncstream`, `import std`, and with clang 18 and 19 `std::jthread` ([why](design/linux-syscalls.md#the-library-of-c-englibcxx)) |
+| **C++ exceptions**, and destructors that run as one passes | Partly | For WebAssembly an error (`landingpad`, `resume`) | [As exceptions of .NET](design/compiler-memory-and-calls.md#exceptions-of-the-programs-language), for Linux on AArch64. One that nothing catches destroys what it passes before `std::terminate` is called. C# gets an `UnwindException` |
 | **Rust** with `panic=abort` | Yes | | The standard library built as bitcode (`-Zbuild-std=std,panic_abort`), by a rustc with this LLVM (1.98) |
 | Rust with `panic=unwind` (`catch_unwind`) | Not tried yet | | What it is compiled to is what C++'s exceptions are |
-| `setjmp`, `longjmp` | Yes | | [As exceptions of .NET](design.md#going-back-to-a-place-setjmp-and-longjmp) |
+| `setjmp`, `longjmp` | Yes | | [As exceptions of .NET](design/compiler-memory-and-calls.md#going-back-to-a-place-setjmp-and-longjmp) |
 | Threads, `_Thread_local` | Partly | Warning, then `EAGAIN` | In a program with addresses of the host. One with a memory of its own has one thread |
 | Atomic integers, pointers and floating point up to 64 bits | Yes | | With `#pragma omp atomic` |
-| `_Atomic __int128` and other values of 16 bytes | No | Error | .NET has nothing that reads or changes 16 bytes in one step ([why no lock](design.md#atomic-operations)). For a program that one thread runs loads and stores work |
+| `_Atomic __int128` and other values of 16 bytes | No | Error | .NET has nothing that reads or changes 16 bytes in one step ([why no lock](design/compiler-codegen.md#atomic-operations)). For a program that one thread runs loads and stores work |
 | `fesetround`, `fetestexcept`, `FLT_ROUNDS` | No | **Silent**; the last is an error | Always to the nearest, and no flags, also with `#pragma STDC FENV_ACCESS ON` and `-ffp-exception-behavior=strict`, which compile |
 | `dlopen` | No | Warning, then `NULL` | `dlerror` says `Dynamic loading not supported` |
 | A call through a pointer cast to another type | No | Trap | But where only the types of pointers differ. musl's `ftw` is such a call |
@@ -113,7 +115,7 @@ error with their name:
 | Nested functions | No | clang refuses them | |
 | `__builtin_return_address` | No | **Silent**: 0 | |
 | `makecontext`, `swapcontext` | No | Error: a name that nothing defines | musl has none either |
-| Inline assembly | Partly | Error with its text | For AArch64, [as machine code](design.md#assembly-in-c). For WebAssembly only the reads and writes of a global and empty templates, which kernels have |
+| Inline assembly | Partly | Error with its text | For AArch64, [as machine code](design/aarch64.md#assembly-in-c). For WebAssembly only the reads and writes of a global and empty templates, which kernels have |
 
 ## AArch64
 
@@ -136,8 +138,8 @@ Of `arm_acle.h`, `__jcvt`, `__rndr`, `__arm_rsr` and its like, and `__builtin_ar
 ### Assembly and machine code
 
 `rilica` reads objects for AArch64 and translates them ([Machine code for
-AArch64](design.md#machine-code-for-aarch64-rilicaaarch64)). Which instructions there are is decided by [the processor
-that a program finds](design.md#the-processor-that-a-program-finds): ARMv8.0 with CRC32, LSE, RDM, DotProd, I8MM and
+AArch64](design/aarch64.md#machine-code-for-aarch64-rilicaaarch64)). Which instructions there are is decided by [the processor
+that a program finds](design/aarch64.md#the-processor-that-a-program-finds): ARMv8.0 with CRC32, LSE, RDM, DotProd, I8MM and
 FP16, and with AES, PMULL, SHA-1 and SHA-256 where the host has them. Of Arm's 4,485 encodings 1,442 belong to it.
 
 | | | On a hit |
@@ -179,7 +181,7 @@ a part.
 ## System calls
 
 `Rilica.LinuxSyscalls` has an answer to 159 of the 317 system calls that Linux 6.8 has for AArch64 ([The host of Linux
-system calls](design.md#the-host-of-linux-system-calls-rilicalinuxsyscalls)). The other 158 answer `ENOSYS`; each was
+system calls](design/linux-syscalls.md#the-host-of-linux-system-calls-rilicalinuxsyscalls)). The other 158 answer `ENOSYS`; each was
 called.
 
 ### Answered
@@ -192,8 +194,8 @@ called.
 | Memory | `mmap`, `munmap`, `mprotect`, `madvise`, `msync`, `brk`, `mremap`, `shmget`, `shmat`, `shmctl`, `shmdt` | `MAP_FIXED` is refused (`ENOTSUP`), and `mremap` always (`ENOMEM`), for which C libraries copy. `mprotect` counts only for mapped files and shared pages |
 | Waiting | `epoll_create1`, `epoll_ctl`, `epoll_pwait`, `ppoll`, `pselect6`, `eventfd2`, `signalfd4`, `futex`, `nanosleep`, `clock_nanosleep` | |
 | Pipes and sockets | `pipe2`, `socket`, `socketpair`, `bind`, `listen`, `accept`, `accept4`, `connect`, `getsockname`, `getpeername`, `sendto`, `recvfrom`, `sendmsg`, `recvmsg`, `recvmmsg`, `setsockopt`, `getsockopt`, `shutdown` | Descriptors cannot be sent through a socket (`SCM_RIGHTS`). Options that are not known are refused |
-| Signals | `rt_sigaction`, `rt_sigprocmask`, `rt_sigpending`, `rt_sigsuspend`, `rt_sigtimedwait`, `rt_sigqueueinfo`, `sigaltstack`, `kill`, `tkill`, `tgkill`, `setitimer`, `getitimer` | [Those that the program sends itself](design.md#signals), not those of other processes. `ITIMER_REAL` alone |
-| Processes | `execve`, `execveat`, `wait4`, `waitid`, `getpid`, `getppid`, `getpgid`, `getsid`, `exit`, `exit_group`; `posix_spawn` by a number of the host's own | [Not on Windows](design.md#other-programs). `execveat` with `AT_EMPTY_PATH` alone |
+| Signals | `rt_sigaction`, `rt_sigprocmask`, `rt_sigpending`, `rt_sigsuspend`, `rt_sigtimedwait`, `rt_sigqueueinfo`, `sigaltstack`, `kill`, `tkill`, `tgkill`, `setitimer`, `getitimer` | [Those that the program sends itself](design/linux-syscalls.md#signals), not those of other processes. `ITIMER_REAL` alone |
+| Processes | `execve`, `execveat`, `wait4`, `waitid`, `getpid`, `getppid`, `getpgid`, `getsid`, `exit`, `exit_group`; `posix_spawn` by a number of the host's own | [Not on Windows](design/linux-syscalls.md#other-programs). `execveat` with `AT_EMPTY_PATH` alone |
 | Users | `getuid`, `geteuid`, `getgid`, `getegid`, `getresuid`, `getresgid`, `getgroups` | |
 | Limits and counts | `prlimit64`, `getrusage`, `times`, `sysinfo` | Of the limits the number of descriptors and the size of core files can be set. The others can be set to what they are, else `EPERM` |
 | Scheduling | `getpriority`, `setpriority`, `sched_getscheduler`, `sched_setscheduler`, `sched_getparam`, `sched_setparam`, `sched_get_priority_max`, `sched_get_priority_min`, `sched_rr_get_interval`, `sched_getaffinity`, `getcpu`, `sched_yield`, `membarrier` | [What the system has of it](#by-system). musl uses those of `sched_setscheduler` for threads (`pthread_setschedparam`) and has the functions of their name fail, on Linux too |
@@ -240,9 +242,9 @@ On Windows and macOS it always fails, and so does `shm_open`, of which nothing w
 | Files in memory, locks that other processes see | Yes | Yes | No: SQLite's WAL fails, and every lock is given | Yes; in memory only with addresses of the host |
 | Semaphores and shared memory with a name (`sem_open`, `shm_open`) | Yes; the first within the process | No: `ENOENT` | No | No |
 | Segments of memory with a key | The system's | Within the process | Within the process | Within the process |
-| Sockets, `epoll` | The system's | [By `poll`](design.md#where-the-system-is-not-linux) | By `poll` | By `WSAPoll` |
+| Sockets, `epoll` | The system's | [By `poll`](design/linux-syscalls.md#where-the-system-is-not-linux) | By `poll` | By `WSAPoll` |
 | Interfaces of the network, `AF_NETLINK`, `AF_PACKET`, `cmsg` | Yes, but for a program with a `ProgramNetwork` | No | No | No |
-| [A network inside of an application](design.md#a-network-inside-of-an-application) | TCP; UDP is the system's | The same | The same, for connections inside alone | The same |
+| [A network inside of an application](design/linux-syscalls.md#a-network-inside-of-an-application) | TCP; UDP is the system's | The same | The same, for connections inside alone | The same |
 | Modes and owners of files | Yes | Yes | Yes | Only whether a file can be written |
 | Pipes with a name (`mkfifo`) | Yes | Yes | Yes | No: `EPERM` |
 | The room of a file system (`statfs`) | Yes | Yes | No: `ENOSYS` | Yes, but for the number of files |
@@ -269,9 +271,9 @@ Nothing tells of these, neither when the program is compiled nor when it runs.
 | Machine code for Armv8.4 or later that loads or stores an `_Atomic __int128` | clang writes a plain `ldp` for it, which such a processor does in one step. Here it is two of 8 bytes: with one thread that writes and one that reads, 11,081 of 20,000,000 reads had a half of each value | The instruction is that of any two registers, so that nothing tells it from others. As bitcode, or for an older processor, it is an error |
 | `fesetround` | Returns 0, for success, and changes nothing. Round numbers come out as to the nearest | |
 | `fetestexcept` | Always 0: no division by zero, no overflow is told | |
-| `mprotect` of memory without a file | Returns 0, and the memory stays as it was. A guard page guards nothing | On purpose ([why](design.md#the-host-of-linux-system-calls-rilicalinuxsyscalls)) |
+| `mprotect` of memory without a file | Returns 0, and the memory stays as it was. A guard page guards nothing | On purpose ([why](design/linux-syscalls.md#the-host-of-linux-system-calls-rilicalinuxsyscalls)) |
 | A handler for `SIGSEGV` | Is taken and never called: an access near null ends the program with an exception of .NET | |
-| A handler for a signal of another process (`SIGTERM`, Ctrl+C, `SIGCHLD`, `SIGWINCH`) | Is taken and never called. `kill` and Ctrl+C end the process at once, so a server does not close what it has open | In [an application](design.md#a-program-inside-of-an-application) `StopAsync` sends one that is |
+| A handler for a signal of another process (`SIGTERM`, Ctrl+C, `SIGCHLD`, `SIGWINCH`) | Is taken and never called. `kill` and Ctrl+C end the process at once, so a server does not close what it has open | In [an application](design/linux-syscalls.md#a-program-inside-of-an-application) `StopAsync` sends one that is |
 | `__builtin_return_address(0)` | 0 | |
 | A program that makes machine code (`mmap` with `PROT_EXEC`) | The pages are there, and the first call of what is in them is a trap | A JIT has to be switched off, as PCRE2's |
 | A garbage collector that looks through the stack | Misses what is only in a variable of CIL, in a program with a memory of its own. MicroPython loses objects so. With addresses of the host it finds them | |
@@ -285,12 +287,12 @@ By the project's owner. Not to be begun without being asked for:
 
 | | Decided | What was known then |
 |---|---|---|
-| **`fork`** and what is built on it (`vfork`, `daemon`) | 2026-12-27 | The process is .NET's. A copy of it has one thread of all: those that collect garbage and compile methods are missing, and locks that they held stay held. A trial on Linux worked, but only with a setting of .NET's that is made before the process starts, and by trying until every other thread sleeps; on macOS a copy can start no threads at all. `posix_spawn`, `system`, `popen` and `execve` were made in its place ([Other programs](design.md#other-programs)) |
+| **`fork`** and what is built on it (`vfork`, `daemon`) | 2026-12-27 | The process is .NET's. A copy of it has one thread of all: those that collect garbage and compile methods are missing, and locks that they held stay held. A trial on Linux worked, but only with a setting of .NET's that is made before the process starts, and by trying until every other thread sleeps; on macOS a copy can start no threads at all. `posix_spawn`, `system`, `popen` and `execve` were made in its place ([Other programs](design/linux-syscalls.md#other-programs)) |
 | **More of prebuilt static libraries** than calls with any number of arguments | 2026-12-28 | Those calls alone were chosen of what was missing |
 
 Chosen by the owner as a first stage, and not decided against: [programs inside of an
-application](design.md#a-program-inside-of-an-application) are run and stopped, and have their streams (2026-12-27).
-[A network inside of the application](design.md#a-network-inside-of-an-application) was the second (2026-12-28).
+application](design/linux-syscalls.md#a-program-inside-of-an-application) are run and stopped, and have their streams (2026-12-27).
+[A network inside of the application](design/linux-syscalls.md#a-network-inside-of-an-application) was the second (2026-12-28).
 Files of a program's own and a limit of its memory are later ones, which wait to be asked for.
 
 Chosen while the thing was made, for the reason given. The owner was not asked, or not for this alone, so each is open
@@ -345,7 +347,7 @@ what their packages depend on.
 Nothing of this is decided. It goes by the counts above, and by what the work is taken to be.
 
 1. **C++ exceptions and Rust's unwinding.** The largest gap that nothing went around. The compiler has them now
-   ([how](design.md#exceptions-of-the-programs-language)). C++ has all that it needs. What is missing is Rust's `std`
+   ([how](design/compiler-memory-and-calls.md#exceptions-of-the-programs-language)). C++ has all that it needs. What is missing is Rust's `std`
    with `panic=unwind`, and a look at what it costs.
 2. **Signals of other processes**: `SIGTERM`, `SIGINT`, `SIGHUP`, `SIGCHLD`, `SIGWINCH`. .NET tells of them
    (`PosixSignalRegistration`), and the handlers of a program are called already for those that it sends itself. What
