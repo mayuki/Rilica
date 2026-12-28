@@ -742,7 +742,7 @@ internal sealed partial class ModuleCompiler
         int compiled = 0;
         long codeBytes = 0;
         CountCallSites();
-        var _constants = new ConstantsInPlace(Program);
+        var constants = new ConstantsInPlace(Program);
         foreach (var (_, classFunctions) in _classes)
         {
             foreach (var (target, method) in classFunctions)
@@ -750,7 +750,7 @@ internal sealed partial class ModuleCompiler
                 try
                 {
                     _compiling = _inlining[_inliningPositions[target.Function]].Facts;
-                    _constants.Run(target.Function);
+                    constants.Run(target.Function);
                     ShortComparisons.Run(target.Function);
                     BytesAsNumbers.Run(target.Function);
                     VectorNarrowing.Run(target.Function);
