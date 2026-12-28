@@ -1091,7 +1091,7 @@ public sealed class WindowsPathTests : IDisposable
     /// <summary>
     /// Whoever starts a program may have asked for no message boxes where it crashes. That is a setting of the whole process,
     /// which Windows changes for a moment as it looks for the long form of a short name (<c>LONGNA~1</c>), and which stays changed where
-    /// two threads have it do so at once: with such a name in <c>TMP</c>, no file that is opened may be a reason to look for it.
+    /// two threads have it do so at once: no path that a program names may be a reason to look for it, nor may such a name in <c>TMP</c>.
     /// </summary>
     [Fact]
     public void ThreadsThatOpenFilesLeaveTheErrorModeAsItIs()
@@ -1100,15 +1100,24 @@ public sealed class WindowsPathTests : IDisposable
         const uint NoBoxes = 0x8003;
         using var program = LinuxProgram.BuildWithLibc(
             """
+            #include <errno.h>
             #include <fcntl.h>
             #include <pthread.h>
             #include <stdio.h>
+            #include <sys/socket.h>
+            #include <sys/un.h>
             #include <unistd.h>
 
             static void *opens(void *unused)
             {
+                struct sockaddr_un nobody = { AF_UNIX, "nobody" }, nowhere = { AF_UNIX, "none/nobody" };
                 for (int i = 0; i < 1000; i++) {
                     if (close(open("file.txt", O_RDONLY))) return "no file";
+                    int s = socket(AF_UNIX, SOCK_STREAM, 0);
+                    if (s < 0) return "no socket";
+                    if (bind(s, (struct sockaddr *)&nowhere, sizeof nowhere) != -1 || errno != ENOENT) return "somewhere";
+                    if (connect(s, (struct sockaddr *)&nobody, sizeof nobody) != -1 || errno != ENOENT) return "somebody";
+                    close(s);
                 }
                 return "";
             }
@@ -1123,13 +1132,17 @@ public sealed class WindowsPathTests : IDisposable
             }
             """,
             AddressModel.Host);
-        program.Host.RootDirectory = LinuxSyscallHost.FileSystemRoot;
-        program.Host.CurrentDirectory = _directory;
 
         // (a name that looks like a short one is enough)
-        string? temporary = Environment.GetEnvironmentVariable("TMP");
         string another = Path.Combine(_directory, "LONGNA~1");
         Directory.CreateDirectory(another);
+        File.WriteAllText(Path.Combine(another, "file.txt"), "content");
+        program.Host.RootDirectory = LinuxSyscallHost.FileSystemRoot;
+        program.Host.CurrentDirectory = another;
+
+        // (asked for once: other tests are not to find this one's directory there)
+        Assert.StartsWith(@"\\?\", HostKernel.TemporaryDirectory);
+        string? temporary = Environment.GetEnvironmentVariable("TMP");
         uint before = SetErrorMode(NoBoxes);
         try
         {
