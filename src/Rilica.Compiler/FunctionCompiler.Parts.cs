@@ -693,18 +693,19 @@ internal sealed partial class FunctionCompiler
 
     /// <summary>
     /// Tells the JIT which parts to inline into the function's method again: those that run most often, as many as the function may have in one
-    /// method (<see cref="MethodLimits.InlinedParts"/>). Returns the parts in the order in which they are to be called. The JIT inlines the calls in
+    /// method (<see cref="MethodLimits.InlinedParts"/>), or none (<see cref="MethodPlan.InlinesParts"/>). Returns the parts in the order in which they are to be called. The JIT inlines the calls in
     /// the order of the code until the method has as many locals as it tracks, so those that run most often come first.
     /// </summary>
     private int[] InlineParts()
     {
         var limits = _module.Options.MethodLimits;
-        int[] order = [.. Enumerable.Range(1, _parts.Length - 1).OrderByDescending(number => _plan!.Frequencies[_parts[number].Entry!.Index])];
+        var numbers = Enumerable.Range(1, _parts.Length - 1);
+        int[] order = [.. _plan!.InlinesParts ? numbers.OrderByDescending(number => _plan.Frequencies[_parts[number].Entry!.Index]) : numbers];
         var together = _il.Measure();
         foreach (int number in order)
         {
             var with = together + _parts[number].Il.Measure();
-            bool isInlined = MethodPlan.ShareOf(limits, with, with.Instructions * _plan!.BytesPerInstruction) <= limits.InlinedParts;
+            bool isInlined = _plan.InlinesParts && MethodPlan.ShareOf(limits, with, with.Instructions * _plan.BytesPerInstruction) <= limits.InlinedParts;
             _parts[number].Method!.ImplAttributes |= isInlined ? MethodImplAttributes.AggressiveInlining : MethodImplAttributes.NoInlining;
             together = isInlined ? with : together;
         }

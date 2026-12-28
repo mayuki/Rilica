@@ -399,6 +399,40 @@ public class MethodPartTests
         }
     }
 
+    /// <summary>
+    /// None of a function's parts that calls itself, which is entered as often as it does something: they are methods of their own, in the order of
+    /// the source.
+    /// </summary>
+    [Fact]
+    public void NoPartOfAFunctionThatCallsItselfIsInlined()
+    {
+        string source = $$"""
+            __attribute__((noinline)) static unsigned f(const unsigned char *p, int n, unsigned *x)
+            {
+                if (n > 5) { x[1] ^= f(p, n - 3, x); {{Mixing(1, 9)}} }
+                for (int i = 0; i < n; i++)
+                {
+                    if (__builtin_expect(p[i] == 9, 0)) { {{Mixing(2, 9)}} }
+                    else if (p[i] & 1) { {{Mixing(3, 9)}} }
+                    else { {{Mixing(4, 9)}} }
+                }
+                return x[0] ^ x[1] ^ x[2] ^ x[3] ^ x[4];
+            }
+            __attribute__((visibility("default"))) long long run(void)
+            {
+                unsigned x[5] = { 1, 20, 300, 4000, 50000 };
+                return f((const unsigned char *)"\1\2\11\3\4\5\6\11\7\10\1\2", 12, x);
+            }
+            """;
+        using var whole = Build(source, ["-O1"], Clang.TripleAArch64, shareLocals: true, instructions: 20_000, Linker.AddressModel.Host);
+        using var parted = Build(source, ["-O1"], Clang.TripleAArch64, shareLocals: true, instructions: 700, Linker.AddressModel.Host);
+        Assert.Equal(whole.Call("run"), parted.Call("run"));
+        string[] called = [.. MethodCode.MethodsOf(parted, "f").Where(static method => method.Name.Contains('$', StringComparison.Ordinal)).Select(static method => method.Name)];
+        Assert.InRange(called.Length, 3, 20);
+        Assert.Equal([.. Enumerable.Range(1, called.Length).Select(static number => $"f${number}")], called);
+        Assert.All(PartsOf(parted), static part => Assert.Equal(MethodImplAttributes.NoInlining, part.MethodImplementationFlags & (MethodImplAttributes.AggressiveInlining | MethodImplAttributes.NoInlining)));
+    }
+
     /// <summary>What the parts hand over are many numbers of 32 bits, and vectors of any width between them.</summary>
     [Theory]
     [InlineData(16, 4000)]

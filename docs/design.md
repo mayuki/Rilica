@@ -2898,7 +2898,9 @@ several methods (`MethodPlan`, `CompilerOptions.MethodLimits`; `--whole-function
   that is optimized all the same. The parts that run most often are marked `AggressiveInlining`, as many as make the function three times the limits
   (`MethodLimits.InlinedParts`), and the others `NoInlining`. The JIT inlines in the order of the code until the method has about 920 locals, so the calls
   are in the order in which the parts are likely to run. What is inlined needs no call and hands nothing over in memory, and the JIT takes longer for it the
-  first time: PCRE2's `match`, 2.5 times the limits, takes 0.62 to 0.95 of the time on x64, and its first call 0.12 s instead of 0.06 s.
+  first time: PCRE2's `match`, 2.5 times the limits, takes 0.62 to 0.95 of the time on x64 and 0.84 to 0.97 on an Apple M4, and its first call 0.12 s instead of 0.06 s.
+  A function that calls itself has fewer and larger parts, and none of them put back (`MethodCostOfRecursive`): it is entered as often as it does something,
+  and each entry pays for the registers and the frame of all its code. QuickJS's `JS_CallInternal` ran calls 7 to 13% slower with them on the M4.
 
 A frame whose size is known only when the function runs (a variable-length array, `alloca`) is split as any other where the
 stack is in the program's memory: the stack pointer is the program's, and a part may move it. With addresses of the host such
