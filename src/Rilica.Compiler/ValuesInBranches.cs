@@ -18,8 +18,8 @@ internal sealed class ValuesInBranches
     private readonly Function _function;
     private readonly Dominators _dominators;
 
-    // What uses each value, and in which block: a phi uses it at the end of the one that it comes from
-    private readonly Dictionary<Value, List<(Instruction User, int Block)>> _uses = new(ReferenceEqualityComparer.Instance);
+    // Common dominator of the final use sites seen so far. A phi uses each input on its incoming edge.
+    private readonly int[] _common;
 
     // By the block, all loops that it is in, by their first blocks
     private readonly HashSet<int>[] _loops;
@@ -30,6 +30,8 @@ internal sealed class ValuesInBranches
     {
         _function = function;
         _dominators = dominators;
+        _common = new int[FunctionCompiler.NumberInstructions(function)];
+        Array.Fill(_common, -1);
         _entries = new int[function.Blocks.Count];
         _loops = new HashSet<int>[function.Blocks.Count];
         foreach (int b in _dominators.Order)
@@ -42,7 +44,11 @@ internal sealed class ValuesInBranches
 
             foreach (var instruction in function.Blocks[b].Instructions)
             {
-                AddUses(instruction, b);
+                // A phi uses its inputs on their incoming edges, including back edges.
+                if (instruction is PhiInst)
+                {
+                    AddUses(instruction, b);
+                }
             }
         }
 
@@ -69,23 +75,29 @@ internal sealed class ValuesInBranches
         // What uses a value comes before it here: what only that needs goes with it
         foreach (int b in _dominators.Order.Reverse())
         {
-            if (_dominators.Successors[b].Length < 2)
-            {
-                continue;
-            }
+            bool branches = _dominators.Successors[b].Length >= 2;
 
             var code = _function.Blocks[b].Instructions;
             bool isWritten = false;
             for (int i = code.Count - 1; i >= 0; i--)
             {
                 var value = code[i];
-                if (PlaceOf(value, b, isWritten) is { } to)
+                if (branches && PlaceOf(value, b, isWritten) is { } to)
                 {
                     code.RemoveAt(i);
                     Put(value, to);
                 }
 
-                isWritten |= Writes(value);
+                // Ordinary SSA uses precede their definitions in this traversal.
+                if (value is not PhiInst)
+                {
+                    AddUses(value, value.Parent.Index);
+                }
+
+                if (branches)
+                {
+                    isWritten |= Writes(value);
+                }
             }
         }
     }
@@ -94,16 +106,10 @@ internal sealed class ValuesInBranches
     private int? PlaceOf(Instruction value, int block, bool isWritten)
     {
         bool isLoad = value is LoadInst { IsVolatile: false, Ordering: AtomicOrdering.NotAtomic } && !isWritten;
-        if (!(isLoad || IsComputed(value)) || !_uses.TryGetValue(value, out var uses))
+        int to = _common[value.Id];
+        if (to < 0 || to == block || !(isLoad || IsComputed(value)))
         {
             return null;
-        }
-
-        // The last block that every way to a use leads through, and none that is in a loop that the value is not in
-        int to = uses[0].Block;
-        foreach (var (_, used) in uses)
-        {
-            to = _dominators.Common(to, used);
         }
 
         while (to != block && !_loops[to].IsSubsetOf(_loops[block]))
@@ -149,19 +155,6 @@ internal sealed class ValuesInBranches
         var block = _function.Blocks[to];
         block.Instructions.Insert(block.Instructions.FindIndex(static each => each is not PhiInst), value);
         value.Parent = block;
-        foreach (var operand in value.Operands)
-        {
-            if (_uses.TryGetValue(operand, out var uses))
-            {
-                for (int i = 0; i < uses.Count; i++)
-                {
-                    if (uses[i].User == value)
-                    {
-                        uses[i] = (value, to);
-                    }
-                }
-            }
-        }
     }
 
     /// <summary>Whether an instruction gives a value of its operands, and does and reads nothing else.</summary>
@@ -194,14 +187,10 @@ internal sealed class ValuesInBranches
         void Add(Value operand, int at)
         {
             // (a phi may name a block that nothing leads to, which is on no way)
-            if (operand is Instruction && _dominators[at] >= 0)
+            if (operand is Instruction definition && _dominators[at] >= 0)
             {
-                if (!_uses.TryGetValue(operand, out var uses))
-                {
-                    _uses[operand] = uses = [];
-                }
-
-                uses.Add((user, at));
+                ref int common = ref _common[definition.Id];
+                common = common < 0 ? at : _dominators.Common(common, at);
             }
         }
     }

@@ -103,6 +103,34 @@ public unsafe class LateNumbersLastTests
     }
 
     [Fact]
+    public void AnExpensiveValueFromOutsideTheLoopIsReadyAtTheStart()
+    {
+        var function = ModuleLoader.Load("""
+            define i32 @f(ptr %p, i32 %x, i32 %y) {
+            entry:
+              %quotient = udiv i32 %x, %y
+              br label %loop
+            loop:
+              %value = load volatile i32, ptr %p
+              %first = xor i32 %value, %quotient
+              %result = xor i32 %first, %y
+              %again = icmp eq i32 %result, 0
+              br i1 %again, label %loop, label %done
+            done:
+              ret i32 %result
+            }
+            """u8, "regions.ll").Functions.Single();
+        var loop = function.Blocks[1].Instructions;
+        var load = loop[0];
+        var result = loop[2];
+
+        LateNumbersLast.Run(new FunctionControlFlow(function));
+
+        // Only the load is on the loop's critical path. Combine the other two operands first.
+        Assert.Same(load, result.Operands[1]);
+    }
+
+    [Fact]
     public void AConstantStaysLastAndWhatOthersTakeStaysWhole()
     {
         // (%s2 has two uses: what comes before it is one chain, what comes after it another)

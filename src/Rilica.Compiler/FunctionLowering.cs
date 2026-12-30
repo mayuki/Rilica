@@ -610,9 +610,13 @@ internal sealed partial class FunctionLowering
             call.Callee = Map(call.Callee);
         }
 
-        if (Array.Find(instruction.Operands, operand => operand.Type is VectorType or IntType && _aggregates.IsSplit(operand.Type)) is { } wide)
+        foreach (var wide in instruction.Operands)
         {
-            _module.Report(_function, $"{NameOf(instruction)} with an operand of type {wide.Type} is not supported", instruction.Line);
+            if (wide.Type is VectorType or IntType && _aggregates.IsSplit(wide.Type))
+            {
+                _module.Report(_function, $"{NameOf(instruction)} with an operand of type {wide.Type} is not supported", instruction.Line);
+                break;
+            }
         }
     }
 

@@ -681,6 +681,15 @@ the dominator tree and the map of instruction users. Both analyses preserve the 
 including repeated switch destinations. During value placement, scratch collections are confined to a single pass
 and cleared between searches, including after a search runs out of budget.
 
+Passes that index tables by instruction call `FunctionCompiler.NumberInstructions` on entry. Moving an instruction
+preserves its number within the pass. Each subsequent pass that needs numbers assigns them again, including code
+generation. `ValuesAtUses` stores the first use directly and allocates a list when it needs to inspect or edit the
+uses or record a second occurrence. It tracks arguments and copies made during the pass separately by identity.
+
+`ValuesInBranches` keeps the common dominator of each value's uses. It records phi inputs on their incoming edges
+first, including loop back edges. It then walks the remaining uses before their definitions, recording each use
+in the block where the instruction ended up after sinking.
+
 ### At their uses
 
 - **On the evaluation stack.** A single-use value in the same block is evaluated inline at its use unless an intervening

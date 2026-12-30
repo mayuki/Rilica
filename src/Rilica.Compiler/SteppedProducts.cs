@@ -30,24 +30,37 @@ internal sealed class SteppedProducts
 
     private readonly Function _function;
     private readonly Dominators _dominators;
-    private readonly Dictionary<Value, List<Instruction>> _users = new(ReferenceEqualityComparer.Instance);
+    private readonly Dictionary<Instruction, List<Instruction>> _users = new(ReferenceEqualityComparer.Instance);
+    private bool _indexed;
 
     private SteppedProducts(Function function, Dominators dominators)
     {
         _function = function;
         _dominators = dominators;
-        foreach (var instruction in function.Blocks.SelectMany(static block => block.Instructions))
-        {
-            foreach (var operand in instruction.Operands)
-            {
-                UsersOf(operand).Add(instruction);
-            }
+    }
 
-            if (instruction is CallInst { Callee: Instruction callee })
+    private void IndexUsers()
+    {
+        foreach (var block in _function.Blocks)
+        {
+            foreach (var instruction in block.Instructions)
             {
-                UsersOf(callee).Add(instruction);
+                foreach (var operand in instruction.Operands)
+                {
+                    if (operand is Instruction definition)
+                    {
+                        UsersOf(definition).Add(instruction);
+                    }
+                }
+
+                if (instruction is CallInst { Callee: Instruction callee })
+                {
+                    UsersOf(callee).Add(instruction);
+                }
             }
         }
+
+        _indexed = true;
     }
 
     public static void Run(ModuleCompiler module, FunctionControlFlow flow)
@@ -90,6 +103,13 @@ internal sealed class SteppedProducts
         if (!inLoop.Exists(IsProduct) || inLoop.Exists(static i => i is CallInst { IntrinsicName: null }))
         {
             return;
+        }
+
+        // Most functions with a product have no loop we can step. Build the
+        // index for the first candidate and update it as we rewrite each loop.
+        if (!_indexed)
+        {
+            IndexUsers();
         }
 
         var courses = new Dictionary<Value, Course>(ReferenceEqualityComparer.Instance);
@@ -337,11 +357,11 @@ internal sealed class SteppedProducts
 
     private static UInt128 Cut(long value, IRType type) => type is IntType { Bits: 32 } ? unchecked((uint)value) : unchecked((ulong)value);
 
-    private List<Instruction> UsersOf(Value value)
+    private List<Instruction> UsersOf(Instruction value)
     {
         if (!_users.TryGetValue(value, out var users))
         {
-            _users[value] = users = [];
+            _users[value] = users = new(1);
         }
 
         return users;
@@ -357,13 +377,19 @@ internal sealed class SteppedProducts
     {
         foreach (var operand in instruction.Operands)
         {
-            UsersOf(operand).Remove(instruction);
+            if (operand is Instruction definition)
+            {
+                UsersOf(definition).Remove(instruction);
+            }
         }
 
         instruction.Operands = operands;
         foreach (var operand in operands)
         {
-            UsersOf(operand).Add(instruction);
+            if (operand is Instruction definition)
+            {
+                UsersOf(definition).Add(instruction);
+            }
         }
     }
 
