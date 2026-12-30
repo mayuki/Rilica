@@ -51,7 +51,49 @@ sealed class ForkPass(Module module)
     static IEnumerable<CallInst> Calls(Function f) =>
         f.Blocks.SelectMany(b => b.Instructions).OfType<CallInst>();
 
-    public void Run(Function main)
+    // A fork-capable pthread start routine is a second replay root. The
+    // trampoline captures its argument and guest SP after musl starts the
+    // thread. The export calls the original (possibly internal) callback.
+    Function WorkerEntry(Function routine, int id)
+    {
+        if (legacy || routine.Arguments is not [{ Type: PointerType }] ||
+            routine.FunctionType.Return is not PointerType)
+            throw new NotSupportedException("expected void *worker(void *) with guest replay");
+        Function Wrapper(string name, Function target, bool passId)
+        {
+            var wrapper = Import(name, ptr, ptr);
+            var block = wrapper.AddBlock(Block());
+            var result = Emit(block, passId ? Call(target, Num(id), wrapper.Arguments[0])
+                                            : Call(target, wrapper.Arguments[0]));
+            Emit(block, new Instruction { Type = Void, Op = Opcode.Ret, Operands = [result] });
+            return wrapper;
+        }
+        Wrapper($"poc_worker_{id}", routine, false);
+        return Wrapper($"poc_start_{id}", Import("poc_invoke_worker", ptr, I32, ptr), true);
+    }
+
+    // Poll back edges only in the application module of a threaded build.
+    // Pure computation then cooperates even when it makes no system calls.
+    void PollLoops(Function[] functions)
+    {
+        var poll = Import("poc_poll", Void);
+        foreach (var block in functions.SelectMany(f => f.Blocks))
+        {
+            bool back = block.Terminator switch
+            {
+                BranchInst br => br.TrueTarget.Index <= block.Index || br.FalseTarget?.Index <= block.Index,
+                SwitchInst sw => sw.DefaultTarget.Index <= block.Index || sw.Cases.Any(c => c.Target.Index <= block.Index),
+                IndirectBrInst jump => jump.Destinations.Any(t => t.Index <= block.Index),
+                _ => false
+            };
+            if (!back) continue;
+            var check = Call(poll);
+            check.Parent = block;
+            block.Instructions.Insert(block.Instructions.Count - 1, check);
+        }
+    }
+
+    public int Run(Function main)
     {
         if (!legacy) module.Add(replay);
         var definitions = module.Functions.Where(f => !f.IsDeclaration).ToArray();
@@ -68,6 +110,9 @@ sealed class ForkPass(Module module)
         if (roots)
             definitions = definitions.Where(f => f.Name is "poc_aux" or "poc_conn"
                 or "fork_process" or "fork" or "_Fork").ToArray();
+        bool valkey = Environment.GetEnvironmentVariable("FORKLAB_VALKEY") == "1";
+        if (valkey)
+            definitions = definitions.Where(f => f.Name is "poc_rdb" or "serverFork" or "fork" or "_Fork").ToArray();
         var targets = new HashSet<Function> { fork };
         foreach (var f in definitions)
             foreach (var c in Calls(f))
@@ -80,6 +125,18 @@ sealed class ForkPass(Module module)
             foreach (var f in definitions)
                 if (Calls(f).Any(c => c.Callee is Function callee && targets.Contains(callee))) more |= targets.Add(f);
         } while (more);
+        Dictionary<Function, Function> workers = [];
+        var starts = definitions.SelectMany(Calls)
+            .Where(c => c.Callee is Function { Name: "pthread_create" }).ToArray();
+        foreach (var start in starts)
+        {
+            if (start.Operands is not [_, _, Function routine, _] || !targets.Contains(routine)) continue;
+            if (!workers.TryGetValue(routine, out var trampoline))
+                workers[routine] = trampoline = WorkerEntry(routine, workers.Count);
+            start.Operands[2] = trampoline;
+        }
+        if (starts.Length != 0 && Environment.GetEnvironmentVariable("FORKLAB_POLLS") != "0")
+            PollLoops(definitions);
         // Calls made through a library callback could hide an unrecorded
         // frame. This prototype accepts only direct paths inside the app.
         foreach (var f in definitions)
@@ -88,7 +145,8 @@ sealed class ForkPass(Module module)
                     throw new NotSupportedException("fork-capable callback");
         if (roots && targets.Count(f => f.Name is "poc_aux" or "poc_conn") != 2)
             throw new NotSupportedException("missing PG entry point");
-        if (!roots && !targets.Contains(main)) throw new NotSupportedException("No direct path from main to fork");
+        if (valkey && !targets.Any(f => f.Name == "poc_rdb")) throw new NotSupportedException("missing Valkey RDB entry");
+        if (!roots && !valkey && workers.Count == 0 && !targets.Contains(main)) throw new NotSupportedException("No direct path from main to fork");
         int id = 0;
         foreach (var f in definitions.Where(targets.Contains))
         {
@@ -96,6 +154,7 @@ sealed class ForkPass(Module module)
             Rewrite(f, ++id, calls);
         }
         Console.Error.WriteLine($"rewritten={id}/{definitions.Length} application functions");
+        return workers.Count;
     }
 
     AllocaInst Slot(IRType type) => new()

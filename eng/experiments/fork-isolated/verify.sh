@@ -6,7 +6,7 @@ dotnet build -m:1 -c Release -p:RunOnly=true -p:UseSharedCompilation=false -p:In
 runner="$PWD/work/runner/ForkLab.dll"
 say() { printf '%s\n' "$*" | tee -a work/report.txt; }
 : > work/report.txt
-for t in basic nested tree snapshot returns cost files events notify shared segments filemap threads workers waiters ipc signalfiles; do
+for t in basic nested tree snapshot returns cost files events watches notify shared segments filemap threads workers workerfork busy blocked waiters ipc signalfiles; do
    gcc -O2 -Wall -pthread cases/$t.c -o work/$t.native
    native=$(mktemp -d -p work)
    (cd "$native"; timeout 15 ../$t.native token) >work/$t.expected
@@ -33,7 +33,7 @@ clang "${ccargs[@]}" -O1 cases/indirect.c -o work/indirect.bc
 if ./lab build "$S" work/root.bc work/indirect.bc work/indirect.dll 2>work/indirect.link;then exit 1;fi
 grep -q 'indirect call' work/indirect.link
 say "indirect PASS (rejected at build time)"
-for t in files events notify signalfiles; do
+for t in files events watches notify signalfiles blocked; do
     dir=$(mktemp -d -p work)
     FORKLAB_DIR="$PWD/$dir" FORKLAB_PORTABLE=1 timeout 20 dotnet "$runner" run work/$t-O2-default.dll >work/portable-$t.out
     diff -u work/$t.expected work/portable-$t.out
@@ -44,8 +44,13 @@ FORKLAB_PASS=none ./lab build "$S" work/root.bc work/pool.bc work/pool.dll 2>wor
 timeout 20 dotnet "$runner" run work/pool.dll >work/pool.out
 diff -u work/workers.expected work/pool.out
 say "workers PASS (no fork transformation)"
-clang "${ccargs[@]}" -O2 cases/busy.c -o work/busy.bc
-./lab build "$S" work/root.bc work/busy.bc work/busy.dll 2>work/busy.link
+clang "${ccargs[@]}" -O2 -DNO_POLLS cases/busy.c -o work/busy.bc
+FORKLAB_POLLS=0 ./lab build "$S" work/root.bc work/busy.bc work/busy.dll 2>work/busy.link
 timeout 20 dotnet "$runner" run work/busy.dll >work/busy.out
 grep -q 'snapshot refused, retry after join OK' work/busy.out
 say "busy PASS (EAGAIN and retry)"
+clang "${ccargs[@]}" -O2 -DROUNDS=80 cases/cost.c -o work/reap.bc
+./lab build "$S" work/root.bc work/reap.bc work/reap.dll 2>work/reap.link
+timeout 30 dotnet "$runner" run work/reap.dll >work/reap.out
+grep -q 'rounds=80 data=122' work/reap.out
+say "reap PASS (80 sequential children)"

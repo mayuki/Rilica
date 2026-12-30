@@ -43,7 +43,7 @@ public static partial class Bridge
         public readonly ConcurrentDictionary<int, Task<int>> Children = new();
         public readonly TaskCompletionSource Started = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public long ForkBegin, LeafSP;
-        public (MethodInfo Entry, object Argument)? Boundary;
+        public (MethodInfo Entry, object[] Arguments)? Boundary;
         public int Depth;
         public int SessionId = 1;
         public volatile int ParentSignal;
@@ -56,11 +56,13 @@ public static partial class Bridge
     }
 
     static readonly ConcurrentDictionary<int, Process> live = new();
+    // Limit unreaped children, not the lifetime number of server requests.
+    static readonly SemaphoreSlim childSlots = new(64, 64);
     static int lastPid = 100;
     [ThreadStatic] static Process current = null!;
     static readonly string? rootDirectory = Environment.GetEnvironmentVariable("FORKLAB_DIR");
     static readonly bool timed = Environment.GetEnvironmentVariable("FORKLAB_TIMING") == "1";
-    static MethodInfo? replay, auxiliary, connection;
+    static MethodInfo? replay, auxiliary, connection, backgroundSave;
     static MethodInfo start = null!, entry = null!, attach = null!, exit = null!;
     static FieldInfo sp = null!;
     static bool trace = Environment.GetEnvironmentVariable("FORKLAB_TRACE") == "1";
@@ -81,6 +83,7 @@ public static partial class Bridge
         sp = user.GetType("Guest.State", true)!.GetField("__stack_pointer")!;
         ConfigureThreads(module, sp.DeclaringType!, exports);
         attach = module.GetMethod("Attach")!;
+        backgroundSave = exports.GetMethod("poc_rdb");
         auxiliary = exports.GetMethod("poc_aux");
         connection = exports.GetMethod("poc_conn");
         replay = exports.GetMethod("poc_set_replay");
@@ -97,7 +100,7 @@ public static partial class Bridge
         using var host = root.Host = new LinuxSyscallHost(root.Mem, min);
         if (Environment.GetEnvironmentVariable("FORKLAB_PORTABLE") == "1") host.UsePortableDescriptors();
         if (rootDirectory != null) host.RootDirectory = rootDirectory;
-        if (Environment.GetEnvironmentVariable("FORKLAB_PG") == "1")
+        if (backgroundSave != null || Environment.GetEnvironmentVariable("FORKLAB_PG") == "1")
         {
             host.HasNetwork = true;
             host.EnvironmentVariables["LC_ALL"] = "C";
@@ -119,7 +122,7 @@ public static partial class Bridge
                 }
             }, token);
         }
-        int result = host.Run(ptr => Invoke(start, ptr, root.State));
+        int result = RunMain(root, () => host.Run(ptr => Invoke(start, ptr, root.State)));
         stop.Cancel();
         CheckFinished(root);
         return result;
@@ -149,13 +152,16 @@ public static partial class Bridge
     public static int StartChildProcess(int type) => EnterBoundary(auxiliary!, type);
     public static int BackendStartup(long port) => EnterBoundary(connection!, port);
 
-    static int EnterBoundary(MethodInfo method, object argument)
+    public static int rdbSaveBackground(int request, long name, long info, int flags) =>
+        EnterBoundary(backgroundSave!, request, name, info, flags);
+
+    static int EnterBoundary(MethodInfo method, params object[] arguments)
     {
         Process p = current;
         var old = (p.Boundary, p.EntrySP);
-        p.Boundary = (method, argument);
+        p.Boundary = (method, arguments);
         p.EntrySP = (long)sp.GetValue(p.State)!;
-        try { return (int)Invoke(method, argument, p.State); }
+        try { return (int)Invoke(method, [.. arguments, p.State]); }
         finally { (p.Boundary, p.EntrySP) = old; }
     }
 
@@ -212,15 +218,18 @@ public static partial class Bridge
             p.Saved = null;
             return 0;
         }
-        if (Volatile.Read(ref lastPid) >= 164) throw new NotSupportedException("fork outside main or too many children");
-        if (auxiliary != null && p.Boundary == null) return -38;
-        if (worker != null || !p.Host.Snapshot.TryEnterWriteLock(500)) return -11;
-        try { return ForkStopped(p); }
-        finally { p.Host.Snapshot.ExitWriteLock(); }
+        if ((auxiliary != null || backgroundSave != null) && p.Boundary == null) return -38;
+        if (!childSlots.Wait(0)) return -11;
+        long pid = -1;
+        try { return pid = Snapshot(p); }
+        finally { if (pid < 0) childSlots.Release(); }
     }
 
-    static long ForkStopped(Process p)
+    static long ForkStopped(Process p, object state)
     {
+        // Reserve the high half of the usable TID range for pthreads.
+        int pid = Interlocked.Increment(ref lastPid);
+        if (pid is <= 0 or >= 0x20000000) return -11;
         if (timed) p.ForkBegin = Stopwatch.GetTimestamp();
         Frame[] path = p.Active.Select(f => f with { Site = p.Mem.ReadInt32(f.Address) }).ToArray();
         long begin = Stopwatch.GetTimestamp();
@@ -228,14 +237,16 @@ public static partial class Bridge
         int count = checked((int)p.Mem.Size);
         p.Mem.GetSpan(0, count).CopyTo(memory.GetSpan(0, count));
         var ms = Stopwatch.GetElapsedTime(begin).TotalMilliseconds;
-        var child = new Process(Interlocked.Increment(ref lastPid), p.Pid, memory, path) { EntrySP = p.EntrySP, Argc = p.Argc, Argv = p.Argv };
-        child.Boundary = p.Boundary;
-        child.LeafSP = (long)sp.GetValue(p.State)!;
+        var child = new Process(pid, p.Pid, memory, path) { EntrySP = worker?.EntrySP ?? p.EntrySP, Argc = p.Argc, Argv = p.Argv };
+        child.Boundary = worker?.Boundary ?? p.Boundary;
+        child.StackLow = worker?.Base ?? p.StackLow;
+        child.StackHigh = worker?.StackTop ?? p.StackHigh;
+        child.LeafSP = (long)sp.GetValue(state)!;
         child.SessionId = p.SessionId;
         if (trace || timed) Console.Error.WriteLine(FormattableString.Invariant(
             $"fork parent={p.Pid} child={child.Pid} legacy_frames={path.Length} bytes={count} snapshot_ms={ms:F3}"));
-        child.MainTP = (long)pointer.GetValue(p.State)!;
-        child.MainDelta = p.MainDelta;
+        child.MainTP = (long)pointer.GetValue(state)!;
+        child.MainDelta = (long)tlsDelta.GetValue(state)!;
         child.Minimum = p.Minimum;
         child.Host = new LinuxSyscallHost(child.Mem, child.Minimum);
         try
@@ -288,7 +299,8 @@ public static partial class Bridge
             pointer.SetValue(child.State, child.MainTP);
             tlsDelta.SetValue(child.State, child.MainDelta);
             if (replay != null && child.Saved!.Length == 0) Invoke(replay, 1, child.State);
-            int rc = host.Run(_ =>
+            Invoke(request, 0, child.State);
+            int rc = RunMain(child, () => host.Run(_ =>
             {
                 host.BindGuest(child.Pid);
                 host.BindSignalFiles();
@@ -296,15 +308,27 @@ public static partial class Bridge
                 child.Started.SetResult();
                 if (child.Boundary is { } boundary)
                 {
-                    Invoke(boundary.Entry, boundary.Argument, child.State);
-                    throw new InvalidDataException("PG child returned to postmaster");
+                    Invoke(boundary.Entry, [.. boundary.Arguments, child.State]);
+                    if (child.StackHigh == 0) throw new InvalidDataException("child returned to server");
+                    Invoke(exit, 0, child.State);
+                    return;
                 }
                 int result = MainBody(child);
                 Invoke(exit, result, child.State);
-            });
+            }));
             CheckFinished(child);
             return rc;
         }
+    }
+
+    // No guest memory is accessed until the caller writes the exit status.
+    static T AwaitChild<T>(Task<T> task)
+    {
+        if (task.IsCompleted) return task.GetAwaiter().GetResult();
+        var gate = current.Host.Snapshot;
+        gate.ExitReadLock();
+        try { return task.GetAwaiter().GetResult(); }
+        finally { gate.EnterReadLock(); }
     }
 
     // Just the successful-exit subset of AArch64 wait4, including WNOHANG.
@@ -322,15 +346,16 @@ public static partial class Bridge
                 var children = parent.Children.ToArray();
                 if (children.Length == 0) return -10;
                 if (options == 1 && !children.Any(pair => pair.Value.IsCompleted)) return 0;
-                task = Task.WhenAny(children.Select(pair => pair.Value)).GetAwaiter().GetResult();
+                task = AwaitChild(Task.WhenAny(children.Select(pair => pair.Value)));
                 pid = children.First(pair => pair.Value == task).Key;
             }
             else if (!parent.Children.TryGetValue(pid, out task!)) return -10;
             if (!task.IsCompleted && options == 1) return 0;
-            rc = task.GetAwaiter().GetResult();
+            rc = AwaitChild(task);
             if (parent.Children.TryRemove(pid, out _)) break;
             if (!any) return -10; // another waiter reaped this child
         }
+        childSlots.Release();
         if (trace) Console.Error.WriteLine($"wait pid={pid} exit={rc}");
         if (status != 0) parent.Mem.WriteInt32(status, (rc & 255) << 8);
         // The cost sample has one child at a time and immediately waits.

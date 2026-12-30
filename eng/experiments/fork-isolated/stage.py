@@ -70,6 +70,25 @@ stage(syscalls / "LinuxSyscallHost.Files.cs", Path("work/Files.cs"), [
 ])
 
 host = {
+    "Memory": [
+        ("if (advice != AdviceDontNeed)", """// This guest allocator cannot lazily reclaim private pages or
+        // cancel that reclamation on the next store (MADV_FREE).
+        if (advice == 8) return Error(LinuxErrno.Invalid);
+        if (advice != AdviceDontNeed)"""),
+    ],
+    "Descriptors": [
+        ("return write ? open.Write(buffers) : open.Read(buffers);",
+         "return TransferWhileParked(open, buffers, write);"),
+        ("(Epoll: open.Underlying, Found: found,", "(Host: this, Epoll: open.Underlying, Found: found,"),
+        ("state.Epoll.WaitForEvents((byte*)state.Found,", "state.Host.WaitForEvents(state.Epoll, (byte*)state.Found,"),
+        ("(Descriptors: SystemDescriptors, Asked: asked,", "(Host: this, Descriptors: SystemDescriptors, Asked: asked,"),
+        ("state.Descriptors.Poll(state.Asked.AsSpan(0, state.Count), state.Used.AsSpan(0, state.Count), time)",
+         "state.Host.PollWhileParked(() => state.Descriptors.Poll(state.Asked.AsSpan(0, state.Count), state.Used.AsSpan(0, state.Count), time), time)"),
+        ("public HostDescriptor Underlying { get; } = underlying;", """private int owners = 1;
+        public void Retain() => Interlocked.Increment(ref owners);
+        public HostDescriptor Underlying { get; } = underlying;"""),
+        ("Signals?.Remove();", "if (Interlocked.Decrement(ref owners) != 0) return;\n            Signals?.Remove();"),
+    ],
     "SignalDescriptors": [
         ("(open.Underlying.GetFlags() & OpenNonBlocking) != 0", "queue.Shared.NonBlocking"),
         ("ThreadGroup group, ulong signals)", "ThreadGroup group, SignalFile shared)"),
@@ -91,7 +110,7 @@ host = {
             else if (_instance is { } program)"""),
     ],
     "Threads": [
-        ("Environment.ProcessId + (long)managedThreadId;", "1000L + managedThreadId;"),
+        ("Environment.ProcessId + (long)managedThreadId;", "0x20000000L + managedThreadId;"),
         ("private long ThreadId => TakesHostAddresses ?", "private long ThreadId => TakesHostAddresses || StartIsolated != null ?"),
         ("TakesHostAddresses ? AtomicWaiters.Notify((void*)address", "UsesWaiters ? AtomicWaiters.Notify(FutexPointer(address)"),
         ("return TakesHostAddresses ? WaitForThread", "return UsesWaiters ? WaitForThread"),

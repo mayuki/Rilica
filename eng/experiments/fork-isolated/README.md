@@ -2,7 +2,7 @@
 
 This standalone harness compiles small AArch64 Linux programs to CIL and resumes a
 child in a separate `LinearMemory`. The [technical note](../../../docs/design/fork-isolated.md)
-covers the design, PostgreSQL results, costs, and limitations. The harness is outside
+covers the design, Valkey and PostgreSQL results, costs, and limitations. The harness is outside
 `Rilica.slnx`. Building the CLI or an ordinary host-addressed application does not
 enable it.
 
@@ -31,7 +31,8 @@ FORKLAB_TRACE=1 dotnet work/runner/ForkLab.dll run work/nested-O2-default.dll to
 ```
 
 To transform another small direct-call example, use the same compiler options as
-the tests. The input must contain a supported path from `main` to `fork`.
+the tests. The input must contain a direct path to `fork` from `main` or a
+known pthread start routine.
 
 ```bash
 (
@@ -45,9 +46,13 @@ the tests. The input must contain a supported path from `main` to `fork`.
 ## Run multithreaded guests
 
 `./verify.sh` compares guest pthreads with native execution, including a fork
-while four workers wait on a condition variable. It also checks that a busy
-worker can cause a temporary `EAGAIN` and that a later fork succeeds. For an
-application that never calls fork, skip the IR transformation with
+while four workers wait on a condition variable. It also forks from a pthread
+while the main thread waits in `pthread_join`. Other tests fork while workers
+compute without syscalls or wait for pipe input, poll and epoll events.
+
+Threaded examples poll for snapshot requests on loop back edges. Set
+`FORKLAB_POLLS=0` at build time to reproduce the timeout and retry test in
+`verify.sh`. For an application that never calls fork, skip the IR pass with
 `FORKLAB_PASS=none ./lab build ...`. See the `pool.bc` example in `verify.sh`.
 
 To test an existing library, use an unpacked zstd 1.5.7 source tree.
@@ -60,6 +65,40 @@ The script builds the same portable C sources with `ZSTD_MULTITHREAD` for the
 guest and native Linux. The test compresses and verifies 4 MiB twice, reusing
 a three-worker pool in the parent after a fork between the two operations. The
 child reads the snapshot and exits. Only the parent uses the existing pool.
+
+## Run the Valkey experiment
+
+Use GNU make and the [Valkey 8.0.2 source archive](https://codeload.github.com/valkey-io/valkey/tar.gz/refs/tags/8.0.2).
+Start with a new build directory. `valkey/compile` verifies the archive hash
+on extraction. The build uses the original C sources, libc allocation and the
+Lua library. It skips the standalone Lua tools. The link step depends on this
+version's IR.
+
+```bash
+export VALKEY_SOURCE=/absolute/path/to/valkey-8.0.2.tar.gz
+export V="$PWD/work/valkey-8.0.2"
+./valkey/compile
+./valkey/link
+python3 valkey/run.py
+```
+
+Use only trusted input. The CIL server can access the host filesystem. The
+test sets four I/O threads, disables TCP and connects to a Unix socket in a
+private temporary directory. It writes a key, requests `BGSAVE`, updates the
+key and checks the parent's value. It stops with `SHUTDOWN NOSAVE`, restarts
+on the same directory and checks the earlier value. The test removes the
+temporary data. See `work/valkey-save.log` and `work/valkey-load.log`.
+
+## Run the small examples on another host
+
+After `./verify.sh`, use `python3 portable.py --pack` to create
+`work/fork-isolated-smoke.zip`. Extract it on a 64-bit host with Python 3 and
+.NET 10 (runtime 10.0.16 or later) and run `python portable.py` in the extracted
+directory. It needs neither LLVM nor the SDK. Each test gets a temporary working
+directory. The script compares the CIL result with the Linux GCC output and
+selects emulated descriptors. It excludes shared mappings, System V IPC and
+the servers. The package has been exercised on Linux. Windows and macOS still
+need native runs.
 
 ## Run the PostgreSQL experiment
 

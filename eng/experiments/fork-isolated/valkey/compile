@@ -1,0 +1,11 @@
+#!/bin/bash
+source ./setup.sh
+export V="${V:-$PWD/work/valkey-8.0.2}"
+if [[ ! -d "$V" ]]; then
+    : "${VALKEY_SOURCE:?path to Valkey 8.0.2 source archive from codeload.github.com}"
+    echo "e052c45b3cbe512e24fdfdc3fd337f9f5e4b8f8b8713f349ba867b829c8ff11a  $VALKEY_SOURCE" | sha256sum -c -
+    mkdir "$V"
+    tar -xzf "$VALKEY_SOURCE" --strip-components=1 -C "$V"
+fi
+# deps/lua builds two native tools that the server does not use.
+make -j3 -C "$V/src" valkey-server CC="$PWD/valkey/cc" AR=llvm-ar RANLIB=llvm-ranlib MALLOC=libc USE_SYSTEMD=no OPTIMIZATION=-O1 DEBUG= uname_M=aarch64 ALL_T=liblua.a

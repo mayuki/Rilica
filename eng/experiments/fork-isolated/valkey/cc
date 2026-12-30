@@ -1,0 +1,18 @@
+#!/bin/bash
+set -eu
+case " $* " in
+    *" -o valkey-server "*)
+        for input in "$@"; do
+            case "$input" in *.a|*.o) realpath "$input" ;; esac
+        done >"$V/list"
+        ;;
+    *" -c "*|*" -E "*|*" -M "*|*" -MM "*)
+        args=(--target=aarch64-unknown-linux-musl --sysroot="$S" -fno-discard-value-names -emit-llvm)
+        if [[ " $* " == *" -c "* && " $* " != *" -o "* ]]; then
+            for path in "$@"; do
+                if [[ "$path" == *.c ]]; then args+=(-o "$(basename "$path" .c).o"); break; fi
+            done
+        fi
+        exec clang "${args[@]}" "$@" -g0 -O1 -w ;;
+    *) exec clang "$@" ;;
+esac

@@ -103,8 +103,10 @@ public sealed partial class LinuxSyscallHost
                     case StreamDescriptor { Channel: not null }:
                         throw new NotSupportedException("process-local descriptor");
                     case SystemDescriptor system:
-                        if (Another(system, out var copy) < 0) throw new IOException("dup");
-                        _descriptors.Add(copy);
+                        // Keep the exact watched descriptor identity across fork.
+                        // An explicit dup still creates a distinct epoll key.
+                        system.Retain();
+                        _descriptors.Add(system);
                         break;
                     case FileDescriptor file:
                         if (!file.StaysOpen && seen.Add(file)) file.Retain();

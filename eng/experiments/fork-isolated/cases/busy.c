@@ -5,8 +5,8 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
-// No syscall checkpoint. The experiment must refuse an unsafe snapshot,
-// restore the parent's state and allow the next fork after the worker joins.
+// No syscalls in this loop. A build without loop polls must decline the
+// first snapshot, then recover after joining the worker.
 static atomic_int ready, done;
 static void *busy(void *arg) {
     atomic_store(&ready, 1);
@@ -19,14 +19,23 @@ int main(void) {
     if (pthread_create(&thread, NULL, busy, NULL)) return 1;
     while (!atomic_load(&ready)) usleep(1000);
     int pid = fork();
-    if (!pid) _exit(1);
+    int status;
+    if (!pid) _exit(!atomic_load(&ready) || atomic_load(&done));
+#ifdef NO_POLLS
     int rejected = pid == -1 && errno == EAGAIN;
+    int failed = !rejected;
+#else
+    int failed = pid < 0 || waitpid(pid, &status, 0) != pid || status;
+#endif
     atomic_store(&done, 1);
-    if (pthread_join(thread, NULL) || !rejected) return 2;
+    if (pthread_join(thread, NULL) || failed) return 2;
     pid = fork();
     if (!pid) _exit(0);
-    int status;
     if (pid < 0 || waitpid(pid, &status, 0) != pid || status) return 3;
+#ifdef NO_POLLS
     puts("snapshot refused, retry after join OK");
+#else
+    puts("fork during CPU loop and after join OK");
+#endif
     return 0;
 }

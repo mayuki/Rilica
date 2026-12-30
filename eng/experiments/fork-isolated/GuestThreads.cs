@@ -9,11 +9,20 @@ public static partial class Bridge
     static MethodInfo startWorker = null!;
     static long tlsStart, tlsSize, tlsAlign;
 
-    sealed record Worker(long Base, long StackTop, long Length);
+    static MethodInfo request = null!;
+    static MethodInfo[] callbacks = [];
+
+    sealed record Worker(long Base, long StackTop, long Length)
+    {
+        public object State = null!;
+        public long EntrySP;
+        public (MethodInfo Entry, object[] Arguments)? Boundary;
+    }
     sealed partial class Process
     {
         public readonly ConcurrentDictionary<long, Worker> Starting = new();
-        public long MainTP, MainDelta;
+        public long MainTP, MainDelta, StackLow, StackHigh;
+        public int Snapshotters;
         public readonly CountdownEvent Running = new(1);
     }
 
@@ -21,6 +30,9 @@ public static partial class Bridge
     {
         pointer = state.GetField("ThreadPointer")!;
         tlsDelta = state.GetField("TlsDelta")!;
+        request = exports.GetMethod("poc_request")!;
+        callbacks = exports.GetMethods().Where(m => m.Name.StartsWith("poc_worker_", StringComparison.Ordinal))
+            .OrderBy(m => int.Parse(m.Name["poc_worker_".Length..])).ToArray();
         startWorker = exports.GetMethod("poc_thread_start")!;
         tlsStart = (long)module.GetField("TlsStart")!.GetValue(null)!;
         tlsSize = (long)module.GetField("TlsSize")!.GetValue(null)!;
@@ -76,7 +88,7 @@ public static partial class Bridge
         try
         {
             if (!p.Starting.TryRemove(argument, out worker)) throw new InvalidOperationException("missing stack");
-            object state = Invoke(attach, p.Mem);
+            object state = worker.State = Invoke(attach, p.Mem);
             sp.SetValue(state, worker.StackTop);
             InitializeTls(p, state, worker.StackTop);
             Invoke(startWorker, argument, state);
@@ -92,19 +104,67 @@ public static partial class Bridge
 
     static long StackBounds(long address)
     {
-        if (worker == null) return 0;
-        current.Mem.WriteInt64(address, worker.Base);
-        current.Mem.WriteInt64(address + 8, worker.StackTop);
+        long high = worker?.StackTop ?? current.StackHigh;
+        if (high == 0) return 0;
+        current.Mem.WriteInt64(address, worker?.Base ?? current.StackLow);
+        current.Mem.WriteInt64(address + 8, high);
         return 0;
+    }
+
+    public static long poc_invoke_worker(int index, long argument)
+    {
+        var w = worker ?? throw new InvalidOperationException("missing pthread state");
+        var method = callbacks[index];
+        w.EntrySP = (long)sp.GetValue(w.State)!;
+        w.Boundary = (method, [argument]);
+        try { return (long)Invoke(method, argument, w.State); }
+        finally { w.Boundary = null; }
+    }
+
+    static int RunMain(Process p, Func<int> body)
+    {
+        p.Host.Snapshot.EnterReadLock();
+        try { return body(); }
+        finally { p.Host.Snapshot.ExitReadLock(); }
+    }
+
+    public static void poc_pause()
+    {
+        var gate = current.Host.Snapshot;
+        if (!gate.IsReadLockHeld) return;
+        gate.ExitReadLock();
+        gate.EnterReadLock();
+    }
+
+    static long Snapshot(Process p)
+    {
+        if (worker is { Boundary: null }) return -38;
+        var gate = p.Host.Snapshot;
+        object state = worker?.State ?? p.State;
+        lock (gate)
+        {
+            if (++p.Snapshotters == 1) Invoke(request, 1, state);
+        }
+        gate.ExitReadLock();
+        try
+        {
+            if (!gate.TryEnterWriteLock(500)) return -11;
+            try { return ForkStopped(p, state); }
+            finally { gate.ExitWriteLock(); }
+        }
+        finally
+        {
+            gate.EnterReadLock();
+            lock (gate)
+            {
+                if (--p.Snapshotters == 0) Invoke(request, 0, state);
+            }
+        }
     }
 
     static long CallHost(long n, long a, long b, long c, long d, long e, long f)
     {
-        if (worker != null && current.Host.Snapshot.WaitingWriteCount != 0)
-        {
-            current.Host.Snapshot.ExitReadLock();
-            current.Host.Snapshot.EnterReadLock();
-        }
+        if (current.Host.Snapshot.WaitingWriteCount != 0) poc_pause();
         return SyscallImports.__rilica_syscall(n, a, b, c, d, e, f);
     }
 }
