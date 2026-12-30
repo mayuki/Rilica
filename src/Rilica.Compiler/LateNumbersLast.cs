@@ -32,22 +32,22 @@ internal sealed class LateNumbersLast
 
     private LateNumbersLast(Function function) => _function = function;
 
-    public static void Run(Function function)
+    public static void Run(FunctionControlFlow flow)
     {
+        var function = flow.Function;
         if (function.Blocks.Exists(static block => block.Instructions.Exists(static instruction => IsOperation(instruction) && Array.Exists(instruction.Operands, operand => operand is Instruction part && IsSame(instruction, part)))))
         {
-            new LateNumbersLast(function).Run();
+            new LateNumbersLast(function).Run(flow.Dominators);
         }
     }
 
-    private void Run()
+    private void Run(Dominators dominators)
     {
         foreach (var operand in _function.Blocks.SelectMany(static block => block.Instructions).SelectMany(static instruction => instruction.Operands))
         {
             CollectionsMarshal.GetValueRefOrAddDefault(_uses, operand, out _)++;
         }
 
-        var dominators = new Dominators(_function);
         foreach (var (header, blocks) in Regions(dominators))
         {
             _times.Clear();

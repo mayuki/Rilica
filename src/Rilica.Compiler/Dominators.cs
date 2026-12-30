@@ -8,6 +8,7 @@ namespace Rilica.Compiler;
 /// </summary>
 internal sealed class Dominators
 {
+    private IReadOnlyList<(int Header, IReadOnlyList<int> Latches, IReadOnlySet<int> Blocks)>? _loops;
     private readonly int[] _numberOf;
     private readonly int[] _of;
     private readonly List<int>[] _predecessors;
@@ -140,7 +141,10 @@ internal sealed class Dominators
     /// The loops that are entered by one block alone, by that: the blocks that lead back to it, and all from which one of those
     /// is reached without it.
     /// </summary>
-    public IEnumerable<(int Header, IReadOnlyList<int> Latches, IReadOnlySet<int> Blocks)> Loops()
+    public IReadOnlyList<(int Header, IReadOnlyList<int> Latches, IReadOnlySet<int> Blocks)> Loops() =>
+        _loops ??= FindLoops().ToArray();
+
+    private IEnumerable<(int Header, IReadOnlyList<int> Latches, IReadOnlySet<int> Blocks)> FindLoops()
     {
         foreach (int header in Order)
         {
