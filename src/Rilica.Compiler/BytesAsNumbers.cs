@@ -46,7 +46,7 @@ internal sealed class BytesAsNumbers : FunctionRewriting
     /// <summary>A number that is put together of loads, and what else it is put together of.</summary>
     private sealed record Assembled(List<Piece> Pieces, List<(Value Value, int Shift)> Others);
 
-    private readonly Dictionary<Value, int> _uses = new(ReferenceEqualityComparer.Instance);
+    private readonly int[] _uses;
 
     /// <summary>For each load that may be read with others: how many instructions of its block that write are before it, and its number there.</summary>
     private readonly Dictionary<Instruction, (int Writes, int Position)> _loads = new(ReferenceEqualityComparer.Instance);
@@ -56,6 +56,7 @@ internal sealed class BytesAsNumbers : FunctionRewriting
 
     private BytesAsNumbers(Function function) : base(function)
     {
+        _uses = new int[FunctionCompiler.NumberInstructions(function)];
     }
 
     public static void Run(Function function)
@@ -85,7 +86,10 @@ internal sealed class BytesAsNumbers : FunctionRewriting
                 var instruction = block.Instructions[i];
                 foreach (var operand in instruction.Operands)
                 {
-                    _uses[operand] = _uses.GetValueOrDefault(operand) + 1;
+                    if (operand is Instruction definition)
+                    {
+                        _uses[definition.Id]++;
+                    }
                 }
 
                 if (instruction is LoadInst load && IsPlain(load))
@@ -126,7 +130,7 @@ internal sealed class BytesAsNumbers : FunctionRewriting
         var inner = new List<Instruction>();
         var others = new List<(Value Value, int Shift)>();
         var loads = new List<(Place Place, BasicBlock Block, int Writes, Piece Piece)>();
-        if (!Gather(number, 0, bits))
+        if (!Gather(number, 0, bits) || loads.Count < 2)
         {
             return;
         }
@@ -177,7 +181,7 @@ internal sealed class BytesAsNumbers : FunctionRewriting
                 return false;
             }
 
-            if (value is Instruction instruction && (value == number || (_uses[value] == 1 && !taken.Contains(instruction))))
+            if (value is Instruction instruction && (value == number || (_uses[instruction.Id] == 1 && !taken.Contains(instruction))))
             {
                 switch (instruction)
                 {
@@ -194,7 +198,7 @@ internal sealed class BytesAsNumbers : FunctionRewriting
                         return Gather(narrow, shift, Math.Min(room, from));
 
                     // (the sign goes to the end of the number)
-                    case { Op: Opcode.SExt, Operands: [LoadInst load] } when room + shift == bits && _uses[load] == 1 && IsPart(load, room):
+                    case { Op: Opcode.SExt, Operands: [LoadInst load] } when room + shift == bits && _uses[load.Id] == 1 && IsPart(load, room):
                         inner.Add(instruction);
                         Take(load, isSigned: true);
                         return true;
@@ -255,6 +259,18 @@ internal sealed class BytesAsNumbers : FunctionRewriting
 
         void Close()
         {
+            // One vector store can be rewritten by itself. A scalar needs a partner.
+            if (open.Count == 0)
+            {
+                return;
+            }
+
+            if (open.Count == 1 && open[0].Store.Operands[0].Type is not VectorType)
+            {
+                open.Clear();
+                return;
+            }
+
             foreach (var group in open.Where(static each => each.Number is not null).GroupBy(static each => each.Number!, ReferenceEqualityComparer.Instance))
             {
                 Piece[] each = [.. group.Select(static written => written.Piece!)];

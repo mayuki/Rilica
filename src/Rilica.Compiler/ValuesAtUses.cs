@@ -36,7 +36,7 @@ internal sealed class ValuesAtUses
 
     // What uses each value, once for each time that it does. A use as a function to be called is not among them: such a
     // value stays where it is
-    private readonly Dictionary<Value, List<Instruction>> _users = new(ReferenceEqualityComparer.Instance);
+    private readonly InstructionUsers _users;
     private readonly HashSet<Value> _called = new(ReferenceEqualityComparer.Instance);
 
     // Scratch space belongs to one pass. A cast can exhaust the search budget with work still on the stack.
@@ -62,13 +62,14 @@ internal sealed class ValuesAtUses
     private ValuesAtUses(Function function, Dominators? dominators = null)
     {
         _function = function;
+        _users = new InstructionUsers(function);
         _dominators = dominators ?? new Dominators(function);
         foreach (var instruction in function.Blocks.SelectMany(static block => block.Instructions))
         {
             AddUses(instruction);
-            if (instruction is CallInst call)
+            if (instruction is CallInst { Callee: Instruction callee })
             {
-                _called.Add(call.Callee);
+                _called.Add(callee);
             }
         }
     }
@@ -92,12 +93,18 @@ internal sealed class ValuesAtUses
             for (int i = block.Instructions.Count - 1; i >= 0; i--)
             {
                 var value = block.Instructions[i];
-                if (_called.Contains(value) || !_users.TryGetValue(value, out var users) || (users is [var only] && only.Parent == block && only is not PhiInst))
+                if (_called.Contains(value) || _users.HasSingleLocalUse(value))
                 {
                     continue;
                 }
 
-                if (IsCheap(value) ? IsIndexed(value, users) ? IsHeldOverCalls(value, users) : value.Op is not (Opcode.PtrToInt or Opcode.IntToPtr) || IsThereAnyway(value, users)
+                bool cheap = IsCheap(value);
+                if ((!cheap && value is not GetElementPtrInst) || _users.Get(value) is not { } users)
+                {
+                    continue;
+                }
+
+                if (cheap ? IsIndexed(value, users) ? IsHeldOverCalls(value, users) : value.Op is not (Opcode.PtrToInt or Opcode.IntToPtr) || IsThereAnyway(value, users)
                     : value is GetElementPtrInst element && IsPartOfAll(element, users) && LeavesRegisters(users) && IsThereAnyway(value, users))
                 {
                     CopyToUses(value, users);
@@ -133,7 +140,8 @@ internal sealed class ValuesAtUses
         // One for each place: what several phis take from the same block is computed there once
         var copies = _copiesAt ??= new Dictionary<Instruction, Instruction>(ReferenceEqualityComparer.Instance);
         copies.Clear();
-        foreach (var user in users.Distinct().ToArray())
+        ReadOnlySpan<Instruction> distinct = users.Count == 1 ? [users[0]] : users.Distinct().ToArray();
+        foreach (var user in distinct)
         {
             Value[] operands = [.. user.Operands];
             for (int i = 0; i < operands.Length; i++)
@@ -160,10 +168,7 @@ internal sealed class ValuesAtUses
         _replaced.Add(value);
         foreach (var operand in value.Operands)
         {
-            if (_users.TryGetValue(operand, out var others))
-            {
-                others.Remove(value);
-            }
+            _users.Get(operand)?.Remove(value);
         }
     }
 
@@ -204,7 +209,7 @@ internal sealed class ValuesAtUses
         var predecessors = _predecessors ??= FindPredecessors();
         _casts++;
         int definedIn = (from as Instruction)?.Parent.Index ?? 0;
-        foreach (var other in (_users.GetValueOrDefault(from) ?? []).Distinct())
+        foreach (var other in (_users.Get(from) ?? []).Distinct())
         {
             // (the address of an element reads its pointer wherever it is computed: in a loop it is needed for the next turn)
             if (other == step && cast is not GetElementPtrInst)
@@ -284,8 +289,8 @@ internal sealed class ValuesAtUses
     private bool IsHeldOverCalls(Instruction address, List<Instruction> users)
     {
         _isFull ??= FindFullLoops();
-        return IsInFullLoop(users) && (IsThereAnyway(address, users) || _users[address.Operands[0]].Exists(other =>
-            --_left >= 0 && other != address && other is GetElementPtrInst near && IsNear(near) && _users.TryGetValue(near, out var others) && IsInFullLoop(others)));
+        return IsInFullLoop(users) && (IsThereAnyway(address, users) || _users.Get(address.Operands[0])!.Exists(other =>
+            --_left >= 0 && other != address && other is GetElementPtrInst near && IsNear(near) && _users.Get(near) is { } others && IsInFullLoop(others)));
 
         bool IsInFullLoop(List<Instruction> users) =>
             users.Exists(user => _isFull[user.Parent.Index] is true) && users.TrueForAll(user => _isFull[user.Parent.Index] is not false);
@@ -309,7 +314,7 @@ internal sealed class ValuesAtUses
         int[] tables = new int[loops.Count];
         foreach (var address in _function.Blocks.SelectMany(static block => block.Instructions))
         {
-            if (address is GetElementPtrInst near && IsNear(near) && _users.TryGetValue(near, out var users) && IsIndexed(near, users))
+            if (address is GetElementPtrInst near && IsNear(near) && _users.Get(near) is { } users && IsIndexed(near, users))
             {
                 foreach (int loop in users.SelectMany(user => around[user.Parent.Index] ?? []).Distinct())
                 {
@@ -501,12 +506,7 @@ internal sealed class ValuesAtUses
         {
             if (operand is Instruction or Argument)
             {
-                if (!_users.TryGetValue(operand, out var users))
-                {
-                    _users[operand] = users = [];
-                }
-
-                users.Add(user);
+                _users.Add(operand, user);
             }
         }
     }
