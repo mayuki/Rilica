@@ -2,7 +2,7 @@ using Rilica.IR;
 
 // A direct-call, single input module experiment. The IR exposed by Rilica is
 // mutable before linking. No patched compiler or IL postprocessor is needed.
-sealed class ForkPass(Module module)
+sealed partial class ForkPass(Module module)
 {
     static readonly IntType I32 = new() { Bits = 32, Size = 4, StoreSize = 4, Align = 4 };
     static readonly IntType I64 = new() { Bits = 64, Size = 8, StoreSize = 8, Align = 8 };
@@ -101,18 +101,11 @@ sealed class ForkPass(Module module)
             ?? throw new NotSupportedException("No fork declaration in input");
         if (fork.FunctionType.Return is not IntType { Bits: 64 } || fork.FunctionType.Params.Length != 0)
             throw new NotSupportedException("Expected long poc_clone(void)");
-        // PG mode audits just the direct startup path. The rest of the
-        // postmaster, callbacks, and signals are outside this experiment.
-        if (Environment.GetEnvironmentVariable("FORKLAB_PG") == "1")
-            definitions = definitions.Where(f => f.Name is "poc_app" or "PostmasterMain" or "StartChildProcess"
-                or "fork_process" or "fork" or "_Fork").ToArray();
-        bool roots = Environment.GetEnvironmentVariable("FORKLAB_PG") == "roots";
-        if (roots)
-            definitions = definitions.Where(f => f.Name is "poc_aux" or "poc_conn"
-                or "fork_process" or "fork" or "_Fork").ToArray();
-        bool valkey = Environment.GetEnvironmentVariable("FORKLAB_VALKEY") == "1";
-        if (valkey)
-            definitions = definitions.Where(f => f.Name is "poc_rdb" or "serverFork" or "fork" or "_Fork").ToArray();
+        if (Environment.GetEnvironmentVariable("FORKLAB_PASS") == "auto")
+        {
+            FindRoots(definitions, fork);
+            return 0;
+        }
         var targets = new HashSet<Function> { fork };
         foreach (var f in definitions)
             foreach (var c in Calls(f))
@@ -143,10 +136,7 @@ sealed class ForkPass(Module module)
             foreach (var op in f.Blocks.SelectMany(b => b.Instructions).SelectMany(i => i.Operands))
                 if (op is Function passed && targets.Contains(passed))
                     throw new NotSupportedException("fork-capable callback");
-        if (roots && targets.Count(f => f.Name is "poc_aux" or "poc_conn") != 2)
-            throw new NotSupportedException("missing PG entry point");
-        if (valkey && !targets.Any(f => f.Name == "poc_rdb")) throw new NotSupportedException("missing Valkey RDB entry");
-        if (!roots && !valkey && workers.Count == 0 && !targets.Contains(main)) throw new NotSupportedException("No direct path from main to fork");
+        if (workers.Count == 0 && !targets.Contains(main)) throw new NotSupportedException("No direct path from main to fork");
         int id = 0;
         foreach (var f in definitions.Where(targets.Contains))
         {

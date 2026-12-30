@@ -54,3 +54,16 @@ clang "${ccargs[@]}" -O2 -DROUNDS=80 cases/cost.c -o work/reap.bc
 timeout 30 dotnet "$runner" run work/reap.dll >work/reap.out
 grep -q 'rounds=80 data=122' work/reap.out
 say "reap PASS (80 sequential children)"
+gcc -O2 -Wall -pthread cases/automatic.c -o work/automatic.native
+timeout 20 work/automatic.native >work/automatic.expected
+for opt in 0 2; do
+    name=automatic-O$opt
+    clang "${ccargs[@]}" -DCHECK_UNSUPPORTED -Ddispatch=other -Dlaunch=relay -O$opt cases/automatic.c -o work/$name.bc
+    FORKLAB_PASS=auto ./lab build "$S" work/root.bc work/$name.bc work/$name.dll 2>work/$name.link
+    timeout 20 dotnet "$runner" run work/$name.dll >work/$name.out
+    diff -u work/automatic.expected work/$name.out
+    say "$name PASS (callback, signal handler, pthread and untracked fork)"
+done
+if FORKLAB_PASS=auto ./lab build "$S" work/root.bc work/returns-O0.bc work/unsafe.dll 2>work/unsafe.link; then exit 1; fi
+grep -q 'No child exit boundary' work/unsafe.link
+say "automatic PASS (child returning to caller rejected)"

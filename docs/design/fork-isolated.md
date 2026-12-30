@@ -2,11 +2,11 @@
 
 The [experiment](../../eng/experiments/fork-isolated/README.md) ran PostgreSQL 16.6
 as a CIL server, serviced two simultaneous libpq connections, and recovered the
-committed data after a clean restart. It needed two application-specific entry
-points. PostgreSQL uses separate guest processes. A second test runs zstd
-1.5.7 in an isolated guest with a live pthread pool across a fork. Valkey
-8.0.2 completed `BGSAVE` and loaded the earlier value after restart with four
-I/O threads configured.
+committed data after a clean restart. Valkey 8.0.2 completed `BGSAVE`, an
+AOF rewrite and diskless synchronization between two CIL servers. Both server
+builds used the same analysis to find replay entries from control flow. Neither
+the compiler nor the runner needs a list of application functions. A separate
+test runs zstd 1.5.7 with a live pthread pool across a fork.
 
 The experiment builds private copies of the compiler and syscall host. The
 CLI, production assemblies and default build are unchanged. Existing host-addressed
@@ -54,6 +54,50 @@ dynamic allocas, variadic frames or all ABI argument shapes. It rejects several
 unsupported cases at build time. The path checks are diagnostics. They cannot establish that
 arbitrary IR is safe to replay. Use only trusted programs.
 
+## Finding replay entries
+
+The original server tests named the enclosing functions in the build scripts
+and provided matching signatures in the runner. That worked for two PostgreSQL
+paths and one Valkey path. Each new use of fork needed another adapter.
+There is a shorter way to resume a child if it always exits before returning
+to the event loop. Its callers above that function never run in the child.
+
+With `FORKLAB_PASS=auto`, [ExitRoots.cs](../../eng/experiments/fork-isolated/ExitRoots.cs)
+starts from musl's `fork` and `_Fork` and visits their direct callers.
+For each call, it assumes the child received zero and follows the control flow.
+It tracks zero through non-escaping integer stack slots and phi inputs, takes
+known equality tests and switches, and intersects facts at merges.
+
+- If every reachable return yields zero, continue up to the callers of
+  that PID wrapper.
+- If the child cannot reach a return at any tracked site in the function,
+  select the function as a replay entry. A call marked as non-returning or
+  a definition without a return ends that path.
+- A possible return of another value prevents selection. With no suitable
+  entries the build fails. The original direct-call pass remains available
+  for children that return through their callers.
+
+Each selected function retains its original name and signature, including
+references held in function pointers. A generated wrapper saves the guest
+stack pointer, entry index and up to six integer or pointer arguments on
+the calling thread. It calls the moved body through a uniform export
+(`poc_auto_N`). A child starts at the same export and follows the recorded
+sites down to the clone bridge. A callback or signal handler above this
+entry does not have to be replayed. Returning from the entry in the child
+is an error.
+
+Only direct edges below the entry are tracked. The runner checks the expected
+function ID on each such edge. A call through an untracked fork pointer
+inside an otherwise valid callback gets `ENOSYS`. The analysis accepts
+nonvariadic signatures with a scalar or void result and pointer or 1-, 8-,
+16-, 32- or 64-bit integer arguments. It does not model arbitrary indirect
+calls, nonlocal jumps or dynamic stack frames. The
+[link helper](../../eng/experiments/fork-isolated/link-objects) combines
+the final link's direct bitcode objects before analysis. It leaves archives
+to the normal linker, so fork sites inside archive members are outside the
+analysis. The test versions and optimization levels below matter. A different
+build can change what the pass recognizes.
+
 ## Several threads in one isolated guest
 
 [GuestThreads.cs](../../eng/experiments/fork-isolated/GuestThreads.cs) attaches
@@ -84,7 +128,8 @@ the legacy frame-tracking pass do not support this case.
 Each thread holds a read lock while running guest code. The caller requests a
 snapshot, drops its read lock, then takes the write lock to copy memory and
 resource tables. Other threads yield at syscall checkpoints. For a module with
-direct pthread creation the IR pass also inserts a check on loop back edges.
+direct pthread creation the default pass also inserts a check on loop back
+edges. The automatic mode currently relies on syscall checkpoints alone.
 The normal path reads an atomic guest flag. A pending request takes the thread
 into the host to yield. The child clears the copied request before replay.
 Musl runs the fork handlers on each side. Only the caller resumes in the child.
@@ -135,18 +180,30 @@ changes and unreadable pages during a full snapshot need more work. Memory use
 grows with the number and size of snapshots. A large guest can exhaust memory.
 The harness reserves 64 slots across the process tree. Reaping releases a
 slot. A test creates and waits for 80 children in sequence. Guest PIDs increase
-monotonically below the separate range for worker TIDs. The harness expects
-every child to be reaped and provides no security boundary between guest and host.
+monotonically below the separate range for worker TIDs. On parent exit the
+runner closes the parent's descriptors and gives remaining children up to six
+seconds to finish. This lets a logging child observe EOF on its pipe. General
+reparenting is still missing. The harness provides no security boundary
+between guest and host.
 
 ## Saving and restoring a Valkey database
 
 Valkey 8.0.2 dispatches commands through callbacks. The
-[link script](../../eng/experiments/fork-isolated/valkey/link) exposes
-`rdbSaveBackground` as a replay entry and routes its callers through the host.
-The entry takes the original four arguments. Only `rdbSaveBackground`,
-`serverFork`, `fork` and `_Fork` are rewritten. The child writes the RDB and
-exits. It never returns to command processing. This entry does not cover
-replication, background AOF rewrite, daemonization or arbitrary module forks.
+[link script](../../eng/experiments/fork-isolated/valkey/link) used the
+original server sources built at `-O1`. The pass rewrote 7 of 3,615 definitions,
+including `serverFork`, `fork`, `_Fork` and the four entries below.
+
+| Discovered entry | Observed in the [test](../../eng/experiments/fork-isolated/valkey/run.py) |
+|---|---|
+| `rdbSaveBackground` | `BGSAVE` saved the pre-update value. |
+| `rewriteAppendOnlyFileBackground` | `BGREWRITEAOF` completed. The manifest contained base and incremental files. Restart restored both an unchanged key and the later update. |
+| `rdbSaveToReplicasSockets` | A second CIL server loaded the initial key by diskless full synchronization. It received a later write, and `WAIT 1 5000` returned 1 on the primary. |
+| `sentinelRunPendingScripts` | Detected only. The test did not start Sentinel or execute scripts. |
+
+The replication test used a single authenticated loopback connection for
+replication. It did not test failover, partial resynchronization, dual-channel
+replication or sustained traffic. Daemonization and arbitrary module forks
+remain outside the tested paths.
 
 The stock syscall host silently accepts most memory advice. This guest has no
 lazy page reclamation that can be cancelled by a subsequent store. The
@@ -164,7 +221,9 @@ loaded `before` from disk after `SHUTDOWN NOSAVE`. Three consecutive runs
 passed. This checks a small database and a clean shutdown. It does not measure
 write throughput, crash recovery or behavior under memory pressure.
 
-## Why the server needs two entry points
+<a id="why-the-server-needs-two-entry-points"></a>
+
+## PostgreSQL server processes
 
 The stock executable in either address model answered `SELECT 40+2` in single-user
 mode. In server mode it opened the Unix socket, then failed to start the
@@ -181,16 +240,13 @@ signal handler and for the backend started by the connection loop. Both child
 paths exit without returning to the postmaster. That makes the code above their
 entry points unnecessary in a child.
 
-[pgtest/link](../../eng/experiments/fork-isolated/pgtest/link) exposes the bodies
-of `StartChildProcess(type)` and `BackendStartup(port)` under new names. Calls to
-their original names go through a managed wrapper that saves the method, argument
-and guest stack pointer. On restart the child enters that method directly.
-Returning from it in the child is an error. Five functions are transformed in
-total, the two entry points, `fork_process`, `fork` and `_Fork`. Each child
-resumes four of them. The script depends on PostgreSQL 16.6's IR at `-O0`.
+[pgtest/link](../../eng/experiments/fork-isolated/pgtest/link) now passes the
+object list to the common helper. For PostgreSQL 16.6 at `-O0`, the pass
+rewrote 9 of 23,527 definitions. Six were entries. Each child resumed one
+entry and the three shared frames `fork_process`, `fork` and `_Fork`.
 
 The [client](../../eng/experiments/fork-isolated/pgtest/client.c) runs as a
-separate native process. PostgreSQL runs with 64 MiB initial guest memory per
+separate native process. The baseline uses 64 MiB initial guest memory per
 process, 4 MiB shared buffers, ten connection slots, one worker slot, no TCP,
 autovacuum, WAL senders or logical replication workers. The native bootstrap
 server is only used by `initdb`.
@@ -202,10 +258,27 @@ server is only used by `initdb`.
 | Deliver a virtual SIGINT and wait for fast shutdown | A shutdown checkpoint completed. All six children exited with status zero. |
 | Restart the CIL server against the same directory | A new client read 42. The second shutdown reaped all five children successfully. |
 
-The original packaged test completed three runs from fresh clusters. The scripts
-in this branch also passed the full sequence starting with the upstream source
-archive and a new cluster created by the matching native initdb. Crash recovery,
-sustained load and production defaults remain untested.
+The extended test (`pgtest/run auto`) uses the same assembly. It enables
+autovacuum, two worker slots, one WAL sender and a logical replication
+worker slot. It passed with POSIX dynamic shared memory and also with
+System V dynamic shared memory and the logging collector enabled. The latter
+trace exercised all six entries.
+
+| Discovered entry | Evidence |
+|---|---|
+| `StartChildProcess` | Startup, checkpointer, background writer and WAL writer ran. |
+| `BackendStartup` | Two libpq sessions observed distinct backend PIDs. |
+| `StartAutoVacLauncher` | The launcher appeared in `pg_stat_activity`. |
+| `StartAutoVacWorker` | After 200 inserts the test table's automatic vacuum and analyze counters both increased. |
+| `do_start_bgworker` | The logical replication launcher appeared in `pg_stat_activity`. No publications or subscriptions were tested. |
+| `SysLogger_Start` | The collector wrote server messages to a file and exited with status zero after the parent closed its descriptors. |
+
+On fast shutdown the logical replication launcher exited with status 1 on
+both native and CIL PostgreSQL 16.6. The test accepts that status only for
+the PID identified by the server's shutdown log. The collector run accounted
+for ten children before restart and eight on the second shutdown. The number
+of autovacuum workers can vary with timing. Crash recovery, sustained load
+and production defaults remain untested.
 
 ## Costs when the process never forks
 
@@ -262,7 +335,12 @@ The harness compares 21 C examples with GCC across five Clang configurations
 (105 comparisons). Four use `-O0` through `-O3` with inlining and sibling calls
 disabled, plus a normal `-O2` build. It also checks rejection of an indirect
 fork, the emulated descriptor path, threads without the fork pass, and recovery
-after refusing a snapshot with loop polls disabled.
+after refusing a snapshot with loop polls disabled. With automatic entry
+selection, [automatic.c](../../eng/experiments/fork-isolated/cases/automatic.c)
+checks a renamed callback reached from the main thread, a signal handler
+and a pthread at `-O0` and `-O2`. It also checks rejection of an untracked
+indirect fork in that callback. A separate negative test verifies that the
+pass declines a child returning a computed value to the caller.
 
 The stock host model runs pthreads. Stock isolated mode returned `EAGAIN` from
 `pthread_create`. In the experiment four workers used distinct thread IDs, TLS

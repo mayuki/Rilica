@@ -51,7 +51,21 @@ int main(int argc, char **argv) {
     query(b,"INSERT INTO fork_test VALUES (3)",0);
     query(b,"ROLLBACK",0);
     query(a,"SELECT sum(n) FROM fork_test","42");
-    if(argc>1 && !strcmp(argv[1],"locks")) {
+    int automatic=argc>1 && !strcmp(argv[1],"auto");
+    if (automatic) {
+        query(a,"SELECT count(*) FROM pg_stat_activity WHERE backend_type='autovacuum launcher'","1");
+        query(a,"SELECT count(*) FROM pg_stat_activity WHERE backend_type='logical replication launcher'","1");
+        query(a,"CREATE TABLE sweep(n int) WITH (autovacuum_analyze_threshold=0, autovacuum_analyze_scale_factor=0, autovacuum_vacuum_insert_threshold=0, autovacuum_vacuum_insert_scale_factor=0)",0);
+        query(a,"INSERT INTO sweep SELECT generate_series(1,200) ",0);
+        query(a,"SELECT pg_stat_force_next_flush()","");
+        int analyzed=0;
+        for(int i=0; i<24 && !analyzed; ++i) {
+            usleep(500000);
+            analyzed=query(a,"SELECT least(autovacuum_count,autoanalyze_count) FROM pg_stat_user_tables WHERE relname='sweep'","");
+        }
+        if(!analyzed) return 9;
+    }
+    if(automatic || (argc>1 && !strcmp(argv[1],"locks"))) {
         query(a,"BEGIN",0);
         query(a,"UPDATE fork_test SET n=n+1",0);
         query(b,"BEGIN",0);

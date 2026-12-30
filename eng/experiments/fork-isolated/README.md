@@ -43,6 +43,30 @@ known pthread start routine.
 )
 ```
 
+## Find replay entries for server programs
+
+Use `FORKLAB_PASS=auto ./lab build ...` for a child that exits before returning
+to a callback or event loop. The compiler follows the zero return from `fork`
+through direct calls and prints the selected functions as `auto[N]`. Match
+those numbers to `entry=poc_auto_N` in a run with `FORKLAB_TRACE=1`.
+The default pass above can also resume a child that returns to its callers.
+The two passes are separate experiments.
+
+Both server builds below call the same helper. To use it with another program,
+put the absolute paths from the final link in a file, one bitcode `.o` or
+`.a` per line, without spaces or linker flags.
+
+```bash
+./build
+FORKLAB_STACK_MIB=4 ./link-objects work/inputs work/server.dll
+FORKLAB_TRACE=1 ./lab run work/server.dll
+```
+
+The helper combines direct objects before analysis. Archive members are
+resolved afterwards and cannot supply replay entries. Only enable networking
+with `FORKLAB_NET=1` for trusted tests. See the [technical note](../../../docs/design/fork-isolated.md#finding-replay-entries)
+for the supported signatures and control flow.
+
 ## Run multithreaded guests
 
 `./verify.sh` compares guest pthreads with native execution, including a fork
@@ -71,23 +95,27 @@ child reads the snapshot and exits. Only the parent uses the existing pool.
 Use GNU make and the [Valkey 8.0.2 source archive](https://codeload.github.com/valkey-io/valkey/tar.gz/refs/tags/8.0.2).
 Start with a new build directory. `valkey/compile` verifies the archive hash
 on extraction. The build uses the original C sources, libc allocation and the
-Lua library. It skips the standalone Lua tools. The link step depends on this
-version's IR.
+Lua library. It skips the standalone Lua tools.
 
 ```bash
 export VALKEY_SOURCE=/absolute/path/to/valkey-8.0.2.tar.gz
 export V="$PWD/work/valkey-8.0.2"
 ./valkey/compile
 ./valkey/link
-python3 valkey/run.py
+python3 valkey/run.py rdb aof replica
 ```
 
 Use only trusted input. The CIL server can access the host filesystem. The
-test sets four I/O threads, disables TCP and connects to a Unix socket in a
-private temporary directory. It writes a key, requests `BGSAVE`, updates the
-key and checks the parent's value. It stops with `SHUTDOWN NOSAVE`, restarts
-on the same directory and checks the earlier value. The test removes the
-temporary data. See `work/valkey-save.log` and `work/valkey-load.log`.
+tests set four I/O threads and use private Unix control sockets. With no
+arguments the script runs only `rdb`. Each mode uses fresh temporary data
+and writes logs to `work/valkey-*.log`.
+
+- `rdb` and `aof` disable TCP. They write a key, request `BGSAVE` or
+  `BGREWRITEAOF`, update the key, then restart after `SHUTDOWN NOSAVE`.
+  RDB must recover the earlier value and AOF the later one.
+- `replica` starts two CIL servers. The primary listens on an ephemeral
+  loopback port with a random password. The test checks diskless full
+  synchronization, a subsequent write and acknowledgement with `WAIT`.
 
 ## Run the small examples on another host
 
@@ -114,11 +142,17 @@ export G="$PWD/work/pgbuild"
 ./pgtest/prepare
 ./pgtest/run
 DSM=sysv ./pgtest/run
+./pgtest/run auto
+COLLECTOR=on DSM=sysv ./pgtest/run auto
 ```
 
 `G` must name a new directory for the build. Keep its value for subsequent runs.
 Each run creates a new cluster. The default `DSM=posix` and `DSM=sysv` select
 PostgreSQL's dynamic shared memory implementation.
+The `auto` test also starts autovacuum and the logical replication launcher.
+It waits for a table to be vacuumed and analyzed automatically. Use
+`COLLECTOR=on` to run the logging collector as a separate guest process.
+All these tests use the same CIL assembly.
 Set `LLD` if the linker has a versioned name. Configure uses a temporary relocatable
 musl object for cross-link probes. The final program uses Rilica's bitcode sysroot.
 The build also produces a native `initdb` and matching bootstrap backend for making

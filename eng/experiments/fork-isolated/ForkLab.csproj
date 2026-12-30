@@ -16,7 +16,7 @@
     <ProjectReference Include="host/Rilica.LinuxSyscalls.csproj" />
   </ItemGroup>
   <ItemGroup Condition="'$(RunOnly)'!='true'">
-    <Compile Include="Build.cs;ForkPass.cs"/>
+    <Compile Include="Build.cs;ForkPass.cs;ExitRoots.cs"/>
     <ProjectReference Include="compiler/Rilica.Compiler.csproj" />
     <Reference Include="$(CLI)/Rilica.IR.dll;$(CLI)/Rilica.Llvm.dll;$(CLI)/Rilica.Linker.dll;$(CLI)/Rilica.AArch64.dll;$(CLI)/Rilica.Wasm.dll" />
     <Reference Include="$(CLI)/LLVMSharp.Interop.dll" />

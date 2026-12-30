@@ -62,7 +62,8 @@ public static partial class Bridge
     [ThreadStatic] static Process current = null!;
     static readonly string? rootDirectory = Environment.GetEnvironmentVariable("FORKLAB_DIR");
     static readonly bool timed = Environment.GetEnvironmentVariable("FORKLAB_TIMING") == "1";
-    static MethodInfo? replay, auxiliary, connection, backgroundSave;
+    static MethodInfo? replay;
+    static MethodInfo[] roots = [];
     static MethodInfo start = null!, entry = null!, attach = null!, exit = null!;
     static FieldInfo sp = null!;
     static bool trace = Environment.GetEnvironmentVariable("FORKLAB_TRACE") == "1";
@@ -83,9 +84,8 @@ public static partial class Bridge
         sp = user.GetType("Guest.State", true)!.GetField("__stack_pointer")!;
         ConfigureThreads(module, sp.DeclaringType!, exports);
         attach = module.GetMethod("Attach")!;
-        backgroundSave = exports.GetMethod("poc_rdb");
-        auxiliary = exports.GetMethod("poc_aux");
-        connection = exports.GetMethod("poc_conn");
+        roots = exports.GetMethods().Where(m => m.Name.StartsWith("poc_auto_", StringComparison.Ordinal))
+            .OrderBy(m => int.Parse(m.Name["poc_auto_".Length..])).ToArray();
         replay = exports.GetMethod("poc_set_replay");
         entry = exports.GetMethod("poc_app")!;
         exit = exports.GetMethod("exit")!;
@@ -100,7 +100,7 @@ public static partial class Bridge
         using var host = root.Host = new LinuxSyscallHost(root.Mem, min);
         if (Environment.GetEnvironmentVariable("FORKLAB_PORTABLE") == "1") host.UsePortableDescriptors();
         if (rootDirectory != null) host.RootDirectory = rootDirectory;
-        if (backgroundSave != null || Environment.GetEnvironmentVariable("FORKLAB_PG") == "1")
+        if (Environment.GetEnvironmentVariable("FORKLAB_NET") == "1")
         {
             host.HasNetwork = true;
             host.EnvironmentVariables["LC_ALL"] = "C";
@@ -108,9 +108,9 @@ public static partial class Bridge
         EnableThreads(root);
         host.Arguments.AddRange(args);
         // Test harness only: deliver a fast-shutdown request to the virtual
-        // postmaster, never to an OS process or process group.
+        // guest, never to an OS process or process group.
         using var stop = new CancellationTokenSource();
-        if (auxiliary != null && Environment.GetEnvironmentVariable("FORKLAB_STOP") is string trigger)
+        if (Environment.GetEnvironmentVariable("FORKLAB_STOP") is string trigger)
         {
             var token = stop.Token;
             _ = Task.Run(async () =>
@@ -141,28 +141,54 @@ public static partial class Bridge
             if (child.Parent == p.Pid && child.ParentSignal is > 0 and var sig)
                 Send(p.Pid, child.Pid, sig);
         if (p.Saved != null) throw new InvalidDataException("child never reached its saved fork");
-        if (p.Children.Count != 0) throw new NotSupportedException("PoC requires waiting for all children");
+        if (p.Children.IsEmpty) return;
+        // A child may rely on EOF from a pipe held until its parent exits.
+        // Drop this process's descriptors before draining outstanding tasks.
+        p.Host.Dispose();
+        if (!Task.WhenAll(p.Children.Values).Wait(TimeSpan.FromSeconds(6)))
+            throw new TimeoutException("unreaped children still running after parent exit");
+        foreach (var (pid, child) in p.Children)
+        {
+            childSlots.Release();
+            if (trace) Console.Error.WriteLine($"drain pid={pid} exit={child.Result}");
+        }
+        p.Children.Clear();
     }
 
     static int MainBody(Process p) => (int)(entry.GetParameters().Length == 1
         ? Invoke(entry, p.State) : Invoke(entry, p.Argc, p.Argv, p.State));
 
-    // Both PG child paths exit without returning to the postmaster. A host
-    // boundary here also works when the caller is a signal handler.
-    public static int StartChildProcess(int type) => EnterBoundary(auxiliary!, type);
-    public static int BackendStartup(long port) => EnterBoundary(connection!, port);
-
-    public static int rdbSaveBackground(int request, long name, long info, int flags) =>
-        EnterBoundary(backgroundSave!, request, name, info, flags);
-
-    static int EnterBoundary(MethodInfo method, params object[] arguments)
+    // An untransformed callback may run inside a selected entry. Allow a
+    // snapshot only when every edge to clone belongs to the recorded path.
+    [ThreadStatic] static int expected;
+    public static int poc_edge(int from, int to)
     {
-        Process p = current;
-        var old = (p.Boundary, p.EntrySP);
-        p.Boundary = (method, arguments);
-        p.EntrySP = (long)sp.GetValue(p.State)!;
-        try { return (int)Invoke(method, [.. arguments, p.State]); }
-        finally { (p.Boundary, p.EntrySP) = old; }
+        int previous = expected;
+        expected = previous == from ? to : 0;
+        return previous;
+    }
+    public static void poc_restore(int previous) => expected = previous;
+
+    public static long poc_invoke(int index, long a, long b, long c, long d, long e, long f)
+    {
+        object[] args = [a, b, c, d, e, f];
+        var p = current;
+        var w = worker;
+        var method = roots[index];
+        int previous = expected;
+        expected = index + 1;
+        object state = w?.State ?? p.State;
+        var saved = w == null ? (p.Boundary, p.EntrySP) : (w.Boundary, w.EntrySP);
+        long stack = (long)sp.GetValue(state)!;
+        if (w == null) (p.Boundary, p.EntrySP) = ((method, args), stack);
+        else (w.Boundary, w.EntrySP) = ((method, args), stack);
+        try { return (long)Invoke(method, [.. args, state]); }
+        finally
+        {
+            expected = previous;
+            if (w == null) (p.Boundary, p.EntrySP) = saved;
+            else (w.Boundary, w.EntrySP) = saved;
+        }
     }
 
     // Called once by a tiny main wrapper after musl's normal initialization.
@@ -218,7 +244,7 @@ public static partial class Bridge
             p.Saved = null;
             return 0;
         }
-        if ((auxiliary != null || backgroundSave != null) && p.Boundary == null) return -38;
+        if (roots.Length != 0 && expected != -1) return -38;
         if (!childSlots.Wait(0)) return -11;
         long pid = -1;
         try { return pid = Snapshot(p); }
@@ -244,7 +270,7 @@ public static partial class Bridge
         child.LeafSP = (long)sp.GetValue(state)!;
         child.SessionId = p.SessionId;
         if (trace || timed) Console.Error.WriteLine(FormattableString.Invariant(
-            $"fork parent={p.Pid} child={child.Pid} legacy_frames={path.Length} bytes={count} snapshot_ms={ms:F3}"));
+            $"fork parent={p.Pid} child={child.Pid} entry={child.Boundary?.Entry.Name ?? "main"} legacy_frames={path.Length} bytes={count} snapshot_ms={ms:F3}"));
         child.MainTP = (long)pointer.GetValue(state)!;
         child.MainDelta = (long)tlsDelta.GetValue(state)!;
         child.Minimum = p.Minimum;
@@ -308,8 +334,9 @@ public static partial class Bridge
                 child.Started.SetResult();
                 if (child.Boundary is { } boundary)
                 {
+                    expected = Array.IndexOf(roots, boundary.Entry) + 1;
                     Invoke(boundary.Entry, [.. boundary.Arguments, child.State]);
-                    if (child.StackHigh == 0) throw new InvalidDataException("child returned to server");
+                    if (roots.Length != 0) throw new InvalidDataException("child returned from an exit boundary");
                     Invoke(exit, 0, child.State);
                     return;
                 }

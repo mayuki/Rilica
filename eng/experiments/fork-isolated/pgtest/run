@@ -15,7 +15,11 @@ chmod +x "$bin"
 cc -O2 pgtest/client.c -l:libpq.so.5 -o "$dir/client"
 options=(-D "$dir/db" -c shared_buffers=4MB -c max_connections=10 -c max_worker_processes=1 -c max_wal_senders=0
     -c dynamic_shared_memory_type="$DSM" -c autovacuum=off -c max_logical_replication_workers=0 -c listen_addresses= -k "$PGHOST" -p 59377)
-export FORKLAB_DIR=/ FORKLAB_PG=1 FORKLAB_MIB=64 FORKLAB_TRACE=1
+if [[ ${1:-} == auto ]]; then
+    options+=(-c autovacuum=on -c autovacuum_max_workers=1 -c autovacuum_naptime=3s
+        -c max_worker_processes=2 -c max_logical_replication_workers=1 -c wal_level=logical -c max_wal_senders=1)
+fi
+export FORKLAB_DIR=/ FORKLAB_NET=1 FORKLAB_MIB=64 FORKLAB_TRACE=1
 export PGUSER=forktest PGDATABASE=postgres PGHOST PGPORT=59377
 mkdir -p work/evidence
 for test in "${1:-locks}" restart; do
@@ -24,12 +28,19 @@ for test in "${1:-locks}" restart; do
     export FORKLAB_STOP="$dir/stop-$test"
     echo "Server log $log"
     : >"$log"
-    timeout -k 2 25 ./lab run "$bin" "${options[@]}" >"$log" 2>&1 &
+    collector=()
+    messages=$log
+    if [[ ${COLLECTOR:-off} == on ]]; then
+        messages="$dir/db-$test.log"
+        : >"$messages"
+        collector=(-c logging_collector=on -c log_directory="$dir" -c log_filename="db-$test.log")
+    fi
+    timeout -k 2 35 ./lab run "$bin" "${options[@]}" "${collector[@]}" >"$log" 2>&1 &
     job=$!
     result=1
     for n in {1..100}; do
-        if grep -q 'ready to accept' "$log"; then
-            if timeout 11 "$dir/client" "$test" >"$client" 2>&1; then result=0; fi
+        if grep -q 'ready to accept' "$messages"; then
+            if timeout 18 "$dir/client" "$test" >"$client" 2>&1; then result=0; fi
             cat "$client"
             cp "$client" work/evidence
             sleep .2
@@ -40,11 +51,33 @@ for test in "${1:-locks}" restart; do
     done
     touch "$FORKLAB_STOP"
     wait "$job" || result=$?
+    if [[ "$messages" != "$log" ]]; then cat "$messages" >>"$log"; fi
     cp "$log" work/evidence
+    # The native 16.6 logical replication launcher exits 1 on fast shutdown.
+    # Accept that status only for the exact PID reported after shutdown.
+    if ! awk -v auto="${1:-locks}" '
+        /^fork parent=/ {
+            if ($4 !~ /^entry=poc_auto_[0-9]+$/) bad=1
+            split($3,a,"="); children[a[2]]=1
+            entries[$4]=1
+        }
+        /received fast shutdown request/ { stopping=1 }
+        stopping && /background worker "logical replication launcher" .* exited with exit code 1/ {
+            sub(/^.*\(PID /,""); launcher=$1+0
+        }
+        /^(wait|drain) pid=/ {
+            split($2,a,"="); pid=a[2]
+            if (!(pid in children)) bad=1
+            delete children[pid]
+            if ($3!="exit=0" && !(auto=="auto" && $3=="exit=1" && !one)) bad=1
+            if ($3=="exit=1") one=pid
+        }
+        END { exit (bad || !length(entries) || length(children) || (one && one!=launcher)) }
+    ' "$log"; then result=1; fi
     if grep -Eq 'FATAL|PANIC|abnormal|Exception' "$log" || ! grep -q 'database system is shut down' "$log" ||
-       [[ $(grep -c '^fork parent=' "$log") != $(grep -c '^wait pid=.* exit=0' "$log") || $result != 0 ]]; then
+       [[ $result != 0 ]]; then
         tail -n16 "$log"
         exit 1
     fi
-    echo "$test PASS, $(grep -c '^wait pid=' "$log") children reaped"
+    echo "$test PASS, $(grep -Ec '^(wait|drain) pid=' "$log") children reaped"
 done

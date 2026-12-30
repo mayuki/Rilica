@@ -1,9 +1,4 @@
 #!/bin/bash
 source ./setup.sh
 export V="${V:-$PWD/work/valkey-8.0.2}"
-llvm-link "$V/src/server.o" "$V/src/rdb.o" -o "$V/server.bc"
-llvm-dis "$V/server.bc" -o - | sed -E \
-    -e '/^define .*@rdbSaveBackground\(/i declare i32 @rdbSaveBackground(i32, ptr, ptr, i32)' \
-    -e '/^define .*@rdbSaveBackground\(/s/@rdbSaveBackground\(/@poc_rdb(/' | llvm-as -o "$V/entry.bc"
-grep -vE '/src/(server|rdb)\.o$' "$V/list" >"$V/deps.list"
-FORKLAB_VALKEY=1 FORKLAB_INPUTS="$V/deps.list" ./lab build "$S" work/root.bc "$V/entry.bc" "$V/valkey-server.dll"
+FORKLAB_STACK_MIB=4 ./link-objects "$V/list" "$V/valkey-server.dll"

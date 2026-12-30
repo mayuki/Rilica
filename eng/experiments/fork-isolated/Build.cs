@@ -13,18 +13,14 @@ static class Build
         if (main.Arguments.Length is not (0 or 2) || main.FunctionType.Return is not IntType { Bits: 32 })
             throw new NotSupportedException("Expected int main(void) or int main(int, char **).");
         main.Name = "poc_app";
-        int workers = Environment.GetEnvironmentVariable("FORKLAB_PASS") == "none" ? 0 : new ForkPass(app).Run(main);
+        var pass = new ForkPass(app);
+        int workers = Environment.GetEnvironmentVariable("FORKLAB_PASS") == "none" ? 0 : pass.Run(main);
 
         var link = new LinkOptions { AddressModel = AddressModel.Isolated };
-        if (Environment.GetEnvironmentVariable("FORKLAB_PG") is "1" or "roots") link.DefaultStackSize = 8 << 20;
+        if (int.TryParse(Environment.GetEnvironmentVariable("FORKLAB_STACK_MIB"), out int stack))
+            link.DefaultStackSize = checked(stack * 1024 * 1024);
         link.Exports.AddRange(["_start_c", "poc_app", "exit", "poc_set_replay", "poc_thread_start"]);
-        if (Environment.GetEnvironmentVariable("FORKLAB_PG") == "roots")
-            link.Exports.AddRange(["poc_aux", "poc_conn"]);
-        if (Environment.GetEnvironmentVariable("FORKLAB_VALKEY") == "1")
-        {
-            link.Exports.Add("poc_rdb");
-            link.DefaultStackSize = 4 << 20;
-        }
+        for (int i = 0; i < pass.AutoCount; ++i) link.Exports.Add($"poc_auto_{i}");
         for (int i = 0; i < workers; ++i) link.Exports.Add($"poc_worker_{i}");
         link.Exports.Add("poc_request");
         var linker = new Linker(link);
