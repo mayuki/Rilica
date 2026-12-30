@@ -1,0 +1,43 @@
+#!/bin/bash
+# Run at the root of the experiment. G is a *new* directory for the build.
+source ./setup.sh
+export W="$PWD" G="${G:-$PWD/work/pgbuild}" LLD="${LLD:-$(command -v ld.lld)}"
+: "${LLD:?path to ld.lld}"
+: "${PG_SOURCE:?path to postgresql-16.6.tar.bz2}"
+echo "23369cdaccd45270ac5dcc30fa9da205d5be33fa505e1f17a0418d2caeca477b  $PG_SOURCE" | sha256sum -c -
+mkdir "$G"
+mkdir -p "$G/cfg" "$G/prefix/bin" "$G/prefix/lib/postgresql"
+tar xjf "$PG_SOURCE" -C "$G"
+(
+    cd "$G/cfg"
+    cp "$S/lib/libc.a" actual.a
+    mapfile -t host < <(llvm-ar t actual.a | grep '^host_')
+    if ((${#host[@]})); then llvm-ar d actual.a "${host[@]}"; fi
+    "$LLD" -r --lto-O0 --whole-archive actual.a -o musl.o
+    llvm-nm -u musl.o | awk '$1 == "U" {print "--defsym=" $2 "=0"}' > hosts
+    for a in m pthread dl rt; do llvm-ar rc "lib$a.a"; done
+)
+(
+    cd "$G/postgresql-16.6"
+    ./configure --build=x86_64-linux-gnu --host=aarch64-linux-musl CC="$W/pgtest/cc" AR=llvm-ar RANLIB=llvm-ranlib \
+        --prefix="$G/prefix" --without-icu --without-readline --without-zlib --disable-nls CFLAGS="-O0 -w" > "$G/configure.log" 2>&1
+    make -s -j3 -C src/backend generated-headers
+    make -s -j3 -C src/port libpgport_srv.a
+    make -s -j3 -C src/common libpgcommon_srv.a
+    make -s -j3 -C src/backend postgres
+)
+./pgtest/link
+
+# Use a separate native tree for initdb and its matching bootstrap backend.
+# The guest server needs the same installation data (including time zones).
+mkdir "$G/native-src"
+tar xjf "$PG_SOURCE" -C "$G/native-src" --strip-components=1
+(
+    cd "$G/native-src"
+    ./configure --prefix="$G/native" --without-icu --without-readline --without-zlib --disable-nls CFLAGS="-O0 -w"
+    make -s -j3 -C src/backend generated-headers
+    for d in port common backend timezone interfaces/libpq fe_utils bin/initdb backend/snowball pl/plpgsql; do
+        make -s -j3 -C "src/$d" install
+    done
+) > "$G/native-build.log" 2>&1
+cp -a "$G/native/share" "$G/prefix/share"

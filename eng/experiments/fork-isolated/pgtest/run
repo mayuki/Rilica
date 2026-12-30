@@ -1,0 +1,48 @@
+#!/bin/bash
+source ./setup.sh
+ulimit -c 0
+export G="${G:-$PWD/work/pgbuild}"
+dir=$(mktemp -d -p "${PG_TMP:-$G}")
+mkdir -p "$G/prefix/lib/postgresql"
+# Keep the absolute socket path below Linux's 107-byte limit.
+PGHOST=$(mktemp -d /tmp/rilica-pg.XXXXXXXX)
+trap 'rmdir "$PGHOST" 2>/dev/null || true' EXIT
+bin="$G/prefix/bin/postgres-poc.dll"
+chmod +x "$bin"
+"$G/native/bin/initdb" -D "$dir/db" --no-sync -A trust --locale=C -E UTF8 -U forktest >"$dir/initdb.log"
+cc -O2 pgtest/client.c -l:libpq.so.5 -o "$dir/client"
+options=(-D "$dir/db" -c shared_buffers=4MB -c max_connections=10 -c max_worker_processes=1 -c max_wal_senders=0
+    -c dynamic_shared_memory_type=posix -c autovacuum=off -c max_logical_replication_workers=0 -c listen_addresses= -k "$PGHOST" -p 59377)
+export FORKLAB_DIR=/ FORKLAB_PG=1 FORKLAB_MIB=64 FORKLAB_TRACE=1
+export PGUSER=forktest PGDATABASE=postgres PGHOST PGPORT=59377
+mkdir -p work/evidence
+for test in "${1:-locks}" restart; do
+    log="$dir/server-$test.log"
+    client="$dir/client-$test.log"
+    export FORKLAB_STOP="$dir/stop-$test"
+    echo "Server log $log"
+    : >"$log"
+    timeout -k 2 25 ./lab run "$bin" "${options[@]}" >"$log" 2>&1 &
+    job=$!
+    result=1
+    for n in {1..100}; do
+        if grep -q 'ready to accept' "$log"; then
+            if timeout 11 "$dir/client" "$test" >"$client" 2>&1; then result=0; fi
+            cat "$client"
+            cp "$client" work/evidence
+            sleep .2
+            break
+        fi
+        if ! kill -0 "$job" 2>/dev/null; then break; fi
+        sleep .1
+    done
+    touch "$FORKLAB_STOP"
+    wait "$job" || result=$?
+    cp "$log" work/evidence
+    if grep -Eq 'FATAL|PANIC|abnormal|Exception' "$log" || ! grep -q 'database system is shut down' "$log" ||
+       [[ $(grep -c '^fork parent=' "$log") != $(grep -c '^wait pid=.* exit=0' "$log") || $result != 0 ]]; then
+        tail -n16 "$log"
+        exit 1
+    fi
+    echo "$test PASS, $(grep -c '^wait pid=' "$log") children reaped"
+done

@@ -1,0 +1,346 @@
+using System.Diagnostics;
+using System.Reflection;
+using Rilica.LinuxSyscalls;
+using Rilica.Runtime;
+
+#if !RUN_ONLY
+if (args is ["build", var sysroot, var rootObject, var app, var output])
+{
+    try
+    {
+        Build.Compile(sysroot, rootObject, app, output);
+        return 0;
+    }
+    catch (NotSupportedException ex)
+    {
+        Console.Error.WriteLine($"Unsupported in ForkLab: {ex.Message}");
+        return 2;
+    }
+}
+#endif
+if (args.Length < 2 || args[0] != "run")
+{
+    Console.Error.WriteLine("Usage: dotnet ForkLab.dll run GUEST.dll [args...]");
+    return 2;
+}
+return Bridge.Run(Assembly.LoadFrom(args[1]), args[1..]);
+
+public static class Bridge
+{
+    readonly record struct Frame(int Id, long Address, int Site);
+    sealed class Process(int pid, int ppid, LinearMemory memory, Frame[]? path = null) : IDisposable
+    {
+        public readonly int Pid = pid, Parent = ppid;
+        public readonly LinearMemory Mem = memory;
+        public LinuxSyscallHost Host = null!;
+        public object State = null!;
+        public int Argc;
+        public long Argv, EntrySP, Minimum;
+        public Frame[]? Saved = path;
+        public readonly List<Frame> Active = new();
+        // Tasks own their own memory. Reaping only needs their final status.
+        public readonly Dictionary<int, Task<int>> Children = new();
+        public long ForkBegin, LeafSP;
+        public (MethodInfo Entry, object Argument)? Boundary;
+        public int Depth;
+        public int SessionId = 1;
+        public volatile int ParentSignal;
+        public readonly object Gate = new();
+        public bool Done;
+        public void Dispose()
+        {
+            Mem.Dispose();
+        }
+    }
+
+    static readonly System.Collections.Concurrent.ConcurrentDictionary<int, Process> live = new();
+    static int lastPid = 100;
+    [ThreadStatic] static Process current = null!;
+    static readonly string? rootDirectory = Environment.GetEnvironmentVariable("FORKLAB_DIR");
+    static readonly bool timed = Environment.GetEnvironmentVariable("FORKLAB_TIMING") == "1";
+    static MethodInfo? replay, auxiliary, connection;
+    static MethodInfo start = null!, entry = null!, attach = null!, exit = null!;
+    static FieldInfo sp = null!;
+    static bool trace = Environment.GetEnvironmentVariable("FORKLAB_TRACE") == "1";
+    static object Invoke(MethodInfo method, params object[] args) =>
+        method.Invoke(null, BindingFlags.DoNotWrapExceptions, null, args, null)!;
+
+    static LinearMemory Allocate(long size)
+    {
+        var m = LinearMemory.TryAllocateGuarded(size) ?? throw new OutOfMemoryException("needs guarded LinearMemory");
+        m.Maximum = m.Capacity;
+        return m;
+    }
+
+    public static int Run(Assembly user, string[] args)
+    {
+        Type module = user.GetType("Guest.Module", true)!;
+        Type exports = user.GetType("Guest.Exports", true)!;
+        sp = user.GetType("Guest.State", true)!.GetField("__stack_pointer")!;
+        attach = module.GetMethod("Attach")!;
+        auxiliary = exports.GetMethod("poc_aux");
+        connection = exports.GetMethod("poc_conn");
+        replay = exports.GetMethod("poc_set_replay");
+        entry = exports.GetMethod("poc_app")!;
+        exit = exports.GetMethod("exit")!;
+        start = exports.GetMethod("_start_c")!;
+        long min = Convert.ToInt64(module.GetField("MemoryMinimum")!.GetValue(null));
+        long size = long.Parse(Environment.GetEnvironmentVariable("FORKLAB_MIB") ?? "8") << 20;
+        if (size < min || size > (512L << 20)) throw new ArgumentOutOfRangeException(nameof(size));
+        using var root = current = new Process(lastPid, 1, Allocate(size));
+        if (timed) root.Mem.GetSpan(0, checked((int)size)).Clear();
+        root.Minimum = min;
+        root.State = Invoke(module.GetMethod("Initialize")!, root.Mem);
+        using var host = root.Host = new LinuxSyscallHost(root.Mem, min);
+        if (Environment.GetEnvironmentVariable("FORKLAB_PORTABLE") == "1") host.UsePortableDescriptors();
+        if (rootDirectory != null) host.RootDirectory = rootDirectory;
+        if (Environment.GetEnvironmentVariable("FORKLAB_PG") == "1")
+        {
+            host.HasNetwork = true;
+            host.EnvironmentVariables["LC_ALL"] = "C";
+        }
+        host.Arguments.AddRange(args);
+        // Test harness only: deliver a fast-shutdown request to the virtual
+        // postmaster, never to an OS process or process group.
+        using var stop = new CancellationTokenSource();
+        if (auxiliary != null && Environment.GetEnvironmentVariable("FORKLAB_STOP") is string trigger)
+        {
+            var token = stop.Token;
+            _ = Task.Run(async () =>
+            {
+                while (!token.IsCancellationRequested)
+                {
+                    if (File.Exists(trigger)) { Send(1, root.Pid, 2); return; }
+                    await Task.Delay(25, token);
+                }
+            }, token);
+        }
+        int result = host.Run(ptr => Invoke(start, ptr, root.State));
+        stop.Cancel();
+        CheckFinished(root);
+        return result;
+    }
+
+    static void CheckFinished(Process p)
+    {
+        lock (p.Gate)
+        {
+            p.Done = true;
+            live.TryRemove(p.Pid, out _);
+        }
+        foreach (var child in live.Values)
+            if (child.Parent == p.Pid && child.ParentSignal is > 0 and var sig)
+                Send(p.Pid, child.Pid, sig);
+        if (p.Saved != null) throw new InvalidDataException("child never reached its saved fork");
+        if (p.Children.Count != 0) throw new NotSupportedException("PoC requires waiting for all children");
+    }
+
+    static int MainBody(Process p) => (int)(entry.GetParameters().Length == 1
+        ? Invoke(entry, p.State) : Invoke(entry, p.Argc, p.Argv, p.State));
+
+    // Both PG child paths exit without returning to the postmaster. A host
+    // boundary here also works when the caller is a signal handler.
+    public static int StartChildProcess(int type) => EnterBoundary(auxiliary!, type);
+    public static int BackendStartup(long port) => EnterBoundary(connection!, port);
+
+    static int EnterBoundary(MethodInfo method, object argument)
+    {
+        Process p = current;
+        var old = (p.Boundary, p.EntrySP);
+        p.Boundary = (method, argument);
+        p.EntrySP = (long)sp.GetValue(p.State)!;
+        try { return (int)Invoke(method, argument, p.State); }
+        finally { (p.Boundary, p.EntrySP) = old; }
+    }
+
+    // Called once by a tiny main wrapper after musl's normal initialization.
+    public static int poc_begin(int argc, long argv)
+    {
+        if (current.Saved != null) throw new InvalidDataException("must not restart musl");
+        current.Host.BindGuest(current.Pid);
+        live[current.Pid] = current;
+        current.EntrySP = (long)sp.GetValue(current.State)!;
+        current.Argc = argc;
+        current.Argv = argv;
+        return MainBody(current);
+    }
+
+    // Only transformed functions push records. Check the reconstructed layout
+    // at every step, even for several activations of the same recursive call.
+    public static int poc_enter(int id, long pc)
+    {
+        Process p = current;
+        int site = 0;
+        if (p.Saved is { } saved)
+        {
+            site = p.Mem.ReadInt32(pc);
+            if (p.Active.Count >= saved.Length || saved[p.Active.Count] != new Frame(id, pc, site) || site <= 0)
+                throw new InvalidDataException($"frame mismatch depth={p.Active.Count} fn={id} pcslot={pc:x} site={site}");
+            if (trace) Console.Error.WriteLine($"resume pid={p.Pid} depth={p.Active.Count} fn={id} pcslot={pc:x} site={site}");
+        }
+        p.Active.Add(new Frame(id, pc, site));
+        return site;
+    }
+
+    public static void poc_leave() => current.Active.RemoveAt(current.Active.Count - 1);
+
+    public static int poc_resume(int id, long pc, long marker, int sites)
+    {
+        var p = current;
+        int site = p.Mem.ReadInt32(pc);
+        if (p.Saved == null || p.Mem.ReadInt32(marker) != id || site <= 0 || site > sites)
+            throw new InvalidDataException($"unexpected resume in {id} at {site}");
+        if (trace) Console.Error.WriteLine($"resume pid={p.Pid} depth={p.Depth} fn={id} pcslot={pc:x} site={site}");
+        p.Depth++;
+        return site;
+    }
+
+    public static long poc_clone()
+    {
+        Process p = current;
+        if (p.Saved is { } saved)
+        {
+            if (saved.Length != p.Active.Count) throw new InvalidDataException("premature fork on resume");
+            if (p.LeafSP != (long)sp.GetValue(p.State)!) throw new InvalidDataException("different leaf stack pointer");
+            if (replay != null) Invoke(replay, 0, p.State);
+            p.Saved = null;
+            return 0;
+        }
+        if (Volatile.Read(ref lastPid) >= 164) throw new NotSupportedException("fork outside main or too many children");
+        if (auxiliary != null && p.Boundary == null) return -38;
+        if (timed) p.ForkBegin = Stopwatch.GetTimestamp();
+        Frame[] path = p.Active.Select(f => f with { Site = p.Mem.ReadInt32(f.Address) }).ToArray();
+        long begin = Stopwatch.GetTimestamp();
+        var memory = Allocate(p.Mem.Size);
+        int count = checked((int)p.Mem.Size);
+        p.Mem.GetSpan(0, count).CopyTo(memory.GetSpan(0, count));
+        var ms = Stopwatch.GetElapsedTime(begin).TotalMilliseconds;
+        var child = new Process(Interlocked.Increment(ref lastPid), p.Pid, memory, path) { EntrySP = p.EntrySP, Argc = p.Argc, Argv = p.Argv };
+        child.Boundary = p.Boundary;
+        child.LeafSP = (long)sp.GetValue(p.State)!;
+        child.SessionId = p.SessionId;
+        if (trace || timed) Console.Error.WriteLine(FormattableString.Invariant(
+            $"fork parent={p.Pid} child={child.Pid} legacy_frames={path.Length} bytes={count} snapshot_ms={ms:F3}"));
+        child.Minimum = p.Minimum;
+        child.Host = new LinuxSyscallHost(child.Mem, child.Minimum);
+        try
+        {
+            if (Environment.GetEnvironmentVariable("FORKLAB_PORTABLE") == "1") child.Host.UsePortableDescriptors();
+            child.Host.HasNetwork = p.Host.HasNetwork;
+            child.Host.Inherit(p.Host);
+        }
+        catch
+        {
+            child.Host.Dispose();
+            child.Dispose();
+            throw;
+        }
+        p.Children.Add(child.Pid, Task.Factory.StartNew(() =>
+        {
+            try { return RunChild(child); }
+            catch (Exception ex) { Console.Error.WriteLine($"child {child.Pid}: {ex}"); throw; }
+        },
+            CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default));
+        _ = p.Children[child.Pid].ContinueWith(t =>
+        {
+            lock (p.Gate)
+            {
+                if (!p.Done && t.IsCompletedSuccessfully) p.Host.ChildExited(child.Pid, t.Result);
+            }
+        }, TaskContinuationOptions.ExecuteSynchronously);
+        return child.Pid;
+    }
+
+    static int RunChild(Process child)
+    {
+        using (child)
+        {
+            // Keep the inherited stack, arguments and existing mappings intact.
+            // The child has a separate allocator with its parent's layout.
+            current = child;
+            using var host = child.Host;
+            child.State = Invoke(attach, child.Mem);
+            sp.SetValue(child.State, child.EntrySP);
+            if (replay != null && child.Saved!.Length == 0) Invoke(replay, 1, child.State);
+            int rc = host.Run(_ =>
+            {
+                host.BindGuest(child.Pid);
+                live[child.Pid] = child;
+                host.BindSignalFiles();
+                if (child.Boundary is { } boundary)
+                {
+                    Invoke(boundary.Entry, boundary.Argument, child.State);
+                    throw new InvalidDataException("PG child returned to postmaster");
+                }
+                int result = MainBody(child);
+                Invoke(exit, result, child.State);
+            });
+            CheckFinished(child);
+            return rc;
+        }
+    }
+
+    // Just the successful-exit subset of AArch64 wait4, including WNOHANG.
+    static long Wait(int pid, long status, int options, long usage)
+    {
+        if (options is not (0 or 1) || usage != 0 || pid == 0 || pid < -1) return -22;
+        Process parent = current;
+        if (pid == -1)
+        {
+            if (parent.Children.Count == 0) return -10;
+            var ready = parent.Children.FirstOrDefault(pair => pair.Value.IsCompleted);
+            if (ready.Value == null)
+            {
+                if (options == 1) return 0;
+                var first = Task.WhenAny(parent.Children.Values).GetAwaiter().GetResult();
+                pid = parent.Children.First(pair => pair.Value == first).Key;
+            }
+            else pid = ready.Key;
+        }
+        if (!parent.Children.TryGetValue(pid, out var task)) return -10;
+        if (!task.IsCompleted && options == 1) return 0;
+        int rc = task.GetAwaiter().GetResult();
+        parent.Children.Remove(pid);
+        if (trace) Console.Error.WriteLine($"wait pid={pid} exit={rc}");
+        if (status != 0) parent.Mem.WriteInt32(status, (rc & 255) << 8);
+        // The cost sample has one child at a time and immediately waits.
+        if (timed) Console.Error.WriteLine(FormattableString.Invariant(
+            $"wait pid={pid} elapsed_ms={Stopwatch.GetElapsedTime(parent.ForkBegin).TotalMilliseconds:F3}"));
+        return pid;
+    }
+
+    static long Send(int sender, long pid, long signal)
+    {
+        if ((ulong)signal > 64) return -22;
+        if (pid <= 0 || pid > int.MaxValue || !live.TryGetValue((int)pid, out var target)) return -3;
+        lock (target.Gate)
+            return !target.Done && target.Host.SendGuest(sender, (int)signal) ? 0 : -3;
+    }
+
+    static long SetParentSignal(long signal)
+    {
+        if ((ulong)signal > 64) return -22;
+        current.ParentSignal = (int)signal;
+        return 0;
+    }
+
+    static long ReadParentSignal(long address)
+    {
+        current.Mem.WriteInt32(address, current.ParentSignal);
+        return 0;
+    }
+
+    public static long __rilica_syscall(long n, long a, long b, long c, long d, long e, long f) => n switch
+    {
+        96 or 172 or 178 => current.Pid,
+        157 when current.SessionId != current.Pid => current.SessionId = current.Pid,
+        157 => -1,
+        156 when a == 0 || a == current.Pid => current.SessionId,
+        167 when a == 1 => SetParentSignal(b),
+        167 when a == 2 => ReadParentSignal(b),
+        129 when a != current.Pid => Send(current.Pid, a, b),
+        173 => current.Parent,
+        260 => Wait((int)a, b, (int)c, d),
+        _ => SyscallImports.__rilica_syscall(n, a, b, c, d, e, f)
+    };
+}

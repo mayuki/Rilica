@@ -1,0 +1,13 @@
+#!/bin/bash
+source ./setup.sh
+export W="$PWD" G="${G:-$PWD/work/pgbuild}"
+cd "$G"/postgresql-16.6/src/backend
+llvm-link main/main.o postmaster/postmaster.o postmaster/fork_process.o -o "$G/path.bc"
+llvm-dis "$G/path.bc" -o - | sed -E \
+    -e 's/define internal i32 @StartChildProcess/define i32 @poc_aux/' \
+    -e 's/define internal i32 @BackendStartup/define i32 @poc_conn/' \
+    -e '/^define i32 @poc_aux/i declare i32 @StartChildProcess(i32)' \
+    -e '/^define i32 @poc_conn/i declare i32 @BackendStartup(ptr)' | llvm-as -o "$G/roots.bc"
+grep -vE '^(main/main|postmaster/(postmaster|fork_process))\.o$' "$G/list" |while read -r f; do realpath "$f"; done > "$G/deps"
+cd "$W"
+FORKLAB_PG=roots FORKLAB_INPUTS="$G/deps" ./lab build "$S" work/root.bc "$G/roots.bc" "$G/prefix/bin/postgres-poc.dll" >"$G/poc-link.log" 2>&1

@@ -1,0 +1,17 @@
+#!/bin/bash
+source ./setup.sh
+: "${R:?Rilica source tree}"
+sed -e '/private bool _appends;/a\        private int owners = 1;\n        public void Retain() => Interlocked.Increment(ref owners);' \
+    -e '/HostKernel.EndLocks(Handle, staysOpen: false/i\            if (StaysOpen || Interlocked.Decrement(ref owners) != 0) return;' \
+    "$R/src/Rilica.LinuxSyscalls/LinuxSyscallHost.Files.cs" >work/Files.cs
+sed -e 's/sealed class LinearProgramMemory/sealed partial class LinearProgramMemory/' \
+    -e '/if (TakesSystemPages)$/i\        if (TakesSystemPages \&\& segment == null \&\& protection == ReadWrite \&\& Environment.SystemPageSize == PageSize) return MapAlias(length);' \
+    -e '/long before = offset % Environment.SystemPageSize;/a\        if (TakesSystemPages \&\& HostKernel.HasDescriptors \&\& shared \&\& protection == ReadWrite \&\& before == 0 \&\& Environment.SystemPageSize == PageSize) return MapAliasFile(file, length, offset);' \
+    -e '/Free(overlay.Start, overlay.End, areZero:/i\        if (aliases.Remove(overlay, out var old)) old.Release();' \
+    -e '/_overlays.Clear();/a\        ReleaseMappings();' \
+    "$R/src/Rilica.LinuxSyscalls/LinearProgramMemory.cs" >work/Memory.cs
+sed "s/sealed class OwnSegments/sealed partial class OwnSegments/" "$R/src/Rilica.LinuxSyscalls/SharedSegments.cs" >work/SharedSegments.cs
+clang "${ccargs[@]}" -O1 root.c -o work/root.bc
+(cd work; llvm-ar x "$S/lib/libc.a" process_fork.o process__Fork.o)
+llvm-dis work/process__Fork.o -o - | sed -E 's/@__rilica_call_host\(i64 noundef 220, [^)]*\)/@poc_clone()/; /^declare .*@__rilica_call_host/i declare i64 @poc_clone()' | llvm-as -o work/clone.o
+dotnet build -c Release -p:UseSharedCompilation=false -v:q

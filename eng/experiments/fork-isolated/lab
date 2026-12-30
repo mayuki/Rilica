@@ -1,0 +1,7 @@
+#!/bin/bash
+source ./setup.sh
+if [[ $1 == build && ${FORKLAB_PASS:-yes} != none ]]; then
+    llvm-link "$4" work/process_fork.o work/clone.o -o "$5.app.bc"
+    set -- "$1" "$2" "$3" "$5.app.bc" "$5"
+fi
+exec dotnet bin/Release/net10.0/ForkLab.dll "$@"

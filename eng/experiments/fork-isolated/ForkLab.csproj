@@ -1,0 +1,24 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <NuGetAudit>false</NuGetAudit>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <UseAppHost>false</UseAppHost>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <DefineConstants Condition="'$(RunOnly)'=='true'">$(DefineConstants);RUN_ONLY</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="Program.cs"/>
+    <Reference Include="$(CLI)/Rilica.Runtime.dll" />
+    <ProjectReference Include="host/Rilica.LinuxSyscalls.csproj" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(RunOnly)'!='true'">
+    <Compile Include="Build.cs;ForkPass.cs"/>
+    <Reference Include="$(CLI)/Rilica.Compiler.dll;$(CLI)/Rilica.IR.dll;$(CLI)/Rilica.Llvm.dll;$(CLI)/Rilica.Linker.dll;$(CLI)/Rilica.AArch64.dll;$(CLI)/Rilica.Wasm.dll" />
+    <Reference Include="$(CLI)/LLVMSharp.Interop.dll" />
+    <Reference Include="$(CLI)/Microsoft.Extensions.*.dll" />
+  </ItemGroup>
+</Project>

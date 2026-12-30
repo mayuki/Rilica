@@ -1,0 +1,47 @@
+#!/bin/bash
+source ./setup.sh
+ulimit -c 0
+./build
+dotnet build -c Release -p:RunOnly=true -p:UseSharedCompilation=false -p:IntermediateOutputPath=obj/runonly/ -o "$PWD/work/runner" -v:q
+runner="$PWD/work/runner/ForkLab.dll"
+say() { printf '%s\n' "$*" | tee -a work/report.txt; }
+: > work/report.txt
+for t in basic nested tree snapshot returns cost files notify shared segments filemap; do
+   gcc -O2 -Wall cases/$t.c -o work/$t.native
+   native=$(mktemp -d -p work)
+   (cd "$native"; timeout 15 ../$t.native token) >work/$t.expected
+   for opt in 0 1 2 3 2-default; do
+      name=$t-O$opt
+      flags=(-O"${opt%%-*}" -fno-optimize-sibling-calls -fno-inline)
+      if [ "$opt" = 2-default ]; then flags=(-O2);fi
+      clang "${ccargs[@]}" "${flags[@]}" cases/$t.c -o work/$name.bc
+      if [ "$t" = snapshot ]; then
+          llvm-dis "work/$name.bc" -o "work/$name.ll"
+          grep -q 'call .*@malloc(' "work/$name.ll"
+          grep -q 'load volatile i32' "work/$name.ll"
+          grep -q 'store volatile i32 88' "work/$name.ll"
+      fi
+      ./lab build "$S" work/root.bc work/$name.bc work/$name.dll 2>work/$name.link || { tail -9 work/$name.link; exit 1; }
+      dir=$(mktemp -d -p work)
+      FORKLAB_DIR="$PWD/$dir" FORKLAB_TRACE=1 timeout 20 dotnet "$runner" run work/$name.dll token > work/$name.out 2> work/$name.trace || { rc=$?; echo "$name exit $rc"; tail -12 work/$name.trace; exit 1; }
+      diff -u work/$t.expected work/$name.out
+      if [ "$t" = snapshot ];then cmp "$native/dump.txt" "$dir/dump.txt"; fi
+      say "$name PASS (stdout and exit)$([ "$t" = snapshot ] && echo ' dump.txt matches')"
+   done
+done
+clang "${ccargs[@]}" -O1 cases/indirect.c -o work/indirect.bc
+if ./lab build "$S" work/root.bc work/indirect.bc work/indirect.dll 2>work/indirect.link;then exit 1;fi
+grep -q 'indirect call' work/indirect.link
+say "indirect PASS (rejected at build time)"
+for t in files notify; do
+    dir=$(mktemp -d -p work)
+    FORKLAB_DIR="$PWD/$dir" FORKLAB_PORTABLE=1 timeout 20 dotnet "$runner" run work/$t-O2-default.dll >work/portable-$t.out
+    diff -u work/$t.expected work/portable-$t.out
+    say "$t portable PASS"
+done
+clang "${ccargs[@]}" -O2 cases/threads.c -o work/threads.bc
+./lab build "$S" work/root.bc work/threads.bc work/threads.dll
+timeout 20 dotnet "$runner" run work/threads.dll > work/threads.out
+grep -q 'pthread_create=11 atfork=0 tls=7' work/threads.out
+grep -q 'parent=12 child_status=0 thread_ok=0' work/threads.out
+say 'threads: atfork + TLS PASS, pthread_create EAGAIN (known limitation)'

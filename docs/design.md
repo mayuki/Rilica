@@ -31,6 +31,7 @@ Program.dll  →  Rilica.Runtime (memory, function table, helpers), or embedded 
 | [Compiler: values, vectors, optimization, and debug info](design/compiler-codegen.md) | Value lowering, SIMD vectors, inlining, atomics, register/loop/interpreter/branch optimizations, JIT tiers, and source line PDBs |
 | [Runtime and WASI host](design/runtime-and-wasi.md) | `Rilica.Runtime` helpers and `Rilica.Wasi` preview 1 host |
 | [musl and Linux system calls](design/linux-syscalls.md) | `eng/musl` (including .NET-backed `malloc`), `eng/libcxx` (LLVM `libc++`/`libc++abi`), `eng/rust` (rustc's linker), and `Rilica.LinuxSyscalls` (signals, sockets, process spawning, hosted runs, `ProgramNetwork`, and non-Linux hosts) |
+| [Experimental fork in isolated mode](design/fork-isolated.md) | Resuming guest calls, sharing resources, running PostgreSQL and measuring the ordinary path |
 
 ## What is not there yet
 
