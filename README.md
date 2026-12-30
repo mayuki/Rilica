@@ -77,7 +77,8 @@ the [CLI options](docs/usage.md#common-cli-options).
 
 ### 1. Build the musl sysroot
 
-Build the AArch64 musl bitcode sysroot once before compiling Arm64 Linux targets:
+Build the AArch64 musl bitcode sysroot once before compiling Arm64 Linux targets. The repository includes the
+musl 1.2.6 source archive, so this step works offline.
 
 ```sh
 eng/musl/build.sh
