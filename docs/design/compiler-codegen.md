@@ -730,6 +730,14 @@ and cleared between searches, including after a search runs out of budget.
   Arm64, addresses (known only at load time), non-numeric data (whose bits need not be preserved), and variables with a
   custom section stay as loads. On Arm64, musl's `pow` runs 6 to 11% fewer instructions and `exp` 12% fewer.
 
+### Sharing control-flow analyses
+
+`CompileBodies` gives the optimization passes for one function a `FunctionControlFlow` instance. A pass that needs
+dominance information checks the current block count and the ordered, distinct successor indices of every block
+against the last graph. This catches retargeted jumps, switch cases changed in place and renumbered blocks. Changes to
+ordinary instructions leave the graph valid. Loop membership is computed on demand once per graph. Analyses that
+depend on instruction contents, such as value liveness and block frequencies, stay local to each pass.
+
 ### In loops
 
 - **Table addresses before the loop.** Static table addresses indexed inside loops (`TablesBeforeLoops`, host-addressed

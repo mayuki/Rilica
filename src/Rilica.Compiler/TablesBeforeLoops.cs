@@ -78,21 +78,22 @@ internal sealed class TablesBeforeLoops
         public void Enter(int block, int held) => Room = Math.Min(Room, (Calls.Contains(block) ? MostOverCalls : MostHeld) - held);
     }
 
-    public static void Run(ModuleCompiler module, Function function)
+    public static void Run(ModuleCompiler module, FunctionControlFlow flow)
     {
+        var function = flow.Function;
         if (module.UsesHostAddresses && function.Blocks.Exists(static block => block.Instructions.Exists(IsOfTable)))
         {
-            new TablesBeforeLoops(module.Program, function).Run();
+            new TablesBeforeLoops(module.Program, function).Run(flow.Dominators);
         }
     }
 
     private static bool IsOfTable(Instruction instruction) =>
         instruction is GetElementPtrInst { Type: PointerType, Operands: [GlobalVariable or ConstantExpr, ..] } element && FunctionCompiler.OffsetOf(element).HasVariable;
 
-    private void Run()
+    private void Run(Dominators dominators)
     {
         // The elements by their tables, those first that are looked up in the innermost loops
-        FindLoops();
+        FindLoops(dominators);
         var elements = new Dictionary<(Value Table, long Distance), (double Weight, List<GetElementPtrInst> Elements)>();
         foreach (var block in _function.Blocks)
         {
@@ -171,10 +172,9 @@ internal sealed class TablesBeforeLoops
     }
 
     /// <summary>Finds the loops around each block, and the block before each loop.</summary>
-    private void FindLoops()
+    private void FindLoops(Dominators dominators)
     {
-        var dominators = new Dominators(_function);
-        var loops = dominators.Loops().ToArray();
+        var loops = dominators.Loops();
         double[] frequencies = BlockFrequencies.Of(_function, dominators);
         foreach (var (header, _, blocks) in loops.OrderByDescending(static loop => loop.Blocks.Count))
         {

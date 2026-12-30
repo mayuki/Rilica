@@ -26,10 +26,10 @@ internal sealed class ValuesInBranches
     private readonly int[] _entries;
     private readonly Dictionary<(int, int), bool> _isPassed = [];
 
-    private ValuesInBranches(Function function)
+    private ValuesInBranches(Function function, Dominators dominators)
     {
         _function = function;
-        _dominators = new Dominators(function);
+        _dominators = dominators;
         _entries = new int[function.Blocks.Count];
         _loops = new HashSet<int>[function.Blocks.Count];
         foreach (int b in _dominators.Order)
@@ -55,11 +55,12 @@ internal sealed class ValuesInBranches
         }
     }
 
-    public static void Run(ModuleCompiler module, Function function)
+    public static void Run(ModuleCompiler module, FunctionControlFlow flow)
     {
+        var function = flow.Function;
         if (module.UsesHostAddresses && function.Blocks.Count > 2)
         {
-            new ValuesInBranches(function).Run();
+            new ValuesInBranches(function, flow.Dominators).Run();
         }
     }
 

@@ -22,15 +22,18 @@ internal sealed class ValuesWrittenOnce
     private ValuesWrittenOnce(Function function) => _function = function;
 
     /// <summary>Makes the copies, and returns them, for methods whose values turn out to share locals: there they are of no use.</summary>
-    public static ValuesWrittenOnce? Run(Function function)
+    public static ValuesWrittenOnce? Run(Function function) => Run(new FunctionControlFlow(function));
+
+    public static ValuesWrittenOnce? Run(FunctionControlFlow flow)
     {
+        var function = flow.Function;
         if (!function.Blocks.Exists(static block => block.Instructions[0] is PhiInst && block.Index > 0))
         {
             return null;
         }
 
         var inLoops = new HashSet<int>();
-        foreach (var (_, _, blocks) in new Dominators(function).Loops())
+        foreach (var (_, _, blocks) in flow.Dominators.Loops())
         {
             inLoops.UnionWith(blocks);
         }

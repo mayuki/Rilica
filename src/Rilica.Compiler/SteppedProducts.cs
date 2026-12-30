@@ -32,10 +32,10 @@ internal sealed class SteppedProducts
     private readonly Dominators _dominators;
     private readonly Dictionary<Value, List<Instruction>> _users = new(ReferenceEqualityComparer.Instance);
 
-    private SteppedProducts(Function function)
+    private SteppedProducts(Function function, Dominators dominators)
     {
         _function = function;
-        _dominators = new Dominators(function);
+        _dominators = dominators;
         foreach (var instruction in function.Blocks.SelectMany(static block => block.Instructions))
         {
             foreach (var operand in instruction.Operands)
@@ -50,11 +50,12 @@ internal sealed class SteppedProducts
         }
     }
 
-    public static void Run(ModuleCompiler module, Function function)
+    public static void Run(ModuleCompiler module, FunctionControlFlow flow)
     {
+        var function = flow.Function;
         if (module.UsesHostAddresses && function.Blocks.Any(static block => block.Instructions.Any(IsProduct)))
         {
-            new SteppedProducts(function).Run();
+            new SteppedProducts(function, flow.Dominators).Run();
         }
     }
 
@@ -65,7 +66,7 @@ internal sealed class SteppedProducts
 
     private void Run()
     {
-        var loops = _dominators.Loops().ToArray();
+        var loops = _dominators.Loops();
         foreach (var (header, latches, blocks) in loops)
         {
             if (latches is [var latch] && !loops.Any(loop => loop.Header != header && blocks.Contains(loop.Header)))

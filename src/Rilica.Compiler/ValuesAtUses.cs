@@ -59,10 +59,10 @@ internal sealed class ValuesAtUses
     private int[] _enteredFor = [];
     private int _casts, _left = 1_000_000;
 
-    private ValuesAtUses(Function function)
+    private ValuesAtUses(Function function, Dominators? dominators = null)
     {
         _function = function;
-        _dominators = new Dominators(function);
+        _dominators = dominators ?? new Dominators(function);
         foreach (var instruction in function.Blocks.SelectMany(static block => block.Instructions))
         {
             AddUses(instruction);
@@ -73,11 +73,12 @@ internal sealed class ValuesAtUses
         }
     }
 
-    public static void Run(ModuleCompiler module, Function function)
+    public static void Run(ModuleCompiler module, FunctionControlFlow flow)
     {
+        var function = flow.Function;
         if (module.UsesHostAddresses)
         {
-            new ValuesAtUses(function).Run();
+            new ValuesAtUses(function, flow.Dominators).Run();
         }
     }
 
@@ -294,9 +295,9 @@ internal sealed class ValuesAtUses
     {
         int[] held = _held ??= CountHeld();
         double[] frequencies = BlockFrequencies.Of(_function, _dominators);
-        var loops = _dominators.Loops().ToArray();
+        var loops = _dominators.Loops();
         var around = new List<int>?[held.Length];
-        for (int loop = 0; loop < loops.Length; loop++)
+        for (int loop = 0; loop < loops.Count; loop++)
         {
             foreach (int block in loops[loop].Blocks)
             {
@@ -305,7 +306,7 @@ internal sealed class ValuesAtUses
         }
 
         // The count of what is held has no addresses that are copied to their uses, so those that would stay come to it
-        int[] tables = new int[loops.Length];
+        int[] tables = new int[loops.Count];
         foreach (var address in _function.Blocks.SelectMany(static block => block.Instructions))
         {
             if (address is GetElementPtrInst near && IsNear(near) && _users.TryGetValue(near, out var users) && IsIndexed(near, users))
@@ -319,7 +320,7 @@ internal sealed class ValuesAtUses
 
         // (a loop comes after those around it: in one without calls, what they hold may still have a register)
         bool?[] isFull = new bool?[held.Length];
-        for (int loop = 0; loop < loops.Length; loop++)
+        for (int loop = 0; loop < loops.Count; loop++)
         {
             var (header, _, blocks) = loops[loop];
             var calls = TablesBeforeLoops.CallsOf(_function, header, blocks, frequencies);
