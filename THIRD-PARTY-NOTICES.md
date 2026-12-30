@@ -2,6 +2,12 @@
 
 Rilica is under the [MIT License](LICENSE). It has the following of others, under the terms given here.
 
+## musl
+
+`eng/musl/musl-1.2.6.tar.gz` is the unmodified [musl 1.2.6 source release](https://musl.libc.org/releases/musl-1.2.6.tar.gz).
+musl is licensed under the [MIT License](eng/musl/COPYRIGHT). The archive includes the full upstream `COPYRIGHT`
+file with contributor credits and additional notices. The build copies it to the root of the musl sysroot.
+
 ## Arm's description of the A64 instruction set
 
 `src/Rilica.AArch64/A64Encodings.g.cs`, and with it the assembly `Rilica.AArch64`, is derived from Arm's Architecture

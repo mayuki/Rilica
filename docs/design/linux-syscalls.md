@@ -8,9 +8,10 @@
 
 Programs that do not target WebAssembly—most target AArch64 Linux—are compiled for
 `aarch64-unknown-linux-musl` and linked with musl. `eng/musl/build.sh` builds the sysroot: headers, `crt1.o` (and
-`crt1-reactor.o` for libraries), and `libc.a` as a bitcode archive with one member per C file in musl 1.2.5. The
-sources are downloaded, verified against a hash in the script, and not stored in the repository. musl's `configure`
-and `Makefile` are not run; for the C files they only generate three headers and specify include directories.
+`crt1-reactor.o` for libraries), and `libc.a` as a bitcode archive with one member per C file. On each build the
+script verifies the SHA-256 digest of `eng/musl/musl-1.2.6.tar.gz` and unpacks it in the build directory.
+`RILICA_MUSL_SOURCE` can point to an unpacked tree of the same version instead. The script generates the three
+headers and sets the include paths directly, skipping musl's `configure` and `Makefile`.
 
 Files under `eng/musl/arch` and `eng/musl/src` replace musl's AArch64 assembly files of the same name with C
 implementations:
@@ -96,8 +97,8 @@ wasi-libc.
 ### The library of C++ (`eng/libcxx`)
 
 `eng/libcxx/build.sh` adds LLVM's `libc++` and `libc++abi` to the musl sysroot: `libc++.a` and `libc++abi.a` as bitcode
-archives, plus headers in `include/c++/v1`. Like `eng/musl/build.sh`, it fetches LLVM's sources without running CMake,
-generating only `__config_site` and compiling each source file directly.
+archives, plus headers in `include/c++/v1`. The script fetches LLVM's sources, generates only `__config_site` and
+compiles each source file directly without running CMake.
 
 - **Clang version matching.** `libc++` supports its own Clang version and the two prior versions (e.g., `libc++` 22
   cannot be built by Clang 18). The script detects the active Clang major version (18 through 22) and builds the latest
