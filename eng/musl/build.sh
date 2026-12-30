@@ -2,7 +2,9 @@
 # Builds the C library that programs for AArch64 Linux are linked with: musl, as an archive of bitcode. It goes to
 # artifacts/musl-sysroot/aarch64, where the tests look for it; RILICA_MUSL_SYSROOT names another for them.
 #
-#   eng/musl/build.sh
+#   eng/musl/build.sh [--index]
+#
+# --index also runs the Rilica CLI (RILICA can name the executable) to index libc.a.
 #
 # RILICA_MUSL_SOURCE names a tree of musl's sources that is there already; without it they are fetched. RILICA_CLANG
 # names the clang to use, and LLVM_AR the archiver.
@@ -22,6 +24,13 @@ if [ "${1:-}" = --compile ]; then
         -I"$here/arch/aarch64" -I"$RILICA_MUSL_TREE/arch/aarch64" -I"$RILICA_MUSL_TREE/arch/generic" \
         -I"$4/internal" -I"$RILICA_MUSL_TREE/src/include" -I"$RILICA_MUSL_TREE/src/internal" \
         -I"$4/include" -I"$RILICA_MUSL_TREE/include" -c -emit-llvm -o "$4/$2" "$3"
+fi
+
+if [ "${1:-}" = --index ]; then
+    command -v "${RILICA:-rilica}" >/dev/null || {
+        echo "Set RILICA to the path of the rilica executable to build an index." >&2
+        exit 1
+    }
 fi
 
 version=1.2.5
@@ -194,5 +203,8 @@ for object in $objects; do
     cp "$work/$object.o" "$sysroot/lib/"
 done
 (cd "$work/lib" && "$archiver" rcS "$sysroot/lib/libc.a" *.o)
+if [ "${1:-}" = --index ]; then
+    "${RILICA:-rilica}" index "$sysroot/lib/libc.a"
+fi
 rm -rf "$work"
 echo "The sysroot is in $sysroot"

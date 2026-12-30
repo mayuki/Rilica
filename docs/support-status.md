@@ -23,6 +23,7 @@ this was found](#how-this-was-found) describes how to repeat that.
 | C | Yes | 128-bit atomics; floating-point rounding modes ([C, C++ and Rust](#c-c-and-rust)) |
 | C++ | Yes, for Linux | Exceptions for WebAssembly |
 | Rust | Yes, for Linux | Backtraces, and processes that need `fork` ([C, C++ and Rust](#c-c-and-rust)) |
+| [Archive indexes](usage.md#archive-indexes) | Regular AArch64 Linux bitcode archives | Thin and mixed archives use the ordinary reader. |
 | Vectors | Yes | Scalable vectors in the IR (SVE), and masked operations |
 | `arm_neon.h` | Yes | Four small extensions and three kinds of ciphers ([AArch64](#aarch64)) |
 | AArch64 assembly | Yes | 16-byte atomic operations; instructions that [the reported processor](design/aarch64.md#the-processor-that-a-program-finds) lacks |
