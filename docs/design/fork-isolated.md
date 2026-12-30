@@ -3,10 +3,12 @@
 The [experiment](../../eng/experiments/fork-isolated/README.md) ran PostgreSQL 16.6
 as a CIL server, serviced two simultaneous libpq connections, and recovered the
 committed data after a clean restart. It needed two application-specific entry
-points. Each guest process ran a single guest thread.
+points. PostgreSQL uses separate guest processes. A second test runs zstd
+1.5.7 in an isolated guest with a live pthread pool across a fork.
 
-This branch keeps the experiment out of the CLI, compiler, production syscall host
-and default build. Existing host-addressed applications keep the same code path.
+The experiment builds private copies of the compiler and syscall host. The
+CLI, production assemblies and default build are unchanged. Existing host-addressed
+applications keep the same code path.
 The stock [Linux syscall host](linux-syscalls.md) still reports `ENOSYS` for the
 clone operation used by musl's `fork`. Finding a reference to `fork` alone would be
 a poor reason to change a program's address model. It might never call the function.
@@ -50,6 +52,41 @@ dynamic allocas, variadic frames or all ABI argument shapes. It rejects several
 unsupported cases at build time. The path checks are diagnostics. They cannot establish that
 arbitrary IR is safe to replay. Use only trusted programs.
 
+## Several threads in one isolated guest
+
+[GuestThreads.cs](../../eng/experiments/fork-isolated/GuestThreads.cs) attaches
+one generated state per worker to the process's guarded linear memory. The
+threads share C globals, heap, descriptors and signal dispositions. Each gets a
+guest stack (at least 512 KiB), thread pointer, TLS block and signal mask. The
+host reserves guest stack and TLS storage before publishing the worker to musl
+and releases it when the worker finishes. The harness replaces musl's method
+address with a fixed token and exports its start routine. The host accepts only
+this token for the isolated thread entry.
+
+The private compiler enables atomic operations and exposes the initial TLS
+image, size and alignment. Each thread starts with a copy of that image. Its
+`llvm.threadlocal.address` adds the thread's offset to the template address.
+This covers the tested Clang output. Other ways to address TLS and arbitrary
+thread entry points still need validation.
+
+The main thread can fork while workers are alive. A worker holds a read lock
+while executing guest code, yields at host syscall checkpoints when a writer
+is waiting and releases the lock during a futex wait. Futex operations use a
+checked address in the shared allocation, whose base stays fixed. The main
+thread takes the write lock before copying memory and resource tables. The
+child starts with only the caller's stack, thread pointer, TLS offset and
+signal mask active. Musl runs the fork handlers on each side. Other workers
+resume only in the parent.
+
+If the writer cannot acquire the lock within 500 ms, the bridge returns
+`EAGAIN`. A long computation without a checkpoint or a blocking host call can
+cause this. The timeout applies to acquiring the lock. It does not bound time
+spent in musl or in application fork handlers. A worker cannot initiate replay.
+The harness cannot repair application locks held by threads absent in the child.
+The multithreaded tests use a short child path ending in `_exit`. Only the
+parent reuses the pool. Process-shared futex waits across different virtual addresses and
+fully general thread cancellation remain unverified.
+
 ## A separate process view over shared resources
 
 [Program.cs](../../eng/experiments/fork-isolated/Program.cs) coordinates guest
@@ -63,10 +100,16 @@ versions in this checkout.
 | Open files | Each child gets an independent descriptor table, close-on-exec bits and working directory. Aliases share the file position. Parent, child and parent wrote `ABC` in sequence, including a duplicate at FD 44. |
 | Pipes and sockets | Duplicating each endpoint before returning to the parent prevents premature EOF or `EPIPE`. Tests exercised `dup2`, redirected stdout, `socketpair`, independent close and EOF. They also passed with Rilica's emulated descriptors forced on Linux. |
 | Private and shared memory | Private writes stayed local. A child write to shared pages changed the parent's value from 1 to 9. A shared file mapping remained usable after closing the FD. A private unlinked backing file gives anonymous shared pages a second mapping at the same guest offset. |
-| System V segments | A child could look up a pre-existing key, attach, and write a value visible to the parent. The key and attachment metadata are snapshots. Creation and removal across live processes are not coordinated. |
-| Signals and wait | Guest PIDs, signal dispositions and masks, a child-local signalfd queue, limited session and parent-death signal support, `SIGUSR1`, `SIGCHLD` and `waitpid` with `WNOHANG` cover the tested paths. Existing epoll registrations, signal deaths, orphan handling and general process groups remain incomplete. |
+| System V segments | One registry per guest process tree owns keys, IDs and backing files. Each process tracks its own attachments. A child inherited writable and read-only views. A sibling attached by key to a segment created after both processes forked. `IPC_RMID` releases the key immediately. The last detach releases the removed segment. |
+| Event and signal descriptors | Duplicates of an `eventfd` share a semaphore counter. A `signalfd` shares its mask and `O_NONBLOCK` across duplicates and children. Each process has a separate readiness counter observing its own pending signals. The test checks `poll`, changes the mask through a duplicate and closes it. |
+| Signals and wait | The child inherits dispositions and the calling thread's mask. It starts with no pending signals. The bridge publishes the PID before returning to the parent so an immediate `kill` reaches the child. Tests cover `SIGUSR1`, `SIGUSR2`, `SIGCHLD`, session and parent-death settings, and `WNOHANG`. When two threads wait for one child, only one receives its status. The other gets `ECHILD`. |
 
-Shared mappings here require intact read/write ranges and a compatible host page
+Existing epoll registrations, process-local stream channels, signal deaths,
+orphan handling and general process groups remain incomplete. System V IPC is
+local to the guest tree. It does not connect independent harness runs or native
+processes and implements a subset of permission and control operations.
+
+Shared mappings here require readable ranges and a compatible host page
 size. File mappings use Linux descriptor duplication. Partial unmaps, protection
 changes and unreadable pages during a full snapshot need more work. Memory use
 grows with the number and size of snapshots. A large guest can exhaust memory.
@@ -79,9 +122,10 @@ The stock executable in either address model answered `SELECT 40+2` in single-us
 mode. In server mode it opened the Unix socket, then failed to start the
 checkpointer, background writer and startup process because syscall 220 returned
 `ENOSYS`. After the first three children resumed, the next failures were `setsid`
-and `prctl(PR_SET_PDEATHSIG)`. A run with System V dynamic shared memory also
-failed to look up a segment. The working configuration used POSIX dynamic shared
-memory and shared file mappings.
+and `prctl(PR_SET_PDEATHSIG)`. The original per-process System V tables
+also failed to find a dynamically created segment. With the shared registry,
+the following server checks passed with both `dynamic_shared_memory_type=posix`
+and `dynamic_shared_memory_type=sysv`, each starting from a fresh cluster.
 
 Even the first "ready to accept connections" message was insufficient. Replaying
 the original startup call chain failed for the WAL writer started by the child-exit
@@ -117,8 +161,9 @@ sustained load and production defaults remain untested.
 
 ## Costs when the process never forks
 
-The measurements used the source tree of `284f2d2`, musl 1.2.6, Clang 19.1.7
-targeting AArch64 Linux, and .NET 10.0.16 on Linux x86-64 with two CPU slots and
+The original measurements predate the pthread changes. They used the source
+tree of `284f2d2`, musl 1.2.6, Clang 19.1.7 targeting AArch64 Linux,
+and .NET 10.0.16 on Linux x86-64 with two CPU slots and
 4 KiB pages. The [workload](../../eng/experiments/fork-isolated/cases/ordinary.c)
 was compiled at `-O2`. A volatile condition kept the fork branch present and
 false. zlib came from a separate, untransformed archive.
@@ -144,17 +189,40 @@ fork branch still cost 0.808 ms extra per million calls (+42.9%). Limiting the
 transformed region matters even when the branch is cold. A production design
 should preserve the existing host path and make this behavior opt-in.
 
+The same workload after adding pthreads gave these medians, again in milliseconds.
+No workers run during this measurement.
+
+| Configuration | 5M leaf calls | 1M calls with a fork branch | zlib 1.3.1, 32 × 64 KiB |
+|---|---:|---:|---:|
+| Stock CLI, host | 7.829 | 1.603 | 50.705 |
+| Stock CLI, isolated | 7.818 | 1.849 | 61.867 |
+| Experimental runner, isolated, no transformation | 7.703 | 2.412 | 62.706 |
+| Same runner, managed entry and exit tracking | 7.765 | 10.697 | 62.598 |
+| Same runner, guest flag and selective spills | 7.683 | 3.105 | 63.032 |
+
+Within the new runner, turning on the fork pass added 0.693 ms per million
+calls to the short function (+28.7%). The zlib difference (+0.5%) fell within
+the spread of the samples. Even with the pass disabled, the short function
+took 2.412 ms compared with 1.849 ms in stock isolated mode. This comparison
+includes changes to code generation, linking and the runner. It does not
+isolate the cost of any one change or measure contention during a fork.
+
 ## Validation and remaining work
 
-The harness compares 11 C examples with GCC across five Clang configurations
-(55 comparisons). Four use `-O0` through `-O3` with inlining and sibling calls
-disabled, plus a normal `-O2` build. It also checks rejection of a function-pointer
-fork, the emulated descriptor path and the known threading limitation.
+The harness compares 17 C examples with GCC across five Clang configurations
+(85 comparisons). Four use `-O0` through `-O3` with inlining and sibling calls
+disabled, plus a normal `-O2` build. It also checks rejection of an indirect
+fork, the emulated descriptor path, threads without the fork pass, and recovery
+after refusing a snapshot while a worker spins without making syscalls.
 
-`pthread_create` and join worked in stock host mode. In isolated mode
-`pthread_create` returned `EAGAIN` (11), including in the experimental runner.
-The calling thread's TLS value and the three atfork handlers survived the test.
-Concurrent guest processes do not establish that a multithreaded guest can fork.
-That requires per-thread stack and TLS state, coordination of memory snapshots
-with other threads, and rules for locks held by threads absent in the child.
+The stock host model runs pthreads. Stock isolated mode returned `EAGAIN` from
+`pthread_create`. In the experiment four workers used distinct thread IDs, TLS
+addresses, `errno` values and signal masks separate from the main thread's.
+They waited on a condition variable during fork, then completed 2,000 updates
+under a mutex and joined. Another case exercised all three atfork handlers.
+The [zstd test](../../eng/experiments/fork-isolated/cases/zstd-workers.c)
+built unmodified multithreaded library sources, compressed and decompressed
+4 MiB, forked with a live three-worker pool, then repeated the round trip in
+the parent with the same pool. Both outputs matched the inputs byte for byte.
+
 Valkey BGSAVE, Windows and macOS remain unverified.

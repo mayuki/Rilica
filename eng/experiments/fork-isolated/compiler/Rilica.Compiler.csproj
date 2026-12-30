@@ -1,0 +1,9 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../work/compiler/**/*.cs" />
+    <Reference Include="$(CLI)/Rilica.IR.dll;$(CLI)/Rilica.Linker.dll;$(CLI)/Microsoft.Extensions.Logging.Abstractions.dll" />
+  </ItemGroup>
+</Project>

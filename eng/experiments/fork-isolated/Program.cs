@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Reflection;
 using Rilica.LinuxSyscalls;
@@ -25,10 +26,10 @@ if (args.Length < 2 || args[0] != "run")
 }
 return Bridge.Run(Assembly.LoadFrom(args[1]), args[1..]);
 
-public static class Bridge
+public static partial class Bridge
 {
     readonly record struct Frame(int Id, long Address, int Site);
-    sealed class Process(int pid, int ppid, LinearMemory memory, Frame[]? path = null) : IDisposable
+    sealed partial class Process(int pid, int ppid, LinearMemory memory, Frame[]? path = null) : IDisposable
     {
         public readonly int Pid = pid, Parent = ppid;
         public readonly LinearMemory Mem = memory;
@@ -39,7 +40,8 @@ public static class Bridge
         public Frame[]? Saved = path;
         public readonly List<Frame> Active = new();
         // Tasks own their own memory. Reaping only needs their final status.
-        public readonly Dictionary<int, Task<int>> Children = new();
+        public readonly ConcurrentDictionary<int, Task<int>> Children = new();
+        public readonly TaskCompletionSource Started = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public long ForkBegin, LeafSP;
         public (MethodInfo Entry, object Argument)? Boundary;
         public int Depth;
@@ -53,7 +55,7 @@ public static class Bridge
         }
     }
 
-    static readonly System.Collections.Concurrent.ConcurrentDictionary<int, Process> live = new();
+    static readonly ConcurrentDictionary<int, Process> live = new();
     static int lastPid = 100;
     [ThreadStatic] static Process current = null!;
     static readonly string? rootDirectory = Environment.GetEnvironmentVariable("FORKLAB_DIR");
@@ -77,6 +79,7 @@ public static class Bridge
         Type module = user.GetType("Guest.Module", true)!;
         Type exports = user.GetType("Guest.Exports", true)!;
         sp = user.GetType("Guest.State", true)!.GetField("__stack_pointer")!;
+        ConfigureThreads(module, sp.DeclaringType!, exports);
         attach = module.GetMethod("Attach")!;
         auxiliary = exports.GetMethod("poc_aux");
         connection = exports.GetMethod("poc_conn");
@@ -99,6 +102,7 @@ public static class Bridge
             host.HasNetwork = true;
             host.EnvironmentVariables["LC_ALL"] = "C";
         }
+        EnableThreads(root);
         host.Arguments.AddRange(args);
         // Test harness only: deliver a fast-shutdown request to the virtual
         // postmaster, never to an OS process or process group.
@@ -123,6 +127,8 @@ public static class Bridge
 
     static void CheckFinished(Process p)
     {
+        p.Running.Signal();
+        p.Running.Wait();
         lock (p.Gate)
         {
             p.Done = true;
@@ -208,6 +214,13 @@ public static class Bridge
         }
         if (Volatile.Read(ref lastPid) >= 164) throw new NotSupportedException("fork outside main or too many children");
         if (auxiliary != null && p.Boundary == null) return -38;
+        if (worker != null || !p.Host.Snapshot.TryEnterWriteLock(500)) return -11;
+        try { return ForkStopped(p); }
+        finally { p.Host.Snapshot.ExitWriteLock(); }
+    }
+
+    static long ForkStopped(Process p)
+    {
         if (timed) p.ForkBegin = Stopwatch.GetTimestamp();
         Frame[] path = p.Active.Select(f => f with { Site = p.Mem.ReadInt32(f.Address) }).ToArray();
         long begin = Stopwatch.GetTimestamp();
@@ -221,11 +234,14 @@ public static class Bridge
         child.SessionId = p.SessionId;
         if (trace || timed) Console.Error.WriteLine(FormattableString.Invariant(
             $"fork parent={p.Pid} child={child.Pid} legacy_frames={path.Length} bytes={count} snapshot_ms={ms:F3}"));
+        child.MainTP = (long)pointer.GetValue(p.State)!;
+        child.MainDelta = p.MainDelta;
         child.Minimum = p.Minimum;
         child.Host = new LinuxSyscallHost(child.Mem, child.Minimum);
         try
         {
             if (Environment.GetEnvironmentVariable("FORKLAB_PORTABLE") == "1") child.Host.UsePortableDescriptors();
+            EnableThreads(child);
             child.Host.HasNetwork = p.Host.HasNetwork;
             child.Host.Inherit(p.Host);
         }
@@ -235,13 +251,21 @@ public static class Bridge
             child.Dispose();
             throw;
         }
-        p.Children.Add(child.Pid, Task.Factory.StartNew(() =>
+        var task = Task.Factory.StartNew(() =>
         {
             try { return RunChild(child); }
-            catch (Exception ex) { Console.Error.WriteLine($"child {child.Pid}: {ex}"); throw; }
+            catch (Exception ex)
+            {
+                child.Started.TrySetException(ex);
+                Console.Error.WriteLine($"child {child.Pid}: {ex}");
+                throw;
+            }
         },
-            CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default));
-        _ = p.Children[child.Pid].ContinueWith(t =>
+            CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+        // The PID is usable by kill immediately on return from fork.
+        child.Started.Task.GetAwaiter().GetResult();
+        if (!p.Children.TryAdd(child.Pid, task)) throw new InvalidOperationException("duplicate PID");
+        _ = task.ContinueWith(t =>
         {
             lock (p.Gate)
             {
@@ -261,12 +285,15 @@ public static class Bridge
             using var host = child.Host;
             child.State = Invoke(attach, child.Mem);
             sp.SetValue(child.State, child.EntrySP);
+            pointer.SetValue(child.State, child.MainTP);
+            tlsDelta.SetValue(child.State, child.MainDelta);
             if (replay != null && child.Saved!.Length == 0) Invoke(replay, 1, child.State);
             int rc = host.Run(_ =>
             {
                 host.BindGuest(child.Pid);
-                live[child.Pid] = child;
                 host.BindSignalFiles();
+                live[child.Pid] = child;
+                child.Started.SetResult();
                 if (child.Boundary is { } boundary)
                 {
                     Invoke(boundary.Entry, boundary.Argument, child.State);
@@ -285,22 +312,25 @@ public static class Bridge
     {
         if (options is not (0 or 1) || usage != 0 || pid == 0 || pid < -1) return -22;
         Process parent = current;
-        if (pid == -1)
+        bool any = pid == -1;
+        int rc;
+        while (true)
         {
-            if (parent.Children.Count == 0) return -10;
-            var ready = parent.Children.FirstOrDefault(pair => pair.Value.IsCompleted);
-            if (ready.Value == null)
+            Task<int> task;
+            if (any)
             {
-                if (options == 1) return 0;
-                var first = Task.WhenAny(parent.Children.Values).GetAwaiter().GetResult();
-                pid = parent.Children.First(pair => pair.Value == first).Key;
+                var children = parent.Children.ToArray();
+                if (children.Length == 0) return -10;
+                if (options == 1 && !children.Any(pair => pair.Value.IsCompleted)) return 0;
+                task = Task.WhenAny(children.Select(pair => pair.Value)).GetAwaiter().GetResult();
+                pid = children.First(pair => pair.Value == task).Key;
             }
-            else pid = ready.Key;
+            else if (!parent.Children.TryGetValue(pid, out task!)) return -10;
+            if (!task.IsCompleted && options == 1) return 0;
+            rc = task.GetAwaiter().GetResult();
+            if (parent.Children.TryRemove(pid, out _)) break;
+            if (!any) return -10; // another waiter reaped this child
         }
-        if (!parent.Children.TryGetValue(pid, out var task)) return -10;
-        if (!task.IsCompleted && options == 1) return 0;
-        int rc = task.GetAwaiter().GetResult();
-        parent.Children.Remove(pid);
         if (trace) Console.Error.WriteLine($"wait pid={pid} exit={rc}");
         if (status != 0) parent.Mem.WriteInt32(status, (rc & 255) << 8);
         // The cost sample has one child at a time and immediately waits.
@@ -332,7 +362,9 @@ public static class Bridge
 
     public static long __rilica_syscall(long n, long a, long b, long c, long d, long e, long f) => n switch
     {
-        96 or 172 or 178 => current.Pid,
+        172 => current.Pid,
+        long.MinValue + 2 => StackBounds(a),
+        long.MinValue + 3 => CreateWorker(a, b, c),
         157 when current.SessionId != current.Pid => current.SessionId = current.Pid,
         157 => -1,
         156 when a == 0 || a == current.Pid => current.SessionId,
@@ -341,6 +373,6 @@ public static class Bridge
         129 when a != current.Pid => Send(current.Pid, a, b),
         173 => current.Parent,
         260 => Wait((int)a, b, (int)c, d),
-        _ => SyscallImports.__rilica_syscall(n, a, b, c, d, e, f)
+        _ => CallHost(n, a, b, c, d, e, f)
     };
 }

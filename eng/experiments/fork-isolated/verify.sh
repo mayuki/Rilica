@@ -2,12 +2,12 @@
 source ./setup.sh
 ulimit -c 0
 ./build
-dotnet build -c Release -p:RunOnly=true -p:UseSharedCompilation=false -p:IntermediateOutputPath=obj/runonly/ -o "$PWD/work/runner" -v:q
+dotnet build -m:1 -c Release -p:RunOnly=true -p:UseSharedCompilation=false -p:IntermediateOutputPath=obj/runonly/ -o "$PWD/work/runner" -v:q
 runner="$PWD/work/runner/ForkLab.dll"
 say() { printf '%s\n' "$*" | tee -a work/report.txt; }
 : > work/report.txt
-for t in basic nested tree snapshot returns cost files notify shared segments filemap; do
-   gcc -O2 -Wall cases/$t.c -o work/$t.native
+for t in basic nested tree snapshot returns cost files events notify shared segments filemap threads workers waiters ipc signalfiles; do
+   gcc -O2 -Wall -pthread cases/$t.c -o work/$t.native
    native=$(mktemp -d -p work)
    (cd "$native"; timeout 15 ../$t.native token) >work/$t.expected
    for opt in 0 1 2 3 2-default; do
@@ -33,15 +33,19 @@ clang "${ccargs[@]}" -O1 cases/indirect.c -o work/indirect.bc
 if ./lab build "$S" work/root.bc work/indirect.bc work/indirect.dll 2>work/indirect.link;then exit 1;fi
 grep -q 'indirect call' work/indirect.link
 say "indirect PASS (rejected at build time)"
-for t in files notify; do
+for t in files events notify signalfiles; do
     dir=$(mktemp -d -p work)
     FORKLAB_DIR="$PWD/$dir" FORKLAB_PORTABLE=1 timeout 20 dotnet "$runner" run work/$t-O2-default.dll >work/portable-$t.out
     diff -u work/$t.expected work/portable-$t.out
     say "$t portable PASS"
 done
-clang "${ccargs[@]}" -O2 cases/threads.c -o work/threads.bc
-./lab build "$S" work/root.bc work/threads.bc work/threads.dll
-timeout 20 dotnet "$runner" run work/threads.dll > work/threads.out
-grep -q 'pthread_create=11 atfork=0 tls=7' work/threads.out
-grep -q 'parent=12 child_status=0 thread_ok=0' work/threads.out
-say 'threads: atfork + TLS PASS, pthread_create EAGAIN (known limitation)'
+clang "${ccargs[@]}" -O2 -DNO_FORK cases/workers.c -o work/pool.bc
+FORKLAB_PASS=none ./lab build "$S" work/root.bc work/pool.bc work/pool.dll 2>work/pool.link
+timeout 20 dotnet "$runner" run work/pool.dll >work/pool.out
+diff -u work/workers.expected work/pool.out
+say "workers PASS (no fork transformation)"
+clang "${ccargs[@]}" -O2 cases/busy.c -o work/busy.bc
+./lab build "$S" work/root.bc work/busy.bc work/busy.dll 2>work/busy.link
+timeout 20 dotnet "$runner" run work/busy.dll >work/busy.out
+grep -q 'snapshot refused, retry after join OK' work/busy.out
+say "busy PASS (EAGAIN and retry)"

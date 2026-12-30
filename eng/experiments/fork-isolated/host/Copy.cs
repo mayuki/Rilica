@@ -2,25 +2,55 @@ namespace Rilica.LinuxSyscalls;
 
 public sealed partial class LinuxSyscallHost
 {
-    readonly List<(int Fd, ulong Mask, int Flags)> pendingSignals = new();
+    // dup and fork share the mask and O_NONBLOCK, but readiness and consumption
+    // belong to the reading thread group. Never call Tell under the mask lock.
+    sealed class SignalFile(ulong initial, bool nonBlocking)
+    {
+        readonly HashSet<SignalQueue> queues = [];
+        public volatile bool NonBlocking = nonBlocking;
+        ulong value = initial;
+        public ulong Value => Volatile.Read(ref value);
+        public void Add(SignalQueue queue) { lock (queues) queues.Add(queue); }
+        public void Remove(SignalQueue queue) { lock (queues) queues.Remove(queue); }
+        public void Change(ulong signals)
+        {
+            SignalQueue[] snapshot;
+            lock (queues)
+            {
+                Volatile.Write(ref value, signals);
+                snapshot = [.. queues];
+            }
+            foreach (var queue in snapshot) queue.Tell(0);
+        }
+    }
 
-    // A signalfd must read from the child's thread group. This subset
-    // creates a new queue for each entry; it does not recreate epoll watches.
+    readonly List<(int Fd, SignalFile Shared)> pendingSignals = new();
+
+    // Bind after Run has installed the child thread group.
     public void BindSignalFiles()
     {
-        foreach (var (fd, mask, flags) in pendingSignals)
+        Dictionary<SignalFile, SystemDescriptor> bound = [];
+        foreach (var (fd, shared) in pendingSignals)
         {
-            if (SystemDescriptors.CreateCounter(0, flags, out var counter) < 0) throw new IOException("counter");
+            if (bound.TryGetValue(shared, out var first))
+            {
+                if (Another(first, out var other) < 0) throw new IOException("signalfd alias");
+                _descriptors[fd] = other;
+                continue;
+            }
+            if (SystemDescriptors.CreateCounter(0, (int)OpenNonBlocking, out var counter) < 0) throw new IOException("counter");
             if (counter!.Duplicate(out var own) < 0)
             {
                 counter.Close();
                 throw new IOException("signal counter dup");
             }
-            Keep(mask);
-            var queue = new SignalQueue(this, own, CurrentSignals.Group, mask);
+            Keep(shared.Value);
+            var queue = new SignalQueue(this, own, CurrentSignals.Group, shared);
             System.Collections.Immutable.ImmutableInterlocked.Update(ref _signalQueues,
                 static (queues, queue) => queues.Add(queue), queue);
-            _descriptors[fd] = new SystemDescriptor(counter, signals: queue);
+            shared.Add(queue);
+            queue.Tell(0);
+            _descriptors[fd] = bound[shared] = new SystemDescriptor(counter, signals: queue);
         }
         pendingSignals.Clear();
     }
@@ -30,6 +60,7 @@ public sealed partial class LinuxSyscallHost
     {
         _processId = pid;
         guest = CurrentSignals.Group;
+        _segments ??= new FamilySegments(this, (LinearProgramMemory)_memory);
     }
     public bool SendGuest(int sender, int signal)
     {
@@ -53,7 +84,7 @@ public sealed partial class LinuxSyscallHost
         lock (parent._lock)
         {
             ((LinearProgramMemory)_memory).CopyLayout((LinearProgramMemory)parent._memory);
-            if (parent._segments is OwnSegments existing) ((OwnSegments)Segments).ImportExisting(existing);
+            _segments = new FamilySegments(this, (LinearProgramMemory)_memory, (FamilySegments)parent.Segments);
             for (int i = 1; i <= SignalSet.Count; ++i) _signalActions[i] = parent._signalActions[i];
             _blockedAtStart = parent.CurrentSignals.Mask;
             RootDirectory = parent.RootDirectory;
@@ -65,9 +96,8 @@ public sealed partial class LinuxSyscallHost
             {
                 switch (open)
                 {
-                    case SystemDescriptor { Signals: { } queue } signal:
-                        if (signal.Underlying.GetFlags() is < 0) throw new IOException("signalfd flags");
-                        pendingSignals.Add((_descriptors.Count, queue.Signals, (int)(signal.Underlying.GetFlags() & OpenNonBlocking)));
+                    case SystemDescriptor { Signals: { } queue }:
+                        pendingSignals.Add((_descriptors.Count, queue.Shared));
                         _descriptors.Add(null);
                         break;
                     case StreamDescriptor { Channel: not null }:

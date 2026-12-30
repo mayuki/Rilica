@@ -9,7 +9,7 @@ enable it.
 ## Build and check
 
 Use Linux x86-64 with 4 KiB pages, the .NET 10 SDK (runtime 10.0.16 or later),
-Clang and LLVM 19, GCC, Bash and GNU userland tools. Make sure `clang`, `llvm-ar`,
+Clang and LLVM 19, GCC, Python 3, Bash and GNU userland tools. Make sure `clang`, `llvm-ar`,
 `llvm-dis`, `llvm-as` and `llvm-link` are on PATH. Start at the repository root.
 
 ```bash
@@ -22,8 +22,8 @@ cd eng/experiments/fork-isolated
 Run the commands below from this directory. `setup.sh` locates the CLI and sysroot
 in the checkout. Set `CLI` to the directory containing `rilica` and `S` to the sysroot
 to override them. The scripts use `work/` for generated files. `./build` prepares
-the experimental syscall host and builds the harness. `./verify.sh` also builds a
-runner that does not load LLVM, compares native and CIL executions, and writes
+private copies of the compiler and syscall host and builds the harness.
+`./verify.sh` also builds a runner that does not load LLVM, compares native and CIL executions, and writes
 `work/report.txt`. For example, inspect the nested call trace with
 
 ```bash
@@ -42,6 +42,25 @@ the tests. The input must contain a supported path from `main` to `fork`.
 )
 ```
 
+## Run multithreaded guests
+
+`./verify.sh` compares guest pthreads with native execution, including a fork
+while four workers wait on a condition variable. It also checks that a busy
+worker can cause a temporary `EAGAIN` and that a later fork succeeds. For an
+application that never calls fork, skip the IR transformation with
+`FORKLAB_PASS=none ./lab build ...`. See the `pool.bc` example in `verify.sh`.
+
+To test an existing library, use an unpacked zstd 1.5.7 source tree.
+
+```bash
+ZSTD=/absolute/path/to/zstd-1.5.7 ./zstd.sh
+```
+
+The script builds the same portable C sources with `ZSTD_MULTITHREAD` for the
+guest and native Linux. The test compresses and verifies 4 MiB twice, reusing
+a three-worker pool in the parent after a fork between the two operations. The
+child reads the snapshot and exits. Only the parent uses the existing pool.
+
 ## Run the PostgreSQL experiment
 
 Use an unprivileged account, a checkout with no spaces in its path, and a writable
@@ -55,9 +74,12 @@ export PG_SOURCE=/absolute/path/to/postgresql-16.6.tar.bz2
 export G="$PWD/work/pgbuild"
 ./pgtest/prepare
 ./pgtest/run
+DSM=sysv ./pgtest/run
 ```
 
 `G` must name a new directory for the build. Keep its value for subsequent runs.
+Each run creates a new cluster. The default `DSM=posix` and `DSM=sysv` select
+PostgreSQL's dynamic shared memory implementation.
 Set `LLD` if the linker has a versioned name. Configure uses a temporary relocatable
 musl object for cross-link probes. The final program uses Rilica's bitcode sysroot.
 The build also produces a native `initdb` and matching bootstrap backend for making

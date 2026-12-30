@@ -20,7 +20,7 @@ int main(void) {
     pthread_t t;
     void *ret=0;
     tls=7;
-    int rc=pthread_create(&t,0,worker,&t);
+    int rc=pthread_create(&t,0,worker,&done);
     if(!rc) while(!atomic_load(&ready)) usleep(1000);
     int reg=pthread_atfork(before,parent,child);
     printf("pthread_create=%d atfork=%d tls=%d\n",rc,reg,tls);

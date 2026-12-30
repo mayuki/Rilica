@@ -8,8 +8,8 @@
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
   </PropertyGroup>
   <ItemGroup>
-    <Compile Include="$(R)/src/Rilica.LinuxSyscalls/*.cs" Exclude="$(R)/src/Rilica.LinuxSyscalls/LinuxSyscallHost.Files.cs;$(R)/src/Rilica.LinuxSyscalls/LinearProgramMemory.cs;$(R)/src/Rilica.LinuxSyscalls/SharedSegments.cs" />
-    <Compile Include="../work/Files.cs;../work/Memory.cs;../work/SharedSegments.cs"/>
+    <Compile Include="$(R)/src/Rilica.LinuxSyscalls/*.cs" Exclude="$(R)/src/Rilica.LinuxSyscalls/LinuxSyscallHost.Files.cs;$(R)/src/Rilica.LinuxSyscalls/LinearProgramMemory.cs;$(R)/src/Rilica.LinuxSyscalls/LinuxSyscallHost.cs;$(R)/src/Rilica.LinuxSyscalls/LinuxSyscallHost.StartedThreads.cs;$(R)/src/Rilica.LinuxSyscalls/LinuxSyscallHost.Threads.cs;$(R)/src/Rilica.LinuxSyscalls/LinuxSyscallHost.SignalDescriptors.cs" />
+    <Compile Include="../work/Files.cs;../work/Memory.cs;../work/LinuxSyscallHost*.cs"/>
     <Reference Include="$(CLI)/Rilica.Runtime.dll" />
   </ItemGroup>
 </Project>

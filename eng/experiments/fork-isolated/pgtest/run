@@ -2,6 +2,8 @@
 source ./setup.sh
 ulimit -c 0
 export G="${G:-$PWD/work/pgbuild}"
+DSM=${DSM:-posix}
+case "$DSM" in posix|sysv) ;; *) echo "expected DSM=posix or DSM=sysv" >&2; exit 2 ;; esac
 dir=$(mktemp -d -p "${PG_TMP:-$G}")
 mkdir -p "$G/prefix/lib/postgresql"
 # Keep the absolute socket path below Linux's 107-byte limit.
@@ -12,7 +14,7 @@ chmod +x "$bin"
 "$G/native/bin/initdb" -D "$dir/db" --no-sync -A trust --locale=C -E UTF8 -U forktest >"$dir/initdb.log"
 cc -O2 pgtest/client.c -l:libpq.so.5 -o "$dir/client"
 options=(-D "$dir/db" -c shared_buffers=4MB -c max_connections=10 -c max_worker_processes=1 -c max_wal_senders=0
-    -c dynamic_shared_memory_type=posix -c autovacuum=off -c max_logical_replication_workers=0 -c listen_addresses= -k "$PGHOST" -p 59377)
+    -c dynamic_shared_memory_type="$DSM" -c autovacuum=off -c max_logical_replication_workers=0 -c listen_addresses= -k "$PGHOST" -p 59377)
 export FORKLAB_DIR=/ FORKLAB_PG=1 FORKLAB_MIB=64 FORKLAB_TRACE=1
 export PGUSER=forktest PGDATABASE=postgres PGHOST PGPORT=59377
 mkdir -p work/evidence

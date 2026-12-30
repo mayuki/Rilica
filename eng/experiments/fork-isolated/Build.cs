@@ -17,11 +17,12 @@ static class Build
 
         var link = new LinkOptions { AddressModel = AddressModel.Isolated };
         if (Environment.GetEnvironmentVariable("FORKLAB_PG") is "1" or "roots") link.DefaultStackSize = 8 << 20;
-        link.Exports.AddRange(["_start_c", "poc_app", "exit", "poc_set_replay"]);
+        link.Exports.AddRange(["_start_c", "poc_app", "exit", "poc_set_replay", "poc_thread_start"]);
         if (Environment.GetEnvironmentVariable("FORKLAB_PG") == "roots")
             link.Exports.AddRange(["poc_aux", "poc_conn"]);
         var linker = new Linker(link);
         linker.Add(app);
+        linker.Add(ModuleLoader.Load(Path.Combine(Path.GetDirectoryName(root)!, "pthread.o")));
         linker.Add(ModuleLoader.Load(root));
         linker.Add(ModuleLoader.Load(Lib("crt1.o")));
         void AddArchive(string path)
@@ -46,6 +47,7 @@ static class Build
         {
             AssemblyName = Path.GetFileNameWithoutExtension(output),
             Namespace = "Guest",
+            Atomics = true,
             StateMode = StateMode.Instance
         };
         options.ImportBindings["env"] = new ImportBinding("ForkLab", "Bridge");
