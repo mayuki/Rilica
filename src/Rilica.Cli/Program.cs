@@ -14,6 +14,26 @@ if (args.Length > 0 && args[0] == "ld")
 
 var root = new RootCommand("Rilica: LLVM IR to CIL");
 
+// ---- index ----
+var archivePath = new Argument<string>("archive") { Description = "A regular archive of AArch64 Linux bitcode" };
+var index = new Command("index", "Write a .rilica-index file beside an archive for subsequent compilations") { archivePath };
+index.SetAction(result =>
+{
+    string path = result.GetRequiredValue(archivePath);
+    try
+    {
+        ArchiveIndex.Create(path);
+        return 0;
+    }
+    catch (Exception e) when (e is IOException or UnauthorizedAccessException or LinkException or Rilica.Llvm.ModuleLoadException
+        or FormatException or OverflowException or ArgumentException)
+    {
+        Console.Error.WriteLine($"rilica: error: {path}: {e.Message}");
+        return 1;
+    }
+});
+root.Add(index);
+
 // ---- inspect ----
 var inspectInputs = new Argument<string[]>("inputs") { Description = "Bitcode files, IR as text, or archives of them", Arity = ArgumentArity.OneOrMore };
 var inspect = new Command("inspect", "Count what the IR of a program is made of") { inspectInputs };
@@ -49,6 +69,7 @@ var unusedLowMemory = new Option<long?>("--unused-low-memory") { Description = "
 var wholeFunctions = new Option<bool>("--whole-functions") { Description = "Compile every function as one method, also one that is then more than the JIT optimizes" };
 var noInlining = new Option<bool>("--no-inlining") { Description = "Leave it to the JIT which functions it inlines: no function's method says to inline it or not to (those of the parts of a function that is too large for one do)" };
 var maxMemory = new Option<long?>("--max-memory") { Description = "The most memory the program may be given, in bytes (default: what the link said, or any amount). With 4294967296 (4 GiB) or less, a program of 64-bit pointers takes the low 32 bits of a pointer for the address and applies no mask: it is faster, and refuses a memory of more" };
+var noArchiveIndex = new Option<bool>("--no-archive-index") { Description = "Ignore adjacent .rilica-index files and parse every archive member" };
 var lto = new Option<bool>("--lto") { Description = "Link-time optimization: LLVM links the modules that are certainly of the program (the objects, and the archives given whole) into one and runs the passes of -O2 over it before the program is compiled, so that a function is inlined into its callers in other modules. Fewer instructions run; the compilation takes longer and makes more code" };
 var host = new Option<string?>("--host") { Description = "rilica (default): an assembly for a host of Rilica's runtime; rulidot: one that Rulidot's host starts (with --rulidot-runtime)" };
 var rulidotRuntime = new Option<string?>("--rulidot-runtime") { Description = "The Rulidot.Runtime.dll the assembly is for: its host takes an assembly of that build of its runtime only" };
@@ -65,7 +86,7 @@ var verbose = new Option<bool>("--verbose", "-v") { Description = "Say what is d
 var compile = new Command("compile", "Link modules of LLVM IR and compile them to an assembly")
 {
     inputs, output, wholeArchives, script, exports, exportsIfDefined, exportAll, imports, references, staticLink, publicTypes, start, executable, main, hosted, callbackSlots, widestVector, assemblyName, @namespace, stateMode, addressModel, atomics, baseAddress, stackSize,
-    maxMemory, unusedLowMemory, noInlining, wholeFunctions, lto, host, rulidotRuntime, providers, customSections, unsupportedCalls, machineCode, missingMachineCode, machineCpu, debug, debugInlined, verbose,
+    maxMemory, unusedLowMemory, noInlining, wholeFunctions, lto, noArchiveIndex, host, rulidotRuntime, providers, customSections, unsupportedCalls, machineCode, missingMachineCode, machineCpu, debug, debugInlined, verbose,
 };
 compile.SetAction(result =>
 {
@@ -123,6 +144,7 @@ compile.SetAction(result =>
     request.Exports.AddRange(result.GetValue(exports) ?? []);
     request.ExportsIfDefined.AddRange(result.GetValue(exportsIfDefined) ?? []);
     request.MaxMemory = result.GetValue(maxMemory) ?? request.MaxMemory;
+    request.UseArchiveIndexes = !result.GetValue(noArchiveIndex);
     request.LinkedPasses = result.GetValue(lto) ? Rilica.Llvm.ModuleLoader.DefaultPasses : null;
 
     if (result.GetValue(machineCode) is { } machineCodeMode)

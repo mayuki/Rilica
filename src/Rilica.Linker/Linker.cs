@@ -118,7 +118,7 @@ public sealed class Linker
     private readonly LinkOptions _options;
     private readonly ILogger _logger;
     private readonly List<Module> _modules = [];
-    private readonly List<List<Module>> _archives = [];
+    private readonly List<ArchiveCandidate> _archiveMembers = [];
     private readonly HashSet<Module> _members = [];
 
     /// <summary>For the assembly of a module that is a module of its own here, the one that it is a part of.</summary>
@@ -258,7 +258,52 @@ public sealed class Linker
     /// than the program's is as if it were not there, and one that is for the program's comes before those that are for any.
     /// </summary>
     public void AddArchive(IEnumerable<Module> members) =>
-        _archives.Add([.. members.Where(IsForThisModel).OrderBy(static member => ModelOf(member) is null)]);
+        AddIndexedArchive(members.Select(static module => new ArchiveCandidate(module)));
+
+    /// <summary>The linker can select a member from its definitions and address model alone.</summary>
+    public sealed class ArchiveCandidate
+    {
+        private readonly Func<Module>? _read;
+        private Module? _module;
+
+        public ArchiveCandidate(Module module)
+        {
+            _module = module;
+            Model = ModelOf(module);
+            Definitions = DefinitionsOf(module);
+        }
+
+        /// <summary>Supply metadata recorded from the same module and reader options, in archive order.</summary>
+        public ArchiveCandidate(AddressModel? model, IReadOnlyList<string> definitions, Func<Module> read)
+        {
+            Model = model;
+            Definitions = definitions;
+            _read = read;
+        }
+
+        public AddressModel? Model { get; }
+        public IEnumerable<string> Definitions { get; }
+        public bool IsLoaded => _module is not null;
+
+        internal Module Load() => _module ??= _read!();
+    }
+
+    private static IEnumerable<string> DefinitionsOf(Module module)
+    {
+        var values = module.AssemblyPart is { } part ? AllValues(module).Concat(AllValues(part)) : AllValues(module);
+        foreach (var value in values)
+        {
+            if (IsSymbol(value) && !value.IsDeclaration && value.Linkage != Linkage.AvailableExternally)
+            {
+                yield return value.Name!;
+            }
+        }
+    }
+
+    /// <summary>Keep archive order within each group of candidates, including those with the same file name.</summary>
+    public void AddIndexedArchive(IEnumerable<ArchiveCandidate> members) =>
+        _archiveMembers.AddRange(members.Where(m => m.Model is null || m.Model == _options.AddressModel)
+            .OrderBy(static m => m.Model is null));
 
     public LinkedProgram Link()
     {
@@ -581,19 +626,16 @@ public sealed class Linker
 
     private void ExtractArchiveMembers()
     {
-        var members = _archives.SelectMany(static a => a).ToList();
+        var members = _archiveMembers;
 
         // A name that members of two archives define is taken from the first of them, whichever member asks for it
         // and wherever that one is: a library that is put before another replaces what it defines of the other's
         var first = new Dictionary<string, int>(StringComparer.Ordinal);
         for (int i = 0; i < members.Count; i++)
         {
-            foreach (var value in ValuesOf(members[i]))
+            foreach (string name in members[i].Definitions)
             {
-                if (IsSymbol(value) && !value.IsDeclaration && value.Linkage != Linkage.AvailableExternally)
-                {
-                    first.TryAdd(value.Name!, i);
-                }
+                first.TryAdd(name, i);
             }
         }
 
@@ -618,25 +660,25 @@ public sealed class Linker
             }
 
             _named.Clear();
-            if (names.TryDequeue(out string? next, out int index) && IsWanted(members[index], _symbols[next]) && _members.Add(members[index]))
+            if (names.TryDequeue(out string? next, out int index) && IsWanted(members[index], _symbols[next]))
             {
-                Add(members[index]);
+                var module = members[index].Load();
+                if (_members.Add(module))
+                {
+                    Add(module);
+                }
             }
         }
         while (names.Count > 0 || _named.Count > 0);
 
-        bool IsWanted(Module member, Symbol symbol) =>
+        bool IsWanted(ArchiveCandidate member, Symbol symbol) =>
             symbol.Definition is null ? symbol.IsNeeded : (symbol.IsReferenced || symbol.IsNeeded) && TakesThePlaceOf(member, symbol);
-
-        // (what the assembly in a member defines is the member's too)
-        static IEnumerable<GlobalValue> ValuesOf(Module member) =>
-            member.AssemblyPart is { } part ? AllValues(member).Concat(AllValues(part)) : AllValues(member);
 
         // Of a member that is for the program's address model, what another member defines weakly does not keep it out:
         // which of the two was asked for first, that one for something else, would decide otherwise
-        bool TakesThePlaceOf(Module member, Symbol symbol) =>
+        bool TakesThePlaceOf(ArchiveCandidate member, Symbol symbol) =>
             symbol.IsWeak && _wholes.GetValueOrDefault(symbol.Definition!.Parent, symbol.Definition.Parent) is var other &&
-            _members.Contains(other) && ModelOf(member) is not null && ModelOf(other) is null;
+            _members.Contains(other) && member.Model is not null && ModelOf(other) is null;
     }
 
     // ---- Constructors ----

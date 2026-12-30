@@ -84,6 +84,10 @@ eng/musl/build.sh
 # Outputs to artifacts/musl-sysroot/aarch64 ($MUSL)
 ```
 
+For repeated links, run `eng/musl/build.sh --index` with `rilica` on your path, or run
+`rilica index artifacts/musl-sysroot/aarch64/lib/libc.a` once after building the sysroot.
+[Archive indexes](docs/usage.md#archive-indexes) let the compiler parse just the bitcode members it needs.
+
 ### 2. Compile a standalone executable
 
 Compile C to LLVM bitcode for `aarch64-unknown-linux-musl`, link with `crt1.o` and `libc.a`, and pass `--executable`:
