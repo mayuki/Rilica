@@ -39,6 +39,11 @@ internal sealed class ValuesAtUses
     private readonly Dictionary<Value, List<Instruction>> _users = new(ReferenceEqualityComparer.Instance);
     private readonly HashSet<Value> _called = new(ReferenceEqualityComparer.Instance);
 
+    // Scratch space belongs to one pass. A cast can exhaust the search budget with work still on the stack.
+    private Dictionary<int, int>? _lastRead;
+    private Stack<int>? _open;
+    private Dictionary<Instruction, Instruction>? _copiesAt;
+
     // The copies that are put in front of an instruction, and what they stand for
     private readonly Dictionary<Instruction, List<Instruction>> _copies = new(ReferenceEqualityComparer.Instance);
     private readonly HashSet<Instruction> _replaced = new(ReferenceEqualityComparer.Instance);
@@ -104,9 +109,11 @@ internal sealed class ValuesAtUses
             return;
         }
 
+        var code = new List<Instruction>();
         foreach (var block in _function.Blocks)
         {
-            var code = new List<Instruction>(block.Instructions.Count);
+            code.Clear();
+            code.EnsureCapacity(block.Instructions.Count);
             foreach (var instruction in block.Instructions)
             {
                 if (!_replaced.Contains(instruction))
@@ -123,7 +130,8 @@ internal sealed class ValuesAtUses
     private void CopyToUses(Instruction value, List<Instruction> users)
     {
         // One for each place: what several phis take from the same block is computed there once
-        var copies = new Dictionary<Instruction, Instruction>(ReferenceEqualityComparer.Instance);
+        var copies = _copiesAt ??= new Dictionary<Instruction, Instruction>(ReferenceEqualityComparer.Instance);
+        copies.Clear();
         foreach (var user in users.Distinct().ToArray())
         {
             Value[] operands = [.. user.Operands];
@@ -188,8 +196,10 @@ internal sealed class ValuesAtUses
         }
 
         // Where the others read it, and all blocks that are entered with it for them
-        var lastRead = new Dictionary<int, int>();
-        var open = new Stack<int>();
+        var lastRead = _lastRead ??= [];
+        var open = _open ??= new Stack<int>();
+        lastRead.Clear();
+        open.Clear();
         var predecessors = _predecessors ??= FindPredecessors();
         _casts++;
         int definedIn = (from as Instruction)?.Parent.Index ?? 0;
@@ -324,15 +334,18 @@ internal sealed class ValuesAtUses
     }
 
     /// <summary>By the block: how many numbers and pointers it is entered with.</summary>
-    internal static int[] HeldInto(Function function) => new ValuesAtUses(function).CountHeld();
+    internal static int[] HeldInto(Function function) => CountHeld(function, Dominators.SuccessorsOf(function));
 
-    private int[] CountHeld()
+    private int[] CountHeld() => CountHeld(_function, _dominators.Successors);
+
+    // Counting live values needs neither the map of instruction users nor the set of callees.
+    private static int[] CountHeld(Function function, int[][] successors)
     {
-        int[] held = new int[_function.Blocks.Count];
+        int[] held = new int[function.Blocks.Count];
         var numbers = new Dictionary<Value, int>(ReferenceEqualityComparer.Instance);
         List<int> definedIn = [];
         List<List<int>?> readIn = [];
-        foreach (var block in _function.Blocks)
+        foreach (var block in function.Blocks)
         {
             foreach (var instruction in block.Instructions)
             {
@@ -363,7 +376,7 @@ internal sealed class ValuesAtUses
             }
         }
 
-        var live = new Liveness(_dominators.Successors, [.. definedIn], [.. readIn]);
+        var live = new Liveness(successors, [.. definedIn], [.. readIn]);
         for (int number = 0; number < definedIn.Count; number++)
         {
             foreach (int block in live.BlocksOf(number))

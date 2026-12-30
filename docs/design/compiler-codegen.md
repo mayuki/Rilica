@@ -676,6 +676,11 @@ reported as unsupported. Writing `tpidr_el0` (`msr`) is unsupported.
 
 Methods should minimize locals: the JIT tracks a fixed number well and optimizes the rest poorly.
 
+When a pass only needs live value counts, `ValuesAtUses.HeldInto` builds the successor lists directly. It skips
+the dominator tree and the map of instruction users. Both analyses preserve the first occurrence of each successor,
+including repeated switch destinations. During value placement, scratch collections are confined to a single pass
+and cleared between searches, including after a search runs out of budget.
+
 ### At their uses
 
 - **On the evaluation stack.** A single-use value in the same block is evaluated inline at its use unless an intervening
