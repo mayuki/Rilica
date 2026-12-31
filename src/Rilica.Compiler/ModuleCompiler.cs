@@ -795,6 +795,7 @@ internal sealed partial class ModuleCompiler
                     var waysToPads = WaysToPads.Divide(target.Function);
                     ShortComparisons.Run(target.Function);
                     BytesAsNumbers.Run(target.Function);
+                    ExtremesOfVectors.Run(target.Function);
                     VectorNarrowing.Run(target.Function);
                     NarrowComputations.Run(target.Function);
                     Widenings.Run(target.Function);
