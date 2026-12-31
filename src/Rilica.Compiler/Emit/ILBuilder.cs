@@ -65,6 +65,9 @@ internal sealed partial class ILBuilder
         public sbyte Push;
         public long Operand;
         public ILLabel[]? Targets;
+
+        // Whether what it pushes is an argument or a call's result that may be made of a comparison (ComparedValues)
+        public bool IsCompared;
     }
 
     private readonly record struct Region(ILLabel Try, ILLabel? Filter = null, ILLabel Handler = default, ILLabel End = default, int CatchType = 0);

@@ -152,6 +152,11 @@ internal sealed partial class FunctionCompiler
 
         int token = target is DefinedFunction defined ? _module.MethodToken(defined) : _module.ImportToken((ImportedFunction)target);
         _il.EmitToken(ILOpCode.Call, token, _module.ArgumentCount(signature), signature.Return == CilType.Void ? 0 : 1);
+        if (target is DefinedFunction { Function: var callee } && _module.Compared.Contains(callee))
+        {
+            _il.NoteCompared();
+        }
+
         EmitCallResult(call, signature.Return);
     }
 

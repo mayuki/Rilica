@@ -536,12 +536,14 @@ internal sealed partial class FunctionCompiler
             case var (a, b) when a == b:
                 break;
             case (CilType.I4, CilType.R4):
+                KeepFromStoreBefore(from);
                 Ops("Int32BitsToSingle", CilType.R4, CilType.I4);
                 break;
             case (CilType.R4, CilType.I4):
                 Ops("SingleToInt32Bits", CilType.I4, CilType.R4);
                 break;
             case (CilType.I8, CilType.R8):
+                KeepFromStoreBefore(from);
                 Ops("Int64BitsToDouble", CilType.R8, CilType.I8);
                 break;
             case (CilType.R8, CilType.I8):
@@ -578,11 +580,13 @@ internal sealed partial class FunctionCompiler
 
             case Opcode.SIToFP:
                 EmitValue(source, Extension.Sign);
+                KeepFromStoreBefore(from);
                 _il.Emit(to == CilType.R4 ? ILOpCode.Conv_r4 : ILOpCode.Conv_r8);
                 break;
 
             case Opcode.UIToFP:
                 EmitValue(source, Extension.Zero);
+                KeepFromStoreBefore(from);
                 _il.Emit(ILOpCode.Conv_r_un);
                 _il.Emit(to == CilType.R4 ? ILOpCode.Conv_r4 : ILOpCode.Conv_r8);
                 break;
@@ -1177,8 +1181,9 @@ internal sealed partial class FunctionCompiler
     }
 
     /// <summary>
-    /// Before the store of a value that the JIT may read from the flags: has the value computed on its own. .NET 10 for Arm64 would move the store
-    /// beside the one before it, and read the flags before they are set (<see cref="ILBuilder.MayReadFlags"/>).
+    /// Before the store of a whole number that the JIT may read from the flags, or before what makes another kind of value of it: has the number computed
+    /// on its own. .NET 10 for Arm64 would move the store beside the one before it, and read the flags before they are set
+    /// (<see cref="ILBuilder.MayReadFlags"/>).
     /// </summary>
     /// <remarks>
     /// A local alone is not enough, since the JIT puts what is written to a local in the place of its only use. So there are two uses, of which it makes
@@ -1205,7 +1210,7 @@ internal sealed partial class FunctionCompiler
         long size = type.StoreSize;
         if (type is VectorType or FloatType)
         {
-            // (what KeepFromStoreBefore is for: a volatile store stays where it is)
+            // (what KeepFromStoreBefore is for: a volatile store stays where it is.)
             isVolatile |= _il.MayReadFlags();
         }
 

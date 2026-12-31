@@ -51,9 +51,15 @@ flags, it is moved without the instruction that sets them, and a wrong value is 
 `p[0] = r; p[1] = a == b && c < d;` triggers it, as do `a % 2` and `(a & 6) == 6`. `ILBuilder.MayReadFlags` detects such
 values from the CIL just emitted, and `KeepFromStoreBefore` evaluates them into a local before the store. The local is
 read twice (`local & local`), because the JIT substitutes a value back into the store if the local has a single use.
-Floating-point and vector values get a `volatile.` store instead. The compiler does this for every host and version of
-.NET, because the same assembly runs on all of them. .NET 10 then emits two `str` in place of the wrong `stp`, as .NET 11
-does. Eight programs grew by 60 instructions out of 1.54 million on Arm64.
+Numbers are treated the same way before they are converted to floating point or put into a vector; other floating-point
+and vector values get a `volatile.` store instead.
+
+The JIT also substitutes across methods it inlines, so an argument may be the caller's comparison, and a call's result the
+callee's. `ComparedValues` therefore finds, over the whole program, the arguments and results that may be built from a
+comparison, a remainder or a select, and stores of these are treated alike. A comparison with any argument or result is,
+too, since the other method may pass a constant or a sum (`x == 0` with `a & ~b` for `x`). The compiler does all this for
+every host and version of .NET, because the same assembly runs on all of them. .NET 10 then emits two `str` in place of
+the wrong `stp`, as .NET 11 does. In eight programs on Arm64, 0 to 0.6% more instructions run.
 
 **Short comparisons.** Calls to `memcmp` or `bcmp` with a constant length are lowered to inline integer comparisons
 (`ShortComparisons`), matching what LLVM backends do after the last IR pass. For equality-only checks, up to 32 bytes

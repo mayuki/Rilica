@@ -689,6 +689,11 @@ internal sealed partial class ModuleCompiler
     /// <summary>The two functions of which a call through a pointer calls one, where that is known.</summary>
     public DefinedFunction[]? CalleesOf(CallInst call) => _twoCallees?.GetValueOrDefault(call);
 
+    private ComparedValues? _compared;
+
+    /// <summary>The arguments and results of the program's functions that may be made of comparisons.</summary>
+    public ComparedValues Compared => _compared!;
+
     /// <summary>
     /// Declares a method for every function, so many to a class. Two modules may each have a function of one name
     /// that is local to them: the first has the name, and one after it the name with its number.
@@ -746,6 +751,7 @@ internal sealed partial class ModuleCompiler
         int compiled = 0;
         long codeBytes = 0;
         CountCallSites();
+        _compared = ComparedValues.Of(Program, _methods.Keys, CalleesOf);
         var constants = new ConstantsInPlace(Program);
         foreach (var (_, classFunctions) in _classes)
         {

@@ -22,10 +22,11 @@ public class StoredFlagTests
 
     private static readonly string[] s_others =
     [
-        "a == b", "a < b", "(a & b) != 0", "(a & 12) != 0", "a & b", "a + b", "(a == b) + (c < d)", "a % 3", "a % 8", "a / 2", "c", "a < b ? c : d", "p[4] + p[5]",
+        "p[4] == p[5]", "p[4] < b", "(p[4] & p[5]) != 0", "(p[4] & 12) != 0", "a & b", "a + b", "(p[4] == p[5]) + (p[6] < p[7])", "a % 3", "a % 8", "a / 2", "c", "a < b ? c : d",
+        "p[4] + p[5]", "p[4 + (a == b && c < d)]",
     ];
 
-    private static CompiledProgram Build(string source) => CompiledProgram.Build(source, new CompiledProgram.Options
+    private static CompiledProgram Build(params string[] sources) => CompiledProgram.Build(sources, new CompiledProgram.Options
     {
         ClangOptions = ["-O2", "-ffp-contract=off"],
         Triple = Clang.TripleAArch64,
@@ -63,6 +64,11 @@ public class StoredFlagTests
             {{Functions(s_fromFlags, type)}}
             int check(long a, long b, long c, long d) { {{calls}} return 0; }
             """);
+        Check(program);
+    }
+
+    private static void Check(CompiledProgram program)
+    {
         var check = program.Type("Exports").GetMethod("check")!.CreateDelegate<Func<long, long, long, long, int>>();
 
         // (the fault is one of optimized code, which .NET makes of a method that has been called for a while)
@@ -87,21 +93,113 @@ public class StoredFlagTests
         using var others = Build(Functions(s_others, type));
         Assert.All(s_fromFlags.Index(), each => Assert.Equal((1, 1), (TakenTwice(fromFlags, $"next{each.Index}"), TakenTwice(fromFlags, $"before{each.Index}"))));
         Assert.All(s_others.Index(), each => Assert.Equal((0, 0), (TakenTwice(others, $"next{each.Index}"), TakenTwice(others, $"before{each.Index}"))));
+    }
 
-        // How many stores are of a local "and" itself
-        static int TakenTwice(CompiledProgram program, string function)
-        {
-            var code = MethodCode.Of(program, function);
-            return Enumerable.Range(3, code.Length - 3).Count(at =>
-                (code[at] == OpCodes.Stind_I8 || code[at] == OpCodes.Stind_I4) && code[at - 1] == OpCodes.And && code[at - 2] == code[at - 3] && code[at - 2].Name!.StartsWith("ldloc"));
-        }
+    // How many stores are of a local "and" itself, or of a number of floating point made of that
+    private static int TakenTwice(CompiledProgram program, string function)
+    {
+        OpCode[] code = [.. MethodCode.Of(program, function).Where(static each => !each.Name!.StartsWith("conv.r"))];
+        return Enumerable.Range(3, code.Length - 3).Count(at =>
+            code[at].Name!.StartsWith("stind") && code[at - 1] == OpCodes.And && code[at - 2] == code[at - 3] && code[at - 2].Name!.StartsWith("ldloc"));
     }
 
     [Fact]
-    public void ANumberOfFloatingPointIsStoredWhereItIs()
+    public void ANumberMadeIntoFloatingPointIsComputedOnItsOwn()
     {
-        using var program = Build(Functions(["a == b && c < d", "a < b"], "double"));
-        Assert.Equal(1, MethodCode.Of(program, "next0").CountOf(OpCodes.Volatile, OpCodes.Stind_R8));
-        Assert.Equal(0, MethodCode.Of(program, "next1").CountOf(OpCodes.Volatile, OpCodes.Stind_R8));
+        using var program = Build(Functions(["a == b && c < d", "p[4] < p[5]"], "double"));
+        Assert.Equal((1, 0), (TakenTwice(program, "next0"), TakenTwice(program, "next1")));
+        Assert.Equal(0, MethodCode.Of(program, "next0").CountOf(OpCodes.Volatile, OpCodes.Stind_R8));
+    }
+
+    // What one function computes and another stores: the parameters and what the function in the other module makes of them, and what it is given
+    private static readonly (string Parameters, string Value, string Given)[] s_ofTwo =
+    [
+        ("long x, long y", "x", "a == b && c < d, 0"), ("long x, long y", "x & y", "a == b, c < d"), ("long x, long y", "x & (y == 3)", "a == b, c"),
+        ("long x, long y", "x == 0", "a & ~b, 0"), ("long x, long y", "x == y", "a & ~b, 0"), ("long x, long y", "x + y == 0", "a, b"),
+        ("long x, long m", "(x & m) == m", "a, 6"), ("long x, long m", "x % m", "a, 2"), ("long x, long y", "-x == y", "a, 0"),
+        ("long x, long y", "x + (y == 0)", "a, b & ~c"), ("long x, long y", "x + y", "a % 2, b"), ("long x, long y", "x < y", "a + b, 0"),
+    ];
+
+    [Theory]
+    [InlineData("long")]
+    [InlineData("int")]
+    [InlineData("double")]
+    public void AValueOfAnotherFunctionIsStoredBesideAnother(string type)
+    {
+        // (the JIT inlines them, as no compiler of C does over two modules)
+        string of(Func<(string Parameters, string Value, string Given), int, string> text) => string.Concat(s_ofTwo.Select(text));
+        using var program = Build(
+            $$"""
+            {{of((each, i) => $"void put{i}({type} *, long, long); long get{i}(long, long); long right{i}(long, long);\n")}}
+            {{of((each, i) => $$"""
+                __attribute__((noinline)) void puts{{i}}({{type}} *p, {{type}} r, long a, long b, long c, long d) { p[0] = r; put{{i}}(p, {{each.Given}}); }
+                __attribute__((noinline)) void gets{{i}}({{type}} *p, {{type}} r, long a, long b, long c, long d) { p[0] = r; p[1] = get{{i}}({{each.Given}}); }
+
+                """)}}
+            int check(long a, long b, long c, long d)
+            {
+                {{type}} p[2];
+                {{of((each, i) => $$"""
+                    puts{{i}}(p, 7, a, b, c, d);
+                    if (p[0] != 7 || p[1] != right{{i}}({{each.Given}})) return {{(2 * i) + 1}};
+                    gets{{i}}(p, 7, a, b, c, d);
+                    if (p[0] != 7 || p[1] != right{{i}}({{each.Given}})) return {{(2 * i) + 2}};
+
+                    """)}}
+                return 0;
+            }
+            """,
+            of((each, i) =>
+                $$"""
+                void put{{i}}({{type}} *p, {{each.Parameters}}) { p[1] = {{each.Value}}; }
+                long get{{i}}({{each.Parameters}}) { return {{each.Value}}; }
+                __attribute__((noinline, optnone)) long right{{i}}({{each.Parameters}}) { return {{each.Value}}; }
+
+                """));
+        Assert.All(s_ofTwo.Index(), each => Assert.Equal((1, 1), (TakenTwice(program, $"put{each.Index}"), TakenTwice(program, $"gets{each.Index}"))));
+        Check(program);
+    }
+
+    [Fact]
+    public void OnlyWhatIsMadeOfAComparisonIsTakenForOneInAnotherFunction()
+    {
+        using var program = Build(
+            """
+            void compared(long *p, long x); void through(long *p, long x); void plain(long *p, long x); void number(double *p, double x); void chosen(double *p, double x);
+            long isLess(long a, long b); long handedOn(long a, long b); long sum(long a, long b); long loaded(long *p);
+            void calls(long *p, double *q, long a, long b, double c, double d)
+            {
+                compared(p, a < b); through(p, a % 2); plain(p, a + b); plain(p, p[4]); number(q, (double)(a < b)); chosen(q, a < b ? c : d);
+            }
+            void results(long *p, long a, long b) { p[0] = isLess(a, b); p[1] = handedOn(a, b); p[2] = sum(a, b); p[3] = loaded(p); }
+            """,
+            """
+            void compared(long *p, long x) { p[1] = x; }
+            void last(long *p, long x);
+            void through(long *p, long x) { last(p, x + 1); }
+            void plain(long *p, long x) { p[1] = x; }
+            void number(double *p, double x) { p[1] = x; }
+            void chosen(double *p, double x) { p[1] = x; }
+            long isLess(long a, long b) { return a < b; }
+            long sum(long a, long b) { return a + b; }
+            long loaded(long *p) { return p[p[0] < p[1]]; }
+            """,
+            """
+            long isLess(long a, long b);
+            void last(long *p, long x) { p[1] = x; }
+            long handedOn(long a, long b) { return isLess(b, a) + 1; }
+            """);
+        Assert.Equal((1, 1, 0), (TakenTwice(program, "compared"), TakenTwice(program, "last"), TakenTwice(program, "plain")));
+        Assert.Equal(2, TakenTwice(program, "results"));
+        Assert.Equal(0, MethodCode.Of(program, "number").CountOf(OpCodes.Volatile, OpCodes.Stind_R8));
+        Assert.Equal(1, MethodCode.Of(program, "chosen").CountOf(OpCodes.Volatile, OpCodes.Stind_R8));
+    }
+
+    [Fact]
+    public void AValueThatWasReadBeforeIsNotTakenTwice()
+    {
+        // (what is written to a local takes the place of its one use only)
+        using var program = Build("void both(long *p, long a, long b, long c, long d) { long x = a == b && c < d; p[0] = x; p[1] = x; }");
+        Assert.Equal(1, TakenTwice(program, "both"));
     }
 }

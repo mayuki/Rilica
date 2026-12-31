@@ -199,6 +199,7 @@ internal sealed partial class FunctionCompiler
             var lane = parameter.Lane;
             if (!CilTypes.IsFloat(lane))
             {
+                KeepFromStoreBefore(lane == Lane.U64 ? CilType.I8 : CilType.I4);
                 if (lane == Lane.U64)
                 {
                     lane = Lane.F64;
