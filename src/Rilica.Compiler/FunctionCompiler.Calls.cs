@@ -152,9 +152,9 @@ internal sealed partial class FunctionCompiler
 
         int token = target is DefinedFunction defined ? _module.MethodToken(defined) : _module.ImportToken((ImportedFunction)target);
         _il.EmitToken(ILOpCode.Call, token, _module.ArgumentCount(signature), signature.Return == CilType.Void ? 0 : 1);
-        if (target is DefinedFunction { Function: var callee } && _module.Compared.Contains(callee))
+        if (target is DefinedFunction callee)
         {
-            _il.NoteCompared();
+            NoteIfCompared(callee);
         }
 
         EmitCallResult(call, signature.Return);
@@ -339,9 +339,25 @@ internal sealed partial class FunctionCompiler
 
         _il.MarkLabel(isOne);
         _il.EmitToken(ILOpCode.Call, _module.MethodToken(one), arguments, results);
+        NoteIfCompared(one, other);
 
         _il.MarkLabel(end);
         EmitCallResult(call, signature.Return);
+    }
+
+    /// <summary>After a call: notes that its result may be made of a comparison, where that is so of one of the functions that it may have been of.</summary>
+    private void NoteIfCompared(params ReadOnlySpan<DefinedFunction> callees)
+    {
+        bool isCompared = false;
+        foreach (var callee in callees)
+        {
+            isCompared |= _module.Compared.Contains(callee.Function);
+        }
+
+        if (isCompared)
+        {
+            _il.NoteCompared();
+        }
     }
 
     /// <summary>Makes of what the callee returned the value the call is of, and stores it.</summary>

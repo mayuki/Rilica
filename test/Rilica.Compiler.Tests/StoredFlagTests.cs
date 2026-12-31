@@ -195,6 +195,27 @@ public class StoredFlagTests
         Assert.Equal(1, MethodCode.Of(program, "chosen").CountOf(OpCodes.Volatile, OpCodes.Stind_R8));
     }
 
+    /// <summary>A pointer that holds one of two functions is a comparison with one of them, and two calls that the JIT inlines.</summary>
+    [Fact]
+    public void WhatEitherOfTwoFunctionsGivesIsTakenForAComparison()
+    {
+        using var program = Build(
+            """
+            extern long (*compares)(long, long), (*computes)(long, long);
+            void compared(long *p, long a, long b) { p[1] = compares(a, b); }
+            void computed(long *p, long a, long b) { p[1] = computes(a, b); }
+            """,
+            """
+            static long isLess(long a, long b) { return a < b; }
+            static long sum(long a, long b) { return a + b; }
+            static long product(long a, long b) { return a * b; }
+            long (*compares)(long, long) = sum, (*computes)(long, long) = sum;
+            void choose(void) { compares = isLess; computes = product; }
+            """);
+        Assert.Equal(2, MethodCode.Of(program, "compared").CountOf(OpCodes.Call));
+        Assert.Equal((1, 0), (TakenTwice(program, "compared"), TakenTwice(program, "computed")));
+    }
+
     [Fact]
     public void AValueThatWasReadBeforeIsNotTakenTwice()
     {
