@@ -792,6 +792,17 @@ depend on instruction contents, such as value liveness and block frequencies, st
   when only an offset into the chosen pointer is accessed, that offset is applied to the base and the masked delta
   added. Min and max stay branches (making them branchless with 65535 slowed LZ4's best compression by 1.7%), as do two
   loop-varying pointers (0.8% slower there).
+- **Loops with several entries.** A decoder that returns when its input runs out (bzip2's `BZ2_decompress`) resumes
+  through a `switch` into the middle of its loops, and Duff's device starts the same way. The JIT recognizes only
+  loops that are entered through one block (`FlowGraphNaturalLoops::Find`); it weighs the blocks of any other like
+  code that runs once, so the loop's own variables end up on the stack. LLVM's backends do recognize such loops. In
+  host-addressed mode, `EntriesOfLoops` copies the blocks between the additional entries and the loop's header, and
+  redirects those entries to the copy, which continues at the header; phis merge the values of the original and the
+  copy after the loop. The header is the entry that is reached other than by a `switch`. The passes for loops listed
+  here then apply as well. Up to 1,000 instructions are copied per loop, and only while the function stays below three
+  quarters of the JIT's limit for local references and half of that for blocks. Loops with allocations, landing pads,
+  or blocks whose address is taken are left alone. `BZ2_decompress` runs 0.85x as many instructions on Arm64
+  (LLVM's code: 0.79x).
 - **Loop-latch duplication.** LLVM loops share one latch (step and compare) targeted by every `continue`. Native
   compilers place the latch before the loop header so each iteration takes one jump (to the latch or back to the
   header). The JIT assumes 50/50 branch probability (`ThreeOptLayout`), placing the latch after one predecessor and

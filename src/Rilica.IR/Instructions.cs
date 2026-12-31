@@ -164,6 +164,14 @@ public class Instruction : Value
 
     public bool IsTerminator => Op is Opcode.Ret or Opcode.Br or Opcode.Switch or Opcode.IndirectBr or Opcode.Unreachable or Opcode.Resume;
 
+    /// <summary>Another instruction that does the same with the same operands, and is in no block yet.</summary>
+    public Instruction Copy()
+    {
+        var copy = (Instruction)MemberwiseClone();
+        (copy.Operands, copy.Parent) = ([.. Operands], null!);
+        return copy;
+    }
+
     public override string ToString() => Type.IsVoid ? Op.ToString() : $"%{Name ?? Id.ToString()} = {Op}";
 }
 
