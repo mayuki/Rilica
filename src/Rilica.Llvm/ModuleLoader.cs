@@ -1,6 +1,8 @@
+using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.RegularExpressions;
 using LLVMSharp.Interop;
 using Rilica.IR;
 
@@ -17,7 +19,7 @@ public readonly record struct ModuleSource(string Name, ReadOnlyMemory<byte> Dat
 /// kept once a module is read, and every call uses an LLVM context of its own, so modules can be read on several
 /// threads at once.
 /// </summary>
-public static class ModuleLoader
+public static partial class ModuleLoader
 {
     /// <summary>
     /// The passes that are run over modules linked into one unless others are asked for: what a compiler runs over a
@@ -191,6 +193,7 @@ public static class ModuleLoader
             LLVM.ContextSetDiscardValueNames(context, allBitcode ? 1 : 0);
 
             LLVMModuleRef whole = default;
+            var records = new List<RecordLayout>();
             try
             {
                 foreach (var source in sources)
@@ -200,6 +203,13 @@ public static class ModuleLoader
                     {
                         whole = module;
                         continue;
+                    }
+
+                    if (HasVariablesThatDoNotLink(module))
+                    {
+                        // (the types go with the variables)
+                        records.AddRange(withRecords ? RecordReader.Read(module) ?? [] : []);
+                        RunPasses(module, "strip-nonlinetable-debuginfo");
                     }
 
                     var marks = MarksOf(context, module);
@@ -216,13 +226,14 @@ public static class ModuleLoader
                 }
 
                 // (before the passes, which remove functions, and what is known of the types through these alone)
-                var records = withRecords ? RecordReader.Read(whole) : null;
+                var others = withRecords ? RecordReader.Read(whole) : null;
+                records.AddRange(others ?? []);
                 if (passes is not null)
                 {
                     RunPasses(whole, passes);
                 }
 
-                var converter = new ModuleConverter(whole, name) { Records = records };
+                var converter = new ModuleConverter(whole, name) { Records = others is null ? null : records };
                 if (AssemblyOutliner.For(whole, converter, assembly, diagnostics) is not { } outliner)
                 {
                     return converter.Convert();
@@ -249,6 +260,33 @@ public static class ModuleLoader
             context.Dispose();
         }
     }
+
+    /// <summary>
+    /// Whether the debug information of a module can have local variables that crash LLVM when it links the module: where the optimizer has
+    /// removed a variable from memory, clang up to version 18 writes an empty node as its address, and later versions poison. LLVM reads both
+    /// and expects an address when it links.
+    /// </summary>
+    /// <remarks>
+    /// The C API neither shows nor changes this address, so all variables of such a module have to go. The toolkit uses none, only the lines
+    /// and the types. (The pass also removes blocks, and with them the file of what is included in the middle of a function.)
+    /// </remarks>
+    private static unsafe bool HasVariablesThatDoNotLink(LLVMModuleRef module)
+    {
+        // (which says that the module has variables with an address of this kind)
+        using var flag = new MarshaledString("debug-info-assignment-tracking");
+        if (LLVM.GetModuleFlag(module, flag, (nuint)flag.Length) is null)
+        {
+            return false;
+        }
+
+        // (linked modules have one for each, and other compilers write what they like)
+        var compilers = module.GetNamedMetadataOperands("llvm.ident");
+        return compilers.Length == 0 || compilers.Any(static compiler =>
+            ClangVersion().Match(compiler.ToString()) is not { Success: true, Groups: var groups } || int.Parse(groups[1].ValueSpan, CultureInfo.InvariantCulture) <= 18);
+    }
+
+    [GeneratedRegex(@"clang version (\d{1,6})\.")]
+    private static partial Regex ClangVersion();
 
     private static unsafe LLVMModuleRef Parse(LLVMContextRef context, ReadOnlySpan<byte> data, string name)
     {
