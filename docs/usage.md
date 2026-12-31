@@ -14,7 +14,7 @@ internals, see [design.md](design.md); for supported features and limitations, s
 ### Installing `rilica` as a .NET tool
 
 The tool contains the sysroot with musl and LLVM's libc++, so it works without the repository. It is not on nuget.org:
-`eng/package/pack.sh` writes its packages to `artifacts/packages`.
+`eng/package/pack.sh` writes its packages to `artifacts/packages`. The first time, it downloads LLVM's sources (150 MB).
 
 - **Systems:**
   - x64 Linux with glibc 2.38 or later, such as Ubuntu 24.04 and Debian 13. Ubuntu 22.04, Debian 12, and Alpine cannot

@@ -116,7 +116,7 @@ CMake.
 - **No unwinder.** Exception unwinding is provided by [the linker](compiler-memory-and-calls.md#exceptions-of-the-programs-language).
 - **Excluded components.** LLVM's experimental library components are omitted (and undeclared by the headers):
   parallel algorithms (`std::execution::par`), `<chrono>` time zones, `std::osyncstream`, C++20 modules
-  (`import std`), and on Clang 18–19 `std::jthread`/`std::stop_token` and floating-point `std::from_chars`.
+  (`import std`), and in `libc++` 18–19 `std::jthread`/`std::stop_token` and floating-point `std::from_chars`.
 
 Link C++ programs with `libc++.a`, `libc++abi.a`, and `libc.a` in that order. `std::thread` throws `std::system_error`
 in isolated linear-memory programs, where [threads cannot start](compiler-memory-and-calls.md#threads-that-the-program-starts).

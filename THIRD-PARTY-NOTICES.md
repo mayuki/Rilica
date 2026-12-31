@@ -40,8 +40,8 @@ THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ## What the NuGet tool contains
 
-The packages `Rilica.linux-x64` and `Rilica.win-x64` ([eng/package](eng/package/pack.sh)) also contain the following as
-machine code. The license files are in the directory `licenses` beside the tool, and that of musl is
+The packages `Rilica.linux-x64` and `Rilica.win-x64` ([eng/package](eng/package/pack.sh)) also contain the following.
+The license files are in the directory `licenses` beside the tool, and that of musl is
 `sysroot/aarch64-linux-musl/COPYRIGHT`.
 
 - **LLVM** (`libLLVM.so`, `LLVM-C.dll`): Apache License 2.0 with LLVM exceptions, `licenses/libLLVM`.
@@ -49,7 +49,8 @@ machine code. The license files are in the directory `licenses` beside the tool,
   `licenses/libLLVMSharp`.
 - **libc++ and libc++abi** (bitcode and headers in `sysroot/aarch64-linux-musl`): Apache License 2.0 with LLVM
   exceptions, `sysroot/aarch64-linux-musl/LICENSE.libcxx`. `libc++.a` contains Ryu under the Boost Software License
-  below.
+  below. Four headers in `include/c++/v1/__format` contain tables made from the Unicode Character Database, with its
+  license.
 - **.NET's runtime and libraries**, `Microsoft.Extensions.Logging`, and `System.CommandLine` (compiled into `rilica`):
   the MIT License below. Their own third-party notices are in `licenses/dotnet`.
 
