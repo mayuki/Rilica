@@ -11,8 +11,8 @@ namespace Rilica.Llvm;
 /// </remarks>
 internal static class LlvmLibrary
 {
-    /// <summary>Homebrew's name for the LLVM of the major version that <c>Directory.Packages.props</c> pins.</summary>
-    private const string Formula = "llvm@22";
+    /// <summary>Homebrew's name for the LLVM of that version.</summary>
+    private static readonly string s_formula = $"llvm@{ModuleLoader.LlvmMajorVersion}";
 
     /// <summary>Has the binding ask here first. It is to be called before anything of LLVM is.</summary>
     public static void Register()
@@ -34,7 +34,7 @@ internal static class LlvmLibrary
             // (where Homebrew is on Arm64, and on x64)
             foreach (string prefix in (string[])["/opt/homebrew", "/usr/local"])
             {
-                if (NativeLibrary.TryLoad($"{prefix}/opt/{Formula}/lib/{name}.dylib", out nint library))
+                if (NativeLibrary.TryLoad($"{prefix}/opt/{s_formula}/lib/{name}.dylib", out nint library))
                 {
                     return library;
                 }
@@ -42,7 +42,7 @@ internal static class LlvmLibrary
 
             throw new DllNotFoundException(
                 $"{name} cannot be loaded. On macOS the one from NuGet needs a library that Homebrew has no more, and Homebrew's LLVM " +
-                $"takes its place: `brew install {Formula}`",
+                $"takes its place: `brew install {s_formula}`",
                 exception);
         }
     }
