@@ -692,6 +692,15 @@ internal sealed partial class ModuleCompiler
         }
     }
 
+    /// <summary>Puts the instructions of short pieces of inline assembly where the program calls them (<see cref="AssemblyInPlace"/>).</summary>
+    private void PutAssemblyInPlace()
+    {
+        if (Options.Inlining.Enabled && AssemblyInPlace.Run(Program, DefinedFunctions()) is > 0 and int calls)
+        {
+            _logger.LogInformation("{Calls} pieces of inline assembly are compiled as a part of the functions that they are in", calls);
+        }
+    }
+
     private Dictionary<CallInst, DefinedFunction[]>? _twoCallees;
 
     /// <summary>The two functions of which a call through a pointer calls one, where that is known.</summary>
@@ -895,6 +904,7 @@ internal sealed partial class ModuleCompiler
         CheckCalls();
         CheckImports();
         CallKnownPointers();
+        PutAssemblyInPlace();
         SignalLook = SignalLooks.Run(DefinedFunctions());
         var stateConstructor = DefineState();
 

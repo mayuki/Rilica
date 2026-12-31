@@ -333,6 +333,9 @@ public sealed class Function : GlobalValue
     /// <summary>The IR says not to inline the function (<c>noinline</c>).</summary>
     public bool IsNoInline { get; init; }
 
+    /// <summary>The function is a piece of inline assembly, which the program calls in its place.</summary>
+    public bool IsInlineAssembly { get; init; }
+
     /// <summary>The IR says the function seldom runs (<c>cold</c>).</summary>
     public bool IsCold { get; init; }
 
