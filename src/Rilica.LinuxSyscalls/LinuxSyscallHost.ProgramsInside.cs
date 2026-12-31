@@ -248,9 +248,13 @@ public sealed partial class LinuxSyscallHost
     private unsafe long StartInMounts(in AskedProgram asked, in PreparedProgram prepared, ReadOnlySpan<byte> path, List<IDisposable> used)
     {
         long result = FindToRun(prepared.Directory, path, asked.Arguments, out var inside, out string? outside);
-        return result != 0 ? result
-            : inside is var (program, arguments) ? StartInside(program, arguments, StringsAt(asked.Variables), in asked, in prepared)
-            : StartOutside(in asked, in prepared, outside!, used);
+        if (result != 0 || inside is not var (program, arguments))
+        {
+            return result != 0 ? result : StartOutside(in asked, in prepared, outside!, used);
+        }
+
+        byte[][] environment = StringsAt(asked.Variables);
+        return HasRoomFor(arguments, environment) ? StartInside(program, arguments, environment, in asked, in prepared) : Error(LinuxErrno.TooManyArguments);
     }
 
     /// <summary>Finds what runs for a path of the program's, by way of what scripts are read by: 0 and one of the two, or an error.</summary>
@@ -273,7 +277,8 @@ public sealed partial class LinuxSyscallHost
 
             if (result == 0 && program is not null)
             {
-                (inside, outside) = ((program, arguments ?? StringsAt(list)), null);
+                // (a program has its own name at least, if an empty one: many read it without a look at their number)
+                (inside, outside) = ((program, arguments ?? (StringsAt(list) is [_, ..] given ? given : [[0]])), null);
                 return 0;
             }
 
@@ -339,6 +344,11 @@ public sealed partial class LinuxSyscallHost
         }
 
         byte[][] environment = StringsAt(variables);
+        if (!HasRoomFor(given, environment))
+        {
+            return Error(LinuxErrno.TooManyArguments);
+        }
+
         var own = CurrentSignals;
         if (own.Group.EndFor(new ThreadGroup(this) { Program = program }, own))
         {
@@ -378,6 +388,28 @@ public sealed partial class LinuxSyscallHost
         {
             return Start(process, in asked, name, arguments, variables);
         }
+    }
+
+    /// <summary>
+    /// Whether Linux gives a program as much: there is room here for more, but whoever has more to say than there is room for finds out by the
+    /// error, and starts several programs then.
+    /// </summary>
+    private static bool HasRoomFor(byte[][] arguments, byte[][] environment)
+    {
+        // (a quarter of the stack, which has 8 MB where nobody has said otherwise)
+        const long LongestString = 1 << 17, Most = 1 << 21;
+        long size = 0;
+        foreach (byte[] text in (IEnumerable<byte[]>)[.. arguments, .. environment])
+        {
+            if (text.Length > LongestString)
+            {
+                return false;
+            }
+
+            size += sizeof(long) + text.Length;
+        }
+
+        return size <= Most;
     }
 
     private unsafe byte[][] StringsAt(long list)
@@ -428,7 +460,7 @@ public sealed partial class LinuxSyscallHost
             isStarted = child.TryBegin(program.Name, program.Create, (exitCode, error) =>
             {
                 // (in this order: who has waited for it does not find it any more)
-                var end = child.HowEnded(program.Name, exitCode, error);
+                var end = child.HowEnded(child.NameOfLatest ?? program.Name, exitCode, error);
                 _family.Remove(child);
                 NoteEnd(known, end);
             });

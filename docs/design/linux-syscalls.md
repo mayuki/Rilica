@@ -1542,13 +1542,16 @@ first bytes before they start a file. The code is in `LinuxSyscallHost.ProgramsI
 - **Scripts.** For a script (`#!`), the host starts the interpreter if it is a registered program. An interpreter of the
   OS could not find a script in memory or in an overlay, so the host returns `EACCES` there. At most four scripts can
   follow each other (`ELOOP`).
+- **Arguments.** As on Linux, a program that is started without arguments gets an empty string as its name. Arguments
+  and environment variables can have up to 128 KB each and 2 MB in total (otherwise `E2BIG`).
 - **`execve`** keeps the `LinuxSyscallHost`, because it is the process to all others: it has the process ID, the
-  descriptors, the children, and the `fcntl` locks. It also keeps ignored and pending signals, the signal mask, and the
-  timer (`setitimer`), as Linux does. `ReplaceInside` ends the threads of the old program as `exit` does. When all have
-  ended, its first thread frees the memory, closes `FD_CLOEXEC` descriptors, resets signal handlers (`MakeWay`), and
-  runs the new program. A signal that arrives in between waits for the new program (`ThreadGroup.Successor`). A
-  replacement takes about 0.2 ms. For a program of the OS, `execve` fails with `EACCES`, so that `execvp` continues with
-  the next directory in `PATH`. A thread that computes without system calls delays the new program.
+  descriptors, the children, and the `fcntl` locks. It also keeps ignored and pending signals, the signal mask, the
+  timer (`setitimer`), and the `SIGCHLD` of its children, as Linux does. `ReplaceInside` ends the threads of the old
+  program as `exit` does. When all have ended, its first thread frees the memory, closes `FD_CLOEXEC` descriptors,
+  resets signal handlers (`MakeWay`), and runs the new program. A signal that arrives in between waits for the new
+  program (`ThreadGroup.Successor`). A replacement takes about 0.2 ms. For a program of the OS, `execve` fails with `EACCES`,
+  so that `execvp` continues with the next directory in `PATH`. A thread that computes without system calls delays the
+  new program.
 
 Differences from Linux:
 
@@ -1572,7 +1575,7 @@ Differences from Linux:
   program on Linux's `overlayfs`.
 - `MountTests` covers mount points, links across mounts, and access from the application.
 - `ProgramFileTests` runs a C program that starts itself in many ways and compares about 230 results with those of the
-  same program on Linux. `ProgramExecTests` does the same for `execve` with about 70 results.
+  same program on Linux. `ProgramExecTests` does the same for `execve` with about 80 results.
 
 ### Where the system is not Linux
 

@@ -584,9 +584,9 @@ await Tools.Backup.RunAsync(new ProgramOptions { Mounts = { ["/bin"] = bin } });
   gets the exception. Your application does not get a `ProgramFailedException` for it.
 - **Replacing a program (`execve`):** Launchers such as `env` and `nice` need this. The new program continues with the
   same process ID, descriptors, and child processes. If the program that your application started calls `execve`, its
-  `RunningProgram` stays valid, and `Completion` returns the exit code of the new program. Only registered programs, and
-  scripts for them, can replace a program. For programs of the OS, `execve` fails with `EACCES`, and `Log` gets a
-  message.
+  `RunningProgram` stays valid, and `Completion` returns the exit code of the new program. If the new program fails, the
+  `ProgramFailedException` has its name. Only registered programs, and scripts for them, can replace a program. For
+  programs of the OS, `execve` fails with `EACCES`, and `Log` gets a message.
 - **Not supported:** stopping a started program with `SIGSTOP`.
 
 See [design/linux-syscalls.md](design/linux-syscalls.md#programs-as-files) for details.

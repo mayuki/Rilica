@@ -146,6 +146,9 @@ public sealed unsafe partial class LinuxSyscallHost
             catch (Exception exception)
             {
                 _end = (0, exception);
+
+                // (one that could not even begin has the timer yet of the program whose place it has taken)
+                program.End(0);
             }
 
             next = program.Successor?.Program;
@@ -200,6 +203,21 @@ public sealed unsafe partial class LinuxSyscallHost
         _instance = null;
         Thread.CurrentThread.Name = name;
     }
+
+    /// <summary>Gives the first thread of a program the signals that had come to the one that asked for it (<c>execve</c>).</summary>
+    private void TakeSignalsOver(ProgramThread first)
+    {
+        lock (_signalLock)
+        {
+            _signals -= first.Signals.Pending.TakeFrom(first.Group.PendingOfFirst);
+        }
+
+        // (also where there are none: what tells of signals is not to keep the program that has ended)
+        TellSignalQueues();
+    }
+
+    /// <summary>The name of the program that has taken the place of the first one last, or null where none has.</summary>
+    internal string? NameOfLatest => _hosted?.Program?.Name;
 
     /// <summary>Gives back what the program had, and tells of its end: the last of its threads has ended.</summary>
     private void EndHosted()

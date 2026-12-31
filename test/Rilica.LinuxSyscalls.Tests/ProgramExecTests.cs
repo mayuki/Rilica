@@ -1,5 +1,9 @@
 using System.Collections.Concurrent;
+using System.Diagnostics;
+using System.IO.Pipelines;
+using System.Runtime.CompilerServices;
 using System.Text;
+using Rilica.Runtime;
 using Rilica.TestSupport;
 
 namespace Rilica.LinuxSyscalls.Tests;
@@ -78,18 +82,69 @@ public sealed class ProgramExecTests(ProgramExecTests.CallsProgram calls, Progra
     [Fact]
     public async Task TheApplicationStopsTheOneThatIsThereLast()
     {
-        for (int i = 0; i < 20; i++)
+        for (int i = 1; i <= 20; i++)
         {
             // (some of these signals come while one takes the place of the other)
-            await using var program = commands.Program.Start(Options(Stream.Null, "exec", "command", "exec", "command", "forever"));
-            await Task.Delay(i, Cancellation);
+            var output = new Pipe();
+            await using var program = commands.Program.Start(Options(output.Writer.AsStream(), "again"));
+            _ = await output.Reader.ReadAtLeastAsync(i * 5, Cancellation).AsTask().WaitAsync(TimeSpan.FromSeconds(30), Cancellation);
             Assert.Equal(128 + 15, await program.StopAsync().WaitAsync(TimeSpan.FromSeconds(5), Cancellation));
         }
     }
 
     [Fact]
-    public async Task TheApplicationIsToldOfTheFailureOfTheOneThatIsThereLast() =>
-        await Assert.ThrowsAsync<ProgramFailedException>(() => commands.Program.RunAsync(Options(Stream.Null, "exec", "command", "wrong"), Cancellation));
+    public async Task TheApplicationIsToldOfTheFailureOfTheOneThatIsThereLast()
+    {
+        var options = Options(Stream.Null, "exec", "last", "wrong");
+        ((MemoryFileSystem)options.Mounts["/bin"]).AddProgram("/last", Named("the last one"));
+        var failure = await Assert.ThrowsAsync<ProgramFailedException>(() => commands.Program.RunAsync(options, Cancellation));
+        Assert.Equal("the last one", failure.ProgramName);
+
+        unsafe HostedProgram Named(string name) => new(name, commands.Program.Create);
+    }
+
+    [Fact]
+    public async Task OneThatCannotBeMadeLeavesNothingOfTheOneBefore()
+    {
+        // (a timer that goes on has all that the program had, so the file system tells of it)
+        var files = await RunAsync();
+        var waited = Stopwatch.StartNew();
+        while (files.IsAlive && waited.Elapsed < TimeSpan.FromSeconds(10))
+        {
+            await Task.Delay(10, Cancellation);
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+        }
+
+        Assert.False(files.IsAlive);
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        async Task<WeakReference> RunAsync()
+        {
+            var options = Options(Stream.Null, "exec with a timer", "broken");
+            ((MemoryFileSystem)options.Mounts["/bin"]).AddProgram("/broken", Broken());
+            var failure = await Assert.ThrowsAsync<ProgramFailedException>(() => commands.Program.RunAsync(options, Cancellation));
+            Assert.IsType<NotSupportedException>(failure.InnerException);
+            return new WeakReference(options.Mounts["/bin"]);
+        }
+
+        static unsafe HostedProgram Broken() => new("broken", &Create);
+
+        static ProgramInstance Create() => throw new NotSupportedException();
+    }
+
+    [Fact]
+    public async Task TheNextOneIsToldOfTheProcessesOfTheSystem()
+    {
+        Assert.SkipWhen(OperatingSystem.IsWindows(), "There are no programs that a C program could start.");
+        var options = Options(Stream.Null, "passes on", "/bin/sh");
+
+        // (where /bin is a link to /usr/bin, a mount there hides both)
+        options.Mounts["/tools"] = options.Mounts["/bin"];
+        options.Mounts.Remove("/bin");
+        options.EnvironmentVariables["PATH"] = "/tools:/usr/bin:/bin";
+        Assert.Equal(0, await commands.Program.RunAsync(options, Cancellation).WaitAsync(TimeSpan.FromSeconds(60), Cancellation));
+    }
 
     /// <summary>A program of the system's would end the application, and is none for a search in <c>PATH</c> to stop at.</summary>
     [Fact]

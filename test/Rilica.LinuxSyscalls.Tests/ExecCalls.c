@@ -96,7 +96,7 @@ static int before(const char *how, char **words)
         sigprocmask(SIG_BLOCK, &set, NULL);
         sigdelset(&set, SIGUSR1);
         dup2(signalfd(-1, &set, SFD_CLOEXEC), 13);
-        kill(getpid(), SIGUSR1), pthread_kill(pthread_self(), SIGUSR2);
+        kill(getpid(), SIGUSR1), pthread_kill(pthread_self(), SIGUSR2), kill(getpid(), SIGUSR2);
         sigqueue(getpid(), SIGRTMAX, (union sigval){ .sival_int = 1 }), sigqueue(getpid(), SIGRTMAX, (union sigval){ .sival_int = 2 });
         setitimer(ITIMER_REAL, &time, NULL);
         umask(031);
@@ -143,8 +143,11 @@ static int before(const char *how, char **words)
     {
         struct itimerval time = { .it_value.tv_usec = 200000 };
         signal(SIGALRM, take);
+        sigemptyset(&set);
+        sigaddset(&set, SIGALRM);
+        sigprocmask(SIG_BLOCK, &set, NULL);
         setitimer(ITIMER_REAL, &time, NULL);
-        EXEC("pause");
+        EXEC("unblock", "and wait");
     }
 
     if (!strcmp(how, "unblocks"))
@@ -156,6 +159,8 @@ static int before(const char *how, char **words)
         raise(SIGTERM);
         EXEC("unblock");
     }
+
+    if (!strcmp(how, "nothing")) return execv(tool_path, (char *[]){ NULL }), 92;
 
     /* tells by the end of a pipe that the other program has begun */
     if (!strcmp(how, "tells"))
@@ -202,7 +207,7 @@ static int after(int own, int parent, pid_t child)
     printf("%.3s\n", text);
     T(read(12, &count, sizeof count));
     T(count);
-    for (int i = 0; i < 3; i++)
+    for (int i = 0; i < 4; i++)
     {
         read(13, &news, sizeof news);
         printf("signal %d, %d\n", news.ssi_signo, news.ssi_int);
@@ -233,6 +238,7 @@ static int tool(int count, char **words)
         fflush(stdout);
         sigemptyset(&set);
         sigprocmask(SIG_SETMASK, &set, NULL);
+        if (count > 2) for (;;) pause();
         return 94;
     }
 
@@ -287,7 +293,7 @@ int main(int count, char **words)
     int status, both[2];
     pid_t child;
     tool_path = getenv("TOOL");
-    if (count == 0 || !strcmp(strrchr(words[0], '/') ? strrchr(words[0], '/') + 1 : words[0], "tool")) return tool(count, words);
+    if (!*words[0] || !strcmp(strrchr(words[0], '/') ? strrchr(words[0], '/') + 1 : words[0], "tool")) return tool(count, words);
 
     setvbuf(stdout, NULL, _IOFBF, 1 << 16);
     chdir(words[1]);
@@ -332,6 +338,19 @@ int main(int count, char **words)
     setenv("PATH", all, 1);
     wait_for("name", start(WORDS("before", "name")));
     wait_for("open", start(WORDS("before", "open")));
+
+    puts("-- with what words");
+    char *longest = malloc(1 << 17), *many[20] = { "tool" };
+    memset(longest, 'a', 1 << 17), longest[(1 << 17) - 1] = 0;
+    wait_for("nothing", start(WORDS("before", "nothing")));
+    wait_for("long", start(WORDS("code", "9", longest)));
+    for (int i = 1; i < 19; i++) many[i] = longest;
+    T(execv(tool_path, many));
+    T(start(many));
+    T(execve(tool_path, WORDS("words"), many));
+    longest[(1 << 17) - 1] = 'a', longest = realloc(longest, (1 << 17) + 1), longest[1 << 17] = 0;
+    T(execv(tool_path, WORDS("code", "9", longest)));
+    T(start(WORDS("code", "9", longest)));
 
     puts("-- signals");
     wait_for("alarm", start(WORDS("before", "alarm")));

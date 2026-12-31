@@ -377,6 +377,11 @@ public sealed partial class LinuxSyscallHost : IDisposable
         first.Group.Add(first);
         t_thread = first;
         first.SystemNumber = HostKernel.NumberOfThread;
+        if (first.Group.Program is not null)
+        {
+            TakeSignalsOver(first);
+        }
+
         if (IsTheProcess)
         {
             // (the program's memory is there until the process ends, as its threads are)
