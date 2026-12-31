@@ -247,13 +247,29 @@ public sealed partial class LinuxSyscallHost
     /// <summary>Starts what is at a path of the program's: one that the application has put there in this process, and any other as one of the system's.</summary>
     private unsafe long StartInMounts(in AskedProgram asked, in PreparedProgram prepared, ReadOnlySpan<byte> path, List<IDisposable> used)
     {
+        long result = FindToRun(prepared.Directory, path, asked.Arguments, out var inside, out string? outside);
+        if (result != 0 || inside is not var (program, arguments))
+        {
+            return result != 0 ? result : StartOutside(in asked, in prepared, outside!, used);
+        }
+
+        byte[][] environment = StringsAt(asked.Variables);
+        return HasRoomFor(arguments, environment) ? StartInside(program, arguments, environment, in asked, in prepared) : Error(LinuxErrno.TooManyArguments);
+    }
+
+    /// <summary>Finds what runs for a path of the program's, by way of what scripts are read by: 0 and one of the two, or an error.</summary>
+    /// <param name="list">The arguments, where the program has them.</param>
+    /// <param name="inside">One that the application has put there, and the arguments for it.</param>
+    /// <param name="outside">A file of the system's, by what the system calls it.</param>
+    private unsafe long FindToRun(string[] directory, ReadOnlySpan<byte> path, long list, out (HostedProgram Program, byte[][] Arguments)? inside, out string? outside)
+    {
         const int MostScripts = 4;
         byte[] name = path.ToArray();
         byte[][]? arguments = null;
-        string? outside = null;
+        (inside, outside) = (null, null);
         for (int depth = 0; ; depth++)
         {
-            long result = FindToStart(prepared.Directory, name, out var program, out string hostPath, out bool isMounted, out byte[] start);
+            long result = FindToStart(directory, name, out var program, out string hostPath, out bool isMounted, out byte[] start);
             if (depth == 0 && result == 0 && program is null && !IsElsewhere(hostPath))
             {
                 outside = isMounted ? hostPath : Encoding.UTF8.GetString(name);
@@ -261,20 +277,23 @@ public sealed partial class LinuxSyscallHost
 
             if (result == 0 && program is not null)
             {
-                return StartInside(program, arguments ?? StringsAt(asked.Arguments), StringsAt(asked.Variables), in asked, in prepared);
+                // (a program has its own name at least, if an empty one: many read it without a look at their number)
+                (inside, outside) = ((program, arguments ?? (StringsAt(list) is [_, ..] given ? given : [[0]])), null);
+                return 0;
             }
 
             if (result == 0 && IsScript(start, out byte[]? interpreter, out byte[]? argument))
             {
                 if (depth == MostScripts)
                 {
+                    outside = null;
                     return Error(LinuxErrno.TooManyLinks);
                 }
 
                 // (what it is read by has the name that the script says, and is told what the program calls the script)
                 arguments =
                 [
-                    [.. interpreter, 0], .. argument is null ? [] : (byte[][])[[.. argument, 0]], [.. name, 0], .. (arguments ?? StringsAt(asked.Arguments)).Skip(1),
+                    [.. interpreter, 0], .. argument is null ? [] : (byte[][])[[.. argument, 0]], [.. name, 0], .. (arguments ?? StringsAt(list)).Skip(1),
                 ];
                 name = interpreter;
                 continue;
@@ -283,7 +302,7 @@ public sealed partial class LinuxSyscallHost
             if (outside is not null)
             {
                 // (the system finds by itself what a script of its own is read by)
-                return StartOutside(in asked, in prepared, outside, used);
+                return 0;
             }
 
             if (result == 0)
@@ -295,6 +314,48 @@ public sealed partial class LinuxSyscallHost
 
             return result != 0 ? result : Error(depth == 0 ? LinuxErrno.NotExecutable : LinuxErrno.Access);
         }
+    }
+
+    /// <summary>
+    /// Puts a program that the application has put into its files in the place of this one (<c>execve</c>): only an error comes back.
+    /// </summary>
+    /// <remarks>
+    /// This host stays, as it is what the process is to all others: its number, its parent, what it has started, its descriptors and its locks.
+    /// The program's threads end as they do with the program, and the first of them goes on with the other one (<see cref="RunHosted"/>).
+    /// </remarks>
+    private long ReplaceInside(ReadOnlySpan<byte> path, long arguments, long variables)
+    {
+        string[] directory;
+        lock (_lock)
+        {
+            directory = _currentDirectory;
+        }
+
+        long result = FindToRun(directory, path, arguments, out var inside, out string? outside);
+        if (outside is not null)
+        {
+            LogOnce($"the program asks for {outside} in its place, which is a program of the system's (EACCES): only one of {nameof(MemoryFileSystem)}.{nameof(MemoryFileSystem.AddProgram)} can be there");
+            return Error(LinuxErrno.Access);
+        }
+
+        if (inside is not var (program, given))
+        {
+            return result;
+        }
+
+        byte[][] environment = StringsAt(variables);
+        if (!HasRoomFor(given, environment))
+        {
+            return Error(LinuxErrno.TooManyArguments);
+        }
+
+        var own = CurrentSignals;
+        if (own.Group.EndFor(new ThreadGroup(this) { Program = program }, own))
+        {
+            (_given, _blockedAtStart) = ((given, environment), own.Mask);
+        }
+
+        throw new LinuxExitException(0);
     }
 
     /// <summary>Starts a program of the system's, which has none of the mounts.</summary>
@@ -327,6 +388,28 @@ public sealed partial class LinuxSyscallHost
         {
             return Start(process, in asked, name, arguments, variables);
         }
+    }
+
+    /// <summary>
+    /// Whether Linux gives a program as much: there is room here for more, but whoever has more to say than there is room for finds out by the
+    /// error, and starts several programs then.
+    /// </summary>
+    private static bool HasRoomFor(byte[][] arguments, byte[][] environment)
+    {
+        // (a quarter of the stack, which has 8 MB where nobody has said otherwise)
+        const long LongestString = 1 << 17, Most = 1 << 21;
+        long size = 0;
+        foreach (byte[] text in (IEnumerable<byte[]>)[.. arguments, .. environment])
+        {
+            if (text.Length > LongestString)
+            {
+                return false;
+            }
+
+            size += sizeof(long) + text.Length;
+        }
+
+        return size <= Most;
     }
 
     private unsafe byte[][] StringsAt(long list)
@@ -377,7 +460,7 @@ public sealed partial class LinuxSyscallHost
             isStarted = child.TryBegin(program.Name, program.Create, (exitCode, error) =>
             {
                 // (in this order: who has waited for it does not find it any more)
-                var end = child.HowEnded(program.Name, exitCode, error);
+                var end = child.HowEnded(child.NameOfLatest ?? program.Name, exitCode, error);
                 _family.Remove(child);
                 NoteEnd(known, end);
             });
@@ -481,14 +564,7 @@ public sealed partial class LinuxSyscallHost
         const int WrongAccess = 11, WrongNumber = 8;
         if (error is not null)
         {
-            try
-            {
-                Log($"Rilica.LinuxSyscalls: the program {name} (process {_processId}) failed, which ends it as a signal does: {error}");
-            }
-            catch (Exception)
-            {
-                // (nothing is below this on the thread, so it would end the application)
-            }
+            LogUnasked($"the program {name} (process {_processId}) failed, which ends it as a signal does: {error}");
         }
 
         int signal = error is ArithmeticException ? WrongNumber : error is not null ? WrongAccess : _hosted!.EndedBy;
@@ -507,7 +583,7 @@ public sealed partial class LinuxSyscallHost
             }
 
             // (with the lock: a thread that waits for the end is not to go on before the signal is there, whose handler has run then as on Linux)
-            if (_hosted is { HasEnded: false } program)
+            if (_hosted is { IsOver: false } program)
             {
                 Raise(end, program);
             }

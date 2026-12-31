@@ -10,6 +10,7 @@ public enum LinuxErrno
     Interrupted = 4,
     IO = 5,
     NoDeviceOrAddress = 6,
+    TooManyArguments = 7,
     NotExecutable = 8,
     BadDescriptor = 9,
     NoChild = 10,

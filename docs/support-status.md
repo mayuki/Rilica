@@ -31,7 +31,7 @@ this was found](#how-this-was-found) describes how to repeat that.
 | Precompiled static C libraries | Partly | Libraries with `setjmp`, constructors, or thread-local variables; more is not planned. 26 of 39 tested libraries compile ([Objects of other compilers](#objects-of-other-compilers)) |
 | Threads | Partly | Only in host-addressed programs |
 | Files, memory, sockets, `epoll`, signals | Yes | Small things ([System calls](#system-calls)) |
-| Starting programs (`posix_spawn`, `execve`) | Partly | Windows, except `posix_spawn` of [programs that an application registers](design/linux-syscalls.md#programs-as-files) |
+| Starting programs (`posix_spawn`, `execve`) | Partly | Windows, except [programs that an application registers](design/linux-syscalls.md#programs-as-files) |
 | `fork` | Not planned | |
 | `dlopen` | No | |
 | Terminal settings (`tcgetattr`) | Partly | Intel macOS: programs cannot read raw keypresses |
@@ -259,8 +259,8 @@ one of each family.
 | Watching files (`inotify`) | The system's | No: `ENOSYS`, without a compiler warning | The same | The same |
 | Network interfaces, `AF_NETLINK`, `AF_PACKET`, `cmsg` | Yes, except in a program with a `ProgramNetwork` | No | No | No |
 | [In-process network](design/linux-syscalls.md#a-network-inside-of-an-application) | TCP; UDP uses the system's network | The same | The same, but only for connections inside the process | The same |
-| [File systems of the application](design/linux-syscalls.md#file-systems-that-an-application-provides) (`ProgramOptions.Mounts`): files in memory, directories at other paths, overlays. In memory and in overlays: no named pipes, devices, sockets, or `inotify`. OS child processes do not see mounts | Yes | Yes | Yes, except `MAP_SHARED` of files in memory and any `mmap` of files in directories (also as layers of an overlay) | Yes |
-| [Programs as files](design/linux-syscalls.md#programs-as-files) (`MemoryFileSystem.AddProgram`), started with `posix_spawn`, `system`, or `popen`. Not with `execve`; no stop signals | Yes | Yes | Yes (not run) | Yes |
+| [File systems of the application](design/linux-syscalls.md#file-systems-that-an-application-provides) (`ProgramOptions.Mounts`): files in memory, directories at other paths, overlays, [custom file systems](design/linux-syscalls.md#custom-file-systems). Except in directories: no named pipes, devices, sockets, or `inotify`. OS child processes do not see mounts | Yes | Yes | Yes, except `MAP_SHARED` of files in memory and in custom file systems, and any `mmap` of files in directories (also as layers of an overlay) and of streams that cannot seek | Yes |
+| [Programs as files](design/linux-syscalls.md#programs-as-files) (`MemoryFileSystem.AddProgram`), started with `posix_spawn`, `system`, `popen`, or `execve`. No stop signals | Yes | Yes | Yes (not run) | Yes |
 | File modes and owners | Yes | Yes | Yes | Only whether a file is writable |
 | Named pipes (`mkfifo`) | Yes | Yes | Yes | No: `EPERM` |
 | File system space (`statfs`) | Yes | Yes | No: `ENOSYS` | Yes, except the number of files |
@@ -313,9 +313,8 @@ The owner chose these as stages, so the rest is not decided against.
 and have their own streams (first stage, 2026-12-27).
 [An in-process network](design/linux-syscalls.md#a-network-inside-of-an-application) was the second (2026-12-28).
 [File systems of the application](design/linux-syscalls.md#file-systems-that-an-application-provides) are the third
-(requested 2026-12-31): in-memory files, mounted directories, overlays, and programs registered as executable files
-exist; `execve` of such programs and file systems that an application implements itself are being added. A memory limit
-is a later stage that waits for a request.
+(requested 2026-12-31): in-memory files, mounted directories, overlays, programs registered as executable files,
+and custom file systems exist. A memory limit is a later stage that waits for a request.
 
 The following were chosen during implementation. The owner was not asked, or not about this alone, so each can change:
 

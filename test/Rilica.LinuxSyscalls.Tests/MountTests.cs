@@ -385,14 +385,6 @@ public sealed class MountTests(MountTests.PlacesProgram places) : IClassFixture<
         return (exitCode, Encoding.UTF8.GetString(output.ToArray()));
     }
 
-    /// <summary>A directory of the system's for a test, which is gone after it.</summary>
-    private sealed class TemporaryDirectory : IDisposable
-    {
-        public string FullName { get; } = Directory.CreateTempSubdirectory("rilica-mounts-").FullName;
-
-        public void Dispose() => Directory.Delete(FullName, recursive: true);
-    }
-
     private static byte[] Bytes(string text) => Encoding.UTF8.GetBytes(text);
 
     // ---- What a program finds ----

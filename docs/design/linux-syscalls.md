@@ -383,9 +383,11 @@ current thread, and `LinuxSyscallHost.Run` returning the exit code.
 - **File modes** use OS permissions on Linux and macOS (`open`, `mkdir`, `chmod`). `umask` sets the process umask for
   standalone executables so child processes inherit it; elsewhere it is host-local (since the process umask affects all
   threads and .NET): the process umask applies until the program sets one, after which newly created files get the mask
-  applied via a subsequent `chmod`. Windows tracks only the read-only attribute via `chmod` (not at creation time), and
-  read-only files can still be renamed, replaced, and deleted here as on Linux. `access` delegates to the OS (checking
-  only the read-only attribute on Windows). Extended attributes are unsupported (`ENOTSUP`).
+  applied via a subsequent `chmod`. macOS has no way to read the process umask without setting it, so the host reads it
+  from the mode of a temporary file (which gives a wrong umask if `TMPDIR` is on a file system without modes, such as
+  exFAT). Windows tracks only the read-only attribute via `chmod` (not at creation time), and read-only files can
+  still be renamed, replaced, and deleted here as on Linux. `access` delegates to the OS (checking only the read-only
+  attribute on Windows). Extended attributes are unsupported (`ENOTSUP`).
 - **File metadata (`stat`).** On Linux, `stat` uses `statx` (substituting the program's user as owner), preserving real
   device and inode numbers so programs detect hard links and identical files, and `lstat` identifies symlinks.
   Apple-silicon macOS (`stat`) and Windows (`GetFileInformationByHandleEx`) behave the same. Elsewhere—and with glibc
@@ -1216,6 +1218,9 @@ Differences from native behavior:
 in place: the PID and child processes remain, and .NET is gone. Libraries return `ENOSYS`, since replacing the process
 would terminate the host application.
 
+A hosted program can replace itself with a [registered program](#programs-as-files), without a new process. The rest of
+this section is about standalone executables.
+
 The new program needs the same setup as `posix_spawn`, but OS `execve` accepts no action or attribute lists: process
 descriptors, working directory, and signals must be configured before calling `execve` (which may still fail), all
 while .NET threads continue running and could write into program files or lose internal descriptors (such as JIT code
@@ -1314,9 +1319,10 @@ like `LinuxSyscallHost.Run` except as follows:
   `F_OFD_SETLK` locks from the program may share state with its POSIX locks (neither blocks the other, and both end
   together); (4) deadlock detection (`EDEADLK`) is absent. `F_GETLK` reports the holding run's ID within the process,
   while external processes see `-1` (as for any OFD lock). On Windows the host already tracks locks per run.
-- **Process impact** is limited to filesystem changes. `umask` and ignored signals are per-run. `execve` fails with
-  `ENOSYS`, because replacing the process would kill the application, or on Linux and macOS (Arm64) with `EACCES`
-  without `StartsProcesses`.
+- **Process impact** is limited to filesystem changes. `umask` and ignored signals are per-run. `execve` works only for
+  [programs that the application registers](#programs-as-files), because replacing the process would kill the
+  application. Without mounts it fails with `ENOSYS`, or with `EACCES` on Linux and macOS (Arm64) if `StartsProcesses`
+  is `false`.
 
 Limitations compared to OS processes:
 
@@ -1414,13 +1420,14 @@ verifies identical behavior.
 ### File systems that an application provides
 
 `ProgramOptions.Mounts` maps paths of a hosted program to file systems. [File systems](../usage.md#file-systems-mounts)
-in the usage guide has the API and an example. There are three types, all derived from `ProgramFileSystem`:
+in the usage guide has the API and an example. There are four types, all derived from `ProgramFileSystem`:
 
 - **`DirectoryFileSystem`** is a directory of the OS at another path. The host replaces the start of the path and passes
   the calls to the OS. Only links and `isReadOnly` are handled by the host (see below).
 - **`MemoryFileSystem`** keeps its files in .NET memory. The host implements all calls itself and follows Linux's
   `tmpfs`.
 - **`OverlayFileSystem`** combines other file systems and follows Linux's `overlayfs`.
+- **`CustomFileSystem`** is the base class for file systems that the application implements itself.
 
 #### Paths
 
@@ -1507,18 +1514,51 @@ in the usage guide has the API and an example. There are three types, all derive
 - **Not available:** the same as in memory. A named pipe, socket, or device in a layer is visible, but opening it fails
   with `ENXIO`.
 
+#### Custom file systems
+
+- **A separate base class.** The methods of `ProgramFileSystem` that the host calls are internal: they take path
+  segments, return Linux error numbers, and work on structures of Linux. `CustomFileSystem` translates them into a small
+  set of methods with paths, `Stream`, and exceptions. The internal methods can therefore still change. No other class
+  outside the library can derive from `ProgramFileSystem`.
+- **Checks in the host.** Before it calls a method that changes names, `CustomFileSystem` checks with `GetInfo` that a
+  file exists (or does not) and has the right type, and with `GetNames` that a directory is empty. It holds a lock from
+  the check to the change, so two programs cannot both create a file with `O_EXCL`. Opening an existing file takes this
+  lock only for `O_TRUNC`, because a slow source would otherwise block all programs. If the file is renamed or replaced
+  meanwhile, the host opens it again.
+- **Inode numbers** are a hash of the path (56 bits), so they stay the same between runs without a list of all files. An
+  open file keeps its number when it is renamed. Another file at its old path then gets the next free number.
+- **Open files.** `Node` belongs to all descriptors of a file and has its locks and current path. Each `open` has its
+  own stream. Only one of them writes at a time, so that `O_APPEND` works. `fstat` takes the length from the stream if
+  it can seek, because `GetInfo` may not know yet what was written. After the file is removed, `fstat` returns the last
+  known information.
+- **Streams that cannot seek** are read in order. When a program maps such a file, the host first copies it to an
+  unnamed file of the OS, and later reads use this copy.
+- **`MAP_SHARED` and OS child processes** need a file of the OS. For a file that is open only for reading, the host
+  makes a copy, and updates it at the next `mmap` if the length or the time of the file has changed. If the file has
+  become shorter, the host makes a new copy instead, because the pages of the old one can still be mapped. A descriptor
+  that a child process has received keeps the copy from that time. For writing, a copy would lose the changes, so
+  `MAP_SHARED` fails with `ENODEV`, and the descriptor is closed in the child process.
+- **Exceptions that are not related to I/O** (`ArgumentException`, `InvalidOperationException`) are probably bugs in the
+  class. The host does not translate them into errors such as `EINVAL`, because the program would then hide the bug. It
+  wraps them, which ends the program.
+- **Closing.** A stream often stores its content when it is closed. If this fails, `close` returns the error, such as
+  `EIO`. When a program ends, or a descriptor is replaced (`dup2`), nobody gets the error, so only `Log` does. The host
+  does not hold its lock while a running program closes a file, because that may take long.
+- **Not available:** hard links and creating symbolic links (`EPERM`), changing the owner (no effect), and, as in
+  memory, named pipes, devices, sockets, and `inotify`. Access times are the same as modification times.
+
 #### Programs as files
 
 `MemoryFileSystem.AddProgram` makes a `HostedProgram` a file with mode `0755`
 ([usage](../usage.md#programs-as-files)). Its content is an ELF header without code, because some programs look at the
 first bytes before they start a file. The code is in `LinuxSyscallHost.ProgramsInside.cs`.
 
-- **Which program is started.** With mounts, the host resolves the path of `posix_spawn` itself (`FindToStart`). For a
-  registered program it creates a second `LinuxSyscallHost` in the process, with its own memory. Any other executable
-  file in memory or in an overlay fails with `ENOEXEC`, unless it is a script (see below). Files outside memory and
-  overlays, except scripts for a registered program, are started by the OS under the rules of
-  [Other programs](#other-programs). With a mount at `/` this fails with `EACCES`, because an OS program would see files
-  that the program itself cannot see.
+- **Which program is started.** With mounts, the host resolves the path of `posix_spawn` and `execve` itself
+  (`FindToStart`). For a registered program, `posix_spawn` creates a second `LinuxSyscallHost` in the process, with its
+  own memory. Any other executable file in memory or in an overlay fails with `ENOEXEC`, unless it is a script (see
+  below). Files outside memory and overlays, except scripts for a registered program, are started by the OS under the
+  rules of [Other programs](#other-programs). With a mount at `/` this fails with `EACCES`, because an OS program would
+  see files that the program itself cannot see.
 - **Speed.** Starting a registered program and waiting for it takes about 0.35 ms, and 0.8 ms for `/bin/true` of the OS
   (Linux x64).
 - **Descriptors** are shared as on Linux: parent and child have the same file offset, and a `flock` lock ends when both
@@ -1540,12 +1580,23 @@ first bytes before they start a file. The code is in `LinuxSyscallHost.ProgramsI
 - **Scripts.** For a script (`#!`), the host starts the interpreter if it is a registered program. An interpreter of the
   OS could not find a script in memory or in an overlay, so the host returns `EACCES` there. At most four scripts can
   follow each other (`ELOOP`).
+- **Arguments.** As on Linux, a program that is started without arguments gets an empty string as its name. Arguments
+  and environment variables can have up to 128 KB each and 2 MB in total (otherwise `E2BIG`).
+- **`execve`** keeps the `LinuxSyscallHost`, because it is the process to all others: it has the process ID, the
+  descriptors, the children, and the `fcntl` locks. It also keeps ignored and pending signals, the signal mask, the
+  timer (`setitimer`), and the `SIGCHLD` of its children, as Linux does. `ReplaceInside` ends the threads of the old
+  program as `exit` does. When all have ended, its first thread frees the memory, closes `FD_CLOEXEC` descriptors,
+  resets signal handlers (`MakeWay`), and runs the new program. A signal that arrives in between waits for the new
+  program (`ThreadGroup.Successor`). A replacement takes about 0.2 ms. For a program of the OS, `execve` fails with
+  `EACCES`, so that `execvp` continues with the next directory in `PATH`. A thread that computes without system calls
+  delays the new program.
 
 Differences from Linux:
 
 - **`fork` is missing,** so a program that starts others with it cannot start registered programs either. `dash` forks
   even for `sh -c "ls -l"`.
-- **`execve`** of a registered program fails as any other `execve` of a hosted program.
+- **`fexecve`** looks the program up by the path that the file had when it was opened, and fails with `ENOENT` if the
+  file was renamed or deleted since.
 - **Stop signals** (`SIGSTOP`, `SIGTSTP`) to a registered program fail with `ENOSYS`, because .NET cannot stop its
   threads.
 - **`signalfd` descriptors** are closed in the started program. For descriptors that the parent added to an inherited
@@ -1557,12 +1608,14 @@ Differences from Linux:
 #### Tests
 
 - `MountedFileTests` runs a C program with about 400 file operations on each type of file system and compares the
-  results with those of the same program on Linux's `tmpfs`.
+  results with those of the same program on Linux's `tmpfs`. For custom file systems, it leaves out links and `mmap`.
+- `CustomFileSystemTests` covers the calls to the class of the application: their order, threads, streams, and
+  exceptions. It also tests the example from [usage.md](../usage.md#custom-file-systems).
 - `OverlayTests` compares about 280 results of a C program on an overlay with two lower layers with those of the same
   program on Linux's `overlayfs`.
 - `MountTests` covers mount points, links across mounts, and access from the application.
 - `ProgramFileTests` runs a C program that starts itself in many ways and compares about 230 results with those of the
-  same program on Linux.
+  same program on Linux. `ProgramExecTests` does the same for `execve` with about 80 results.
 
 ### Where the system is not Linux
 

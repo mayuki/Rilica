@@ -226,6 +226,19 @@ internal sealed class PendingSignals
         return _signals.RemoveAll(signal => signal.Number == number);
     }
 
+    /// <summary>Adds all that others are, which are none there any more, and says how many of them were not added.</summary>
+    public int TakeFrom(PendingSignals others)
+    {
+        int left = 0;
+        foreach (var signal in others._signals)
+        {
+            left += Add(in signal) ? 0 : 1;
+        }
+
+        others.Clear();
+        return left;
+    }
+
     /// <summary>Forgets all, and says how many there were.</summary>
     public int Clear()
     {

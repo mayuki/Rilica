@@ -1,5 +1,6 @@
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using System.Text;
 using Microsoft.Win32.SafeHandles;
 
 namespace Rilica.LinuxSyscalls;
@@ -55,6 +56,27 @@ public sealed partial class LinuxSyscallHost
         }
 
         Log("Rilica.LinuxSyscalls: " + message);
+    }
+
+    /// <summary>Logs where nothing is below this on the thread that would have an exception of the log's: it would end the application.</summary>
+    private void LogUnasked(string message)
+    {
+        try
+        {
+            Log("Rilica.LinuxSyscalls: " + message);
+        }
+        catch (Exception)
+        {
+        }
+    }
+
+    /// <summary>Logs what the program is told of by <c>EIO</c> alone, if it comes from a file system of the application's.</summary>
+    internal void LogFailure()
+    {
+        if (CustomFileSystem.TakeFailure() is { } failure)
+        {
+            Log($"Rilica.LinuxSyscalls: a file system of the application failed, which is an error to the program (EIO): {failure}");
+        }
     }
 
     // ---- Starting ----
@@ -168,7 +190,7 @@ public sealed partial class LinuxSyscallHost
         {
             foreach (var one in used)
             {
-                one.Dispose();
+                CloseUnasked(one.Dispose);
             }
         }
     }
@@ -176,6 +198,25 @@ public sealed partial class LinuxSyscallHost
     /// <summary><c>execve</c>, and <c>execveat</c> of a file that is open (<paramref name="path"/> is 0): only an error comes back.</summary>
     private unsafe long ReplaceProgram(long path, long arguments, long variables, long opened = 0)
     {
+        if (IsHosted && _mounts is not null)
+        {
+            if (path == 0)
+            {
+                // (what the application has put there is known by its path alone)
+                Descriptor? open;
+                lock (_lock)
+                {
+                    open = Get(opened);
+                }
+
+                return open is ContentFile file ? ReplaceInside(Encoding.UTF8.GetBytes(file.Path), arguments, variables)
+                    : Error(open is null ? LinuxErrno.BadDescriptor : LinuxErrno.Access);
+            }
+
+            byte* first = StringAt(path, out int length);
+            return ReplaceInside(new ReadOnlySpan<byte>(first, length), arguments, variables);
+        }
+
         long refusal = Refusal();
         if (refusal < 0)
         {
@@ -224,7 +265,7 @@ public sealed partial class LinuxSyscallHost
             {
                 foreach (var one in used)
                 {
-                    one.Dispose();
+                    CloseUnasked(one.Dispose);
                 }
             }
         }
@@ -566,6 +607,12 @@ public sealed partial class LinuxSyscallHost
             case FileDescriptor file:
                 result = file.GetHandleForOthers(out var own);
                 handle = own;
+                if (result == Error(LinuxErrno.NoDevice))
+                {
+                    LogOnce($"the descriptor {number} writes to a file of a {nameof(CustomFileSystem)}, which another program cannot have: it is closed there");
+                    (handle, result) = (null, 0);
+                }
+
                 return result;
 
             case StreamDescriptor { IsOfTheSystem: true } standard:

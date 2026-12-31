@@ -122,6 +122,8 @@ public sealed partial class LinuxSyscallHost
         bool hasForgotten, hasCome = false, endsProgram = false;
         lock (_signalLock)
         {
+            // (another program may have taken the place of the one that it was for)
+            group = group.Latest;
             hasForgotten = ForgetOpposite(signal.Number, group);
             var effect = _signalActions[signal.Number].EffectOf(signal.Number);
             taker = to ?? group.FindTaker(bit, sender);
