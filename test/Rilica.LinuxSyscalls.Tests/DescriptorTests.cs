@@ -42,6 +42,7 @@ public abstract class DescriptorTests(AddressModel model) : IDisposable
     public void AreAsLinuxHasThem(string name)
     {
         using var program = Build(DescriptorPrograms.SourceOf(name, IsEmulated));
+        Assert.SkipUnless(name != DescriptorPrograms.FileWatcher || program.Host.SystemDescriptors.HasFileWatchers, "Only Linux tells what is done with files.");
         Directory.CreateDirectory(Path.Combine(_directory, "etc"));
         File.WriteAllText(Path.Combine(_directory, "etc", "hosts"), "127.0.0.1 localhost\n");
         int code = program.Run();
