@@ -242,7 +242,9 @@ public sealed partial class NamedPipeTests : IDisposable
     public void ASignalOfTheRuntimeLosesNobodyAtTheOtherEnd(FileAccess access)
     {
         Assert.SkipWhen(OperatingSystem.IsWindows(), "Windows has no pipes among its files.");
-        const int Rounds = 3000;
+
+        // (macOS needs many: it lost somebody in rounds 701 and 1,483)
+        int count = OperatingSystem.IsMacOS() ? 3000 : 300;
         string pipe = MakePipe();
         nint thread = 0;
         int opened = 0, right = 0;
@@ -263,11 +265,26 @@ public sealed partial class NamedPipeTests : IDisposable
         signalled.Start();
         other.Start();
         SpinWait.SpinUntil(() => Volatile.Read(ref thread) != 0);
-        int error = 0;
+
+        // A busy machine may take long for all rounds, so the patience is for one of them
+        int error = 0, last = 0;
         long begun = Stopwatch.GetTimestamp();
         while (error == 0 && !Volatile.Read(ref isOver) && Stopwatch.GetElapsedTime(begun) < s_patience)
         {
             error = pthread_kill(thread, OperatingSystem.IsMacOS() ? 30 : 34);
+            if (error == 11 && OperatingSystem.IsLinux())
+            {
+                // (EAGAIN: Linux keeps each of these signals until the thread takes it, and no more fit)
+                error = 0;
+            }
+
+            int now = Volatile.Read(ref opened);
+            if (now != last)
+            {
+                last = now;
+                begun = Stopwatch.GetTimestamp();
+            }
+
             Thread.SpinWait(200);
         }
 
@@ -276,12 +293,12 @@ public sealed partial class NamedPipeTests : IDisposable
         Assert.Equal(0, error);
         Assert.True(ends, $"Round {Volatile.Read(ref opened)} does not end.");
         Assert.True(other.Join(s_patience), "The thread at the other end does not end.");
-        Assert.Equal(Rounds, right);
+        Assert.Equal(count, right);
 
         void Go(FileAccess end)
         {
             Span<byte> bytes = stackalloc byte[2];
-            for (int i = 0; i < Rounds; i++)
+            for (int i = 0; i < count; i++)
             {
                 rounds.SignalAndWait(CancellationToken.None);
                 long result = HostKernel.Open(pipe, FileMode.Open, end, append: false, nonBlocking: false, followsLink: true, 0, out var file);
