@@ -90,7 +90,7 @@ jobs:
           path: artifacts/package/sysroot/aarch64
 
       - name: Pack
-        run: eng/package/pack.sh $PACK_VERSION
+        run: eng/package/pack.sh --sysroot artifacts/package/sysroot/aarch64 $PACK_VERSION
 
       - name: Install and use it
         run: eng/package/check.sh "$RUNNER_TEMP/tool" | tee -a "$GITHUB_STEP_SUMMARY"
