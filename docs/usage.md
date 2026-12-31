@@ -1130,13 +1130,10 @@ integer type.
 - **C# code that passes an [area](#types-of-exported-functions) still compiles, but is wrong,** for example after you
   add `--header`: C gets the address of the area as the first argument. Pass the arguments instead of the area.
 - **Nothing checks that an argument has the type that the function reads**, because the header does not say which one
-  that is. Integers may have another size and keep their value: `1` is right where C needs `1L`, but for `-1L`, pass
-  `-1` and not `uint.MaxValue`.
+  that is. Only the size of integers does not matter: `1` is right where C needs `1L`.
 - **`long double` and `__int128`** have 16 bytes: pass them as two `ulong`, the lower half first. The first one has to
   be at an even position among the variable arguments, counted from 0. Pass a `0` before it if it is not.
 - **If the number of arguments is known only at run time,** pass a `VariableArgument[]`.
-- **C# 12 and older** need brackets around the arguments: `[url]`.
-- **A function that keeps the types of the program** (`-v` lists them) also keeps the `void*` to an area.
 
 ### Callbacks and function pointers
 
