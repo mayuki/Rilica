@@ -17,8 +17,21 @@ public sealed class ProgramOptions
     /// <summary>The program's environment variables: those of the process, which may be changed here for the program alone.</summary>
     public IDictionary<string, string> EnvironmentVariables => field ??= VariablesOfProcess();
 
-    /// <summary>The directory that the program starts in, or null for the current one of the process.</summary>
+    /// <summary>
+    /// The directory that the program starts in, or null for the current one of the process. With <see cref="Mounts"/>, one that begins with a
+    /// <c>/</c> is a path of the program's, and a program whose <c>/</c> is another one starts there.
+    /// </summary>
     public string? WorkingDirectory { get; init; }
+
+    /// <summary>
+    /// File systems for the program, by the paths that it finds them at (<c>/out</c>). They cover what else is there, and all other paths are the
+    /// system's; one at <c>/</c> has the program find no files of the system's but <c>/dev/null</c> and the like. A directory for one
+    /// need not be there.
+    /// </summary>
+    /// <remarks>
+    /// The processes that a program starts (<see cref="StartsProcesses"/>) have the system's files alone.
+    /// </remarks>
+    public IDictionary<string, ProgramFileSystem> Mounts => field ??= new Dictionary<string, ProgramFileSystem>(StringComparer.Ordinal);
 
     /// <summary>
     /// What the program reads as its standard input: nothing, unless it is set. It is read by its asynchronous methods
