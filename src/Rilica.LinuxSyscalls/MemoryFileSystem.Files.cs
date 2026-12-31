@@ -139,12 +139,12 @@ public sealed unsafe partial class MemoryFileSystem
                     {
                         long at = place + total;
                         var (index, start) = Math.DivRem(at, PieceSize);
-                        int count = (int)Math.Min(Math.Min((long)buffer.Length - written, PieceSize - start), MaximumLength - at);
-                        if (count <= 0)
+                        if (at >= MaximumLength)
                         {
                             return total > 0 ? total : Answer(LinuxErrno.FileTooLarge);
                         }
 
+                        int count = (int)Math.Min(Math.Min((long)buffer.Length - written, PieceSize - start), MaximumLength - at);
                         try
                         {
                             var source = new ReadOnlySpan<byte>((byte*)buffer.Start + written, count);
@@ -253,14 +253,19 @@ public sealed unsafe partial class MemoryFileSystem
 
             lock (_lock)
             {
+                if (_system is not null && HostKernel.HasRangesOfFiles)
+                {
+                    return HostKernel.Allocate(_system, mode, offset, length);
+                }
+
                 if ((mode & PunchHole) != 0)
                 {
-                    return _system is null ? ClearInFile() : HostKernel.HasRangesOfFiles ? HostKernel.Allocate(_system, mode, offset, length) : Answer(LinuxErrno.NotSupported);
+                    return _system is null ? ClearInFile() : Answer(LinuxErrno.NotSupported);
                 }
-            }
 
-            // (it is not known how much memory there will be: what is asked for is not taken before it is written)
-            return (mode & KeepSize) != 0 || GetLength() >= offset + length ? 0 : SetLength(offset + length);
+                // (it is not known how much memory there will be: what is asked for is not taken before it is written)
+                return (mode & KeepSize) != 0 || GetLength() >= offset + length ? 0 : SetLength(offset + length);
+            }
 
             long ClearInFile()
             {

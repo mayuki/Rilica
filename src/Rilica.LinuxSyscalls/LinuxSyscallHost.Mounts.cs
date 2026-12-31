@@ -171,7 +171,9 @@ public sealed partial class LinuxSyscallHost
         !IsReadOnly(parts) ? LinuxErrno.None
         : (follows ? IsThere(hostPath) : IsThere(hostPath) || IsLink(hostPath)) ? LinuxErrno.ReadOnly : MissingEntry(hostPath);
 
-    private bool IsReadOnly(string[] parts) => _mounts?.Find(parts) is { Files: DirectoryFileSystem { IsReadOnly: true } };
+    /// <summary>Whether names are in a directory of the system's that is mounted to be read alone, or of a descriptor of what is.</summary>
+    private bool IsReadOnly(string[] parts) => _mounts is { } mounts && (mounts.Find(parts) is { Files: DirectoryFileSystem { IsReadOnly: true } }
+        || (FindDescriptor(parts, out int number, out string[] rest) && rest.Length == 0 && Find(number) is SystemFile { StaysAsItIs: true }));
 
     /// <summary>Whether two paths are in two file systems, or in two places of one, between which nothing is renamed or linked.</summary>
     private bool AreApart(string[] parts, string[] others) => _mounts is { } mounts && mounts.Find(parts)?.Number != mounts.Find(others)?.Number;
@@ -522,7 +524,7 @@ public sealed partial class LinuxSyscallHost
             return result;
         }
 
-        opened = new ContentFile(this, file!, access, (flags & OpenAppend) != 0);
+        opened = new ContentFile(this, file!, parts, access, flags);
         return 0;
     }
 

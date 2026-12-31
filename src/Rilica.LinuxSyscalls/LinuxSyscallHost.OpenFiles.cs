@@ -225,12 +225,14 @@ public sealed partial class LinuxSyscallHost
     /// A file of a <see cref="ProgramFileSystem"/> that is none of the system's. Its place, and whether it is written behind its end, are kept
     /// here, until a process of the system's has the file too.
     /// </summary>
-    private sealed class ContentFile(LinuxSyscallHost host, OpenedFile file, FileAccess access, bool appends) : FileDescriptor(access)
+    /// <param name="parts">The names from the program's root down that it was opened by.</param>
+    /// <param name="flags">What it was opened with.</param>
+    private sealed class ContentFile(LinuxSyscallHost host, OpenedFile file, string[] parts, FileAccess access, long flags) : FileDescriptor(access)
     {
         /// <summary>For the place, which moves on with each read and write: two threads do not read the same.</summary>
         private readonly Lock _lock = new();
         private long _place;
-        private bool _appends = appends, _isNonBlocking;
+        private bool _appends = (flags & OpenAppend) != 0, _isNonBlocking = (flags & OpenNonBlocking) != 0;
 
         /// <summary>
         /// The same file as the system has it open for a process that was given it, or null. The place and the flags are the system's then, which
@@ -239,6 +241,31 @@ public sealed partial class LinuxSyscallHost
         private SystemFile? _given;
 
         private readonly FileAccess _access = access;
+
+        /// <summary>
+        /// What Linux has a link to the descriptor say (<c>/proc/self/fd/5</c>): the path that it was opened by, and that the file is gone where that leads
+        /// to another one by now, or to none.
+        /// </summary>
+        public string Path =>
+            "/" + string.Join('/', parts) + (host.IsElsewhere(host.HostPathOf(parts), out var files, out string[] names)
+                && files.GetStatus(names, out var found) == 0 && file.GetStatus(out var own) == 0
+                && (found.DeviceMajor, found.DeviceMinor, found.Number) == (own.DeviceMajor, own.DeviceMinor, own.Number) ? "" : " (deleted)");
+
+        /// <summary>Whether a transfer would go beyond the last place that a file can have.</summary>
+        private static bool GoesTooFar(ReadOnlySpan<HostKernel.Buffer> buffers, long place)
+        {
+            foreach (var buffer in buffers)
+            {
+                if ((long)buffer.Length > long.MaxValue - place)
+                {
+                    return true;
+                }
+
+                place += (long)buffer.Length;
+            }
+
+            return false;
+        }
 
         public override long GetFlags()
         {
@@ -266,7 +293,7 @@ public sealed partial class LinuxSyscallHost
                     return _given.Read(buffers);
                 }
 
-                long result = file.Read(buffers, _place);
+                long result = GoesTooFar(buffers, _place) ? Error(LinuxErrno.Invalid) : file.Read(buffers, _place);
                 _place += Math.Max(result, 0);
                 return result;
             }
@@ -281,7 +308,7 @@ public sealed partial class LinuxSyscallHost
                     return _given.Write(buffers);
                 }
 
-                long place = _place, result = file.Write(buffers, ref place, _appends);
+                long place = _place, result = GoesTooFar(buffers, place) ? Error(LinuxErrno.Invalid) : file.Write(buffers, ref place, _appends);
                 if (result > 0)
                 {
                     _place = place + result;
@@ -292,7 +319,7 @@ public sealed partial class LinuxSyscallHost
         }
 
         public override long TransferAt(ReadOnlySpan<HostKernel.Buffer> buffers, long place, bool write) =>
-            place < 0 ? Error(LinuxErrno.Invalid) : write ? file.Write(buffers, ref place, (GetFlags() & OpenAppend) != 0) : file.Read(buffers, place);
+            place < 0 || GoesTooFar(buffers, place) ? Error(LinuxErrno.Invalid) : write ? file.Write(buffers, ref place, (GetFlags() & OpenAppend) != 0) : file.Read(buffers, place);
 
         public override long Seek(long offset, int from)
         {
@@ -461,21 +488,23 @@ public sealed partial class LinuxSyscallHost
         }
 
         /// <summary>The same file, open once more, as a path of the descriptor has it (<c>/proc/self/fd/5</c>).</summary>
-        public long OpenAgain(FileAccess access, bool appends, bool truncates, out Descriptor? opened)
+        public long OpenAgain(FileAccess access, long flags, out Descriptor? opened)
         {
             opened = null;
-            if (host.Refuse(file, access) is < 0 and var error)
+            bool truncates = (flags & OpenTruncate) != 0;
+            if (host.Refuse(file, truncates ? access | FileAccess.Write : access) is < 0 and var error)
             {
                 return error;
             }
 
-            long result = file.OpenAgain(access, out var another);
+            // (what is in a lower layer of an overlay is copied before it is emptied)
+            long result = file.OpenAgain(truncates ? access | FileAccess.Write : access, out var another);
             if (result < 0)
             {
                 return result;
             }
 
-            opened = new ContentFile(host, another!, access, appends);
+            opened = new ContentFile(host, another!, parts, access, flags);
             return truncates ? another!.SetLength(0) : 0;
         }
 

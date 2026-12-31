@@ -257,6 +257,68 @@ public sealed class MountTests(MountTests.PlacesProgram places) : IClassFixture<
                 return 0;
             }
 
+            static int leadsTo(int f, const char *path)
+            {
+                char name[40], found[200] = "";
+                sprintf(name, "/proc/self/fd/%d", f);
+                return readlink(name, found, 199) == strlen(path) && !strcmp(found, path);
+            }
+
+            /* what is open is found by the path of its descriptor, and is no more than the program may have */
+            static int again(void)
+            {
+                char path[200];
+                int o, f = open("/only/file", O_RDONLY), g = open("/memory/a", O_CREAT | O_RDWR, 0644), h = open("/directory/b", O_CREAT | O_RDWR, 0644);
+                CHECK(leadsTo(f, "/only/file") && leadsTo(g, "/memory/a") && leadsTo(h, "/directory/b"));
+                CHECK(!unlink("/memory/a") && leadsTo(g, "/memory/a (deleted)") && !put("/memory/a", "other") && leadsTo(g, "/memory/a (deleted)"));
+                CHECK(!unlink("/directory/b") && leadsTo(h, "/directory/b (deleted)") && !close(g) && !close(h));
+
+                sprintf(path, "/proc/self/fd/%d", f);
+                CHECK((o = open(path, O_RDONLY)) >= 0 && !close(o));
+                FAILS(open(path, O_WRONLY), EROFS);
+                FAILS(open(path, O_RDONLY | O_TRUNC), EROFS);
+                FAILS(truncate(path, 0), EROFS);
+                FAILS(chmod(path, 0600), EROFS);
+                FAILS(chown(path, -1, -1), EROFS);
+                FAILS(utimensat(AT_FDCWD, path, NULL, 0), EROFS);
+                FAILS(access(path, W_OK), EROFS);
+
+                CHECK(!put("/memory/a", "stays") && !chmod("/memory/a", 0444) && has("/memory/a", "stays"));
+                g = open("/memory/a", O_RDONLY);
+                sprintf(path, "/proc/self/fd/%d", g);
+                CHECK((o = open(path, O_RDONLY)) >= 0 && !close(o));
+                if (geteuid())
+                {
+                    FAILS(open(path, O_WRONLY), EACCES);
+                    FAILS(open(path, O_RDONLY | O_TRUNC), EACCES);
+                }
+
+                CHECK(has("/memory/a", "stays") && has("/only/file", "stays"));
+                return 0;
+            }
+
+            /* only the last name of a socket's path is not followed as it is made */
+            static int binds(void)
+            {
+                struct sockaddr_un name = { AF_UNIX, "/directory/link" };
+                int s = socket(AF_UNIX, SOCK_STREAM, 0);
+                CHECK(!symlink("/directory/none", "/directory/link") && !symlink("/memory/none", "/memory/link"));
+                FAILS(bind(s, (struct sockaddr *)&name, sizeof name), EADDRINUSE);
+                strcpy(name.sun_path, "/memory/link");
+                FAILS(bind(s, (struct sockaddr *)&name, sizeof name), EADDRINUSE);
+                strcpy(name.sun_path, "/only/link");
+                FAILS(bind(s, (struct sockaddr *)&name, sizeof name), EADDRINUSE);
+                strcpy(name.sun_path, "/directory/socket");
+                CHECK(!bind(s, (struct sockaddr *)&name, sizeof name) && lists("/directory", "socket"));
+                return 0;
+            }
+
+            static int makesLinks(void)
+            {
+                CHECK(!mkdir("/memory/a", 0755) && !mkdir("/memory/a/b", 0755) && !symlink("a/b", "/memory/link") && !symlink("none", "/memory/nowhere"));
+                return 0;
+            }
+
             static int locks(void)
             {
                 char c;
@@ -288,7 +350,7 @@ public sealed class MountTests(MountTests.PlacesProgram places) : IClassFixture<
             {
                 static const struct { const char *name; int (*run)(void); } all[] = {
                     { "places", places }, { "reads", reads }, { "root", root }, { "shares", shares }, { "starts", starts }, { "locks", locks }, { "tries", triesLock }, { "where", where },
-                    { "watches", watches } };
+                    { "watches", watches }, { "again", again }, { "binds", binds }, { "links", makesLinks } };
                 for (int i = 0; i < sizeof all / sizeof *all; i++) if (!strcmp(argv[1], all[i].name)) return all[i].run();
                 return 98;
             }
@@ -375,6 +437,21 @@ public sealed class MountTests(MountTests.PlacesProgram places) : IClassFixture<
         Assert.Equal("new", File.ReadAllText(Path.Join(directory.FullName, "data", "renamed")));
     }
 
+    [Theory]
+    [InlineData("again")]
+    [InlineData("binds")]
+    public async Task TheWayToAFileIsAsOnLinux(string command)
+    {
+        Assert.SkipUnless(OperatingSystem.IsLinux(), "Other systems have no paths of descriptors that are links, and make sockets by other rules.");
+        using TemporaryDirectory directory = new(), only = new();
+        File.WriteAllText(Path.Join(only.FullName, "file"), "stays");
+        File.CreateSymbolicLink(Path.Join(only.FullName, "link"), "/only/none");
+        Assert.Equal((0, ""), await RunAsync(
+            command, ("/memory", new MemoryFileSystem()), ("/directory", new DirectoryFileSystem(directory.FullName)),
+            ("/only", new DirectoryFileSystem(only.FullName, isReadOnly: true))));
+        Assert.Equal("stays", File.ReadAllText(Path.Join(only.FullName, "file")));
+    }
+
     [Fact]
     public async Task FilesInMemoryAreNotWatched()
     {
@@ -451,6 +528,11 @@ public sealed class MountTests(MountTests.PlacesProgram places) : IClassFixture<
         Assert.Equal("/\n", await WhereAsync(null, ("/", memory)));
         Assert.Equal("/in\n", await WhereAsync("/in", ("/", memory)));
         await Assert.ThrowsAsync<DirectoryNotFoundException>(() => WhereAsync("/memory/none", ("/memory", memory)));
+
+        // (a ".." behind a link leaves the directory that the link leads to)
+        var linked = new MemoryFileSystem();
+        Assert.Equal((0, ""), await RunAsync("links", ("/memory", linked)));
+        Assert.Equal("/memory/a\n", await WhereAsync("/memory/link/..", ("/memory", linked)));
 
         using var directory = new TemporaryDirectory();
         string own = OperatingSystem.IsWindows() ? "/" + directory.FullName.Replace('\\', '/') : directory.FullName;
@@ -552,6 +634,34 @@ public sealed class MountTests(MountTests.PlacesProgram places) : IClassFixture<
         Assert.Throws<UnauthorizedAccessException>(() => files.CreateDirectory("/new"));
         Assert.Throws<UnauthorizedAccessException>(() => files.Delete("/file"));
         Assert.Throws<DirectoryNotFoundException>(() => new DirectoryFileSystem(Path.Join(directory.FullName, "none")));
+    }
+
+    [Fact]
+    public async Task ANewFileIsMadeByNoLink()
+    {
+        var files = new MemoryFileSystem();
+        Assert.Equal((0, ""), await RunAsync("links", ("/memory", files)));
+        Assert.Throws<IOException>(() => files.Open("/nowhere", FileMode.CreateNew));
+        Assert.False(files.FileExists("/none"));
+        files.WriteAllBytes("/nowhere", "text"u8);
+        Assert.True(files.FileExists("/none"));
+    }
+
+    [Fact]
+    public void AFileMayBeLongerThanAnArray()
+    {
+        var files = new MemoryFileSystem();
+        using var stream = files.Open("/long", FileMode.Create);
+        stream.SetLength(1L << 32);
+        Assert.Throws<IOException>(() => files.ReadAllBytes("/long"));
+        stream.Position = (1L << 32) - 1;
+        stream.Write([7]);
+        stream.Position = (1L << 42) + (1L << 32) - 1;
+        Assert.Throws<IOException>(() => stream.Write([7]));
+        stream.Position = long.MaxValue;
+        Assert.Throws<IOException>(() => stream.Write([7]));
+        Assert.Equal(0, stream.Read(new byte[1]));
+        Assert.Equal(1L << 32, stream.Length);
     }
 
     [Fact]

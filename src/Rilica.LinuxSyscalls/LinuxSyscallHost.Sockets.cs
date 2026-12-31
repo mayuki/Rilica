@@ -123,24 +123,27 @@ public sealed partial class LinuxSyscallHost
         lock (_lock)
         {
             var end = PathEnd.Name;
-            var errno = Follow(CurrentDirectoryDescriptor, Encoding.UTF8.GetString(name), follows: true, out string[] parts, ref end);
+
+            // (a new one is not made where a link leads to)
+            var errno = Follow(CurrentDirectoryDescriptor, Encoding.UTF8.GetString(name), follows: !isMade, out string[] parts, ref end);
             if (errno != LinuxErrno.None)
             {
                 return errno;
             }
 
             string path = HostPathOf(parts);
-            if (IsElsewhere(path))
+            if (IsElsewhere(path, out var files, out string[] names))
             {
                 // (there are no sockets in it: none is made, and none is found)
-                return isMade ? DirectoryAt(path) == LinuxErrno.NoEntry ? LinuxErrno.NotPermitted : LinuxErrno.AddressInUse
+                return isMade ? files.GetStatus(names, out _) == Error(LinuxErrno.NoEntry) ? LinuxErrno.NotPermitted : LinuxErrno.AddressInUse
                     : DirectoryAt(path) is LinuxErrno.None or LinuxErrno.NotDirectory ? LinuxErrno.ConnectionRefused : LinuxErrno.NoEntry;
             }
 
             if (isMade && IsReadOnly(parts))
             {
-                return IsThere(path) ? LinuxErrno.AddressInUse : LinuxErrno.ReadOnly;
+                return IsThere(path) || IsLink(path) ? LinuxErrno.AddressInUse : LinuxErrno.ReadOnly;
             }
+
             hostPath = OperatingSystem.IsWindows() ? WindowsPaths.OfOtherPrograms(path) : path;
             if (hostPath is null)
             {

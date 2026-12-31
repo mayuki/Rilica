@@ -284,6 +284,44 @@ public sealed class OverlayTests(OverlayTests.CallsProgram calls) : IClassFixtur
         Assert.Throws<IOException>(() => overlay.Open("/name", FileMode.Open, FileAccess.ReadWrite));
         Assert.Equal("above", TextOf(overlay, "/Name"));
         Assert.Equal("below", TextOf(overlay, "/name"));
+
+        // (nor is one there again after its end, where there is no room for the mark that says so)
+        lower.WriteAllBytes("/Gone", "one"u8);
+        lower.WriteAllBytes("/gone", "another"u8);
+        overlay.Delete("/Gone");
+        Assert.Throws<IOException>(() => overlay.Delete("/gone"));
+        Assert.Equal(["/Name", "/gone", "/name"], overlay.EnumerateFiles());
+        Assert.Equal(["/Name", "/gone", "/name"], new OverlayFileSystem(new DirectoryFileSystem(directory.FullName), lower).EnumerateFiles());
+    }
+
+    [Fact]
+    public async Task ChangesNoLowerLayerByThePathOfADescriptor()
+    {
+        Assert.SkipUnless(OperatingSystem.IsLinux(), "Other systems have no paths of descriptors that open a file anew.");
+        const string Source = """
+            #include <fcntl.h>
+            #include <stdio.h>
+            #include <unistd.h>
+
+            int main(void)
+            {
+                char path[40], b[10];
+                int r = open("/work/file", O_RDONLY), t;
+                sprintf(path, "/proc/self/fd/%d", r);
+                t = open(path, O_RDONLY | O_TRUNC);
+                printf("%d %d %d\n", t >= 0, (int)read(r, b, 10), (int)write(t, "x", 1));
+                return 0;
+            }
+            """;
+        using var program = LinuxProgram.BuildHosted(Source, "-w", "-D_GNU_SOURCE");
+        using var output = new MemoryStream();
+        var (upper, lower) = (new MemoryFileSystem(), new MemoryFileSystem());
+        lower.WriteAllBytes("/file", "below"u8);
+        var options = new ProgramOptions { StandardOutput = output, Mounts = { ["/work"] = new OverlayFileSystem(upper, lower) } };
+        Assert.Equal(0, await LinuxProgram.HostedIn(program).RunAsync(options, Cancellation));
+        Assert.Equal("1 0 -1\n", Encoding.UTF8.GetString(output.ToArray()));
+        Assert.Equal("", TextOf(upper, "/file"));
+        Assert.Equal("below", TextOf(lower, "/file"));
     }
 
     [Fact]

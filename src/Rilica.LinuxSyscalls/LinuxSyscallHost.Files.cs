@@ -181,10 +181,11 @@ public sealed partial class LinuxSyscallHost
             var end = PathEnd.Name;
             var errno = Follow([], value, null, out string[] parts);
 
-            // (what is mounted is in no drive of Windows', and need not have a name that is one there)
+            // (what is mounted is in no drive of Windows', and need not have a name that is one there. A path of the program's is followed as it
+            // is: Follow takes a link away with a ".." behind it, whatever that leads to)
             if (_mounts is not null && (errno == LinuxErrno.None || value.StartsWith('/')))
             {
-                errno = Walk([], errno == LinuxErrno.None ? "/" + string.Join('/', parts) : value, follows: true, out parts, ref end);
+                errno = Walk([], value.StartsWith('/') ? value : "/" + string.Join('/', parts), follows: true, out parts, ref end);
             }
 
             _currentDirectory = errno == LinuxErrno.None && IsDirectory(HostPathOf(parts)) ? parts
@@ -854,6 +855,12 @@ public sealed partial class LinuxSyscallHost
         var end = PathEnd.Name;
         bool create = (flags & OpenCreate) != 0, exclusive = (flags & OpenExclusive) != 0, truncate = (flags & OpenTruncate) != 0;
         bool followsLink = (flags & OpenNoFollow) == 0 || EndsAsDirectory(path);
+        if (create && (flags & OpenDirectory) != 0)
+        {
+            // (as Linux has it since 6.4. Before, that made a file)
+            return Error(LinuxErrno.Invalid);
+        }
+
         var errno = create
             ? ResolveName(directory, path, out parts, out hostPath, out end, followsLink && !exclusive, isThere: true)
             : Resolve(directory, path, out parts, out hostPath, followsLink);
@@ -1130,8 +1137,7 @@ public sealed partial class LinuxSyscallHost
 
         if (open is ContentFile content)
         {
-            return content.OpenAgain(
-                read && write ? FileAccess.ReadWrite : write ? FileAccess.Write : FileAccess.Read, (flags & OpenAppend) != 0, (flags & OpenTruncate) != 0, out opened);
+            return content.OpenAgain(read && write ? FileAccess.ReadWrite : write ? FileAccess.Write : FileAccess.Read, flags, out opened);
         }
 
         var (canRead, canWrite) = open switch
@@ -2534,7 +2540,12 @@ public sealed partial class LinuxSyscallHost
 
     /// <summary>What a descriptor of the program's is of, which Linux has a link to it lead to, or null for what has no path.</summary>
     private string? PathOf(int number) => DirectoryOf(number) is { } directory ? "/" + string.Join('/', directory)
-        : Find(number) is { } open && NumberOfTheSystem(open) is { } own ? HostKernel.PathOf(own) : null;
+        : Find(number) switch
+        {
+            ContentFile content => content.Path,
+            { } open when NumberOfTheSystem(open) is { } own && HostKernel.PathOf(own) is { } hostPath => _mounts?.PathOf(hostPath) ?? hostPath,
+            _ => null,
+        };
 
     private long ReadLink(long directory, long path, long buffer, long length)
     {

@@ -513,6 +513,12 @@ public sealed partial class OverlayFileSystem : ProgramFileSystem
         }
 
         string[] mark = MarkOf(names);
+        if (HasOtherLetters(mark))
+        {
+            // (it would say of the other file alone that it is gone, and this one be there again)
+            return Error(LinuxErrno.Exists);
+        }
+
         result = _layers[0].Open(mark, FileMode.OpenOrCreate, FileAccess.Write, 0x1a4, out var file);
         file?.Dispose();
         if (result == 0)

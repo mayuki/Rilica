@@ -1384,6 +1384,9 @@ in the usage guide has the API and an example. There are three types, all derive
 - **`/` as a mount.** The host adds the parts of `/dev` and `/proc` that a C library needs (`MountDevices`). An
   application that mounts its own `/dev` or `/proc` gets only what it provides there, except that paths of the program's
   descriptors (`/dev/fd/N`, `/proc/self/fd/N`) keep working.
+- **Links of descriptors.** `readlink` on `/proc/self/fd/N` returns the program's path. For a file in memory it is the
+  path that the file was opened with, followed by ` (deleted)` if the path no longer leads to this file. This is also
+  the result after a `rename`, where Linux returns the new path.
 - **Between mounts,** also between two mounts of the same file system, `rename` and `link` fail with `EXDEV`. Renaming
   or removing a mount point fails with `EBUSY`.
 - **Read-only directories.** The OS does not know that a mounted directory is read-only, so the host checks before each
@@ -1393,10 +1396,11 @@ in the usage guide has the API and an example. There are three types, all derive
 #### Files in memory
 
 - **Contents** are arrays of 128 KiB, and only the first can be smaller. An array that was never written to is not
-  allocated. Real `memfd` files were rejected: making, writing, and reopening one takes 3.2 µs instead of 0.06 µs for 4
-  KiB, and Windows and macOS would need temporary files.
+  allocated. A file is limited to 4 TiB (`EFBIG`). Real `memfd` files were rejected: making, writing, and reopening one
+  takes 3.2 µs instead of 0.06 µs for 4 KiB, and Windows and macOS would need temporary files.
 - **Metadata** has modes, owners, link counts, and times, with `relatime` as the rule for access times. The host checks
-  permissions against the program's user. It does not check supplementary groups.
+  permissions against the program's user. It does not check supplementary groups or the sticky bit. Set-user-ID and
+  set-group-ID bits have no effect, and a write does not clear them.
 - **Locks** (`fcntl`, `flock`) are kept per file (`FileLocks`) and work between all programs that use the file system.
 - **`mmap` with `MAP_PRIVATE`** copies the contents. Later writes to the file do not appear in the mapping; POSIX leaves
   this open. `MADV_DONTNEED` on such a mapping fails with `EINVAL`, because the host cannot restore the file's content.
@@ -1438,7 +1442,8 @@ in the usage guide has the API and an example. There are three types, all derive
   between never brings back a deleted file, and never loses a renamed one.
 - **Names that differ only in case** are different files to a program. On Windows and macOS, the overlay therefore
   compares names with the list of each directory. If the upper layer is a directory there and already has such a name,
-  creating or copying the other file fails with `EEXIST`.
+  creating or copying the other file fails with `EEXIST`. If the upper layer has the mark of such a name, deleting or
+  renaming the other file fails in the same way.
 - **Not available:** the same as in memory. A named pipe, socket, or device in a layer is visible, but opening it fails
   with `ENXIO`.
 

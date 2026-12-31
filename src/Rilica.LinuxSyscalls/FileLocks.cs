@@ -65,13 +65,18 @@ internal sealed class FileLocks
     {
         const int Shared = 1, AtOnce = 4, Free = 8;
         var owner = new Owner(OpenFile, file);
-        if ((operation & ~AtOnce) != Free)
+        bool isFree = (operation & ~AtOnce) == Free, forWriting = (operation & ~AtOnce) != Shared;
+        lock (_held)
         {
-            return Take(owner, 0, long.MaxValue, forWriting: (operation & ~AtOnce) != Shared, waits: (operation & AtOnce) == 0);
+            // Who asks for the other kind has none from here on, also where it does not get that: two that have one for reading, and
+            // both ask for one for writing, would wait for each other for ever
+            if (isFree || _held.Exists(held => held.Owner == owner && held.ForWriting != forWriting))
+            {
+                End(owner, 0, long.MaxValue);
+            }
         }
 
-        End(owner, 0, long.MaxValue);
-        return 0;
+        return isFree ? 0 : Take(owner, 0, long.MaxValue, forWriting, waits: (operation & AtOnce) == 0);
     }
 
     /// <summary>Ends all that a program has here.</summary>

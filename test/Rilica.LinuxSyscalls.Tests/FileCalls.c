@@ -1,4 +1,6 @@
 #include "FileCalls.h"
+#include <pthread.h>
+#include <sched.h>
 
 static void names(void)
 {
@@ -87,6 +89,7 @@ static void locks(void)
     l.l_type = F_WRLCK; T(fcntl(o, F_SETLK, &l)); l.l_pid = 0; T(fcntl(f, F_OFD_SETLK, &l)); l.l_type = F_UNLCK; T(fcntl(f, F_SETLK, &l)); l = (struct flock){ F_WRLCK, SEEK_END, -4, 0 }; T(fcntl(f, F_OFD_SETLK, &l)); struct flock q = { F_RDLCK, SEEK_SET, 0, 0 }; T(fcntl(g, F_OFD_GETLK, &q)); T(q.l_type == F_WRLCK); T(q.l_start); T(q.l_len); T(q.l_pid);
     q = (struct flock){ F_RDLCK, SEEK_SET, 0, 0 }; T(fcntl(g, F_OFD_SETLK, &q)); q.l_len = 12; T(fcntl(g, F_OFD_SETLK, &q)); q = (struct flock){ F_WRLCK, SEEK_SET, -1, 1 }; T(fcntl(f, F_SETLK, &q));
     T(flock(f, LOCK_EX)); T(flock(g, LOCK_SH | LOCK_NB)); T(flock(g, LOCK_UN)); T(flock(f, LOCK_SH)); T(flock(g, LOCK_SH | LOCK_NB)); T(flock(f, LOCK_EX | LOCK_NB)); T(close(g)); T(flock(f, LOCK_EX | LOCK_NB)); T(flock(o, LOCK_SH | LOCK_NB)); T(close(f)); T(flock(o, LOCK_EX | LOCK_NB)); T(flock(o, 7));
+    f = open("f", O_RDWR); T(flock(o, LOCK_SH)); T(flock(f, LOCK_SH)); T(flock(f, LOCK_EX | LOCK_NB)); T(flock(o, LOCK_EX | LOCK_NB)); T(flock(f, LOCK_SH | LOCK_NB)); T(flock(o, LOCK_EX | LOCK_NB)); T(flock(o, LOCK_SH)); T(flock(f, LOCK_SH | LOCK_NB)); T(flock(f, LOCK_SH)); T(close(f)); T(close(o));
 }
 
 static void maps(void)
@@ -103,13 +106,56 @@ static void maps(void)
     T(unlink("f")); s[0] = 'U'; T(t[0]); T(close(f) | close(o) | close(w)); T(s[1]); T(munmap(s, 5000)); T(munmap(t, 5000)); T(put("f", "again")); puts(get("f"));
 }
 
+static int turn, done;
+
+static void *writes(void *file)
+{
+    for (int i = 1; i <= 20000; i++)
+    {
+        for (int n = 0; __atomic_load_n(&turn, __ATOMIC_ACQUIRE) < i; n++) if (n > 1000) sched_yield();
+        for (volatile int wait = i % 500; wait > 0; wait--);
+        pwrite((long)file, "x", 1, 99);
+        __atomic_store_n(&done, i, __ATOMIC_RELEASE);
+    }
+
+    return NULL;
+}
+
+/* how often a file is not as long as one thread has made it, since another one makes it longer meanwhile, but less so */
+static int losses(int f)
+{
+    pthread_t t;
+    int lost = 0;
+    pthread_create(&t, NULL, writes, (void *)(long)f);
+    for (int i = 1; i <= 20000; i++)
+    {
+        ftruncate(f, 0);
+        __atomic_store_n(&turn, i, __ATOMIC_RELEASE);
+        fallocate(f, 0, 0, 50);
+        while (__atomic_load_n(&done, __ATOMIC_ACQUIRE) < i) sched_yield();
+        lost += lseek(f, 0, SEEK_END) != 100;
+    }
+
+    pthread_join(t, NULL);
+    return lost;
+}
+
+static void edges(void)
+{
+    char b[4];
+    T(put("f", "0123456789")); int f = open("f", O_RDWR | O_NONBLOCK);
+    T(pwrite(f, "x", 1, LLONG_MAX)); T(pwrite(f, "x", 0, LLONG_MAX)); T(pread(f, b, 1, LLONG_MAX)); T(pread(f, b, 0, LLONG_MAX)); T(pread(f, b, 1, LLONG_MAX - 1)); show("f");
+    T(fcntl(f, F_GETFL) & (O_NONBLOCK | O_APPEND | O_ACCMODE)); T(fcntl(f, F_SETFL, O_APPEND)); T(fcntl(f, F_GETFL) & (O_NONBLOCK | O_APPEND | O_ACCMODE));
+    T(open("d", O_CREAT | O_DIRECTORY | O_RDWR, 0755)); T(open("f", O_CREAT | O_DIRECTORY, 0755)); T(access("d", F_OK)); T(fcntl(f, F_SETFL, 0)); T(losses(f)); T(close(f));
+}
+
 int main(int argc, char **argv)
 {
     static const struct { const char *name; void (*run)(void); } all[] = {
-        { "names", names }, { "links", links }, { "contents", contents }, { "attributes", attributes }, { "locks", locks }, { "maps", maps } };
+        { "names", names }, { "links", links }, { "contents", contents }, { "attributes", attributes }, { "locks", locks }, { "maps", maps }, { "edges", edges } };
     if (chdir(argv[1])) return 9;
     umask(022);
-    for (int i = 0; i < 6; i++)
+    for (int i = 0; i < 7; i++)
     {
         printf("-- %s\n", all[i].name);
         if (mkdir(all[i].name, 0755) || chdir(all[i].name)) return 8;
