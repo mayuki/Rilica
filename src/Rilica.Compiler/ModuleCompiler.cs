@@ -835,6 +835,7 @@ internal sealed partial class ModuleCompiler
                     if (UsesHostAddresses)
                     {
                         EndsOfLoops.Run(flow);
+                        NumbersHeldWide.Run(flow);
                     }
 
                     ValuesAtUses.Run(this, flow);
