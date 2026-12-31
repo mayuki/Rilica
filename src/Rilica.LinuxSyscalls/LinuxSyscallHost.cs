@@ -515,7 +515,7 @@ public sealed partial class LinuxSyscallHost : IDisposable
             // (the standard streams are the caller's to go on with, who is no program that has started this one)
             foreach (var descriptor in _descriptors.Where(descriptor => descriptor is not null && (!descriptor.StaysOpen || HasParent)).Distinct())
             {
-                descriptor?.Leave(this);
+                CloseUnasked(() => descriptor!.Leave(this));
             }
 
             for (int i = 0; i < _descriptors.Count; i++)

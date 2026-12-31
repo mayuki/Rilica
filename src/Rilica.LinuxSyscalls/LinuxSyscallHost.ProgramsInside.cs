@@ -532,14 +532,7 @@ public sealed partial class LinuxSyscallHost
         const int WrongAccess = 11, WrongNumber = 8;
         if (error is not null)
         {
-            try
-            {
-                Log($"Rilica.LinuxSyscalls: the program {name} (process {_processId}) failed, which ends it as a signal does: {error}");
-            }
-            catch (Exception)
-            {
-                // (nothing is below this on the thread, so it would end the application)
-            }
+            LogUnasked($"the program {name} (process {_processId}) failed, which ends it as a signal does: {error}");
         }
 
         int signal = error is ArithmeticException ? WrongNumber : error is not null ? WrongAccess : _hosted!.EndedBy;

@@ -1096,6 +1096,22 @@ public sealed partial class LinuxSyscallHost
     private static LinuxErrno MissingEntry(string hostPath) =>
         Path.GetDirectoryName(hostPath) is { } directory && File.Exists(directory) && IsThere(directory) ? LinuxErrno.NotDirectory : LinuxErrno.NoEntry;
 
+    /// <summary>
+    /// Closes something where nobody is told how that has gone, as on Linux where a descriptor takes the place of another one (<c>dup2</c>). It is the
+    /// application's code that closes a file of its own (<see cref="CustomFileSystem"/>), and what that throws would end more than the program.
+    /// </summary>
+    private void CloseUnasked(Action close)
+    {
+        try
+        {
+            close();
+        }
+        catch (Exception exception)
+        {
+            LogUnasked($"closing a file failed, of which the program is not told: {exception}");
+        }
+    }
+
     private long Close(long descriptor)
     {
         Descriptor? open;
@@ -1229,7 +1245,7 @@ public sealed partial class LinuxSyscallHost
 
         if (Get(to) is not null)
         {
-            Close(to);
+            CloseUnasked(() => Close(to));
         }
 
         return Allocate(another, (flags & OpenCloseOnExecute) != 0, (int)to);

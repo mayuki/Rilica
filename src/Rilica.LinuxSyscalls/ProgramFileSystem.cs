@@ -4,8 +4,9 @@ namespace Rilica.LinuxSyscalls;
 
 /// <summary>
 /// Files that a program has at a place of the application's choice (<see cref="ProgramOptions.Mounts"/>): a directory of the
-/// operating system's (<see cref="DirectoryFileSystem"/>), or files in memory (<see cref="MemoryFileSystem"/>). Several
-/// programs may have the same one, also at once and at different places, and the application reads and writes it at any time.
+/// operating system's (<see cref="DirectoryFileSystem"/>), files in memory (<see cref="MemoryFileSystem"/>), or what code of the
+/// application's says is there (<see cref="CustomFileSystem"/>). Several programs may have the same one, also at once and at different
+/// places, and the application reads and writes it at any time.
 /// </summary>
 /// <remarks>
 /// The paths of the methods here begin at the file system's own root, wherever a program has it: what a program has as
@@ -274,7 +275,7 @@ public abstract class ProgramFileSystem
             LinuxErrno.Access or LinuxErrno.NotPermitted => new UnauthorizedAccessException($"The access to '{path}' was refused."),
             LinuxErrno.BusyProgram => new UnauthorizedAccessException($"'{path}' is a program, which is not to be written."),
             LinuxErrno.NoSpace => new IOException($"There is no room for '{path}'."),
-            var errno => new IOException($"'{path}' cannot be used: {errno}."),
+            var errno => new IOException($"'{path}' cannot be used: {errno}.", CustomFileSystem.TakeFailure()),
         };
     }
 
@@ -367,6 +368,9 @@ internal abstract class OpenedFile : IDisposable
     public abstract long Allocate(int mode, long offset, long length);
 
     public abstract long Synchronize();
+
+    /// <summary>Hands on what was written, where that is not done by the writing. It need not be on a disk by then.</summary>
+    public virtual long Flush() => 0;
 
     public abstract long GetStatus(out HostKernel.FileStatus status);
 
@@ -560,7 +564,7 @@ internal sealed unsafe class ContentStream(OpenedFile file, FileAccess access, b
         _position = Math.Min(_position, value);
     }
 
-    public override void Flush() => _ = Opened;
+    public override void Flush() => _ = Answer(Opened.Flush());
 
     protected override void Dispose(bool disposing)
     {
@@ -574,5 +578,6 @@ internal sealed unsafe class ContentStream(OpenedFile file, FileAccess access, b
     }
 
     private static long Answer(long result) => result >= 0 ? result
-        : throw new IOException((LinuxErrno)(-result) == LinuxErrno.NoSpace ? "There is no room for the file." : $"The file cannot be used: {(LinuxErrno)(-result)}.");
+        : throw new IOException(
+            (LinuxErrno)(-result) == LinuxErrno.NoSpace ? "There is no room for the file." : $"The file cannot be used: {(LinuxErrno)(-result)}.", CustomFileSystem.TakeFailure());
 }

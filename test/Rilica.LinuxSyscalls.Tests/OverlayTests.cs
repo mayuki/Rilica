@@ -473,12 +473,4 @@ public sealed class OverlayTests(OverlayTests.CallsProgram calls) : IClassFixtur
         Assert.All(overlay.EnumerateFiles(), path => Assert.Equal("abbbb", TextOf(overlay, path)));
         Assert.Equal("a", File.ReadAllText(Path.Join(directory.FullName, "0")));
     }
-
-    /// <summary>A directory of the system's for a test, which is gone after it.</summary>
-    private sealed class TemporaryDirectory : IDisposable
-    {
-        public string FullName { get; } = Directory.CreateTempSubdirectory("rilica-overlay-").FullName;
-
-        public void Dispose() => Directory.Delete(FullName, recursive: true);
-    }
 }

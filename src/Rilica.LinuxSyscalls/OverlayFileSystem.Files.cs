@@ -273,6 +273,8 @@ public sealed partial class OverlayFileSystem
             }
         }
 
+        public override long Flush() => File.Flush();
+
         public override long Synchronize() => File.Synchronize();
 
         public override long GetStatus(out HostKernel.FileStatus status)

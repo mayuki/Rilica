@@ -167,7 +167,7 @@ public sealed unsafe partial class LinuxSyscallHost
 
         foreach (int descriptor in closed)
         {
-            _ = Close(descriptor);
+            CloseUnasked(() => Close(descriptor));
         }
 
         lock (_signalLock)

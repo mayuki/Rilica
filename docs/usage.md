@@ -419,7 +419,7 @@ Defaults match `System.Diagnostics.Process` unless noted:
 | `StartsProcesses` | `bool` | `false` | Allows `posix_spawn`/`system`/`popen` to launch OS child processes (non-Windows). [Programs as files](#programs-as-files) do not need it. |
 | `StopSignal` | `ProgramSignal` | `ProgramSignal.Terminate` | Signal sent first by `RunningProgram.StopAsync()` / cancellation. |
 | `StopTimeout` | `TimeSpan` | `10s` | Grace period after `StopSignal` before escalating to `ProgramSignal.Kill` (`Timeout.InfiniteTimeSpan` waits indefinitely). |
-| `Log` | `Action<string>?` | `null` | Receiver for unsupported-syscall warnings (once per syscall) and failures of [started programs](#programs-as-files); `null` writes to host stderr. |
+| `Log` | `Action<string>?` | `null` | Receiver for unsupported-syscall warnings (once per syscall) and failures of [started programs](#programs-as-files) and of [custom file systems](#custom-file-systems); `null` writes to host stderr. |
 
 ### `RunningProgram` and lifecycle
 
@@ -467,6 +467,7 @@ byte[] mp3 = work.ReadAllBytes("/out.mp3");
 | `MemoryFileSystem()` | Files in memory, empty at first. They exist until nothing refers to the object. |
 | `DirectoryFileSystem(string directory, bool isReadOnly = false)` | An existing directory of the OS. With `isReadOnly`, changes fail (`EROFS`). |
 | `OverlayFileSystem(ProgramFileSystem upper, params ReadOnlySpan<ProgramFileSystem> lowers)` | Several file systems combined into one. All changes are kept in `upper` (see [Overlays](#overlays)). |
+| A class derived from `CustomFileSystem` | Files that your own code provides, such as those in a ZIP archive or a database (see [Custom file systems](#custom-file-systems)). |
 
 - **Where to mount:** The path must start with `/`. The directory does not have to exist, and missing parent directories
   appear as empty, read-only directories. A mount hides what the OS has at that path. An invalid path, a second mount at
@@ -565,6 +566,100 @@ await Tools.Backup.RunAsync(new ProgramOptions { Mounts = { ["/bin"] = bin } });
 - **Not supported:** stopping a started program with `SIGSTOP`.
 
 See [design/linux-syscalls.md](design/linux-syscalls.md#programs-as-files) for details.
+
+#### Custom file systems
+
+Derive a class from `CustomFileSystem` to provide files from another source, such as an archive, a database, or a
+service. Three methods are enough for files that programs only read. This class shows the files in a ZIP archive:
+
+```csharp
+using System.IO.Compression;
+using Rilica.LinuxSyscalls;
+
+sealed class ZipFileSystem : CustomFileSystem
+{
+    private readonly string _path;
+    private readonly Dictionary<string, ProgramFileInfo> _infos = [];
+    private readonly ILookup<string, string> _names;
+
+    public ZipFileSystem(string path)
+    {
+        _path = path;
+        using var archive = ZipFile.OpenRead(path);
+        foreach (var entry in archive.Entries)
+        {
+            string name = "/" + entry.FullName.TrimEnd('/');
+            bool isDirectory = entry.FullName.EndsWith('/');
+            _infos[name] = new() { IsDirectory = isDirectory, Length = entry.Length, LastWriteTime = entry.LastWriteTime };
+
+            // Many archives do not list their directories.
+            while ((name = name[..name.LastIndexOf('/')]) != "")
+            {
+                _infos.TryAdd(name, new() { IsDirectory = true, LastWriteTime = entry.LastWriteTime });
+            }
+        }
+
+        _names = _infos.Keys.ToLookup(
+            name => name[..Math.Max(name.LastIndexOf('/'), 1)], name => name[(name.LastIndexOf('/') + 1)..]);
+    }
+
+    protected override ProgramFileInfo? GetInfo(string path) => _infos.TryGetValue(path, out var info) ? info : null;
+
+    protected override IEnumerable<string> GetNames(string path) => _names[path];
+
+    protected override Stream OpenFile(string path, FileAccess access)
+    {
+        // Threads cannot share a ZipArchive, so each file opens its own. The copy in memory can seek.
+        using var archive = ZipFile.OpenRead(_path);
+        using var entry = archive.GetEntry(path[1..])!.Open();
+        var contents = new MemoryStream();
+        entry.CopyTo(contents);
+        contents.Position = 0;
+        return contents;
+    }
+}
+```
+
+Mount it like any other file system. With an overlay, programs can also change the files, and the archive stays as it
+is:
+
+```csharp
+var archive = new ZipFileSystem("/srv/site.zip");
+var site = new OverlayFileSystem(new MemoryFileSystem(), archive);
+await Tools.Generator.RunAsync(new ProgramOptions { Mounts = { ["/archive"] = archive, ["/site"] = site } });
+```
+
+| Method | Description |
+|---|---|
+| `GetInfo(string path)` | Type, length, time, mode, and link target of a file or directory; `null` if it does not exist. |
+| `GetNames(string path)` | Names in a directory. |
+| `OpenFile(string path, FileAccess access)` | Opens an existing file as a `Stream`. The host closes the stream when the program closes the file. |
+| `CreateFile(string path, FileAccess access, UnixFileMode mode)` | Creates a file, or empties an existing one, and opens it. |
+| `MakeDirectory`, `Remove`, `Move` | Change names. `Remove` gets files and empty directories. `Move` replaces a file or an empty directory at the new path. |
+| `SetMode`, `SetLastWriteTime` | Change the information that `GetInfo` returns. |
+
+- **Files that programs write:** Pass `isReadOnly: false` to the constructor of the base class and override the methods
+  from `CreateFile` on as needed. By default, `CreateFile`, `MakeDirectory`, and `Remove` fail with `EPERM`, `Move`
+  fails with `EXDEV` (commands such as `mv` then copy the file), and `SetMode` and `SetLastWriteTime` do nothing.
+- **Paths** start at the root of the file system and are normalized (`/a/b.txt`, without `.` or `..`). `GetInfo` is not
+  called for the root, which always exists. Names come from the program and can contain any character except `/` and
+  NUL. If you map them to paths of the OS, check them first: on Windows, for example, a name can contain `\` or `:`.
+- **Performance:** The host does not cache anything. It calls `GetInfo` for each directory in a path, on every access.
+  Keep this information in memory if the source is slow.
+- **Streams:** If a stream can seek, programs can read and write at any position. Otherwise, they can only read from
+  start to end, or map the file; other accesses fail with `ESPIPE`. A stream must stay usable after its file has been
+  removed, moved, or replaced, as on Linux.
+- **Threads:** Methods are called on the threads of the programs, also at the same time. Only `CreateFile`,
+  `MakeDirectory`, `Remove`, and `Move` are called one at a time. The host uses each stream from one thread at a time.
+- **Errors:** The program gets `ENOENT` for a `FileNotFoundException` or `DirectoryNotFoundException`, `EACCES` for an
+  `UnauthorizedAccessException`, and `EIO` for other `IOException`s, which also go to `ProgramOptions.Log`. An
+  `IOException` caused by the OS keeps its error, such as `ENOSPC`. Exceptions that are not related to I/O end the
+  program with a `ProgramFailedException`.
+- **Not supported:** creating links (`GetInfo` can return existing symbolic links), `mmap` with `MAP_SHARED` of a file
+  that is open for writing (`ENODEV`), and passing such a file to an OS child process (it is closed there). Programs
+  that need this can use the files through an overlay with a `MemoryFileSystem` on top.
+
+See [design/linux-syscalls.md](design/linux-syscalls.md#custom-file-systems) for details.
 
 ### In-process networking (`ProgramNetwork`)
 

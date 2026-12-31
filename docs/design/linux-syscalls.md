@@ -1414,13 +1414,14 @@ verifies identical behavior.
 ### File systems that an application provides
 
 `ProgramOptions.Mounts` maps paths of a hosted program to file systems. [File systems](../usage.md#file-systems-mounts)
-in the usage guide has the API and an example. There are three types, all derived from `ProgramFileSystem`:
+in the usage guide has the API and an example. There are four types, all derived from `ProgramFileSystem`:
 
 - **`DirectoryFileSystem`** is a directory of the OS at another path. The host replaces the start of the path and passes
   the calls to the OS. Only links and `isReadOnly` are handled by the host (see below).
 - **`MemoryFileSystem`** keeps its files in .NET memory. The host implements all calls itself and follows Linux's
   `tmpfs`.
 - **`OverlayFileSystem`** combines other file systems and follows Linux's `overlayfs`.
+- **`CustomFileSystem`** is the base class for file systems that the application implements itself.
 
 #### Paths
 
@@ -1506,6 +1507,34 @@ in the usage guide has the API and an example. There are three types, all derive
   leaves them unchanged.
 - **Not available:** the same as in memory. A named pipe, socket, or device in a layer is visible, but opening it fails
   with `ENXIO`.
+
+#### Custom file systems
+
+- **A separate base class.** The methods of `ProgramFileSystem` that the host calls are internal: they take path
+  segments, return Linux error numbers, and work on structures of Linux. `CustomFileSystem` translates them into a small
+  set of methods with paths, `Stream`, and exceptions. The internal methods can therefore still change. No other class
+  outside the library can derive from `ProgramFileSystem`.
+- **Checks in the host.** Before it calls a method that changes names, `CustomFileSystem` checks with `GetInfo` that a
+  file exists (or does not) and has the right type, and that a directory is empty. It holds a lock from the check to the
+  change, so two programs cannot both create a file with `O_EXCL`. Opening and reading existing files does not take this
+  lock, because a slow source would otherwise block all programs.
+- **Inode numbers** are a hash of the path (56 bits), so they stay the same between runs without a list of all files. An
+  open file keeps its number when it is renamed. Another file at its old path then gets the next free number.
+- **Open files.** `Node` belongs to all descriptors of a file and has its locks and current path. Each `open` has its
+  own stream. `fstat` takes the length from the stream if it can seek, because `GetInfo` may not know yet what was
+  written. After the file is removed, `fstat` returns the last known information.
+- **Streams that cannot seek** are read in order. When a program maps such a file, the host first copies it to an
+  unnamed file of the OS, and later reads use this copy.
+- **`mmap` and OS child processes** need a file of the OS. For a file that is open only for reading, the host makes a
+  copy. For writing, a copy would lose the changes, so `MAP_SHARED` fails with `ENODEV`, and the descriptor is closed in
+  the child process.
+- **Exceptions that are not related to I/O** (`ArgumentException`, `InvalidOperationException`) are probably bugs in the
+  class. The host does not translate them into errors such as `EINVAL`, because the program would then hide the bug. It
+  wraps them, which ends the program.
+- **Closing.** A stream often stores its content when it is closed. If this fails, `close` returns `EIO`. When a program
+  ends, or a descriptor is replaced (`dup2`), nobody gets the error, so only `Log` does.
+- **Not available:** hard links and creating symbolic links (`EPERM`), changing the owner (no effect), and what files in
+  memory do not have. Access times are the same as modification times.
 
 #### Programs as files
 

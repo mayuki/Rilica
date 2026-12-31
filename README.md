@@ -196,6 +196,9 @@ await Tools.Ffmpeg.RunAsync(new ProgramOptions
 byte[] mp3 = files.ReadAllBytes("/out.mp3");
 ```
 
+To provide files from another source, such as an archive or a database, derive a class from `CustomFileSystem`
+([docs/usage.md](docs/usage.md#custom-file-systems)).
+
 `AddProgram` makes a hosted program an executable file, which other hosted programs start by its path. Both run inside
 your application:
 
