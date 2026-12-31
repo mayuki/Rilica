@@ -11,10 +11,12 @@ public sealed partial class ExecutableTests
     /// Runs <c>program.dll</c> in a terminal of its own, and types there: each of the keys once the program has written the
     /// word that goes with them, as they would else be of the settings before.
     /// </summary>
-    private (int ExitCode, string Output) RunInTerminal(params (string Word, string Keys)[] typed)
+    private (int ExitCode, string Output) RunInTerminal(params (string Word, string Keys)[] typed) => RunInTerminal(CommandInTerminal, typed);
+
+    private (int ExitCode, string Output) RunInTerminal(string command, params (string Word, string Keys)[] typed)
     {
         Assert.SkipUnless(!OperatingSystem.IsWindows() && File.Exists("/usr/bin/script"), "What gives a program a terminal here is the system's script.");
-        string[] arguments = OperatingSystem.IsLinux() ? ["-qec", CommandInTerminal, "/dev/null"] : ["-q", "/dev/null", "/bin/sh", "-c", CommandInTerminal];
+        string[] arguments = OperatingSystem.IsLinux() ? ["-qec", command, "/dev/null"] : ["-q", "/dev/null", "/bin/sh", "-c", command];
         var start = new ProcessStartInfo("/usr/bin/script", arguments) { WorkingDirectory = _directory, RedirectStandardInput = true, RedirectStandardOutput = true };
         start.Environment["COMMAND"] = $"{CommandInTerminal} background";
         using var process = Process.Start(start)!;
@@ -37,6 +39,76 @@ public sealed partial class ExecutableTests
     }
 
     private string CommandInTerminal => $"exec {Dotnet} {At("program.dll")}";
+
+    [Fact]
+    public void KnowsTheSizeOfItsTerminal()
+    {
+        const string Source =
+            """
+            #include <stdio.h>
+            #include <sys/ioctl.h>
+            int main(void)
+            {
+                struct winsize size;
+                printf("%d", ioctl(1, TIOCGWINSZ, &size));
+                printf(" %d %d", size.ws_row, size.ws_col);
+                size.ws_row = 44;
+                printf(" %d", ioctl(0, TIOCSWINSZ, &size));
+                size.ws_row = 0;
+                printf(" %d", ioctl(1, TIOCGWINSZ, &size));
+                printf(" %d", size.ws_row);
+                return 0;
+            }
+            """;
+        Assert.Equal(0, Compile(Library.Musl, Source, "--executable"));
+        Assert.Equal((0, "0 33 77 0 0 44"), RunInTerminal($"stty rows 33 cols 77; {CommandInTerminal}"));
+
+        // (which is not one)
+        Assert.StartsWith("-1", Run().Output);
+    }
+
+    /// <summary>Of what is no terminal everything about one fails, with the error of Linux on each system.</summary>
+    [Fact]
+    public void HasNoSettingsOfWhatIsNoTerminal()
+    {
+        const string Source =
+            """
+            #include <errno.h>
+            #include <fcntl.h>
+            #include <stdio.h>
+            #include <sys/ioctl.h>
+            #include <sys/socket.h>
+            #include <termios.h>
+            #include <unistd.h>
+
+            static void show(long result) { printf(" %ld", result < 0 ? -(long)errno : result); }
+
+            int main(int count, char **arguments)
+            {
+                int ends[2], sockets[2];
+                struct termios t = { 0 };
+                pipe(ends);
+                socketpair(AF_UNIX, SOCK_STREAM, 0, sockets);
+                int file = open(arguments[1], O_RDWR | O_CREAT, 0600);
+                int of[] = { 0, 1, ends[0], sockets[0], file, 99 };
+                for (int i = 0; i < 6; i++)
+                {
+                    show(tcgetattr(of[i], &t));
+                    show(tcsetattr(of[i], TCSANOW, &t));
+                    show(tcgetpgrp(of[i]));
+                    show(tcdrain(of[i]));
+                    show(ioctl(of[i], TIOCSWINSZ, &t));
+                    show(isatty(of[i]));
+                    printf("\n");
+                }
+
+                return 0;
+            }
+            """;
+        Assert.Equal(0, Compile(Library.Musl, Source, "--executable"));
+        var none = string.Concat(Enumerable.Repeat(" -25 -25 -25 -25 -25 0\n", 5));
+        Assert.Equal((0, $"{none} -9 -9 -9 -9 -9 0\n", ""), Run("", Path.Combine(_directory, "file")));
+    }
 
     private const string UsesItsTerminal =
         """

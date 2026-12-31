@@ -803,29 +803,6 @@ public sealed partial class ExecutableTests : IDisposable
         Assert.Equal((0, "", ""), Run("", Path.Combine(_directory, "file"), Path.Combine(_directory, "link")));
     }
 
-    [Fact]
-    public void KnowsTheSizeOfItsTerminal()
-    {
-        Assert.SkipUnless(OperatingSystem.IsLinux() && File.Exists("/usr/bin/script"), "What gives a program a terminal here is util-linux's script.");
-        const string Source =
-            """
-            #include <stdio.h>
-            #include <sys/ioctl.h>
-            int main(void)
-            {
-                struct winsize size;
-                printf("%d", ioctl(1, TIOCGWINSZ, &size));
-                printf(" %d %d", size.ws_row, size.ws_col);
-                return 0;
-            }
-            """;
-        Assert.Equal(0, Compile(Library.Musl, Source, "--executable"));
-        Assert.Equal("0 33 77", RunCommand("/usr/bin/script", "", "-qec", $"stty rows 33 cols 77; {Dotnet} {At("program.dll")}", "/dev/null").Output);
-
-        // (which is not one)
-        Assert.StartsWith("-1", Run().Output);
-    }
-
     /// <summary>Hosts of one's own, which begin with Rilica's.</summary>
     private const string Hosts =
         """
