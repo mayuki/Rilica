@@ -98,9 +98,16 @@ rilica cc -O2 hello.c -o hello
 ./hello world                                   # or: dotnet hello.dll world
 ```
 
-See [Building existing C projects](docs/usage.md#building-existing-c-projects). To run the steps yourself, on any
-system, compile C to LLVM bitcode for `aarch64-unknown-linux-musl`, link with `crt1.o` and `libc.a`, and pass
-`--executable`:
+`rilica make` and `rilica env` build existing projects with it, such as Lua in its source directory:
+
+```sh
+rilica make -j4
+src/lua -e 'print("Hello from " .. _VERSION)'
+```
+
+See [Building existing C projects](docs/usage.md#building-existing-c-projects), also for `configure` scripts. To run the
+steps yourself, on any system, compile C to LLVM bitcode for `aarch64-unknown-linux-musl`, link with `crt1.o` and
+`libc.a`, and pass `--executable`:
 
 ```sh
 MUSL=artifacts/musl-sysroot/aarch64
@@ -336,7 +343,7 @@ Rulidot's `wasm64` Linux kernel (`rilica ld`, `rilica compile --host rulidot`, `
 | `Rilica.Runtime` | Linear memory, function table, soft-float/vector/cipher helpers, and runtime support |
 | `Rilica.Wasm` | Reads WebAssembly objects (kernel assembly and non-bitcode archive members) into the IR model |
 | `Rilica.Wasi` | WASI preview 1 host for `wasm32-wasip1` programs linked with `wasi-libc` |
-| `Rilica.Cli` | The `rilica` CLI (`cc`, `compile`, `library`, `sysroot`, `index`, `inspect`, `ld`, `ld.lld`, `nm`, `map`, `section`, `modules`) |
+| `Rilica.Cli` | The `rilica` CLI (`cc`, `make`, `env`, `compile`, `library`, `sysroot`, `index`, `inspect`, `ld`, `ld.lld`, `nm`, `map`, `section`, `modules`) |
 
 ## Building
 

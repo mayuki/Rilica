@@ -94,29 +94,53 @@ rilica cc main.o util.o -o app
 
 ### Makefiles and `configure`
 
-A build needs a compiler that it can call by one path. `rilica cc` creates such a compiler when it runs for the first
-time. Install LLVM's tools before that (`apt-get install llvm` on Ubuntu and Debian), so that it also creates `ar` and
-`ranlib`:
+`rilica make` runs `make` with `rilica cc` as its compiler. All arguments go to `make`:
 
 ```sh
-LD="$(rilica cc -print-prog-name=ld)"           # .../bin/aarch64-unknown-linux-musl-ld
-make CC="${LD%ld}clang" AR="${LD%ld}ar" RANLIB="${LD%ld}ranlib"
+rilica make -j4
 ```
 
-For a `configure` script made by Autoconf, name the compiler in `CC`, and keep the directory in `PATH` for `make` too:
+It passes `CC` on the command line of `make`, which overrides a `CC = gcc` in the Makefile. An environment variable
+would not.
+
+`rilica env` runs any command with this compiler in `CC` and `PATH`, such as a `configure` script made by Autoconf:
 
 ```sh
-export PATH="${LD%/*}:$PATH"
-RILICA_LOG="$PWD/rilica.log" ./configure --host=aarch64-unknown-linux-musl CC=aarch64-unknown-linux-musl-clang
-make
+rilica env ./configure --host=aarch64-unknown-linux-musl
+rilica make -j4
 ```
+
+- **Test programs run:** `configure` starts the programs that it compiles, and uses their results. If you also pass
+  `--build=x86_64-pc-linux-gnu`, it cross-compiles and guesses these results instead.
+- **Use `rilica make` or `rilica env make` afterwards.** The Makefile calls tools by names such as
+  `aarch64-unknown-linux-musl-ar`, which plain `make` does not find.
+- **For a whole shell session,** run `eval "$(rilica env)"`. Without a command, `rilica env` prints the variables.
+- **Tested with** Lua 5.4.8, GNU hello 2.12.1, and Expat 2.7.1 (with `--disable-shared`).
+
+With `--shims`, the names `gcc`, `cc`, and `uname` in `PATH` are Rilica's too. Use it if a build:
+
+- needs the options in `CC = gcc -std=gnu99`, which `rilica make` replaces together with the name, or calls `gcc`
+  itself: `rilica env --shims make -j4`.
+- chooses sources or options by `uname -m`, which is `aarch64` then. If the project has an option for this, such as
+  `make ARCH=aarch64`, you do not need `--shims`.
+
+Tools that a build compiles for the host then need the host's compiler by its path: `HOSTCC=/usr/bin/gcc`.
+
+| Variable | Value |
+|---|---|
+| `CC` | The path of the compiler |
+| `PATH` | Starts with the directory of the compiler, and with `--shims` with that of `gcc`, `cc`, and `uname` |
+| `PKG_CONFIG_LIBDIR` | A directory of the sysroot, so that `pkg-config` does not find the host's libraries. Not changed if set |
+| `RILICA_TOOLCHAIN` | The directory that contains all of this |
+
+The compiler is a script with a fixed path, because builds store the path of their compiler:
 
 - **Location:** `~/.local/share/rilica/toolchains/`, or `$RILICA_HOME/toolchains/`. `XDG_DATA_HOME` replaces
-  `~/.local/share`.
+  `~/.local/share`. The path must not contain spaces: Makefiles do not quote `CC`.
 - **Contents:** `aarch64-unknown-linux-musl-clang`, `-cc`, and `-ld`, and links to LLVM's `ar`, `ranlib`, and `nm` if
-  they are installed.
-- **One directory for each combination** of clang, sysroot, and `rilica` version. Existing directories never change, so
-  a configured build keeps its compiler.
+  they are installed in the version of clang (`apt-get install llvm` on Ubuntu and Debian). The host's `ar` works too.
+- **One directory for each combination** of clang, sysroot, and `rilica` version. The scripts in it never change, so a
+  configured build keeps its compiler.
 
 ### How options are handled
 
@@ -143,6 +167,7 @@ All options go to clang unchanged, except these:
 | `RILICA_CLANG` | The clang to use, as a name or a path. Default: `clang`, then `clang-22` to `clang-18` |
 | `RILICA_MUSL_SYSROOT` | The [sysroot](#where-the-sysroot-is-found) |
 | `RILICA_HOME` | Where compilers for builds are created |
+| `RILICA_MAKE` | The `make` that `rilica make` runs |
 | `RILICA_VERBOSE=1` | Print the commands that run, ignored linker arguments, and progress logs |
 | `RILICA_LOG=FILE` | Append all of this, notes, and warnings to a file instead, also without `RILICA_VERBOSE`. Errors go to the file and to standard error. Use it with `configure` scripts, which treat any message as a failure |
 | `DOTNET_ROOT` | The .NET directory for the scripts that start programs, if `dotnet` is not on `PATH` |
@@ -682,7 +707,8 @@ Indexing supports regular archives containing only AArch64 Linux bitcode. Thin a
 
 ### Other subcommands
 
-- `rilica cc` — A C compiler for existing builds (see [Building existing C projects](#building-existing-c-projects)).
+- `rilica cc`, `rilica make`, `rilica env` — A C compiler for existing builds, and commands that run a build with it
+  (see [Building existing C projects](#building-existing-c-projects)).
 - `rilica sysroot` — Print [the directory of the sysroot](#where-the-sysroot-is-found).
 - `rilica index <archive>` — Write an [archive index](#archive-indexes) next to an AArch64 Linux bitcode archive.
 - `rilica inspect <inputs...>` — Summarize IR instruction and feature counts in bitcode/archives.

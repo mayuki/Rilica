@@ -20,7 +20,7 @@ internal static partial class Exec
     /// Starts a program in the place of this one. The environment is the one that this process was started with, but for what
     /// is given here.
     /// </summary>
-    /// <param name="file">The path of the program, which is also the name that it is told.</param>
+    /// <param name="file">The program as a shell takes it: its path, or a name that is looked for. It is told that name.</param>
     /// <param name="arguments">Its arguments.</param>
     /// <param name="environment">Variables that it has with another value, or, where that is null, has not.</param>
     /// <param name="error">Receives why it could not be started.</param>
@@ -40,7 +40,7 @@ internal static partial class Exec
         _ = sigprocmask(setMask, new byte[128], 0);
 
         nint[] words = [Marshal.StringToCoTaskMemUTF8(file), .. arguments.Select(Marshal.StringToCoTaskMemUTF8), 0];
-        _ = execv(file, words);
+        _ = execvp(file, words);
         error = $"cannot run {file}: {Marshal.GetLastPInvokeErrorMessage()}";
         return ExitCodeOfNoProgram;
     }
@@ -69,7 +69,7 @@ internal static partial class Exec
     }
 
     [LibraryImport("libc", SetLastError = true, StringMarshalling = StringMarshalling.Utf8)]
-    private static partial int execv(string path, nint[] arguments);
+    private static partial int execvp(string file, nint[] arguments);
 
     [LibraryImport("libc", StringMarshalling = StringMarshalling.Utf8)]
     private static partial int setenv(string name, string value, int overwrite);

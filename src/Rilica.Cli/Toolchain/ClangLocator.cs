@@ -63,12 +63,13 @@ internal static partial class ClangLocator
     private static int? MajorOf(string? version) => int.TryParse(version?.Split('.')[0], out int major) ? major : null;
 
     /// <summary>
-    /// A tool of LLVM (<c>llvm-ar</c>): the one beside a compiler, the one of its version on the path, or any on the path.
+    /// A tool of LLVM (<c>llvm-ar</c>): the one beside a compiler, or the one of its version on the path. One of any other version
+    /// may not read what the compiler writes, and a build without one takes the host's, which need not read it.
     /// </summary>
     public static string? FindTool(string name, string clang, string? version, string? searchPath)
     {
         string beside = Path.Combine(Path.GetDirectoryName(FileSystem.RealPathOf(clang))!, name);
-        return IsProgram(beside) ? beside : FindProgram($"{name}-{MajorOf(version)}", searchPath) ?? FindProgram(name, searchPath);
+        return IsProgram(beside) ? beside : FindProgram($"{name}-{MajorOf(version)}", searchPath);
     }
 
     /// <summary>The path of a program that is named as a shell takes it: by its path, or by a name that is looked for.</summary>
