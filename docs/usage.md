@@ -14,12 +14,16 @@ internals, see [design.md](design.md); for supported features and limitations, s
 ### Installing `rilica` as a .NET tool
 
 The tool contains the musl sysroot (without libc++), so it works without the repository. It is not on nuget.org:
-`eng/package/pack.sh` writes its packages to `artifacts/packages`.
+`eng/package/pack.sh` (on Windows in Git Bash) writes its packages to `artifacts/packages`.
 
-- **Systems:** x64 Linux with glibc 2.38 or later, such as Ubuntu 24.04 and Debian 13. Ubuntu 22.04, Debian 12, and
-  Alpine cannot run it.
-- **Required software:** clang 18 to 22, the .NET 10 SDK or later (the runtime is enough to run the compiled programs),
-  and one of these for LLVM:
+- **Systems:**
+  - x64 Linux with glibc 2.38 or later, such as Ubuntu 24.04 and Debian 13. Ubuntu 22.04, Debian 12, and Alpine cannot
+    run it.
+  - x64 Windows. The commands that build existing projects (`rilica cc`, `c++`, `make`, `env`, and `strip`) need Linux,
+    for example in WSL. All others work: [compile with clang](#compiling-to-bitcode), and link with `rilica compile` or
+    `rilica library`.
+- **Required software:** clang 18 to 22 and the .NET 10 SDK or later (the runtime is enough to run the compiled
+  programs). On Linux also one of these for LLVM:
   - Ubuntu 24.04 and Debian 13: `apt-get install libz3-4 libxml2 libedit2`.
   - Systems with `libxml2.so.16` instead of `libxml2.so.2`, such as Ubuntu 26.04: `apt-get install libllvm22`. The tool
     uses the system's LLVM 22 whenever it is installed.
@@ -49,6 +53,7 @@ Compile source files to LLVM bitcode for `aarch64-unknown-linux-musl`:
 
 ```sh
 MUSL=artifacts/musl-sysroot/aarch64    # with the .NET tool: MUSL="$(rilica sysroot)"
+                                       # in PowerShell: $MUSL = rilica sysroot
 
 # C
 clang --target=aarch64-unknown-linux-musl -nostdinc -isystem "$MUSL/include" \
@@ -989,8 +994,8 @@ rilica env make libz.a
 rilica library libz.a --header zlib.h -o Zlib.dll
 ```
 
-`rilica env` needs Linux. On Windows and macOS, `rilica library` ([built in the repository](../README.md#building))
-takes a `libz.a` that was built on Linux, or the files that clang compiles there, as in
+`rilica env` needs Linux. On Windows and macOS (there [built in the repository](../README.md#building)), `rilica
+library` takes a `libz.a` that was built on Linux, or the files that clang compiles there, as in
 [samples/ZlibFromCSharp](../samples/ZlibFromCSharp).
 
 If a Makefile builds the library ([Shared libraries](#shared-libraries)), name the headers in

@@ -213,8 +213,9 @@ run.
   found when the job is stopped after 20 minutes.
 - **Toolchain:** clang is the one in GitHub's Windows image (20.1.8 in December 2026). For the Windows tests, musl and
   libc++ are built once, on Linux, by the same version. The Linux tests also use clang 20 and build their own musl.
-  The packages are made and tried on Ubuntu 24.04 with clang 18, also by building Lua and zlib
-  (`eng/toolchain/check.sh`).
+  The Linux package is made and tried on Ubuntu 24.04 with clang 18, also by building Lua and zlib
+  (`eng/toolchain/check.sh`). The Windows package is made and tried on Windows Server 2025 with the clang installed
+  there, and takes the sysroot of the Linux package.
 - **Speed:** the machines are shared, have four processors of varying models, and do not all support the same vector
   instructions. Do not use them for benchmarks.
 
