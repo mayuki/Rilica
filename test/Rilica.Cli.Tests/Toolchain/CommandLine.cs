@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using System.Diagnostics;
 using System.Text;
 using Rilica.Cli.Toolchain;
@@ -54,8 +55,14 @@ public sealed class CommandLine : IDisposable
     /// <summary>Writes a script that can be run.</summary>
     public string Script(string name, string text)
     {
+        // Linux runs no file that some process has open for writing, and a process that another test starts just now has all files
+        // of this one for a moment. So another program writes the script
         System.IO.Directory.CreateDirectory(Path.GetDirectoryName(At(name))!);
-        FileSystem.WriteScript(At(name), $"#!/bin/sh\n{text}\n");
+        string written = At($"{Guid.NewGuid():n}");
+        FileSystem.WriteScript(written, $"#!/bin/sh\n{text}\n");
+        File.Delete(At(name));
+        Run("cp", [], written, At(name)).Succeeded();
+        File.Delete(written);
         return At(name);
     }
 
@@ -76,11 +83,28 @@ public sealed class CommandLine : IDisposable
             start.Environment[name] = value;
         }
 
-        using var process = Process.Start(start)!;
+        using var process = Start(start);
         process.StandardInput.Close();
         var (output, error) = (process.StandardOutput.ReadToEndAsync(), process.StandardError.ReadToEndAsync());
         process.WaitForExit();
         return new Result(process.ExitCode, output.Result, error.Result);
+    }
+
+    /// <summary>Starts a process, also of a script that this process has just written (see <see cref="Script"/>).</summary>
+    private static Process Start(ProcessStartInfo start)
+    {
+        const int fileIsBusy = 26, tries = 100;
+        for (int i = 0; ; i++)
+        {
+            try
+            {
+                return Process.Start(start)!;
+            }
+            catch (Win32Exception e) when (e.NativeErrorCode == fileIsBusy && OperatingSystem.IsLinux() && i < tries)
+            {
+                Thread.Sleep(10);
+            }
+        }
     }
 
     /// <summary>
