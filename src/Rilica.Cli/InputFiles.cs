@@ -301,7 +301,7 @@ internal static class InputFiles
     }
 
     /// <summary>True for bitcode and for what looks like IR as text; false for an object of another format.</summary>
-    private static bool IsIR(ReadOnlySpan<byte> data)
+    internal static bool IsIR(ReadOnlySpan<byte> data)
     {
         if (ModuleLoader.IsBitcode(data))
         {

@@ -83,8 +83,11 @@ public sealed partial class LinuxSyscallHost
         /// </summary>
         public SafeFileHandle? Handle { get; init; }
 
-        public bool CanRead => IsTerminal && Handle is not null ? Access != FileAccess.Write : Stream.CanRead;
-        public bool CanWrite => IsTerminal && Handle is not null ? Access != FileAccess.Read : Stream.CanWrite;
+        /// <summary>Whether it is of the console of Windows that the process is in, which is open for both ways like any terminal.</summary>
+        public bool IsConsole { get; init; }
+
+        public bool CanRead => IsConsole || (IsTerminal && Handle is not null ? Access != FileAccess.Write : Stream.CanRead);
+        public bool CanWrite => IsConsole || (IsTerminal && Handle is not null ? Access != FileAccess.Read : Stream.CanWrite);
 
         /// <summary>What the process may do with a terminal of its own.</summary>
         private FileAccess Access => _access ??= HostKernel.GetAccess(Handle!);
@@ -910,6 +913,11 @@ public sealed partial class LinuxSyscallHost
                 return OpenAnother(number, read, write, flags, out opened);
             }
 
+            if (HasDrives && WindowsPaths.IsTerminal(hostPath))
+            {
+                return OpenConsole((int)(flags & OpenAccessMode), (flags & OpenNonBlocking) != 0, out opened);
+            }
+
             // (it is neither made nor emptied)
             file = new(
                 hostPath, FileMode.Open, read && write ? FileAccess.ReadWrite : write ? FileAccess.Write : FileAccess.Read,
@@ -1372,6 +1380,12 @@ public sealed partial class LinuxSyscallHost
             return channel.Write(buffers);
         }
 
+        if (!standard.Stream.CanWrite)
+        {
+            // (a program that writes to the console by its standard input)
+            return SystemDescriptors.FindConsole(standard.Number).Write(buffers);
+        }
+
         long total = 0;
         lock (standard.Stream)
         {
@@ -1619,8 +1633,8 @@ public sealed partial class LinuxSyscallHost
     // ---- What a descriptor is ----
 
     /// <summary>
-    /// What is asked of a descriptor whatever it is of; and of a console of Windows the one question that a C library asks of a device:
-    /// whether it is a terminal, by its window's size. Other terminals have answered before (<see cref="ControlTerminal"/>).
+    /// What is asked of a descriptor whatever it is of; and of a terminal of a system that is not known the one question that a C library
+    /// asks of a device: whether it is a terminal, by its window's size. Other terminals have answered before (<see cref="ControlTerminal"/>).
     /// </summary>
     private long Control(long descriptor, long request, long argument)
     {
@@ -1638,11 +1652,7 @@ public sealed partial class LinuxSyscallHost
                 standard.IsNonBlocking = _memory.ReadInt32(argument) != 0;
                 return 0;
             case StreamDescriptor { IsTerminal: true } when (uint)request == GetWindowSize:
-                var (rows, columns) = HostKernel.GetWindowSize();
-                var size = _memory.GetWritableSpan(argument, 8);
-                size.Clear();
-                BinaryPrimitives.WriteUInt16LittleEndian(size, rows);
-                BinaryPrimitives.WriteUInt16LittleEndian(size[2..], columns);
+                _memory.GetWritableSpan(argument, 8).Clear();
                 return 0;
             default:
                 return Error(LinuxErrno.NotTerminal);
@@ -1869,7 +1879,7 @@ public sealed partial class LinuxSyscallHost
 
         if (IsDevice(hostPath))
         {
-            return DescriptorAt(hostPath) is not { } number ? StatNull(buffer)
+            return DescriptorAt(hostPath) is not { } number ? HasDrives && WindowsPaths.IsTerminal(hostPath) ? StatDevice(buffer, "/dev/tty", 5, 0) : StatNull(buffer)
                 : Find(number) is null ? Error(LinuxErrno.NoEntry)
                 : StatDescriptor(number, buffer);
         }
@@ -1908,10 +1918,12 @@ public sealed partial class LinuxSyscallHost
     }
 
     /// <summary>What <c>/dev/null</c> is on Linux: a device that anybody may read and write.</summary>
-    private long StatNull(long buffer)
+    private long StatNull(long buffer) => StatDevice(buffer, "/dev/null", 1, 3);
+
+    private long StatDevice(long buffer, string path, uint major, uint minor)
     {
-        var status = StatusOf(FileNumber("/dev/null"), ModeCharacterDevice | 0x1b6, 0, DateTime.UnixEpoch, DateTime.UnixEpoch);
-        (status.SpecialMajor, status.SpecialMinor) = (1, 3);
+        var status = StatusOf(FileNumber(path), ModeCharacterDevice | 0x1b6, 0, DateTime.UnixEpoch, DateTime.UnixEpoch);
+        (status.SpecialMajor, status.SpecialMinor) = (major, minor);
         WriteStat(buffer, in status);
         return 0;
     }
@@ -1921,7 +1933,7 @@ public sealed partial class LinuxSyscallHost
         switch (Find(descriptor))
         {
             // (what Windows tells of a console or a pipe is no more than a file has)
-            case StreamDescriptor { IsOfTheSystem: true } standard when HostKernel.HasStatus && !OperatingSystem.IsWindows():
+            case StreamDescriptor { IsOfTheSystem: true, IsConsole: false } standard when HostKernel.HasStatus && !OperatingSystem.IsWindows():
                 long told = HostKernel.GetStatus(new SafeFileHandle(standard.Number, ownsHandle: false), out var stream);
                 if (told == 0)
                 {

@@ -141,6 +141,8 @@ public sealed class WindowsPathTests : IDisposable
     [InlineData("/etc/passwd", null)]
     [InlineData("/dev/null", "dev|null")]
     [InlineData("/dev", "dev")]
+    [InlineData("/dev/tty", "dev|tty")]
+    [InlineData("/dev/tty1", null)]
     [InlineData("/dev/stdout", "dev|stdout")]
     [InlineData("/dev/fd/1", "dev|fd|1")]
     [InlineData("/dev/fd/3", null)]
@@ -1028,7 +1030,7 @@ public sealed class WindowsPathTests : IDisposable
                 printf("%c %d %d\n", text[0], (int)lseek(0, 0, SEEK_END), fcntl(0, F_GETFL) & (O_APPEND | O_NONBLOCK));
                 dup2(before, 0), close(before), close(file);
 
-                printf("%d %d %d %d %d\n", kind("/dev"), kind("/dev/null"), kind("/dev/stdout"), kind("/dev/fd/3"), kind("/dev/none"));
+                printf("%d %d %d %d %d %d\n", kind("/dev"), kind("/dev/null"), kind("/dev/tty"), kind("/dev/stdout"), kind("/dev/fd/3"), kind("/dev/none"));
                 printf("%d %d", access("/dev/stdout", W_OK), access("/dev/fd/3", 0) ? errno : 0);
                 printf(" %d", unlink("/dev/null") ? errno : 0);
                 printf(" %d", rename("own", "/dev/stdout") ? errno : 0);
@@ -1052,8 +1054,8 @@ public sealed class WindowsPathTests : IDisposable
         Assert.Equal(0, program.Run());
         Assert.Equal(
         [
-            "by a path", "by a number", "0 typed", "2 4 0", "4 2 1 -2 -2", "0 2 13 13 17 17 13 20 1 2", "/dev/stdout",
-            "null:0 stdin:0 stdout:0 stderr:0 shm:4 ", "none", "0 2 0 103", "",
+            "by a path", "by a number", "0 typed", "2 4 0", "4 2 2 1 -2 -2", "0 2 13 13 17 17 13 20 1 2", "/dev/stdout",
+            "null:0 tty:0 stdin:0 stdout:0 stderr:0 shm:4 ", "none", "0 2 0 103", "",
         ], program.Output.Split('\n'));
         Assert.Equal("error\n", program.Error);
         Assert.Equal(["file.txt", "own"], EntriesOf(_directory));

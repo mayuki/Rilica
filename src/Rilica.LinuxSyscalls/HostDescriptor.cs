@@ -61,6 +61,12 @@ internal abstract unsafe class HostDescriptor(SystemKind kind)
 
     public abstract long Read(ReadOnlySpan<HostKernel.Buffer> buffers);
 
+    /// <summary>
+    /// Reads a line that somebody types by what the system has for that, where it has it for this terminal, out of which nothing brings
+    /// a thread back: null where the program is to read as from anything else.
+    /// </summary>
+    public virtual long? ReadLine(ReadOnlySpan<HostKernel.Buffer> buffers) => null;
+
     /// <summary>Writes, and has another side that is closed be an error (<c>EPIPE</c>) and no signal.</summary>
     public abstract long Write(ReadOnlySpan<HostKernel.Buffer> buffers);
 
@@ -154,6 +160,15 @@ internal abstract class HostDescriptors : IDisposable
     /// <see cref="WatchedInputStream"/> tells, and any other never waits.
     /// </summary>
     public Stream? StandardInput { get; set; }
+
+    /// <summary>The console of Windows that the program is in, once it is known, and which of the standard streams are of it, a bit for each.</summary>
+    public (ConsoleTerminal Terminal, int Streams)? Console { get; set; }
+
+    /// <summary>What the program has of the console that it has opened by a path (<c>/dev/tty</c>).</summary>
+    public virtual HostDescriptor OpenConsole(int accessMode) => throw new UnreachableException();
+
+    /// <summary>The same of a standard stream, which is there for as long as this is.</summary>
+    public virtual HostDescriptor FindConsole(int number) => throw new UnreachableException();
 
     /// <summary>Tells that the program has read that input, or tried to: what an epoll has told of it may come anew (<c>EPOLLET</c>).</summary>
     public virtual void HasReadStandardInput()
