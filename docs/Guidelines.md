@@ -1,38 +1,60 @@
 ## Repository layout
 The projects are in `src` and `test` under the repository root.
 
-- repository root - .gitignore - .github/workflows: the tests that run for every pull request (see
-  [Tests on GitHub's machines](#tests-on-githubs-machines)) - Rilica.slnx - Directory.Build.props,
-  Directory.Packages.props - THIRD-PARTY-NOTICES.md: notices for third-party code and data in Rilica - eng - aarch64:
-  the script that generates the AArch64 instruction table from Arm's machine-readable specification (`encodings.sh`),
-  the generator program, and the list of omitted instructions (`encodings/omitted.txt`) - bench: benchmark scripts: a
-  micro-benchmark of a kernel's own work inside the guest, with a script that runs it on Rulidot's host and a counter
-  for the host's instructions (`kbench.sh`); Rulidot's own benchmark suite run alternately on Rulidot's kernel and on
-  Rilica's (`suite.sh`); and the timing of programs other than kernels (`programs.sh`) - rulidot: the patches that
-  Rulidot needs for this - programs: the drivers of the libraries that are timed as programs (zlib, Zstandard, LZ4,
-  bzip2, SQLite, libwebp, Lua, QuickJS, Opus), their shared code, and the hosts that run them - executable: the project
-  that turns the output of `rilica compile --executable` into an executable file with the .NET SDK. It is not in
-  Rilica.slnx, because it only builds when given such a program - kbuild: the tools that a kernel's build runs for
-  Rilica - libcxx: the script that builds LLVM's libc++ as bitcode into the musl sysroot - musl: the musl source
-  archive, the script that builds it as bitcode for AArch64 Linux, the files that replace its assembly, and the list of
-  unsupported functions that its headers warn about - package: the scripts that make the NuGet packages of the `rilica`
-  tool (`pack.sh`) and try them (`check.sh`) - rust: the linker wrapper script for rustc, which calls `rilica compile` -
-  wasi: the script that fetches wasi-sdk's sysroot - kernel: the script that builds a kernel - rulidot: the build of the
-  kernels that Rulidot's host starts, and the C code added to them for it - docs - samples - KernelBoot: a host that
-  boots a compiled kernel - ZlibFromCSharp: a C# program that calls zlib, an AArch64 Linux C library, like any other
-  library. It is not in Rilica.slnx, because it only builds after its `build.sh` has created the zlib assembly - src -
-  Rilica.IR: the LLVM IR model that everything else works on - Rilica.Llvm: reads bitcode into that model (libLLVM) -
-  Rilica.Wasm: reads WebAssembly objects (assembly files and non-bitcode library members) - Rilica.AArch64: reads
-  AArch64 ELF objects as modules, decodes their instructions, and translates them to IR (`Lifting`) when the program is
-  linked - Rilica.Linker: symbols, linker scripts, layout, the data image - Rilica.Compiler: IR to CIL - Rilica.Runtime:
-  what the generated code calls and runs in - Rilica.LinuxSyscalls: the Linux system calls of AArch64 Linux programs
-  (musl's) - Rilica.Wasi: the WASI host (files, clocks, and arguments for wasi-libc) - Rilica.Cli: the `rilica` command
-  - Toolchain: the commands that build C programs and libraries with a sysroot (`rilica cc`, `rilica ld.lld`,
-  `rilica library`, `rilica sysroot`) - test - Rilica.*.Tests - Rilica.TestSupport: code shared by the tests (clang, a
-  compiled program, a program started as Rulidot's host starts one, a compiled C# library) - Rulidot.Runtime.Double: a
-  stand-in for the types of Rulidot.Runtime that an assembly for Rulidot's host references -
-  Rulidot.Kernel.Modules.Double: a stand-in for the assembly that C# libraries for a kernel are written against -
-  Rilica.Compiler.Tests/Programs: the C programs of the conformance tests
+- repository root
+	- .gitignore
+	- .github/workflows: the tests that run for every pull request (see
+   [Tests on GitHub's machines](#tests-on-githubs-machines))
+	- Rilica.slnx
+	- Directory.Build.props, Directory.Packages.props
+	- THIRD-PARTY-NOTICES.md: notices for third-party code and data in Rilica
+	- eng
+		- aarch64: the script that generates the AArch64 instruction table from Arm's machine-readable specification
+    (`encodings.sh`), the generator program, and the list of omitted instructions (`encodings/omitted.txt`)
+		- bench: benchmark scripts: a micro-benchmark of a kernel's own work inside the guest, with a script that runs it on
+    Rulidot's host and a counter for the host's instructions (`kbench.sh`); Rulidot's own benchmark suite run
+    alternately on Rulidot's kernel and on Rilica's (`suite.sh`); and the timing of programs other than kernels
+    (`programs.sh`)
+			- rulidot: the patches that Rulidot needs for this
+			- programs: the drivers of the libraries that are timed as programs (zlib, Zstandard, LZ4, bzip2, SQLite, libwebp, Lua, QuickJS, Opus),
+     their shared code, and the hosts that run them
+		- executable: the project that turns the output of `rilica compile --executable` into an executable file with the .NET
+    SDK. It is not in Rilica.slnx, because it only builds when given such a program
+		- kbuild: the tools that a kernel's build runs for Rilica
+		- libcxx: the script that builds LLVM's libc++ as bitcode into the musl sysroot
+		- musl: the musl source archive, the script that builds it as bitcode for AArch64 Linux, the files that replace
+    its assembly, and the list of unsupported functions that its headers warn about
+		- package: the scripts that make the NuGet packages of the `rilica` tool (`pack.sh`) and try them (`check.sh`)
+		- rust: the linker wrapper script for rustc, which calls `rilica compile`
+		- wasi: the script that fetches wasi-sdk's sysroot
+		- kernel: the script that builds a kernel
+			- rulidot: the build of the kernels that Rulidot's host starts, and the C code added to them for it
+	- docs
+	- samples
+		- KernelBoot: a host that boots a compiled kernel
+		- ZlibFromCSharp: a C# program that calls zlib, an AArch64 Linux C library, like any other library. It is not in
+    Rilica.slnx, because it only builds after its `build.sh` has created the zlib assembly
+	- src
+		- Rilica.IR: the LLVM IR model that everything else works on
+		- Rilica.Llvm: reads bitcode into that model (libLLVM)
+		- Rilica.Wasm: reads WebAssembly objects (assembly files and non-bitcode library members)
+		- Rilica.AArch64: reads AArch64 ELF objects as modules, decodes their instructions, and translates them to IR
+    (`Lifting`) when the program is linked
+		- Rilica.Linker: symbols, linker scripts, layout, the data image
+		- Rilica.Compiler: IR to CIL
+		- Rilica.Runtime: what the generated code calls and runs in
+		- Rilica.LinuxSyscalls: the Linux system calls of AArch64 Linux programs (musl's)
+		- Rilica.Wasi: the WASI host (files, clocks, and arguments for wasi-libc)
+		- Rilica.Cli: the `rilica` command
+			- Toolchain: the commands that build C programs and libraries with a sysroot (`rilica cc`, `rilica ld.lld`,
+    `rilica library`, `rilica sysroot`)
+	- test
+		- Rilica.*.Tests
+		- Rilica.TestSupport: code shared by the tests (clang, a compiled program, a program started as Rulidot's host starts
+    one, a compiled C# library)
+		- Rulidot.Runtime.Double: a stand-in for the types of Rulidot.Runtime that an assembly for Rulidot's host references
+		- Rulidot.Kernel.Modules.Double: a stand-in for the assembly that C# libraries for a kernel are written against
+		- Rilica.Compiler.Tests/Programs: the C programs of the conformance tests
 
 ## Project rules
 - Keep the tree in a state where it always builds, runs and can be checked
