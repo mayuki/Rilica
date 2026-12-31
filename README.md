@@ -478,7 +478,7 @@ Package it as a [.NET tool](docs/usage.md#installing-rilica-as-a-net-tool) for x
 
 ```sh
 eng/package/pack.sh
-dotnet tool install Rilica --version 0.1.0 --source artifacts/packages --tool-path "$HOME/rilica"
+dotnet tool install Rilica --source artifacts/packages --tool-path "$HOME/rilica"
 ```
 
 ## License

@@ -1,22 +1,23 @@
 # Rilica
 
-Rilica links and compiles LLVM IR to .NET assemblies. It turns C programs and libraries, built by clang for Arm64 Linux
-with musl, into .NET executables and class libraries: no native binaries, no P/Invoke, and one DLL for Linux, Windows,
-and macOS.
+Rilica compiles C programs and libraries to .NET assemblies: executables that `dotnet` runs, and class libraries that C#
+calls without P/Invoke. The same DLL runs on Linux, Windows, and macOS, without native binaries. Rilica links and
+compiles the LLVM IR that clang writes for Arm64 Linux with musl.
 
 > Rilica is experimental. Its options and APIs may change between versions.
 
 ## Requirements
 
-The tool runs on x64 Linux with glibc 2.38 or later, such as Ubuntu 24.04 and Debian 13. What it compiles runs wherever
-.NET 10 or later does.
+The tool runs on x64 Linux with glibc 2.38 or later, such as Ubuntu 24.04 and Debian 13. What it compiles runs on Linux,
+Windows, and macOS with .NET 10 or later.
 
 - The .NET 10 SDK or later
-- clang 18 to 22
+- clang 18 to 22 (`apt-get install clang`)
 - Libraries for LLVM: `apt-get install libz3-4 libxml2 libedit2`, or `apt-get install libllvm22` on systems without
   `libxml2.so.2`, such as Ubuntu 26.04
 
-The C library (musl) comes with the tool.
+The C library (musl) comes with the tool. C++ and Rust programs need files from the
+[repository](https://github.com/mayuki/Rilica) as well.
 
 ```sh
 dotnet tool install --global Rilica --prerelease
@@ -24,11 +25,18 @@ dotnet tool install --global Rilica --prerelease
 
 ## Compile a C program
 
-`rilica cc` takes the options of clang, and `rilica make` builds a project with its own Makefile:
+`rilica cc` takes the options of clang:
 
 ```sh
 rilica cc -O2 hello.c -o hello
 ./hello world              # or: dotnet hello.dll world
+```
+
+`rilica make` builds a project with its own Makefile, such as Lua in its source directory:
+
+```sh
+rilica make -j4
+src/lua -e 'print("Hello from " .. _VERSION)'
 ```
 
 ## Call a C library from C#
@@ -48,12 +56,13 @@ unsafe
 {
     fixed (byte* text = "Hello"u8)
     {
-        Console.WriteLine(crc32(0, text, 5));
+        Console.WriteLine(crc32(0, text, 5)); // 4157704578
     }
 }
 ```
 
-The project needs a reference to `Zlib.dll` and `AllowUnsafeBlocks`.
+The project needs a reference to `Zlib.dll` and `AllowUnsafeBlocks`
+([project settings](https://github.com/mayuki/Rilica/blob/main/docs/usage.md#calling-libraries-from-c)).
 
 ## Documentation
 
@@ -61,5 +70,6 @@ The project needs a reference to `Zlib.dll` and `AllowUnsafeBlocks`.
 - [What is supported and what is not](https://github.com/mayuki/Rilica/blob/main/docs/support-status.md)
 - [Source code and issues](https://github.com/mayuki/Rilica)
 
-Rilica is licensed under the MIT License. The licenses of what the package contains besides (LLVM, LLVMSharp, .NET, and
-musl) are in the package: see `THIRD-PARTY-NOTICES.md`.
+Rilica is licensed under the MIT License. The package of each system (`Rilica.linux-x64`) also contains LLVM, LLVMSharp,
+parts of .NET, and musl, with their licenses:
+[THIRD-PARTY-NOTICES.md](https://github.com/mayuki/Rilica/blob/main/THIRD-PARTY-NOTICES.md).

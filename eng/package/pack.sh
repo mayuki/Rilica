@@ -27,7 +27,11 @@ while [ $# -gt 0 ]; do
             number="$(dotnet msbuild "$project" -getProperty:VersionPrefix | tr -d '\r')"
             case "${2:?--tag needs a tag}" in
                 "v$number") ;;
-                "v$number-"?*) version="${2#"v$number-"}" ;;
+                *[!0-9A-Za-z.-]* | "v$number-")
+                    echo "The tag $2 has a suffix that no version can have: letters, digits, . and - are expected" >&2
+                    exit 1
+                    ;;
+                "v$number-"*) version="${2#"v$number-"}" ;;
                 *)
                     echo "The tag $2 is not of the version $number (VersionPrefix in Directory.Build.props): v$number or v$number-SUFFIX is expected" >&2
                     exit 1
