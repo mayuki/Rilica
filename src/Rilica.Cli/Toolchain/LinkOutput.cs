@@ -34,6 +34,12 @@ internal abstract class LinkOutput : IDisposable
     /// <summary>The name of the assembly.</summary>
     public abstract string Name { get; }
 
+    /// <summary>The path of the file with the lines of the source, where it is one of its own.</summary>
+    public abstract string Symbols { get; }
+
+    /// <summary>The path of what the runtime reads to start the assembly, or null if it is a library.</summary>
+    protected abstract string? RuntimeConfiguration { get; }
+
     /// <summary>All files that a link can write.</summary>
     protected abstract IEnumerable<string> Files { get; }
 
@@ -62,6 +68,24 @@ internal abstract class LinkOutput : IDisposable
     /// <summary>Removes what an earlier link has left, so that nothing is left if this one fails.</summary>
     public abstract void Remove();
 
+    /// <summary>
+    /// Removes what is left where the link writes a file beside the assembly: of one that is a link to another, the other would
+    /// be overwritten.
+    /// </summary>
+    /// <param name="hasSymbols">Whether the link writes <see cref="Symbols"/>.</param>
+    public void MakeRoom(bool hasSymbols)
+    {
+        if (RuntimeConfiguration is { } configuration)
+        {
+            File.Delete(configuration);
+        }
+
+        if (hasSymbols)
+        {
+            File.Delete(Symbols);
+        }
+    }
+
     /// <summary>Writes the other files, once the assembly is there.</summary>
     public abstract void Finish(ILogger logger);
 
@@ -85,6 +109,31 @@ internal abstract class LinkOutput : IDisposable
         !File.Exists(path) ? null :
         KindOf(path) is not Earlier.Other and var kind ? kind :
         throw new ToolchainException($"{path} already exists and was not made by this link: remove it, or give the output another name");
+
+    /// <summary>Removes the file of symbols if it is that of an assembly, and not another program's that has the name.</summary>
+    protected void RemoveSymbolsOf(string assembly)
+    {
+        if (File.Exists(Symbols) && AreSymbolsOf(assembly))
+        {
+            File.Delete(Symbols);
+        }
+    }
+
+    private bool AreSymbolsOf(string assembly)
+    {
+        try
+        {
+            using var image = new PEReader(File.OpenRead(assembly));
+            using var symbols = MetadataReaderProvider.FromPortablePdbStream(File.OpenRead(Symbols));
+            return symbols.GetMetadataReader().DebugMetadataHeader is { } header &&
+                image.ReadDebugDirectory().Any(entry => entry.Type == DebugDirectoryEntryType.CodeView &&
+                    new BlobContentId(header.Id) == new BlobContentId(image.ReadCodeViewDebugDirectoryData(entry).Guid, entry.Stamp));
+        }
+        catch (Exception e) when (e is BadImageFormatException or IOException)
+        {
+            return false;
+        }
+    }
 
     /// <summary>What a file is that is there.</summary>
     /// <remarks>An assembly of Rilica's is known by its types: an attribute would be one more thing in all of them.</remarks>

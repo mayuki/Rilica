@@ -37,8 +37,9 @@ internal sealed class LibraryOutput : LinkOutput
 
     public override string Name { get; }
 
-    /// <summary>The file with the lines of the source, where it is one of its own.</summary>
-    public string Symbols => Path.Combine(Path.GetDirectoryName(Requested) ?? "", Name + ".pdb");
+    public override string Symbols => Path.Combine(Path.GetDirectoryName(Requested) ?? "", Name + ".pdb");
+
+    protected override string? RuntimeConfiguration => null;
 
     protected override IEnumerable<string> Files => [Requested, .. _copy is null ? (string[])[] : [_copy], Symbols];
 
@@ -72,16 +73,18 @@ internal sealed class LibraryOutput : LinkOutput
 
     public override void Remove()
     {
-        // (the symbols are only known by the assembly to be of one of ours)
+        // The copy may be of another version of the library (libfoo.so.2 beside libfoo.so.1), which stays if this link fails
         string assembly = _copy ?? Requested;
-        if (File.Exists(assembly) && KindOf(assembly) == Earlier.Library)
+        if (File.Exists(assembly) && KindOf(assembly) == Earlier.Library && (_copy is null || IsCopyOfRequested(_copy)))
         {
-            File.Delete(Symbols);
+            RemoveSymbolsOf(assembly);
             File.Delete(assembly);
         }
 
         File.Delete(Requested);
     }
+
+    private bool IsCopyOfRequested(string copy) => File.Exists(Requested) && File.ReadAllBytes(Requested).AsSpan().SequenceEqual(File.ReadAllBytes(copy));
 
     public override void Finish(ILogger logger)
     {
@@ -98,7 +101,8 @@ internal sealed class LibraryOutput : LinkOutput
             return;
         }
 
-        File.Copy(Requested, _copy, overwrite: true);
+        File.Delete(_copy); // (it may be a link to another file)
+        File.Copy(Requested, _copy);
         logger.LogInformation("Wrote {Copy}, the same assembly for projects of .NET", _copy);
     }
 }

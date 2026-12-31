@@ -90,7 +90,7 @@ internal static class GnuLdCommand
             }
             else
             {
-                LinkProgram(inputs, request, options, output.Assembly, logger);
+                LinkProgram(inputs, request, options, output, logger);
             }
 
             output.Finish(logger);
@@ -102,9 +102,9 @@ internal static class GnuLdCommand
         }
     }
 
-    private static void LinkProgram(GnuLdInputs inputs, LinkRequest request, CompilerOptions options, string output, ILogger logger)
+    private static void LinkProgram(GnuLdInputs inputs, LinkRequest request, CompilerOptions options, LinkOutput output, ILogger logger)
     {
-        CompileLine.Tell(request, options, ["--executable"], output, logger);
+        CompileLine.Tell(request, options, ["--executable"], output.Assembly, logger);
         var modules = request.Load(logger);
 
         // (a program may have a start of its own)
@@ -134,15 +134,16 @@ internal static class GnuLdCommand
         }
 
         CompileLine.Tell(request, options, LibraryRequest.OptionsOf(options), output.Assembly, logger);
-        Compile(inputs, request, request.Load(logger), options, executable: null, output.Assembly, logger);
+        Compile(inputs, request, request.Load(logger), options, executable: null, output, logger);
     }
 
     private static void Compile(
-        GnuLdInputs inputs, LinkRequest request, List<LoadedInput> modules, CompilerOptions options, ExecutableRequest? executable, string output, ILogger logger)
+        GnuLdInputs inputs, LinkRequest request, List<LoadedInput> modules, CompilerOptions options, ExecutableRequest? executable, LinkOutput output, ILogger logger)
     {
+        output.MakeRoom(hasSymbols: options.DebugInformation == DebugInformation.Portable);
         try
         {
-            CompileCommand.Compile(request, modules, options, executable, output, logger);
+            CompileCommand.Compile(request, modules, options, executable, output.Assembly, logger);
         }
         catch (Exception e) when (e is LinkException { IsOfUndefinedSymbols: true } or CompileException { UndefinedFunctions.Count: > 0, Problems.Count: 0 })
         {

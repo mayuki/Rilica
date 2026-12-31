@@ -241,11 +241,39 @@ public sealed class SharedLibraryTests : IDisposable
         File.WriteAllText(At("Other.pdb"), "its symbols");
         Links("Other.dll", "<dir>/f.o");
         Assert.Equal("its symbols", File.ReadAllText(At("Other.pdb")));
+        Links("Other.dll", "<dir>/f.o");
+        Assert.Equal("its symbols", File.ReadAllText(At("Other.pdb")));
 
         // Nothing is left of the last link when one fails
         _commandLine.Compile("f.o", "int g(void); int f(void) { return g(); }");
         ErrorOf(link);
         Assert.Empty(FilesOf("libf"));
+    }
+
+    [Fact]
+    public void LeavesTheFilesOfAnotherVersionWhereALinkFails()
+    {
+        _commandLine.Compile("f.o", "int f(void) { return 1; }", "-g");
+        _commandLine.Compile("g.o", "int g(void); int f(void) { return g(); }");
+        Links("libf.so.2", "--rilica-debug=portable <dir>/f.o");
+        ErrorOf(Begin + "-o <dir>/libf.so.1 crti.o <dir>/g.o -lc");
+        Assert.Equal(["libf.dll", "libf.pdb", "libf.so.2"], FilesOf("libf"));
+
+        // (and what it had made itself is gone, with its symbols)
+        ErrorOf(Begin + "-o <dir>/libf.so.2 crti.o <dir>/g.o -lc");
+        Assert.Empty(FilesOf("libf"));
+    }
+
+    [Fact]
+    public void DoesNotWriteIntoWhatALinkOfItsNamesLeadsTo()
+    {
+        Assert.SkipWhen(OperatingSystem.IsWindows(), "An ordinary user makes no symbolic links there.");
+        _commandLine.Compile("f.o", "int f(void) { return 1; }", "-g");
+        File.WriteAllText(At("mine"), "mine");
+        File.CreateSymbolicLink(At("libf.pdb"), "mine");
+        Links("libf.so", "--rilica-debug=portable <dir>/f.o");
+        Assert.Equal("mine", File.ReadAllText(At("mine")));
+        Assert.Null(new FileInfo(At("libf.pdb")).LinkTarget);
     }
 
     [Fact]

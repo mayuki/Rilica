@@ -53,8 +53,8 @@ public sealed class VersionScriptTests : IDisposable
     [Fact]
     public void ReadsWhatScriptsHaveInThem()
     {
-        // (as GNU ld does, also without spaces and without the last semicolon)
-        var script = Read("/* global: a;\n */V_1.0{global:first;local:*};\n\"V 2\"\n{\n\t\"second\"; third*;\n} V_1.0;", "{ local: first; third_not; };");
+        // (as GNU ld does, also without spaces)
+        var script = Read("/* global: a;\n */V_1.0{global:first;local:*;};\n\"V 2\"\n{\n\t\"second\"; third*;\n} V_1.0;", "{ local: first; third_not; };");
         Assert.Equal(["first", "second"], script.PublicNames);
         Assert.Equal(["fourth", "third_not"], ((string[])["first", "second", "third", "third_not", "fourth"]).Where(script.Hides).Order(StringComparer.Ordinal));
     }
@@ -63,6 +63,10 @@ public sealed class VersionScriptTests : IDisposable
     [InlineData("V {\n global: extern \"C++\" { a::*; };\n};", "0.map:2: extern \"C++\" is not supported: only names of C are known here")]
     [InlineData("V {\n\n a b; };", "0.map:3: ';' is expected in the version script, not 'b'")]
     [InlineData("/*\n*/ V; ", "0.map:2: '{' is expected in the version script, not ';'")]
+    [InlineData("V { global: foo };", "0.map:1: ';' is expected in the version script, not '}'")]
+    [InlineData("V { extern \"C\" { foo; } };", "0.map:1: ';' is expected in the version script, not '}'")]
+    [InlineData("{ local: foo; }; V { bar; };", "0.map:1: a version without a name is the only one of its version script")]
+    [InlineData("V { bar; };\n{ local: foo; };", "0.map:2: a version without a name is the only one of its version script")]
     [InlineData("V { : };", "0.map:1: a name is expected in the version script, not ':'")]
     [InlineData("V { a[b; };", "0.map:1: the pattern 'a[b' has a [ without its ]")]
     [InlineData("V { a; }", "0.map: the version script ends in the middle of a version")]

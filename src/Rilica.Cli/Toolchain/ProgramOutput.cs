@@ -12,9 +12,9 @@ internal sealed class ProgramOutput(string requested) : LinkOutput(requested)
 
     public override string Name => Path.GetFileNameWithoutExtension(Assembly);
 
-    private string RuntimeConfiguration => Path.ChangeExtension(Assembly, ".runtimeconfig.json");
+    protected override string RuntimeConfiguration => Path.ChangeExtension(Assembly, ".runtimeconfig.json");
 
-    private string Symbols => Path.ChangeExtension(Assembly, ".pdb");
+    public override string Symbols => Path.ChangeExtension(Assembly, ".pdb");
 
     protected override IEnumerable<string> Files => [Requested, Assembly, RuntimeConfiguration, Symbols];
 
@@ -42,7 +42,7 @@ internal sealed class ProgramOutput(string requested) : LinkOutput(requested)
             if (KindOf(Assembly) != Earlier.Other)
             {
                 File.Delete(RuntimeConfiguration);
-                File.Delete(Symbols);
+                RemoveSymbolsOf(Assembly);
             }
 
             File.Delete(Assembly);

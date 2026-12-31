@@ -137,8 +137,9 @@ With `-shared`, the functions on `Exports` should be those that the ELF file wou
 `LibraryExports` determines them before the link:
 
 1. `ExportCandidates`, which `rilica library --list` also uses, reads the functions and aliases that the objects on the
-   command line define, without `static`, hidden, and machine-code functions and names that C# cannot write. Of the
-   archives, it reads only those inside `--whole-archive` that `--exclude-libs` does not name.
+   command line define, without `static`, hidden, and machine-code functions and names that C# cannot write. A function is
+   hidden if any of these objects declares it so. Of the archives, it reads only those inside `--whole-archive` that
+   `--exclude-libs` does not name.
 2. `VersionScript` removes the names that are `local` in the version script.
 
 `--rilica-export` and `--rilica-export-file` replace both steps.
@@ -160,7 +161,7 @@ For `-o app`, `ProgramOutput` writes the assembly `app.dll`, its runtime configu
 for, and may run it.
 
 - **Old files are deleted before the link**, and a failed link leaves none of them. Otherwise a new script could
-  start an old assembly.
+  start an old assembly. A `.pdb` is only deleted if it belongs to the assembly, which contains its ID.
 - **An `app.dll` that is not an assembly named `app` made by Rilica is an error.** The build does not know that this
   file is written, so another rule may have made it. `LinkOutput` recognizes Rilica's assemblies by their types, also
   for the `.dll` of a library.
@@ -189,6 +190,8 @@ For `-shared -o libfoo.so.1.2`, `LibraryOutput` writes the assembly under that n
 
 - **Two files instead of a link:** a Makefile copies or renames the file that it asked for, and creates links to it
   (`libfoo.so.1` → `libfoo.so.1.2`), without knowing about the other one.
+- **A failed link keeps the `.dll` of another version.** `libfoo.dll` is only deleted together with the `.so` file that
+  it is a copy of, so `libfoo.so.2` keeps its copy if the link of `libfoo.so.1` fails.
 - **The `.dll` of a program is not overwritten.** The `configure` script of zlib links `ztest.so` and then `ztest` in
   one directory, and takes any output of the linker as a failure. The conflict is therefore neither an error nor a
   warning: the program has the `.dll`, in either order, and `RILICA_VERBOSE=1` shows it.
