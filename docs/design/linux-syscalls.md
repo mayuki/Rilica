@@ -713,14 +713,14 @@ to the first column (`ONLCR`). It does the rest itself, as the Linux kernel does
 - **Who edits a line.** With default settings, the console reads and edits the line itself (`ReadConsoleW`), because it
   offers more than Linux does (cursor keys, history). Only Ctrl+C can interrupt such a read, and it does not show
   whether a line is ready. If the program has a signal handler, uses `O_NONBLOCK`, or has changed how lines work or
-  which keys edit or end them (`VERASE`, `VEOF`), the host therefore edits the line, with the keys that the settings
-  name (by default those of Linux: Backspace, Ctrl+U, Ctrl+W, Ctrl+V, Ctrl+R). It also does so for a line that is typed
-  while the program waits in `poll`. By default, both ways end the input at Ctrl+D, as on Linux, and at Ctrl+Z at the
-  start of a line followed by Enter, as usual on Windows. In a line that the console edits, Ctrl+U and Ctrl+W type a
-  character.
-- **When keys take effect.** The console keeps typed keys until the program reads or polls. Only then does the host echo
-  and edit them, with the settings of that moment, whereas Linux does so as they are typed. For example, a Backspace
-  that was typed before a program switched to raw mode reaches that program as a character.
+  which keys edit or end them (such as `VERASE` and `VEOF`), the host therefore edits the line, with the keys that the
+  settings name (by default those of Linux: Backspace, Ctrl+U, Ctrl+W, Ctrl+V, Ctrl+R). It also does so for a line that
+  is typed while the program waits in `poll`. By default, both ways end the input at Ctrl+D, as on Linux, and at Ctrl+Z
+  at the start of a line followed by Enter, as usual on Windows. In a line that the console edits, Ctrl+U, Ctrl+W,
+  Ctrl+V, and Ctrl+R do not have these functions; Ctrl+U and Ctrl+W type a character.
+- **When keys take effect.** The console keeps typed keys until the program reads or polls. Only then are they echoed
+  and edited, with the settings of that moment, whereas Linux does this as they are typed. For example, a Backspace that
+  was typed before a program switched to raw mode without `TCSAFLUSH` reaches that program as a character.
 - **Modes are restored at the end.** All programs in a console window share its modes. If another program changes them,
   `tcgetattr` reports it, and modes that a program leaves changed also affect the shell and later programs. A standalone
   executable therefore restores them when it ends, at the same times as for [escape
@@ -734,10 +734,10 @@ to the first column (`ONLCR`). It does the rest itself, as the Linux kernel does
 - **No job control.** The program is always in the foreground: `tcgetpgrp` and `tcgetsid` return its own process ID, and
   so do `getpgid` and `getsid` for itself. Ctrl+Z does not stop the program, and Ctrl+\\ does not send `SIGQUIT`
   (Ctrl+Break does), so `VSUSP` and `VQUIT` are unset and have no effect.
-- **Limits.** Only Ctrl+C can be the interrupt key, and Ctrl+V before it does not make it a character. Of the input and
-  output flags, only `ICRNL`, `INLCR`, `IGNCR`, `OPOST`, and `ONLCR` have an effect. `tcflow` succeeds but does not
-  pause output, and no keys are set for that (`VSTOP`, `VSTART`). A line may be longer than the 4,095 bytes that Linux
-  allows. `openpty` is not available.
+- **Limits.** Only Ctrl+C can be the interrupt key: with any other `VINTR`, no key interrupts. Ctrl+V before Ctrl+C does
+  not make it a character. Of the input and output flags, only `ICRNL`, `INLCR`, `IGNCR`, `OPOST`, and `ONLCR` have an
+  effect. `tcflow` succeeds but does not pause output, and no keys are set for that (`VSTOP`, `VSTART`). A line may be
+  longer than the 4,095 bytes that Linux allows. `openpty` is not available.
 - **Hosted programs and libraries** use the application's console if they have one of the process's standard streams
   (hosted programs have `stdout` and `stderr` by default) or open `/dev/tty`. They change its modes in the same way, but
   nothing restores these at their end.
@@ -1459,6 +1459,6 @@ Differences from Linux:
   pipe without the host knowing, `poll` blocks indefinitely regardless of timeout along with all descriptor waits. A
   socket used as `stdin` always reports ready (so reads may still block). Zero-byte pipe messages are invisible until a
   byte arrives. [Consoles](#the-windows-console) are polled at the same interval. They are readable once a line is
-  complete or, without `ICANON`, once `VMIN` bytes were typed (one byte if `VTIME` is set).
+  complete or, without `ICANON`, once `VMIN` bytes were typed (one byte if `VMIN` is 0 or `VTIME` is set).
 - **Windows before version 2004** (including Windows Server 2019) fails to report refused connections to `WSAPoll`, so
   waiting connects time out instead.
