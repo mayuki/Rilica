@@ -112,13 +112,18 @@ public sealed class NamedMemoryTests : IDisposable
             program.Host.Arguments.Add("threads");
         }
 
+        string[] before = TemporaryFiles();
         Assert.Equal(0, program.Run());
         Assert.Equal(
         [
             "No such file or directory", "done", "File exists", "1 3", "done", "No such file or directory", "No such file or directory",
             "1 2 0", "0 0", "done", "1", "done", "done",
         ], Lines(program));
-        Assert.Empty(FilesLeft());
+
+        // (other programs of the user's have some for a moment as well)
+        string[] left = [.. TemporaryFiles().Except(before)];
+        SpinWait.SpinUntil(() => !left.Any(File.Exists), TimeSpan.FromSeconds(10));
+        Assert.DoesNotContain(left, File.Exists);
     }
 
     [Theory]
@@ -192,7 +197,7 @@ public sealed class NamedMemoryTests : IDisposable
     }
 
     /// <summary>What musl has made on the way to a semaphore, and unlinked while it was in the program's memory.</summary>
-    private static string[] FilesLeft() => Directory.GetFiles(HostKernel.MakeDirectoryOfNamedMemory()!, "tmp-*");
+    private static string[] TemporaryFiles() => Directory.GetFiles(HostKernel.MakeDirectoryOfNamedMemory()!, "tmp-*");
 
     [Fact]
     public void TheDirectoryIsAsOnLinux()

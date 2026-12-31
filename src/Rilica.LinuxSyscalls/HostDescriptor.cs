@@ -12,11 +12,33 @@ internal enum SystemKind
     Pipe,
     Counter,
     Epoll,
+    Timer,
+    FileWatcher,
     Terminal,
 }
 
+/// <summary>What a timer of a program's is set to (<c>timerfd_settime</c>), in nanoseconds.</summary>
+internal readonly record struct HostTimerSetting
+{
+    /// <summary>Whether it will go off.</summary>
+    public bool IsSet { get; init; }
+
+    /// <summary>After how long that is, which is 0 or less for a time that is over, or when (<see cref="IsTimeOfTheDay"/>).</summary>
+    public long First { get; init; }
+
+    /// <summary>How long it is from each time to the next, or 0 where there is but one.</summary>
+    public long Interval { get; init; }
+
+    /// <summary>Whether <see cref="First"/> is a time of the system's clock, from the beginning of 1970 on, also if that is set meanwhile.</summary>
+    public bool IsTimeOfTheDay { get; init; }
+
+    /// <summary>Whether who waits is told that the clock was set (<c>TFD_TIMER_CANCEL_ON_SET</c>).</summary>
+    public bool EndsWhenClockIsSet { get; init; }
+}
+
 /// <summary>
-/// A socket, a pipe, a counter (<c>eventfd</c>), an epoll or a terminal of a program's. Each call answers what Linux does, or an
+/// A socket, a pipe, a counter (<c>eventfd</c>), an epoll, a timer (<c>timerfd</c>), a watcher of files (<c>inotify</c>) or a
+/// terminal of a program's. Each call answers what Linux does, or an
 /// error's number as its negative, by Linux's numbers and structures. Several threads may call one at a time, and one
 /// that waits does not keep the others from it.
 /// </summary>
@@ -104,6 +126,24 @@ internal abstract unsafe class HostDescriptor(SystemKind kind)
     /// <summary>Waits for what the epoll watches, and writes it as AArch64 has it: 16 bytes for each event, with the data at 8.</summary>
     /// <param name="milliseconds">How long, or less than 0 for a wait without an end.</param>
     public virtual long WaitForEvents(byte* events, int maximum, int milliseconds) => throw new UnreachableException();
+
+    // ---- A timer ----
+
+    /// <summary>Whether its clock is that of the day (<c>CLOCK_REALTIME</c>), and not one that goes on by itself.</summary>
+    public virtual bool IsOfTheDay => throw new UnreachableException();
+
+    /// <param name="before">What it was set to, as <see cref="GetTimer"/> tells it.</param>
+    public virtual long SetTimer(HostTimerSetting setting, out HostTimerSetting before) => throw new UnreachableException();
+
+    /// <summary>What it is set to: after how long it goes off, or 0 for never.</summary>
+    public virtual long GetTimer(out HostTimerSetting setting) => throw new UnreachableException();
+
+    // ---- A watcher of files ----
+
+    /// <summary>Watches what is at a path of the host's (<c>inotify_add_watch</c>): the number of that, or an error.</summary>
+    public virtual long WatchFile(string path, uint events) => throw new UnreachableException();
+
+    public virtual long NoLongerWatchFile(int watch) => throw new UnreachableException();
 }
 
 /// <summary>Makes what a program has besides files, and waits for several at once.</summary>
@@ -134,6 +174,17 @@ internal abstract class HostDescriptors : IDisposable
     public abstract long CreatePipe(bool nonBlocking, out HostDescriptor? read, out HostDescriptor? write);
 
     public abstract long CreateEpoll(out HostDescriptor? epoll);
+
+    /// <param name="isOfTheDay">Whether its clock is that of the day.</param>
+    public abstract long CreateTimer(bool isOfTheDay, bool nonBlocking, out HostDescriptor? timer);
+
+    /// <summary>
+    /// Whether there are watchers of files. Only Linux tells who has opened, read and closed a file, and a program that has no watcher at
+    /// all looks at the files now and then instead.
+    /// </summary>
+    public abstract bool HasFileWatchers { get; }
+
+    public abstract long CreateFileWatcher(bool nonBlocking, out HostDescriptor? watcher);
 
     /// <param name="type">The kind of socket, and whether it is one that does not wait.</param>
     public abstract long OpenSocket(int family, int type, int protocol, out HostDescriptor? socket);
