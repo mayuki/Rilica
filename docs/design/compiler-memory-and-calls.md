@@ -48,17 +48,17 @@ A 16- or 32-bit integer widened to a larger type is byte-swapped at full width a
 it, as LZO does to copy 8 bytes at a time. This is undefined in C, and the IR claims that the address is aligned, but
 native code works because it uses an ordinary `ldr` or `str`. For a `volatile.` access to an integer or pointer, the
 .NET JIT emits `ldapr` or `stlr` on Arm64, which fault on unaligned addresses (`DataMisalignedException`). Such an
-access of 2, 4, or 8 bytes whose address is not known to be aligned (`VolatileAccesses`) is therefore a call to
-`Ops.LoadVolatile32`, `Ops.StoreVolatile32`, or one of their siblings. On Arm64, these check the address and use an
-unaligned access plus a barrier if it is not aligned. On x64, they are ordinary volatile accesses. Volatile
-floating-point accesses need no check. They always have the prefix `unaligned. 1`, with which the JIT emits `ldr` or
-`str` with a barrier. Optimized code has these without the prefix as well, but tier-0 code has `ldapr` or `stlr`.
+access of 2, 4, or 8 bytes whose address is not known to be aligned (`VolatileAccesses`) therefore has the prefix
+`unaligned. 1`, with which the JIT emits `ldr` or `str` and a barrier (`dmb`). On x64, the prefix changes nothing.
+Checking the address at run time and using `ldapr` where it is aligned was slower: LZO decompresses in 0.84 of that time
+on an Apple M4. Volatile floating-point accesses always have the prefix. The JIT emits `ldr` and `str` for these without
+it as well, but only in optimized code; tier-0 code has `ldapr` or `stlr`.
 
 An address is known to be aligned if it differs by multiples of the access size from an aligned global or local
 variable, or from a pointer that is also used for a sufficiently aligned access that is not volatile, in the same block
 or one that dominates it. The latter covers the volatile fields of structures that Lua's interpreter reads on every
-call: checking these too took 10% more instructions in a recursive Fibonacci function (counted under an emulator).
-Programs for Rulidot's host are not checked at all, since all volatile accesses of a kernel are aligned.
+call. No access has the prefix for this reason in programs for Rulidot's host, since all volatile accesses of a kernel
+are aligned.
 
 **Stores of values computed from the flags.** .NET 10's JIT for Arm64 pairs two stores to adjacent addresses into one
 `stp` by moving the computation of the second value ahead of the first store. If that computation reads the processor's

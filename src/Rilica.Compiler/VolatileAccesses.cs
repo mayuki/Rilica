@@ -7,10 +7,11 @@ namespace Rilica.Compiler;
 /// <remarks>
 /// <para>C leaves such an access undefined, and machine code has an ordinary load or store for it, which takes any address: LZO copies 4
 /// and 8 bytes from anywhere to anywhere so. The JIT has an instruction for Arm64 that also orders accesses between threads, and that
-/// one faults where the address is no multiple of the size. So the runtime looks at the address (<c>Ops.LoadVolatile32</c>).</para>
-/// <para>It need not where the address is known to be one: from a variable's, or because there is also an access through the same pointer, in the same
-/// block or on every way to it, that is not volatile and says how it is aligned. Lua's interpreter reads volatile fields of structures in each call,
-/// and looking at their addresses took a tenth more instructions.</para>
+/// one faults where the address is no multiple of the size. Such an access is said not to be aligned then, for which the JIT has an ordinary
+/// load or store and a barrier.</para>
+/// <para>Where the address is known to be a multiple, the one instruction stays, which takes less than a barrier: for a variable, or because there is
+/// also an access through the same pointer, in the same block or on every way to it, that is not volatile and says how it is aligned. Lua's
+/// interpreter reads volatile fields of structures in each call.</para>
 /// </remarks>
 internal sealed class VolatileAccesses(LinkedProgram program, Function function)
 {
