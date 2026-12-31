@@ -379,6 +379,29 @@ static NOINLINE void pairs(short *restrict to, const short *restrict from, int c
     }
 }
 
+// Loops that ask what kind of number each is (normal, subnormal, a negative one, one that is none)
+static NOINLINE int how_many_normal(const float *values, int count)
+{
+    int found = 0;
+#pragma clang loop vectorize(enable) vectorize_width(4) interleave_count(1)
+    for (int i = 0; i < count; i++) found += __builtin_isnormal(values[i]);
+    return found;
+}
+
+static NOINLINE void flush_subnormal(double *restrict to, const double *restrict from, int count)
+{
+#pragma clang loop vectorize(enable) vectorize_width(4) interleave_count(1)
+    for (int i = 0; i < count; i++) to[i] = __builtin_isfpclass(from[i], 0x90) ? 7.0 : from[i];
+}
+
+static NOINLINE void kinds(int *restrict to, const float *restrict from, int count)
+{
+#pragma clang loop vectorize(enable) vectorize_width(8) interleave_count(1)
+    for (int i = 0; i < count; i++)
+        to[i] = __builtin_isfpclass(from[i], 0x1c) | __builtin_isfpclass(from[i], 0x261) << 1 | __builtin_isfpclass(from[i], 0x108) << 2 |
+            __builtin_isfpclass(from[i], 2) << 3;
+}
+
 void run(void)
 {
     static const int ints_a[][4] = { { 1, -2, 3, -4 }, { 0x7FFFFFFF, -0x7FFFFFFF - 1, 0, -1 }, { 100000, 77, -99999, 12345678 } };
@@ -614,4 +637,25 @@ void run(void)
     int stored[6] = { 9, 9, 9, 9, 9, 9 };
     store(stored + 1, load(numbers + 2) + 1);
     EMIT_ALL(stored, 6);
+
+    // (by their bits: each kind with both signs, and those next to where one kind ends)
+    static const unsigned kinds_of_float[22] = {
+        0x00000000, 0x80000000, 0x00000001, 0x80000001, 0x007fffff, 0x807fffff, 0x00800000, 0x80800000, 0x3fc00000, 0xc2280000, 0x7f7fffff,
+        0xff7fffff, 0x7f800000, 0xff800000, 0x7f800001, 0xff800001, 0x7fbfffff, 0xffbfffff, 0x7fc00000, 0xffc00000, 0x7fffffff, 0xffffffff,
+    };
+    static const unsigned long long kinds_of_double[11] = {
+        0, 0x8000000000000000ull, 1, 0x800fffffffffffffull, 0x0010000000000000ull, 0x8010000000000000ull, 0x4010000000000000ull,
+        0xc020000000000000ull, 0x000fffffffffffffull, 0x3ff0000000000000ull, 0x8000000000000001ull,
+    };
+    float floats[22];
+    double doubles[11];
+    __builtin_memcpy(floats, kinds_of_float, sizeof(floats)), __builtin_memcpy(doubles, kinds_of_double, sizeof(doubles));
+    int found[22];
+    double flushed[11];
+    emit(how_many_normal(floats, 22));
+    emit(how_many_normal(xs, 37));
+    kinds(found, floats, 22);
+    EMIT_ALL(found, 22);
+    flush_subnormal(flushed, doubles, 11);
+    EMIT_REAL(flushed, 11);
 }
