@@ -60,8 +60,8 @@ public class CountsOfShiftsTests
             {
                 for (int by = 0; by < bits; by++)
                 {
-                    // (what cuts off 7 bits has 0 in the eighth)
-                    long entry = 0x7F3455AB_CDEF1200 | (long)by;
+                    // (what cuts off 7 bits has 0 in the eighth, and what cuts off 32 bits has 0 in all but the lowest)
+                    long entry = (count.Contains("4294967295", StringComparison.Ordinal) ? 0x7F3455AB_00000000 : 0x7F3455AB_CDEF1200) | (long)by;
                     Assert.Equal(Shifted(op, bits, number, by), program.Call<long>("run", number, entry));
                 }
             }
@@ -99,6 +99,23 @@ public class CountsOfShiftsTests
         }
 
         Assert.Equal(1, Cuts(program) + MethodCode.Of(program, "run").CountOf(OpCodes.And));
+    }
+
+    /// <summary>In a block that no way leads to, a number may be made of itself.</summary>
+    [Fact]
+    public void CodeThatIsNotReachedMayCutOffWhatIsMadeOfItself()
+    {
+        using var program = Build("""
+            define i32 @run(i32 %number) {
+              ret i32 42
+            never:
+              %a = and i32 %b, 255
+              %b = and i32 %a, 127
+              %s = shl i32 %number, %a
+              ret i32 %s
+            }
+            """);
+        Assert.Equal(42, program.Call<int>("run", 1));
     }
 
     /// <summary>One count for several shifts, one of them in another block, each of which has the whole number.</summary>

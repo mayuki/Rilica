@@ -19,9 +19,15 @@ internal sealed class CountsOfShifts
 {
     private static readonly IntType s_int32 = FunctionLowering.IntegerOf(32);
 
+    // How many instructions one after another cut a count off, at most. (In code that no way leads to they may go around.)
+    private const int MostCuts = 8;
+
     private readonly Function _function;
     private readonly Dictionary<Value, List<Instruction>> _users = new(ReferenceEqualityComparer.Instance);
     private readonly HashSet<Instruction> _dropped = new(ReferenceEqualityComparer.Instance);
+
+    // By what cuts a count off last, whether only shifts take it
+    private readonly Dictionary<Instruction, bool> _areCounts = new(ReferenceEqualityComparer.Instance);
 
     private CountsOfShifts(Function function)
     {
@@ -56,7 +62,7 @@ internal sealed class CountsOfShifts
         ulong needed = (ulong)shift.Type.IntegerBits - 1;
         Value? whole = null;
         int most = 0;
-        for (var count = shift.Operands[1]; count is Instruction { Operands: [{ Type: IntType { Bits: >= 8 and <= 64 and var bits } } number, ..] } cut; count = number)
+        for (var count = shift.Operands[1]; cuts.Count < MostCuts && count is Instruction { Operands: [{ Type: IntType { Bits: >= 8 and <= 64 and var bits } } number, ..] } cut; count = number)
         {
             bool isCut = cut is { Op: Opcode.And, Operands: [_, ConstantInt { ZExtValue: var mask }] } && (mask & needed) == needed && mask != needed;
             if (!isCut && cut.Op is not (Opcode.ZExt or Opcode.Trunc))
@@ -79,11 +85,12 @@ internal sealed class CountsOfShifts
     {
         foreach (var block in _function.Blocks)
         {
-            for (int i = 0; i < block.Instructions.Count; i++)
+            List<Instruction> code = new(block.Instructions.Count);
+            foreach (var shift in block.Instructions)
             {
-                var shift = block.Instructions[i];
                 if (!IsShift(shift) || WholeOf(shift, out var cuts) is not { } whole || !AreOnlyFor(cuts))
                 {
+                    code.Add(shift);
                     continue;
                 }
 
@@ -100,14 +107,21 @@ internal sealed class CountsOfShifts
                 }
 
                 shift.Operands = [shift.Operands[0], count];
+                code.Add(shift);
                 _dropped.UnionWith(cuts);
 
                 Instruction Made(Opcode op, IRType type, params Value[] operands)
                 {
                     var made = new Instruction { Type = type, Op = op, Operands = operands, Parent = block, Location = shift.Location };
-                    block.Instructions.Insert(i++, made);
+                    code.Add(made);
                     return made;
                 }
+            }
+
+            if (code.Count > block.Instructions.Count)
+            {
+                block.Instructions.Clear();
+                block.Instructions.AddRange(code);
             }
         }
 
@@ -120,15 +134,12 @@ internal sealed class CountsOfShifts
     /// <summary>Whether what cuts the count off does so for shifts alone, which all have the whole number then.</summary>
     private bool AreOnlyFor(List<Instruction> cuts)
     {
-        for (int i = 0; i < cuts.Count; i++)
+        var last = cuts[0];
+        if (!_areCounts.TryGetValue(last, out bool areOnly))
         {
-            var cut = cuts[i];
-            if (!_users[cut].TrueForAll(user => i == 0 ? IsShift(user) && user.Operands[0] != cut : user == cuts[i - 1]))
-            {
-                return false;
-            }
+            areOnly = _areCounts[last] = _users[last].TrueForAll(user => IsShift(user) && user.Operands[0] != last);
         }
 
-        return true;
+        return areOnly && cuts.Index().Skip(1).All(cut => _users[cut.Item].TrueForAll(user => user == cuts[cut.Index - 1]));
     }
 }

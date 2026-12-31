@@ -816,9 +816,9 @@ internal sealed partial class ModuleCompiler
                     FusedOperations.Run(target.Function);
                     CipherRounds.Run(target.Function);
                     SubtractionPacking.Run(this, target.Function);
-                    CountsOfShifts.Run(target.Function);
                     ChecksumSums.Run(target.Function);
                     ChecksumLoops.Run(this, target.Function);
+                    CountsOfShifts.Run(target.Function);
                     BlockTables.Run(target.Function);
                     var flow = new FunctionControlFlow(target.Function);
                     if (UsesHostAddresses)
