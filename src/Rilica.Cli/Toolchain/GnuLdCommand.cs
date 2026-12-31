@@ -264,7 +264,7 @@ internal static class GnuLdCommand
                                        them to NAME.types.json beside the .dll
           --rilica-header-flag=FLAG    An option for the clang that reads the headers (-DNAME, -IDIR)
           --rilica-types=FILE          In place of headers, a type description (`rilica types`)
-          --rilica-untyped=NAME        Leave the function NAME the types of the program
+          --rilica-untyped=NAME        Leave the function NAME the types of the program, or the structure NAME without fields
           --rilica-clang=PATH          The clang that reads the headers
           --rilica-lto                 As --lto of `rilica compile`
           --rilica-debug[=KIND]        As --debug of `rilica compile`: embedded (default), portable or none

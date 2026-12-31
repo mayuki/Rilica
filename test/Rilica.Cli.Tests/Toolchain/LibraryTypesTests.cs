@@ -211,7 +211,7 @@ public sealed class LibraryTypesTests : IDisposable
         Assert.StartsWith("rilica ld.lld: error: the header and the compiled code disagree about 'point_sum':\n  the result is i16 in point.h, and i64 in the program\n", error);
         Assert.EndsWith(
             "\n  note: headerFlags in rilica.json (or -Wl,--rilica-header-flag=-DNAME) gives clang an option to read the headers with, and " +
-            "untyped in rilica.json (or -Wl,--rilica-untyped=NAME) leaves a function or a variable the types that it has in the program",
+            "untyped in rilica.json (or -Wl,--rilica-untyped=NAME) leaves out the types of a function or a variable, or the fields of a structure",
             error);
         Assert.Equal(["point.c", "point.o"], _commandLine.Files);
 
@@ -225,6 +225,35 @@ public sealed class LibraryTypesTests : IDisposable
         Assert.Contains(
             "note: they may need options of the build, such as -I or -D: headerFlags in rilica.json (or -Wl,--rilica-header-flag=-DNAME) gives them to clang",
             ErrorOf(LinkLibrary("libpoint.so", OfHeader)));
+    }
+
+    /// <summary>A function has a pointer to a structure whatever that is like: only debug information says more.</summary>
+    [Theory]
+    [InlineData("<dir>/wide.o")]
+    [InlineData("--rilica-lto", "<dir>/wide.o")]
+    [InlineData("--rilica-export=value_of", "<dir>/libwide.a")]
+    public void HaveTheStructuresOfTheProgramWhereItHasDebugInformation(params string[] inputs)
+    {
+        Write("wide.h", "struct wide {\n#ifdef WIDE\nlong extra;\n#endif\nint value; };\nint value_of(const struct wide *w);\n");
+        const string Program = "#include \"wide.h\"\nint value_of(const struct wide *w) { return w->value; }\n";
+        string[] line = ["-shared", "-o", "<dir>/libwide.so", "--rilica-header=<dir>/wide.h", "crti.o", .. inputs, "-lc", "crtn.o"];
+        _commandLine.Compile("wide.o", Program, "-I.", "-DWIDE");
+        _commandLine.Archive("libwide.a", "wide.o");
+        Assert.Equal((0, "", ""), Link(line));
+
+        _commandLine.Compile("wide.o", Program, "-I.", "-DWIDE", "-g");
+        _commandLine.Archive("libwide.a", "wide.o");
+        Assert.StartsWith(
+            """
+            rilica ld.lld: error: the header and the compiled code disagree about 'wide':
+              its size is 4 in wide.h, and 16 in the program
+              'value' is at 0 in wide.h, and at 8 in the program
+              only the program has 'extra'
+              note: 
+            """.ReplaceLineEndings("\n"),
+            ErrorOf(Link(line)));
+        Assert.Equal((0, "", ""), Link(["--rilica-header-flag=-DWIDE", .. line]));
+        Assert.Equal((0, "", ""), Link(["--rilica-untyped=wide", .. line]));
     }
 
     [Fact]

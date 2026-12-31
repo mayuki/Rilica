@@ -110,7 +110,7 @@ Rilica contains no C parser and does not use libclang: the types come from clang
 - **The options of the build are not used.** clang does not pass them on to the linker, and the ones that a build
   system repeats at the link differ from project to project. The user names those that matter (`--header-flag`).
   [The comparison](#the-comparison-with-the-program) finds mistakes that change the number or the size of parameters,
-  but not those that only change the fields of a structure.
+  and with `-g` those that change the fields of a structure.
 - **Names are undefined before they are used in a question** (`#undef`), because they are names after preprocessing.
   musl, for example, has a field `sa_handler` and a macro of the same name. The same goes for the words of C in the
   questions, such as `char`.
@@ -215,22 +215,46 @@ but not exported are ignored.
 ## The comparison with the program
 
 The description may not match the program, for example because the header was read with other macros. The compiler
-therefore compares each described export with the function or variable in the IR, and stops at a difference:
+therefore compares each described export with the function or variable in the IR, and each structure with
+[the debug information](#structures-in-the-debug-information), and stops at a difference:
 
 ```text
 the header and the compiled code disagree about 'compress2':
   parameter 4 'sourceLen' is 'uLong' (u64) in zlib.types.json, and i32 in the program
 ```
 
-| Compared | Not visible in the IR |
+| Compared | Not compared |
 |---|---|
 | Number of parameters, and whether there are variable arguments | What a pointer points to |
 | Width of integers and floating-point numbers | Sign of integers |
-| Pointer, integer, or floating point | Layout of structures |
+| Pointer, integer, or floating point | Enumerators |
 | Size of variables | Everything else about variables |
+| With `-g`: size of structures and unions, offsets of their fields | Types of fields |
 
 The compiler does not know how the user can correct this. `CompileException.TypesError` tells the command line, which
 names its option (`LibraryTypes.AdviceFor`).
 
 An alias is compared with the function that it names. If none of the exported functions is in the description, that is
 an error too: the header belongs to another library, or its declarations depend on a macro.
+
+A name in `CompilerOptions.Untyped` is not compared. A function or variable then has the types of the program, and a
+structure has no fields, like one that the header only declares. A function that takes or returns such a structure
+itself has the types of the program too, and a field of such a type is omitted.
+
+### Structures in the debug information
+
+A header that is read without a `-D` of the build can give a structure too few fields. C then writes behind the
+structure of C#. Functions only have a pointer to it, so the IR shows the difference only in its debug information, if
+the program was compiled with `-g`.
+
+- **`RecordReader` (`Rilica.Llvm`) reads the layouts** into `Module.Records` when the program has a description. It
+  follows the metadata from the compile units (types of variables and casts) and the functions (types of parameters and
+  local variables). LLVM's C API has no functions for the members of a structure or the target of a typedef, only for
+  the operands of a node. Their numbers change between versions of LLVM, so the reader tells them apart by their kind.
+- **With `--lto`, it reads them before the passes**, which remove functions and with them the way to their types.
+- **`RecordComparison` looks for the type by its tag and by its typedef.** Each C file can have its own structure of
+  the same name, so one that agrees is enough. A structure that no file uses is not in the debug information and not
+  compared. Types of functions, C++ classes, and C++ namespaces are ignored.
+- **A type agrees if its size is the same and it has the same fields at the same offsets**, without the bit-fields and
+  the fields in `omitted`. Members of an unnamed structure or union count as fields of the outer type, as in the
+  description.

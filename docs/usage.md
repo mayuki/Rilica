@@ -301,7 +301,7 @@ All paths in the file are relative to `rilica.json`.
 | `headers` | Give the public functions the [types of these headers](#types-from-c-headers), a list. Only for libraries |
 | `headerFlags` | Options for the clang that reads the headers, a list: `["-DNAME", "-Iinclude"]`. Only for libraries |
 | `types` | A [type description](#rilica-types) to use instead of `headers`. Only for libraries |
-| `untyped` | With `headers` or `types`: functions that keep the types of the program, a list. Only for libraries |
+| `untyped` | With `headers` or `types`: functions that keep the types of the program, and structures without fields, a list. Only for libraries |
 | `namespace` | As `--rilica-namespace` |
 | `lto` | `true` or `false`. As `--rilica-lto` |
 | `debug` | `"embedded"` (or `true`), `"portable"`, or `"none"` (or `false`). As `--rilica-debug`. Also needs `-g` in `CFLAGS` |
@@ -1033,8 +1033,12 @@ static unsafe int Compress(ReadOnlySpan<byte> input, Span<byte> output)
   `--header-flag` (`"headerFlags"`): `-D` and `-I`, and also `-fsigned-char`, `-fshort-enums`, `-fpack-struct`, and
   `-fshort-wchar`.
 - **A header that does not match is an error** if it declares another number of parameters, or a parameter, a result, or
-  a variable of another size or kind (pointer, integer, or floating point). Differences in the fields of a structure and
-  in signs [cannot be found](design/typed-exports.md#the-comparison-with-the-program).
+  a variable of another size or kind (pointer, integer, or floating point). To build in spite of an error, name the
+  function with `--untyped`.
+- **Build with `-g`** (for example `CFLAGS="-g -O2"`), and a structure that has another size or other fields in the
+  header is an error too. Without `-g`, this difference is not found, and C and C# overwrite each other's data. `-g`
+  does not change the assembly. Some differences, such as signs,
+  [are never found](design/typed-exports.md#the-comparison-with-the-program).
 - **A header that declares none of the public functions is an error too.** Therefore, pass header options to `make`, not
   to `configure`, which links test libraries. If a build links several shared libraries, use `rilica.json`: `LDFLAGS`
   would give all of them the same headers.
@@ -1231,7 +1235,7 @@ wasi_snapshot_preview1=Rilica.Wasi.WasiSnapshotPreview1,Rilica.Wasi` instead of 
 | | `--start TYPE,ASSEMBLY` | Lazy initializer for `--address-model host` libraries. |
 | | `--assembly-name NAME` / `--namespace NAME` | Override output assembly name or generated namespace. |
 | **C types** | `--types FILE` | Give the exported functions the types of their C headers, as [a type description](design/typed-exports.md#the-type-description) of [`rilica types`](#rilica-types) lists them, and define its structures, enumerations, and constants ([Types from C headers](#types-from-c-headers)). Only for host-addressed Arm64 Linux libraries. |
-| | `--untyped NAME` | Only with `--types`, for a name in the description: leave the types of an exported function or variable as they are without a description (repeatable). |
+| | `--untyped NAME` | Only with `--types`, for a name in the description: leave the types of an exported function or variable as they are without a description, or a structure without fields (repeatable). |
 | **Memory & runtime** | `--address-model isolated\|host` | Pointer model (`host` is default for Arm64 `--executable` and required for `--hosted`). |
 | | `--state static\|instance` | Store program state in static fields or an explicit state object. |
 | | `--atomics` | Emit real atomic operations for multi-threaded execution. |
@@ -1260,7 +1264,7 @@ code. Name at least one function or a header, or use `--list`.
 | `--header FILE` | Give the public functions the [types that they have in this header](#types-from-c-headers) (repeatable). Without an `--export` option, make all functions public that the headers declare and the inputs define. |
 | `--header-flag=FLAG` | An option for the clang that reads the headers, such as `-DNAME` or `-Iinclude` (repeatable). |
 | `--types FILE` | A [type description](#rilica-types) to use instead of `--header`. It selects functions in the same way. |
-| `--untyped FUNCTION` | With `--header` or `--types`: leave this function the types of the program (repeatable). |
+| `--untyped NAME` | With `--header` or `--types`: leave this function the types of the program, or this structure without fields (repeatable). |
 | `--clang PATH` | The clang that reads the headers ([default](#environment-variables)). |
 | `--list` | Print the functions that the inputs define for other files, and write nothing. `-v` adds the file of each function. |
 | `--namespace NAME` | Namespace of the generated types. |
@@ -1341,7 +1345,7 @@ Also for `-shared`, but without effect for a program, so that `LDFLAGS` can cont
 | `-Wl,--rilica-header=FILE` | Give the public functions the [types that they have in this header](#types-from-c-headers) (repeatable). |
 | `-Wl,--rilica-header-flag=FLAG` | An option for the clang that reads the headers (repeatable). |
 | `-Wl,--rilica-types=FILE` | A [type description](#rilica-types) to use instead of headers. |
-| `-Wl,--rilica-untyped=FUNCTION` | Leave this function the types of the program (repeatable). |
+| `-Wl,--rilica-untyped=NAME` | Leave this function the types of the program, or this structure without fields (repeatable). |
 | `-Wl,--rilica-clang=PATH` | The clang that reads the headers. `rilica cc` passes the one that compiles. |
 
 - **For builds that you cannot change,** [`rilica.json`](#settings-for-an-output-rilicajson) sets these options for
