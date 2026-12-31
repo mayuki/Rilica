@@ -137,17 +137,18 @@ public sealed class TerminalTests : IDisposable
             fstat(other, &status);
             printf(" %o\n", status.st_mode & 0777);
 
-            // It ends
+            // It ends, for which it waits alone: there is still something to read, and a process that another test starts has all
+            // terminals as well for a moment
             close(other);
             close(slave);
-            printf("%d", (has(master, POLLIN, 5000) & POLLHUP) != 0);
+            printf("%d", (has(master, 0, 5000) & POLLHUP) != 0);
             printf(" %zd", read(master, text, sizeof text));
             printf(" %zd", read(master, text, sizeof text));
             printf(" %d", errno == EIO);
             slave = open(name, O_RDWR | O_NOCTTY);
             printf(" %d", isatty(slave));
             close(master);
-            printf(" %d", (has(slave, POLLIN, 5000) & POLLHUP) != 0);
+            printf(" %d", (has(slave, 0, 5000) & POLLHUP) != 0);
             printf(" %zd", read(slave, text, 1));
             printf(" %d", tcgetattr(slave, &t));
             printf(" %d\n", errno == EIO);
