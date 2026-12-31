@@ -1,4 +1,5 @@
 using System.Diagnostics.CodeAnalysis;
+using System.Globalization;
 
 namespace Rilica.LinuxSyscalls;
 
@@ -110,7 +111,8 @@ public sealed partial class LinuxSyscallHost
         for (int i = 0; i < names.Length; i++)
         {
             var end = PathEnd.Name;
-            var errno = Walk(place, names[i], follows: true, out string[] found, ref end);
+            string[] found = [];
+            var errno = IsSuppliedFile(table, [.. place, names[i]]) ? LinuxErrno.NoEntry : Walk(place, names[i], follows: true, out found, ref end);
             string hostPath = errno == LinuxErrno.None ? HostPathOf(found) : "";
             if (errno == LinuxErrno.None && IsDirectory(hostPath))
             {
@@ -138,6 +140,11 @@ public sealed partial class LinuxSyscallHost
 
         return place;
     }
+
+    /// <summary>Whether the host supplies something by these names that is no directory: a link of its own is not to say where an application's files are.</summary>
+    private static bool IsSuppliedFile(MountTable table, string[] names) =>
+        table.Find(names) is { Files: (SuppliedFiles or TimeZoneFileSystem) and var files, Names.Length: var depth }
+        && files.GetStatus(names.AsSpan(depth), out var status) == 0 && !status.IsDirectory;
 
     /// <summary>
     /// Whether a host's path is that of what is in a file system of the application's which the operating system knows nothing of, and of what
@@ -319,6 +326,13 @@ public sealed partial class LinuxSyscallHost
         if (!IsElsewhere(hostPath, out var files, out string[] names))
         {
             target = (isLast && !follows) || IsLinkOfSystem(here) ? null : TargetOf(here, hostPath);
+            return LinuxErrno.None;
+        }
+
+        if (files is SuppliedFiles && here is ["proc", var number] && number == _processId.ToString(CultureInfo.InvariantCulture) && !(isLast && !follows))
+        {
+            // (which may be one of many programs in this process, each with a number)
+            target = "self";
             return LinuxErrno.None;
         }
 

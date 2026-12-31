@@ -920,10 +920,9 @@ public sealed partial class LinuxSyscallHost
             return Error(errno);
         }
 
-        if (IsUsersOfMacOS(parts, flags) && HostKernel.LineOfUserOfMacOS(_user.User) is { } user)
+        if (IsUsersOfMacOS(parts, flags) && OpenUsersOfMacOS(hostPath) is { } users)
         {
-            // (the system's own comes first: who is in both is found there)
-            opened = new SystemFile(HostKernel.OpenNameless([.. File.ReadAllBytes(hostPath), .. Encoding.UTF8.GetBytes(user + "\n")]), FileAccess.Read, "");
+            opened = users;
             return 0;
         }
 
@@ -1038,6 +1037,21 @@ public sealed partial class LinuxSyscallHost
     private bool IsUsersOfMacOS(string[] parts, long flags) =>
         OperatingSystem.IsMacOS() && parts is ["etc", "passwd"] or ["private", "etc", "passwd"] && _root == FileSystemRoot && _mounts?.Find(parts) is null
         && (flags & (OpenAccessMode | OpenCreate | OpenTruncate | OpenDirectory)) == 0;
+
+    /// <summary>The same file with that user behind the others, or null where there is nobody to add, or no room for it: the system's own does then.</summary>
+    private SystemFile? OpenUsersOfMacOS(string hostPath)
+    {
+        try
+        {
+            // (who is in both is found in the system's own)
+            return HostKernel.LineOfUserOfMacOS(_user.User) is { } user
+                ? new(HostKernel.OpenNameless([.. File.ReadAllBytes(hostPath), .. Encoding.UTF8.GetBytes(user + "\n")]), FileAccess.Read, "") : null;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
+    }
 
     /// <summary>The name of the file in <c>/proc/self</c>.</summary>
     private const string AuxiliaryVector = "auxv";

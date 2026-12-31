@@ -633,13 +633,15 @@ supplied there.
 | `/etc/passwd`, `/etc/group` | Windows | The user (1000), `root`, and `nobody` |
 | `/etc/passwd` | macOS | The system's file, with a line for the program's user added |
 | `/home/USER` | Windows | A link to the user's profile directory. It is the home directory in `/etc/passwd`, because the `:` of `/C:/Users/x` would end the field there |
-| `/etc/hosts`, `/etc/protocols`, `/etc/services` | Windows | Windows's own files, from `System32\drivers\etc` |
+| `/etc/hosts`, `/etc/protocols`, `/etc/services` | Windows | Windows's own files, from `System32\drivers\etc`. `hosts` also gets `localhost`, which Windows resolves without an entry |
 | `/etc/resolv.conf` | Windows | The DNS servers of the active network interfaces, for programs that query them directly |
 | `/var/tmp` | Windows | A link to `/tmp` |
 
 - **Scope.** The files exist under `FileSystemRoot`, but not under a custom `RootDirectory` or a mount at `/`. A mount
-  at one of the top-level directories (`/etc`) replaces everything supplied in it. The files are generated when a
-  program asks for them, and cannot be changed (`EROFS`).
+  at one of the top-level directories (`/etc`) replaces everything supplied in it: with a mount at `/usr` or
+  `/usr/share`, the target of `/etc/localtime` must be in the mounted files, or local time is UTC. A mount at the path
+  of a supplied link (`/var/tmp`, `/home/USER`) replaces the link, and its target is unaffected. The files are generated
+  when a program asks for them, and cannot be changed (`EROFS`).
 - **Selection.** Only files without which programs fail or misbehave are supplied. Most of the others
   (`/etc/os-release`, `/proc/meminfo`, `/etc/mtab`) have a fallback in the programs that read them, or serve one kind of
   tool. They remain missing. CA certificates (`/etc/ssl/certs`) are not supplied either: a program that checks TLS
@@ -650,9 +652,13 @@ supplied there.
   the same as in .NET.
   - The names for `TZ` (`Asia/Tokyo`) come from Windows's ICU library (`icu.dll`, since Windows 10 version 1903 and
     Windows Server 2022). .NET's own conversion between Windows and IANA names is not available with invariant
-    globalization, which standalone executables use. Without the library, only `/etc/localtime` and `UTC` exist.
-  - Windows does not have short names such as `EST`, so the host contains a table of them. Zones that are not in the
-    table use their offset (`+0545`), as many Linux zones do.
+    globalization, which standalone executables use. Without the library, only `/etc/localtime` and `UTC` exist. A few
+    names have no Windows zone (such as `Asia/Urumqi` and `Antarctica/Troll`). musl uses UTC for a name without a file.
+  - Windows does not have short names such as `EST`, so the host contains a table of them, by IANA name where places in
+    one Windows zone differ (`Europe/London` and `Europe/Lisbon`). Zones that are not in the table use their offset
+    (`+0545`), as many Linux zones do.
+  - If automatic adjustment for daylight saving time is off in Windows, `/etc/localtime` leads to a file without it
+    (`/usr/share/zoneinfo/localtime`). Zones that a program selects with `TZ` are not affected.
   - Windows has little history of time zones. Older local times can therefore differ from those on Linux, and times
     before 1970 use standard time.
   - musl maps these files with `MAP_SHARED`, which a linear-memory program on Windows cannot do. The host therefore
@@ -1159,9 +1165,10 @@ Exceptions to direct passthrough:
 
 **Host name resolution** (`getaddrinfo`, `gethostbyname`, `getnameinfo`) is handled in userspace on Linux: musl reads
 `/etc/hosts` and `/etc/resolv.conf` and queries DNS servers over UDP. Windows's resolver knows more than these files can
-express (VPN rules, local names), even where [the host supplies them](#files-that-linux-programs-expect). musl therefore
-queries the host first (`eng/musl/src/network`) via two synthetic syscalls (`RILICA_FIND_ADDRESSES`,
-`RILICA_FIND_NAME`), backed by .NET's `Dns` (`SystemNames`). Which resolver runs depends on the program's root:
+express (VPN rules, local names), even where [the host supplies them](#files-that-linux-programs-expect). For a name
+that is not in `/etc/hosts`, musl therefore queries the host before any DNS server (`eng/musl/src/network`) via two
+synthetic syscalls (`RILICA_FIND_ADDRESSES`, `RILICA_FIND_NAME`), backed by .NET's `Dns` (`SystemNames`). Which resolver
+runs depends on the program's root:
 
 | The program's root (`RootDirectory`) | Who looks a name up |
 |---|---|
@@ -1172,8 +1179,8 @@ queries the host first (`eng/musl/src/network`) via two synthetic syscalls (`RIL
 **`RootDirectory` does not disable networking; only `HasNetwork` does.** With `HasNetwork`, a program in a directory
 without `/etc/resolv.conf` resolves any name the host can, including corporate network names.
 
-- `/etc/hosts` under `RootDirectory` takes precedence over both resolvers. Windows's own hosts file is consulted by the
-  OS resolver.
+- `/etc/hosts` under `RootDirectory` takes precedence over both resolvers. With `FileSystemRoot` on Windows, it is
+  Windows's own hosts file. Without that root, only the OS resolver consults Windows's file.
 - On Linux, programs resolve names just like native musl binaries. macOS also has an `/etc/resolv.conf`, but its header
   notes most programs do not use it (`scutil --dns` shows the real configuration): `.local` names and split-DNS VPN
   servers are not resolved through it.

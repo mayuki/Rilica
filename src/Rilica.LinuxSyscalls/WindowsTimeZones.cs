@@ -15,14 +15,29 @@ internal static unsafe partial class WindowsTimeZones
     /// <summary>Whether there is a copy of ICU that is Windows' own. (Wine has none.)</summary>
     private static readonly bool s_isThere = OperatingSystem.IsWindows() && NativeLibrary.TryLoad(Icu, typeof(WindowsTimeZones).Assembly, DllImportSearchPath.System32, out _);
 
-    private static readonly Lazy<string[]> s_names = new(FindNames);
+    private static readonly Lazy<List<string>> s_names = new(FindNames);
     private static readonly ConcurrentDictionary<string, byte[]> s_files = new(StringComparer.Ordinal);
 
-    /// <summary>The name of the zone of the local time.</summary>
-    public static string NameOfLocal { get; } = OperatingSystem.IsWindows() && NameOf(TimeZoneInfo.Local.Id) is { } name ? name : Local;
+    /// <summary>The name of the zone of the local time. Where the user has turned its daylight saving time off, that is not the time of any place.</summary>
+    public static string NameOfLocal { get; } = OperatingSystem.IsWindows() && !IsWithoutDaylight(TimeZoneInfo.Local) && NameOf(TimeZoneInfo.Local.Id) is { } name ? name : Local;
+
+    private static bool IsWithoutDaylight(TimeZoneInfo local) =>
+        !local.SupportsDaylightSavingTime && TimeZoneInfo.TryFindSystemTimeZoneById(local.Id, out var zone) && zone.SupportsDaylightSavingTime;
 
     /// <summary>The names of all zones that have a file (<see cref="FileOf"/>).</summary>
-    public static IReadOnlyList<string> Names => s_names.Value;
+    public static IEnumerable<string> Names => s_names.Value.Where(IsOfZone);
+
+    /// <summary>Whether a name is the beginning of others (<c>Asia</c>).</summary>
+    public static bool IsDirectory(string name)
+    {
+        // (that of the local time's is asked for by most programs, and no other: ICU has to tell all names for these)
+        string beginning = name + "/";
+        return NameOfLocal.StartsWith(beginning, StringComparison.Ordinal)
+            || s_names.Value.Exists(each => each.StartsWith(beginning, StringComparison.Ordinal) && IsOfZone(each));
+    }
+
+    /// <summary>Whether Windows has a zone for a name: ICU knows some that it has none for.</summary>
+    private static bool IsOfZone(string name) => name is Local or "UTC" or "Etc/UTC" || name == NameOfLocal || IdOf(name) is not null;
 
     /// <summary>What Linux has in the file of a zone, or null for a name that is no zone's.</summary>
     public static byte[]? FileOf(string name)
@@ -42,7 +57,7 @@ internal static unsafe partial class WindowsTimeZones
             return null;
         }
 
-        var (standard, daylight) = ShortNamesOf(zone.Id);
+        var (standard, daylight) = ShortNamesOf(zone.Id, name);
         return s_files.GetOrAdd(name, TimeZoneFile.Make(zone, standard, daylight));
     }
 
@@ -50,11 +65,35 @@ internal static unsafe partial class WindowsTimeZones
     /// What a zone's times are called for short, which Windows does not know: null for a zone whose times have no such name, but are called by
     /// their offsets everywhere.
     /// </summary>
+    /// <param name="id">What Windows calls the zone. It has one for places that have the same time and call it by different names.</param>
+    internal static (string? Standard, string? Daylight) ShortNamesOf(string id, string name) => name switch
+    {
+        "GMT" or "GMT0" or "GMT+0" or "GMT-0" or "Greenwich" or "Etc/GMT" or "Etc/GMT0" or "Etc/GMT+0" or "Etc/GMT-0" or "Etc/Greenwich" => ("GMT", null),
+        "Antarctica/Syowa" or "Asia/Dili" or "Pacific/Galapagos" or "Pacific/Palau" or "Pacific/Rarotonga" or "Pacific/Tahiti"
+            or "America/Boa_Vista" or "America/Guyana" or "America/La_Paz" or "America/Manaus" or "America/Porto_Velho" or "Brazil/West"
+            or ['E', 't', 'c', '/', 'G', 'M', 'T', ..] => (null, null),
+        "Africa/Algiers" or "Africa/Tunis" => ("CET", null),
+        "Africa/Blantyre" or "Africa/Bujumbura" or "Africa/Gaborone" or "Africa/Harare" or "Africa/Kigali" or "Africa/Lubumbashi" or "Africa/Lusaka"
+            or "Africa/Maputo" => ("CAT", null),
+        "America/Atikokan" or "America/Cayman" or "America/Coral_Harbour" or "America/Jamaica" or "America/Panama" or "EST" or "Jamaica" => ("EST", null),
+        "Asia/Hong_Kong" or "Hongkong" => ("HKT", null),
+        "Asia/Jakarta" or "Asia/Pontianak" => ("WIB", null),
+        "Asia/Jayapura" => ("WIT", null),
+        "Asia/Makassar" or "Asia/Ujung_Pandang" => ("WITA", null),
+        "Asia/Manila" => ("PST", null),
+        "Atlantic/Canary" or "Atlantic/Faeroe" or "Atlantic/Faroe" or "Atlantic/Madeira" or "Europe/Lisbon" or "Portugal" => ("WET", "WEST"),
+        "Eire" or "Europe/Dublin" => ("GMT", "IST"),
+        "Pacific/Guam" or "Pacific/Saipan" => ("ChST", null),
+        "Pacific/Midway" or "Pacific/Pago_Pago" or "Pacific/Samoa" or "US/Samoa" => ("SST", null),
+        _ => ShortNamesOf(id),
+    };
+
+    /// <summary>The same of what is called alike in all of a zone of Windows', but for a few places.</summary>
     private static (string? Standard, string? Daylight) ShortNamesOf(string id) => id switch
     {
         "UTC" => ("UTC", null),
         "GMT Standard Time" => ("GMT", "BST"),
-        "Greenwich Standard Time" => ("GMT", null),
+        "Greenwich Standard Time" or "Sao Tome Standard Time" => ("GMT", null),
         "Romance Standard Time" or "W. Europe Standard Time" or "Central Europe Standard Time" or "Central European Standard Time" => ("CET", "CEST"),
         "E. Europe Standard Time" or "FLE Standard Time" or "GTB Standard Time" or "Kaliningrad Standard Time" or "Libya Standard Time"
             or "Egypt Standard Time" or "Middle East Standard Time" or "West Bank Standard Time" => ("EET", "EEST"),
@@ -83,6 +122,7 @@ internal static unsafe partial class WindowsTimeZones
             or "Turks And Caicos Standard Time" => ("EST", "EDT"),
         "Cuba Standard Time" => ("CST", "CDT"),
         "Atlantic Standard Time" => ("AST", "ADT"),
+        "SA Western Standard Time" => ("AST", null),
         "Newfoundland Standard Time" => ("NST", "NDT"),
         _ => (null, null),
     };
@@ -110,10 +150,10 @@ internal static unsafe partial class WindowsTimeZones
         return length > 0 && error <= 0 ? new(id, 0, length) : null;
     }
 
-    private static string[] FindNames()
+    private static List<string> FindNames()
     {
         const int AnyZone = 0;
-        var names = new List<string> { Local, NameOfLocal, "UTC", "Etc/UTC" };
+        var names = new List<string> { Local, "UTC", "Etc/UTC" };
         int error = 0;
         nint all = s_isThere ? ucal_openTimeZoneIDEnumeration(AnyZone, null, null, &error) : 0;
         if (all != 0)
@@ -121,13 +161,16 @@ internal static unsafe partial class WindowsTimeZones
             int length;
             while (uenum_unext(all, &length, &error) is var name && name != null && error <= 0)
             {
-                names.Add(new(name, 0, length));
+                if (new string(name, 0, length) is var found && !names.Contains(found))
+                {
+                    names.Add(found);
+                }
             }
 
             uenum_close(all);
         }
 
-        return [.. names.Distinct().Where(static name => name is Local or "UTC" or "Etc/UTC" || name == NameOfLocal || IdOf(name) is not null)];
+        return names;
     }
 
     [LibraryImport(Icu, StringMarshalling = StringMarshalling.Utf16)]
@@ -170,7 +213,7 @@ internal sealed class TimeZoneFileSystem : CustomFileSystem
         path is OnTheWay or InHere ? new() { IsDirectory = true }
         : NameAt(path) is not { } name ? null
         : WindowsTimeZones.FileOf(name) is { } file ? new() { Length = file.Length }
-        : WindowsTimeZones.Names.Any(each => each.StartsWith(name + "/", StringComparison.Ordinal)) ? new() { IsDirectory = true }
+        : WindowsTimeZones.IsDirectory(name) ? new() { IsDirectory = true }
         : null;
 
     protected override IEnumerable<string> GetNames(string path) =>

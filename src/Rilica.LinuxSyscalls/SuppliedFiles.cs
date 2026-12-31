@@ -1,5 +1,7 @@
 using System.Globalization;
+using System.Net;
 using System.Net.NetworkInformation;
+using System.Net.Sockets;
 using System.Text;
 
 namespace Rilica.LinuxSyscalls;
@@ -61,7 +63,7 @@ internal sealed class SuppliedFiles : CustomFileSystem
         Add("etc", new SuppliedFiles(static () => new()
         {
             ["/group"] = static () => Supplied.Text($"{NameOfUser}:x:{LinuxSyscallHost.OnlyUser}:\nroot:x:0:\nnogroup:x:65534:\n"),
-            ["/hosts"] = Keep(static () => FileOfNetwork("hosts")),
+            ["/hosts"] = Keep(NamesOfMachines),
             ["/localtime"] = static () => Supplied.Link(TimeZoneFileSystem.Directory + WindowsTimeZones.NameOfLocal),
 
             // (the first of a name counts: a user of Windows may be called root)
@@ -84,7 +86,8 @@ internal sealed class SuppliedFiles : CustomFileSystem
 
         void Add(string name, ProgramFileSystem files)
         {
-            if (!taken.Exists(names => names is [var first] && first == name))
+            // (as these systems tell the names in their own root: MountTable)
+            if (!taken.Exists(names => names is [var first] && first.Equals(name, StringComparison.OrdinalIgnoreCase)))
             {
                 table.Add([name], files);
             }
@@ -98,13 +101,47 @@ internal sealed class SuppliedFiles : CustomFileSystem
     // ---- What Windows says ----
 
     /// <summary>The user of the process. (Windows has no names with what would end a field of <c>/etc/passwd</c>, or be more than one name in a path.)</summary>
-    private static string NameOfUser => Environment.UserName;
+    private static string NameOfUser => field ??= Environment.UserName;
 
     /// <summary>One of the files that Windows has from the first systems with a network, by which its own programs go too.</summary>
     private static Supplied? FileOfNetwork(string name)
     {
-        string path = Path.Combine(Environment.SystemDirectory, "drivers", "etc", name);
-        return File.Exists(path) ? new(Array.FindAll(File.ReadAllBytes(path), static each => each != '\r')) : null;
+        try
+        {
+            // (some editors of Windows begin a file with a mark, which would be a part of its first word)
+            string path = Path.Combine(Environment.SystemDirectory, "drivers", "etc", name);
+            return File.Exists(path) ? Supplied.Text(File.ReadAllText(path).Replace("\r", "", StringComparison.Ordinal)) : null;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// The machines that Windows has a file for. It knows <c>localhost</c> by itself, which is why its file does not say it: a C library looks here alone
+    /// for what it finds here.
+    /// </summary>
+    private static Supplied? NamesOfMachines()
+    {
+        const string Local = "localhost";
+        string text = FileOfNetwork("hosts") is { Contents: { } contents } ? Encoding.UTF8.GetString(contents).TrimEnd('\n') + "\n" : "";
+        var known = new HashSet<AddressFamily>();
+        foreach (string line in text.Split('\n'))
+        {
+            string[] words = line.Split('#')[0].Split([' ', '\t'], StringSplitOptions.RemoveEmptyEntries);
+            if (words.Skip(1).Contains(Local, StringComparer.OrdinalIgnoreCase) && IPAddress.TryParse(words[0], out var address))
+            {
+                known.Add(address.AddressFamily);
+            }
+        }
+
+        foreach (var address in (IPAddress[])[IPAddress.Loopback, IPAddress.IPv6Loopback])
+        {
+            text += known.Contains(address.AddressFamily) ? "" : $"{address} {Local}\n";
+        }
+
+        return Supplied.Text(text);
     }
 
     /// <summary>Has the system asked once for all that a program does with a file at a time: it looks what is there, how long it is, and reads it.</summary>

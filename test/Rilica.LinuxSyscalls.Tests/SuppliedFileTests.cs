@@ -373,6 +373,131 @@ public sealed class SuppliedFileTests
         }
     }
 
+    /// <summary>Windows knows this name by itself, and has no line for it: who looks into the file is to find it.</summary>
+    [Fact]
+    public void TheMachineItselfHasAName()
+    {
+        using var program = Build(
+            """
+            int main(void)
+            {
+                int families[] = { AF_INET, AF_INET6 };
+                for (int i = 0; i < 2; i++)
+                {
+                    struct addrinfo asked = { .ai_family = families[i], .ai_socktype = SOCK_STREAM }, *found;
+                    char text[100] = "";
+                    int error = getaddrinfo("localhost", NULL, &asked, &found);
+                    if (!error) getnameinfo(found->ai_addr, found->ai_addrlen, text, sizeof text, NULL, 0, NI_NUMERICHOST);
+                    printf("%d %s ", error, text);
+                }
+                char first[4] = "";
+                FILE *file = fopen("/etc/hosts", "r");
+                printf("%d", fread(first, 1, 3, file) == 3 && memcmp(first, "\xef\xbb\xbf", 3) != 0);
+                return 0;
+            }
+            """);
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "macOS has this file itself.");
+        Assert.Equal("0 127.0.0.1 0 ::1 1", Run(program));
+    }
+
+    /// <summary>An application mounts something at the place that it names, whatever the host supplies there: no link of the host's leads it elsewhere.</summary>
+    [Fact]
+    public async Task ALinkOfTheHostsMovesNoMount()
+    {
+        const string Source =
+            """
+            int main(int count, char **paths)
+            {
+                for (int i = 1; i < count; i++)
+                {
+                    char text[100] = "-";
+                    FILE *file = fopen(paths[i], "r");
+                    if (file) fgets(text, sizeof text, file);
+                    printf("%s ", text);
+                }
+                return 0;
+            }
+            """;
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Linux and macOS have these directories themselves.");
+        using var compiled = LinuxProgram.BuildHosted(Heading + Source);
+        var hosted = LinuxProgram.HostedIn(compiled);
+        string home = "/home/" + Environment.UserName;
+        Assert.Equal("1 2 ", await RunWith(["/tmp", "/var/tmp"], "/tmp/file", "/var/tmp/file"));
+        Assert.Equal("- 1 ", await RunWith(["/var/tmp"], "/tmp/file", "/var/tmp/file"));
+        Assert.Equal("1 1 ", await RunWith(["/tmp"], "/tmp/file", "/var/tmp/file"));
+        Assert.Equal("1 - ", await RunWith([home], home + "/file", PathOf(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile)) + "/file"));
+        Assert.Equal("1 ", await RunWith([home + "/some/where"], home + "/some/where/file"));
+        Assert.Equal("1 1 - ", await RunWith(["/ETC"], "/ETC/file", "/etc/file", "/etc/passwd"));
+        Assert.Equal("1 2 3 ", await RunWith(["/etc/ssl", "/etc/passwd", "/usr/share/zoneinfo/UTC"], "/etc/ssl/file", "/etc/passwd/file", "/usr/share/zoneinfo/UTC/file"));
+
+        // (each place has a file with its number)
+        async Task<string> RunWith(string[] places, params string[] paths)
+        {
+            var output = new MemoryStream();
+            var options = new ProgramOptions { StandardOutput = output, Arguments = paths };
+            for (int i = 0; i < places.Length; i++)
+            {
+                var files = new MemoryFileSystem();
+                files.WriteAllBytes("/file", Encoding.UTF8.GetBytes($"{i + 1}"));
+                options.Mounts[places[i]] = files;
+            }
+
+            Assert.Equal(0, await hosted.RunAsync(options, TestContext.Current.CancellationToken));
+            return Encoding.UTF8.GetString(output.ToArray());
+        }
+    }
+
+    /// <summary>A program starts itself again by the link, of which the system does not know. (It is .NET's own here, or the tests'.)</summary>
+    [Fact]
+    public void AProgramStartsItselfByTheLink()
+    {
+        Assert.SkipUnless(OperatingSystem.IsMacOS(), "Linux has the link itself, and on Windows no program is started.");
+        using var program = Build(
+            """
+            #include <spawn.h>
+            #include <sys/wait.h>
+            int main(void)
+            {
+                char *arguments[] = { "self", "--help", NULL }, *none[] = { NULL };
+                posix_spawn_file_actions_t actions;
+                posix_spawn_file_actions_init(&actions);
+                posix_spawn_file_actions_addopen(&actions, 1, "/dev/null", O_WRONLY, 0);
+                posix_spawn_file_actions_addopen(&actions, 2, "/dev/null", O_WRONLY, 0);
+                pid_t number = 0;
+                int status = 0, error = posix_spawn(&number, "/proc/self/exe", &actions, NULL, arguments, none);
+                printf("%d %d ", error, error || waitpid(number, &status, 0) == number);
+                printf("%d", posix_spawn(&number, "/proc/self/none", &actions, NULL, arguments, none) == ENOENT);
+                return 0;
+            }
+            """);
+        program.Host.StartsProcesses = true;
+        Assert.Equal("0 1 1", Run(program));
+    }
+
+    /// <summary>Each of the programs in a process has a number of its own.</summary>
+    [Fact]
+    public async Task AProgramInsideIsFoundByItsNumber()
+    {
+        const string Source =
+            """
+            int main(void)
+            {
+                char path[100], text[1000] = "", own[1000] = "";
+                sprintf(path, "/proc/%d/exe", getpid());
+                printf("%d ", readlink(path, text, sizeof text - 1) > 0 && readlink("/proc/self/exe", own, sizeof own - 1) > 0 && !strcmp(text, own));
+                sprintf(path, "/proc/%d", getpid());
+                struct stat file;
+                printf("%d", stat(path, &file) || !S_ISDIR(file.st_mode));
+                return 0;
+            }
+            """;
+        Assert.SkipWhen(OperatingSystem.IsLinux(), "Linux has all of these files itself.");
+        using var compiled = LinuxProgram.BuildHosted(Heading + Source);
+        var output = new MemoryStream();
+        Assert.Equal(0, await LinuxProgram.HostedIn(compiled).RunAsync(new ProgramOptions { StandardOutput = output }, TestContext.Current.CancellationToken));
+        Assert.Equal("1 0", Encoding.UTF8.GetString(output.ToArray()));
+    }
+
     /// <summary>A program that has only the files under a directory has none of these, as on every system.</summary>
     [Fact]
     public void ADirectoryForARootHasNone()
