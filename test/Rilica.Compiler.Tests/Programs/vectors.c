@@ -647,12 +647,15 @@ void run(void)
         0, 0x8000000000000000ull, 1, 0x800fffffffffffffull, 0x0010000000000000ull, 0x8010000000000000ull, 0x4010000000000000ull,
         0xc020000000000000ull, 0x000fffffffffffffull, 0x3ff0000000000000ull, 0x8000000000000001ull,
     };
+    float floats[22];
+    double doubles[11];
+    __builtin_memcpy(floats, kinds_of_float, sizeof(floats)), __builtin_memcpy(doubles, kinds_of_double, sizeof(doubles));
     int found[22];
     double flushed[11];
-    emit(how_many_normal((const float *)kinds_of_float, 22));
+    emit(how_many_normal(floats, 22));
     emit(how_many_normal(xs, 37));
-    kinds(found, (const float *)kinds_of_float, 22);
+    kinds(found, floats, 22);
     EMIT_ALL(found, 22);
-    flush_subnormal(flushed, (const double *)kinds_of_double, 11);
+    flush_subnormal(flushed, doubles, 11);
     EMIT_REAL(flushed, 11);
 }

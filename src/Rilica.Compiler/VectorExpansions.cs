@@ -28,7 +28,7 @@ internal sealed class VectorExpansions : FunctionRewriting
             "lround" or "llround" => Rounded("round"),
             "scmp" => Ordered(IntPredicate.Slt, IntPredicate.Sgt),
             "ucmp" => Ordered(IntPredicate.Ult, IntPredicate.Ugt),
-            "is.fpclass" => IsOfKinds(code, type, Now(operands[0]), (int)((ConstantInt)operands[1]).Value),
+            "is.fpclass" when operands[0].Type is VectorType { Element: FloatType } => IsOfKinds(code, type, Now(operands[0]), (int)((ConstantInt)operands[1]).Value),
             _ => null,
         };
 
