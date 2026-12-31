@@ -318,7 +318,7 @@ public sealed class Function : GlobalValue
 {
     private int _numberedBlocks;
 
-    public required FunctionType FunctionType { get; init; }
+    public required FunctionType FunctionType { get; set; }
     public Argument[] Arguments { get; set; } = [];
     public List<BasicBlock> Blocks { get; } = [];
 

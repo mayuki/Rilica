@@ -178,6 +178,7 @@ internal sealed partial class FunctionLowering
             IsNeon(name) || IsCipher(name) || IsFirstOfTruths(instruction, name) || IsTakenApart(instruction) ||
             (_program.Target == ProgramTarget.AArch64Linux && (IsStartOfList(name) || IsCopyOfList(name))),
         CallInst call => IsLoweredCall(call),
+        { Op: Opcode.Ret, Operands: [{ Type: var returned }] } => ResultsInRegisters.IsJoined(_function.FunctionType, returned),
         _ => IsTakenApart(instruction) || (instruction.Op == Opcode.Select && instruction.Type.IsAggregate),
     };
 
@@ -365,7 +366,12 @@ internal sealed partial class FunctionLowering
                     StoreLeaves(code, instruction, value.Type, leaves, _function.Arguments[0], 0, AlignOfResult(value.Type), isVolatile: false);
                 }
 
-                Append(code, instruction, new Instruction { Type = _void, Op = Opcode.Ret, Operands = isInMemory ? [] : leaves });
+                Append(code, instruction, new Instruction
+                {
+                    Type = _void,
+                    Op = Opcode.Ret,
+                    Operands = isInMemory ? [] : ResultsInRegisters.IsJoined(_function.FunctionType, value.Type) ? [JoinResult(code, instruction, leaves)] : leaves,
+                });
                 break;
             }
 
@@ -820,6 +826,11 @@ internal sealed partial class FunctionLowering
             return [made];
         }
 
+        if (ResultsInRegisters.IsJoined(type, call.Type))
+        {
+            return TakeResultApart(code, call, made);
+        }
+
         // Of a function of one leaf, that; of one that returns something else, what there is
         var results = _aggregates.LeavesOf(new ConstantZero { Type = call.Type });
         if (returnsScalar && results.Length > 0 && CilTypes.Of(results[0].Type) == CilTypes.Of(lowered.Return))
@@ -828,6 +839,30 @@ internal sealed partial class FunctionLowering
         }
 
         return results;
+    }
+
+    /// <summary>The two parts of a function's result in the one integer that it returns (<see cref="ResultsInRegisters"/>).</summary>
+    private Instruction JoinResult(List<Instruction> code, Instruction at, Value[] parts) => Append(code, at, Intrinsic("llvm." + IntegersOfTwoWords.Joined, IntegerOf(128), [.. parts.Select(part =>
+        part.Type switch
+        {
+            PointerType => Append(code, at, new Instruction { Type = _int64, Op = Opcode.PtrToInt, Operands = [part] }),
+            IntType { Bits: < 64 } => Append(code, at, new Instruction { Type = _int64, Op = Opcode.ZExt, Operands = [part] }),
+            _ => part,
+        })]));
+
+    private Value[] TakeResultApart(List<Instruction> code, CallInst call, Value result)
+    {
+        var apart = Append(code, call, Intrinsic("llvm." + IntegersOfTwoWords.Apart, IntegersOfTwoWords.Pair, [result]));
+        return [.. _aggregates.LeavesOf(call.Type).Select((part, i) =>
+        {
+            var word = Append(code, call, new ExtractValueInst { Type = _int64, Op = Opcode.ExtractValue, Indices = [i], Operands = [apart] });
+            return part.Type switch
+            {
+                PointerType => Append(code, call, new Instruction { Type = part.Type, Op = Opcode.IntToPtr, Operands = [word] }),
+                IntType { Bits: < 64 } => Append(code, call, new Instruction { Type = part.Type, Op = Opcode.Trunc, Operands = [word] }),
+                _ => word,
+            };
+        })];
     }
 
     private void CopyList(List<Instruction> code, Instruction at, Value from, Value to)

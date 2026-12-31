@@ -692,6 +692,15 @@ internal sealed partial class ModuleCompiler
         }
     }
 
+    /// <summary>Has functions that give two integers or pointers return them in registers (<see cref="ResultsInRegisters"/>).</summary>
+    private void ReturnInRegisters()
+    {
+        if (UsesHostAddresses && ResultsInRegisters.Run(Program, Aggregates, DefinedFunctions()) is > 0 and int functions)
+        {
+            _logger.LogInformation("{Functions} functions return two values in registers", functions);
+        }
+    }
+
     private Dictionary<CallInst, DefinedFunction[]>? _twoCallees;
 
     /// <summary>The two functions of which a call through a pointer calls one, where that is known.</summary>
@@ -895,6 +904,7 @@ internal sealed partial class ModuleCompiler
         CheckCalls();
         CheckImports();
         CallKnownPointers();
+        ReturnInRegisters();
         SignalLook = SignalLooks.Run(DefinedFunctions());
         var stateConstructor = DefineState();
 
