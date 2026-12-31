@@ -1032,18 +1032,18 @@ static unsafe int Compress(ReadOnlySpan<byte> input, Span<byte> output)
 
 - **The headers are not read with the options of the build.** Repeat those that change the declarations with
   `--header-flag` (`"headerFlags"`): `-D` and `-I`, and also `-fsigned-char`, `-fshort-enums`, `-fpack-struct`, and
-  `-fshort-wchar`.
+  `-fshort-wchar`. `-D_GNU_SOURCE` also changes structures of the C library, such as `struct tcphdr`.
 - **A header that does not match is an error** if it declares another number of parameters, a parameter or a result of
   another size or kind (pointer, integer, or floating point), or a variable of another size. Some differences, such as
   signs, [are never found](design/typed-exports.md#the-comparison-with-the-program).
-- **Compile the library with `-g`** to have its structures compared too: a different size, or fields at other offsets,
-  is then an error. Without `-g`, such a difference is not found, and C can write past the end of a structure that C#
-  has created. Autoconf uses `-g` by default. Otherwise, set it before the first build, for example with
+- **Compile the library with `-g`** to have its structures compared too: a different size, or fields of other sizes or
+  offsets, are then an error. Without `-g`, such a difference is not found, and C can write past the end of a structure
+  that C# has created. Autoconf uses `-g` by default. Otherwise, set it before the first build, for example with
   `CFLAGS="-g -O2" rilica env ./configure`. `-v` says how many structures were compared. `-g` alone does not change the
   assembly.
 - **To build in spite of such an error,** name the function or the structure with `--untyped` (`"untyped"`). The
   function then keeps the types of the program. The structure has no fields, so C# can only use pointers to it that the
-  library returns.
+  library returns. If a function and a structure have the same name, both are meant.
 - **A header that declares none of the public functions is an error too.** Therefore, pass header options to `make`, not
   to `configure`, which links test libraries. If a build links several shared libraries, use `rilica.json`: `LDFLAGS`
   would give all of them the same headers.

@@ -13,6 +13,7 @@ public sealed class RecordComparisonTests
 {
     private const string Header =
         """
+        # 1 "stream.h"
         typedef struct stream_s
         {
             const unsigned char *next;
@@ -83,16 +84,28 @@ public sealed class RecordComparisonTests
               its size is 64 in lib.types.json, and 80 in the program
               'number' is at 16 in lib.types.json, and at 24 in the program
               only the program has 'extra'
+              the program has it in stream.h:1
               note: the header may have been read with other options than the program was compiled with (-D, -I)
             """,
             ErrorWith(Types(), "-DWIDE"), ignoreLineEndingDifferences: true);
     }
 
     [Theory]
-    [InlineData("\"c\", \"offset\": 4", "'pair':\n  only lib.types.json has 'c'\n  only the program has 'b'\n")]
-    [InlineData("\"b\", \"offset\": 0", "'pair':\n  'b' is at 0 in lib.types.json, and at 4 in the program\n")]
+    [InlineData("\"c\", \"offset\": 4", "'pair':\n  only lib.types.json has 'c'\n  only the program has 'b'\n  the program has it in stream.h:13\n")]
+    [InlineData("\"b\", \"offset\": 0", "'pair':\n  'b' is at 0 in lib.types.json, and at 4 in the program\n  the program has it in stream.h:13\n")]
     public void AFieldOfAnotherNameOrPlaceIsAnError(string field, string message) =>
         Assert.Contains($"disagree about {message}", ErrorWith(Types(pair: field)));
+
+    [Theory]
+    [InlineData("struct s { int a; long b; };", "the size of 'a' is 8 in lib.types.json, and 4 in the program")]
+    [InlineData("union s { long a, b; long all[2]; };", "it is a structure in lib.types.json, and a union in the program\n  'b' is at 8 in lib.types.json, and at 0 in the program\n  only the program has 'all'")]
+    public void AFieldOfAnotherSizeAndAUnionAreErrors(string type, string message) =>
+        Assert.Contains(
+            $"disagree about 's':\n  {message}\n  the program has it in s.h:1\n",
+            Assert.Throws<CompileException>(() => Build(
+                [$"# 1 \"s.h\"\n{type}\nint size(void *p) {{ return (({type[..type.IndexOf('{')]} *)p)->b; }}"],
+                Functions + """, "types": { "s": { "kind": "struct", "tag": "s", "size": 16, "align": 8, "fields": [{ "name": "a", "offset": 0, "type": "i64" }, { "name": "b", "offset": 8, "type": "i64" }] } } """,
+                clangOptions: ["-g"])).Message);
 
     [Fact]
     public void EveryDifferenceIsTold()
