@@ -56,11 +56,15 @@ creates one with scripts that call `rilica` with the clang and the sysroot that 
 | Path | Content |
 |---|---|
 | `bin/aarch64-unknown-linux-musl-clang`, `-cc` | `rilica cc` |
+| `bin/aarch64-unknown-linux-musl-clang++`, `-c++` | `rilica c++` |
+| `bin/aarch64-unknown-linux-musl-strip` | `rilica strip`, which leaves Rilica's files unchanged and runs the system's `strip` for others |
 | `bin/aarch64-unknown-linux-musl-ld` | `rilica ld.lld` with the sysroot, for a build that links without the compiler |
 | `bin/aarch64-unknown-linux-musl-ar`, `-ranlib`, `-nm` | Links to LLVM's tools, if they are installed. Tools older than clang are not used, because they may not read its bitcode |
-| `shims/gcc`, `shims/cc` | `rilica cc` under the names that a Makefile may contain |
+| `shims/gcc`, `cc`, `g++`, `c++`, `strip` | The same commands under the names that a Makefile may contain |
 | `shims/uname` | The system's `uname`, with `aarch64` in place of `x86_64` in its output |
 | `libexec/ld.lld` | `rilica ld.lld`, which clang gets as `--ld-path` |
+| `libexec/no-c++` | A header for each header of the C++ standard library. All contain only an error message |
+| `share/cmake/rilica.cmake`, `share/meson/cross/rilica` | The description of the toolchain for CMake and Meson |
 | `toolchain.json` | What the directory was created from, for information only |
 
 - **The names have the target as a prefix**, so that adding `bin` to `PATH` does not hide the host's tools. With
@@ -80,12 +84,38 @@ creates one with scripts that call `rilica` with the clang and the sysroot that 
 Both set the variables of a build ([usage](../usage.md#makefiles-and-configure)) and replace themselves with the
 command, like `rilica cc`: `make` keeps the file descriptors and `MAKEFLAGS` of a `make` that started it.
 
-- **`rilica make` only adds `CC=...`**, before the user's arguments, so that a `CC=` of the user wins. `AR`, `HOSTCC`,
-  and others keep the values of the Makefile: the host's `ar` can store bitcode, and host tools need a host compiler.
-- **`CC` is a path**, because `configure` and Makefiles may store it and run later without `PATH`. If the path contains
-  characters that a shell would interpret, `CC` is only the name, with a warning.
+- **`rilica make` only adds `CC=`, `CXX=`, and `STRIP=`**, before the user's arguments, so that a `CC=` of the user
+  wins. `AR`, `HOSTCC`, and others keep the values of the Makefile: the host's `ar` can store bitcode, and host tools
+  need a host compiler. The host's `strip` rejects bitcode and scripts, so BusyBox would not build.
+- **`CC`, `CXX`, and `STRIP` are paths**, because `configure` and Makefiles may store them and run later without `PATH`.
+  If the path contains characters that a shell would interpret, they are only names, with a warning.
 - **Replacing `gcc` and `uname` is optional (`--shims`)**, because it also affects programs that the build compiles for
   the host. The `uname` script does not affect scripts that ask the system without this command (Perl's `Config`).
+
+### CMake and Meson
+
+Both need a file that names the compilers and the target. `rilica env` passes it to CMake as `CMAKE_TOOLCHAIN_FILE`.
+Meson has no such variable, but finds the name after `--cross-file` in `meson/cross` of the directories in
+`XDG_DATA_DIRS`.
+
+- **CMake cross-compiles, but starts programs** by `CMAKE_CROSSCOMPILING_EMULATOR`. It is `env`, because the script of a
+  program needs no emulator. Without it, `check_c_source_runs` ends in an error.
+- **CMake reads sizes of types from the file of a program that it does not start.** It searches for strings such as
+  `INFO:size[0008]`. `Launcher` copies them from the assembly into comments of the script, which is the file that CMake
+  reads. Without them, `CMAKE_SIZEOF_VOID_P` would be empty.
+- **CMake searches the sysroot instead of the host's directories** (`/usr`, `/usr/local`) for libraries, headers, and
+  packages, and `CMAKE_PREFIX_PATH` as usual.
+
+### C++
+
+`rilica c++` is `rilica cc` with clang's `--driver-mode=g++` and the headers of libc++ in the sysroot. Projects often
+ask for a C++ compiler and compile little or nothing with it, and CMake does so by default. Without a `CXX`, such a
+build takes the host's compiler and produces x86-64 objects without any message.
+
+- **If the sysroot has no libc++**, the directory `libexec/no-c++` takes the place of its headers, so that the first
+  `#include` of a file reports the cause. Otherwise, the error would be `'string' file not found`.
+- **A link then skips `-lc++`**, which clang adds to every C++ link. Programs that do not use the library work, and for
+  others, the error about undefined symbols contains a note.
 
 ## Arguments of the linker
 
@@ -93,13 +123,19 @@ command, like `rilica cc`: `make` keeps the file descriptors and `MAKEFLAGS` of 
 
 | Group | Examples | Handling |
 |---|---|---|
-| Used | `-o`, `-L`, `-l`, `--sysroot`, `--whole-archive`, `--push-state`, `-shared`, `--version-script`, `--exclude-libs` | Changes the link |
+| Used | `-o`, `-L`, `-l`, `--sysroot`, `--whole-archive`, `--push-state`, `-shared`, `-r`, `--version-script`, `--exclude-libs` | Changes the link |
 | Without effect | `-z relro`, `--build-id`, `-dynamic-linker`, `-rpath`, `--gc-sections`, `-s`, `-Map`, `-E` | Describes only the ELF file. Ignored, and listed with `RILICA_VERBOSE=1` |
-| Refused | `-r`, `-T`, `--defsym`, `--wrap`, `-u`, `-e`, `--unresolved-symbols` | An error: ignoring it would make another program than the one requested |
+| Refused | `-T`, `--defsym`, `--wrap`, `-u`, `-e`, `--unresolved-symbols` | An error: ignoring it would make another program than the one requested |
 
 An argument in none of the groups is an error (`unknown argument '--foo'`, lld's wording). `configure` scripts try
 options to learn what a linker supports, so accepting everything would give them wrong answers. `--version` and `--help`
 contain the words that Autoconf, libtool, and Meson look for (`GNU`, `LLD`, `supported targets: elf`).
+
+**`-r` makes one object of several** (BusyBox: `built-in.o`). `JoinedObjects` writes an `ar` archive with a marker as
+its first member, and a later link takes all objects in it, as it does for an ELF object. They are not linked into one
+bitcode module, because some may be machine code, and clang's tools may be older than Rilica's LLVM and unable to read
+what it writes. Such a file inside another archive is an error: the link would take its objects one by one and leave out
+those that nothing refers to.
 
 `--rilica-*` options are Rilica's own ([usage](../usage.md#rilica-ldlld)). A build passes them through clang with
 `-Wl,`.
@@ -115,7 +151,7 @@ clang names start files for ELF and libraries of its own runtime. `GnuLdInputs` 
 | `crti.o`, `crtn.o`, and `crtbegin*.o` and `crtend*.o` with or without `clang_rt.` in front | Nothing: they frame constructors and unwind tables in ELF files |
 | `-lgcc`, `-lgcc_s`, `-lgcc_eh`, `-lcompiler_rt`, `-lclang_rt.*`, `libclang_rt.*.a` | Nothing: the compiler generates these operations itself |
 | `-latomic`, `-lunwind`, `-lssp`, `-lssp_nonshared` | The archive if there is one, otherwise nothing |
-| `-lc++`, `-lstdc++` | libc++ and libc++abi |
+| `-lc++`, `-lstdc++` | libc++ and libc++abi, or nothing if the sysroot does not contain them |
 | `-lNAME` | `libNAME.a` from the `-L` directories in order, then from the sysroot |
 
 - **Nothing is added that the command line lacks.** clang implements `-nostartfiles` and `-nolibc` by leaving files out.
@@ -166,6 +202,8 @@ for, and may run it.
 - **An `app.dll` that is not an assembly named `app` made by Rilica is an error.** The build does not know that this
   file is written, so another rule may have made it. `LinkOutput` recognizes Rilica's assemblies by their types, also
   for the `.dll` of a library.
+- **Only `.dll` in the requested name prevents the script.** Meson links its test programs as `sanitycheckc.exe` on
+  every system and starts them, so `-o app.exe` writes `app.exe.dll` and a script.
 - **`-o /dev/null` links completely and discards the result**, because `configure` scripts use it to test whether a link
   works.
 
@@ -222,7 +260,7 @@ system](https://learn.microsoft.com/dotnet/core/tools/rid-specific-tools): `Rili
 |---|---|---|
 | `rilica` | 6 MB | The CLI, compiled by Native AOT: linking a small program takes 0.1 s instead of 1 s, and a build links often |
 | `libLLVM.so`, `libLLVMSharp.so` | 54 MB | Read the bitcode |
-| `Rilica.Runtime.dll`, `Rilica.LinuxSyscalls.dll`, `Rilica.Wasi.dll` | 0.3 MB | Merged into the assemblies that `rilica` writes |
+| `Rilica.Runtime.dll`, `Rilica.LinuxSyscalls.dll`, `Rilica.Wasi.dll` | 0.3 MB | Merged into the assemblies that `rilica` writes. With `--hosted`, copied beside them |
 | `sysroot/aarch64-linux-musl` | 1.4 MB | The musl sysroot with an [index](../usage.md#archive-indexes) of `libc.a` |
 | `LICENSE`, `THIRD-PARTY-NOTICES.md`, `licenses` | | |
 

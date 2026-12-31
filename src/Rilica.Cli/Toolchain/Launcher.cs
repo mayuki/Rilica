@@ -1,4 +1,5 @@
 using System.Text;
+using System.Text.RegularExpressions;
 
 namespace Rilica.Cli.Toolchain;
 
@@ -6,7 +7,7 @@ namespace Rilica.Cli.Toolchain;
 /// The file that a build asked for when it linked a program: a script that starts the assembly beside it, so that the build
 /// can run what it has made.
 /// </summary>
-internal static class Launcher
+internal static partial class Launcher
 {
     /// <summary>What tells such a script from others, and from the inputs of a link.</summary>
     private const string Beginning = "#!/bin/sh\n# Made by rilica: ";
@@ -28,7 +29,8 @@ internal static class Launcher
     /// </remarks>
     /// <param name="name">The name of the assembly's file without <c>.dll</c>.</param>
     /// <param name="checksum">What <see cref="ChecksumOf"/> says of the assembly.</param>
-    public static string TextFor(string name, string checksum) =>
+    /// <param name="marks">What <see cref="MarksIn"/> finds in the assembly.</param>
+    public static string TextFor(string name, string checksum, IEnumerable<string> marks) =>
         $$"""
         {{Beginning}}starts the .NET assembly beside this file
         n='{{name.Replace("'", @"'\''", StringComparison.Ordinal)}}'
@@ -52,7 +54,29 @@ internal static class Launcher
         [ -n "$d" ] || { echo "$0: dotnet is not on PATH and DOTNET_ROOT is not set" >&2; exit 127; }
         exec "$d" "$p" "$@"
 
-        """;
+        """ + string.Concat(marks.Select(static mark => $"# {mark}\n"));
+
+    /// <summary>What CMake looks for in the file of a program, not by starting it: the size of a type, or the order of bytes.</summary>
+    /// <remarks>It has a string of the form <c>INFO:size[0008]</c> compiled for that, and takes the size for unknown without it.</remarks>
+    internal static IEnumerable<string> MarksIn(ReadOnlySpan<byte> assembly)
+    {
+        // (CMake reads no more than 32 of them)
+        const int most = 32, longest = 200;
+        var marks = new List<string>();
+        for (int at; marks.Count < most && (at = assembly.IndexOf("INFO:"u8)) >= 0; assembly = assembly[(at + 1)..])
+        {
+            string text = Encoding.Latin1.GetString(assembly.Slice(at, Math.Min(longest, assembly.Length - at)));
+            if (Mark.Match(text) is { Success: true } mark && !marks.Contains(mark.Value))
+            {
+                marks.Add(mark.Value);
+            }
+        }
+
+        return marks;
+    }
+
+    [GeneratedRegex(@"^INFO:\w+\[[ -Z^-~]*\]", RegexOptions.ECMAScript)]
+    private static partial Regex Mark { get; }
 
     /// <summary>What the command <c>cksum</c> of POSIX says of data that it reads from its input: a CRC, and how many bytes there are.</summary>
     internal static string ChecksumOf(ReadOnlySpan<byte> data)
@@ -88,6 +112,9 @@ internal static class Launcher
     /// <summary>Writes the script for a program.</summary>
     /// <param name="path">The script.</param>
     /// <param name="assembly">The assembly, which is there.</param>
-    public static void Write(string path, string assembly) =>
-        FileSystem.WriteScript(path, TextFor(Path.GetFileNameWithoutExtension(assembly), ChecksumOf(File.ReadAllBytes(assembly))));
+    public static void Write(string path, string assembly)
+    {
+        byte[] data = File.ReadAllBytes(assembly);
+        FileSystem.WriteScript(path, TextFor(Path.GetFileNameWithoutExtension(assembly), ChecksumOf(data), MarksIn(data)));
+    }
 }

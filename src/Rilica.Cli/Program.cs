@@ -14,21 +14,22 @@ switch (args)
         return LdCommand.Run(rest);
     case [GnuLdCommand.Name, .. var rest]:
         return GnuLdCommand.Run(rest);
-    case [CcCommand.Name, .. var rest]:
-        return CcCommand.Run(rest);
+    case [(CcCommand.Name or CcCommand.CxxName) and var compiler, .. var rest]:
+        return CcCommand.Run(compiler, rest);
+    case [StripCommand.Name, .. var rest]:
+        return StripCommand.Run(rest);
     case [EnvCommand.Name, .. var rest]:
         return EnvCommand.Run(rest);
     case [MakeCommand.Name, .. var rest]:
         return MakeCommand.Run(rest);
-    case ["c++", ..]:
-        Console.Error.WriteLine("rilica c++: error: C++ is not set up yet");
-        return 1;
 }
 
 var root = new RootCommand("Rilica: LLVM IR to CIL");
 
 // (those of above, for the list of the commands alone)
 root.Add(new Command(CcCommand.Name, "Compile and link C as a compiler of a build does: clang, for the C library that programs are linked with"));
+root.Add(new Command(CcCommand.CxxName, "The same for C++, of which the toolchain has the compiler and no standard library"));
+root.Add(new Command(StripCommand.Name, "Leave the files of this toolchain as they are, and run the system's strip for others"));
 root.Add(new Command(EnvCommand.Name, "Run a command, such as ./configure, with that compiler in CC and PATH, or print the variables for a shell: rilica env [--shims] [--] [COMMAND...]"));
 root.Add(new Command(MakeCommand.Name, "Run make with that compiler, whatever the Makefile says that CC is"));
 root.Add(new Command(GnuLdCommand.Name, "Link as the linker that clang starts for Linux on AArch64"));

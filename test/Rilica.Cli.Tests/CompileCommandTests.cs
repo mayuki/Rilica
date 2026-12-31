@@ -55,6 +55,15 @@ public sealed class CompileCommandTests : IDisposable
     }
 
     [Fact]
+    public void SaysThatTheDirectoryOfTheOutputIsMissing()
+    {
+        using var commandLine = new Toolchain.CommandLine();
+        File.WriteAllBytes(commandLine.At("input.bc"), Clang.CompileToBitcode(Source));
+        var result = commandLine.Rilica("compile", "input.bc", "-o", "nowhere/a.dll", "--export-all");
+        Assert.Equal((1, "rilica: error: cannot write nowhere/a.dll: there is no directory nowhere"), (result.ExitCode, result.Error.Trim()));
+    }
+
+    [Fact]
     public void WritesAPdbBesideTheAssemblyThatTheAssemblyNames()
     {
         Assert.Equal(0, Compile("program.dll", "--debug", "portable"));
