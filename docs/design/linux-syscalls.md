@@ -351,7 +351,9 @@ current thread, and `LinuxSyscallHost.Run` returning the exit code.
   cleans up the temporary directory (macOS may delete files that were not accessed for 3 days). On macOS, where users
   may share `/tmp`, the directory is used only if it belongs to the user and nobody else has access; otherwise
   `/dev/shm` does not exist. Programs unlink such files while they are mapped, as `sem_open` does with the temporary
-  name of every semaphore that it creates. This works on Windows because the host deletes files with POSIX semantics.
+  name of every semaphore that it creates. This works on Windows because the host deletes files with POSIX semantics. On
+  Windows, the names follow [the rules for file names](#windows-paths-and-console): `/Two` and `/two` are the same, and
+  a name with `:` or `?` returns `EINVAL`.
 
 ### Files and paths
 
@@ -716,11 +718,12 @@ How the host supports musl's threads:
 
 - **Futexes** back musl's locks: `FUTEX_WAIT` returns when woken, on timeout, or immediately if the word differs from
   the expected value, without missing wakes between check and wait (`AtomicWaiters`, keyed by address and also used by
-  WebAssembly threads). `FUTEX_REQUEUE` (used by `pthread_cond_broadcast`) wakes threads instead so they recheck and
-  wait on the target address. In linear-memory programs, wakes affect no one, and an untimed wait throws an exception
-  rather than hanging forever. Rust's standard library locks wait via `FUTEX_WAIT_BITSET` with an absolute clock
-  deadline. The remaining duration is computed once at wait start, so wall-clock adjustments (`FUTEX_CLOCK_REALTIME`) do
-  not shift an in-progress wait as they would on Linux.
+  WebAssembly threads). A wake therefore does not reach a thread that waits on a second mapping of the same memory at
+  another address. `FUTEX_REQUEUE` (used by `pthread_cond_broadcast`) wakes threads instead so they recheck and wait on
+  the target address. In linear-memory programs, wakes affect no one, and an untimed wait throws an exception rather
+  than hanging forever. Rust's standard library locks wait via `FUTEX_WAIT_BITSET` with an absolute clock deadline. The
+  remaining duration is computed once at wait start, so wall-clock adjustments (`FUTEX_CLOCK_REALTIME`) do not shift an
+  in-progress wait as they would on Linux.
 - **Per-thread library storage (`RILICA_THREAD_AREA`)** uses native memory: 240 bytes, plus 1 KiB in libraries using
   `pthread_key_create`. Because .NET provides no thread-exit notification, a thread-static slot holds an object whose
   finalizer frees the memory once the thread exits and GC collects it; running 50,000 sequential threads keeps memory

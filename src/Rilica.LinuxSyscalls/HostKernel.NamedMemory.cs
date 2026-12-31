@@ -17,10 +17,12 @@ internal static unsafe partial class HostKernel
     /// Makes that directory, unless it is there: its path, or null where it is somebody else's. It is made anew where somebody has
     /// tidied up the temporary files while the program runs.
     /// </summary>
-    public static string? MakeDirectoryOfNamedMemory()
+    public static string? MakeDirectoryOfNamedMemory() => MakeDirectoryOfTheUser(NamedMemory.Directory);
+
+    /// <summary>Makes a directory for the user alone, unless it is there: its path, or null where others may use it.</summary>
+    internal static string? MakeDirectoryOfTheUser(string directory)
     {
         const int OnlyForTheUser = 0b111_000_000, NoFollow = 0x100, Kind = 0xf000, IsDirectory = 0x4000, OfOthers = 0b111_111;
-        string directory = NamedMemory.Directory;
         MakeDirectory(directory, OnlyForTheUser);
         if (OperatingSystem.IsWindows())
         {

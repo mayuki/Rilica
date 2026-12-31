@@ -28,7 +28,14 @@ public sealed class NamedMemoryTests : IDisposable
     /// <summary>What no other test, and no other run of the tests, calls something.</summary>
     private readonly string _name = $"rilica-{Guid.NewGuid():N}";
 
-    public void Dispose() => File.Delete(Path.Join(HostKernel.MakeDirectoryOfNamedMemory(), _name));
+    public void Dispose()
+    {
+        // (where there is none, all tests are skipped)
+        if (OtherProcess.SharesFiles)
+        {
+            File.Delete(Path.Join(HostKernel.MakeDirectoryOfNamedMemory(), _name));
+        }
+    }
 
     private LinuxProgram Build(AddressModel model, string source)
     {
@@ -145,7 +152,8 @@ public sealed class NamedMemoryTests : IDisposable
 
                 printf("%s\n", at + 9000);
                 printf("%d\n", has("/dev/shm", &NAME[1]));
-                printf("%d %d\n", stat("/dev/shm" NAME, &status), (int)status.st_size);
+                SAY(stat("/dev/shm" NAME, &status));
+                printf("%d\n", (int)status.st_size);
 
                 // It is there for as long as somebody has it, and the name is free
                 SAY(shm_unlink(NAME));
@@ -154,7 +162,8 @@ public sealed class NamedMemoryTests : IDisposable
                 SAY(shm_open(NAME, O_RDWR, 0) < 0);
                 printf("%s\n", strcpy(at + 100, "after its end"));
                 file = shm_open(NAME, O_RDWR | O_CREAT | O_EXCL, 0600);
-                printf("%d %d\n", fstat(file, &status), (int)status.st_size);
+                SAY(fstat(file, &status));
+                printf("%d\n", (int)status.st_size);
                 SAY(ftruncate(file, 5));
                 SAY(munmap(at, 10000));
                 printf("%d\n", (int)pread(file, text, 100, 0));
@@ -176,8 +185,8 @@ public sealed class NamedMemoryTests : IDisposable
             Assert.Equal(0, second.Run());
             Assert.Equal(
             [
-                "done", "done", "done", "from the first", "1", "0 10000",
-                "done", "0", NoFile, NoFile, "after its end", "0 0", "done", "done", "5", "done",
+                "done", "done", "done", "from the first", "1", "done", "10000",
+                "done", "0", NoFile, NoFile, "after its end", "done", "0", "done", "done", "5", "done",
             ], Lines(second));
         }
     }
@@ -188,6 +197,7 @@ public sealed class NamedMemoryTests : IDisposable
     [Fact]
     public void TheDirectoryIsAsOnLinux()
     {
+        Assert.SkipUnless(OtherProcess.SharesFiles, OtherProcess.SharesNoFiles);
         using var program = Build(
             AddressModel.Host,
             """
@@ -195,14 +205,17 @@ public sealed class NamedMemoryTests : IDisposable
             {
                 struct stat status;
                 char here[100];
-                printf("%d %o\n", stat("/dev/shm", &status), status.st_mode & S_IFMT);
+                SAY(stat("/dev/shm", &status));
+                printf("%o\n", status.st_mode & S_IFMT);
                 SAY(mkdir("/dev/shm", 0700));
                 SAY(rmdir("/dev/shm"));
+                SAY(rename("/dev/shm", "/tmp" NAME));
                 SAY(mkdir("/dev/shm" NAME, 0700));
                 SAY(chdir("/dev/shm" NAME));
                 printf("%s\n", !strcmp(getcwd(here, sizeof(here)), "/dev/shm" NAME) ? "there" : here);
                 int file = open("../" NAME "/file", O_WRONLY | O_CREAT | O_EXCL, 0600);
                 SAY(write(file, "text", 4) != 4 || close(file));
+                SAY(rename("/dev/shm" NAME, "/dev/shm"));
                 SAY(rename("file", "other"));
                 SAY(access("/dev/shm" NAME "/other", F_OK));
                 SAY(unlink("other"));
@@ -212,7 +225,11 @@ public sealed class NamedMemoryTests : IDisposable
             }
             """);
         Assert.Equal(0, program.Run());
-        Assert.Equal(["0 40000", "File exists", "Resource busy", "done", "done", "there", "done", "done", "done", "done", "done", "done"], Lines(program));
+        Assert.Equal(
+        [
+            "done", "40000", "File exists", "Resource busy", "Resource busy", "done", "done", "there",
+            "done", "Resource busy", "done", "done", "done", "done", "done",
+        ], Lines(program));
     }
 
     /// <summary>On macOS all users may have one directory for temporary files, and the name in it can be known beforehand.</summary>
@@ -225,28 +242,25 @@ public sealed class NamedMemoryTests : IDisposable
             return;
         }
 
-        string directory = Assert.IsType<string>(HostKernel.MakeDirectoryOfNamedMemory());
+        Assert.SkipUnless(OtherProcess.SharesFiles, OtherProcess.SharesNoFiles);
         const UnixFileMode OfTheUser = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute;
-        Assert.Equal(OfTheUser, File.GetUnixFileMode(directory));
-
-        string moved = directory + _name;
-        Directory.Move(directory, moved);
+        string place = Directory.CreateTempSubdirectory("rilica").FullName, directory = Path.Join(place, "memory"), link = Path.Join(place, "link");
         try
         {
-            File.CreateSymbolicLink(directory, moved);
-            Assert.Null(HostKernel.MakeDirectoryOfNamedMemory());
-            File.Delete(directory);
+            Assert.Equal(directory, HostKernel.MakeDirectoryOfTheUser(directory));
+            Assert.Equal(OfTheUser, File.GetUnixFileMode(directory));
+            Assert.Equal(directory, HostKernel.MakeDirectoryOfTheUser(directory));
 
-            Directory.CreateDirectory(directory, OfTheUser | UnixFileMode.GroupExecute);
-            Assert.Null(HostKernel.MakeDirectoryOfNamedMemory());
-            Directory.Delete(directory);
+            File.CreateSymbolicLink(link, directory);
+            Assert.Null(HostKernel.MakeDirectoryOfTheUser(link));
+
+            File.SetUnixFileMode(directory, OfTheUser | UnixFileMode.GroupExecute);
+            Assert.Null(HostKernel.MakeDirectoryOfTheUser(directory));
         }
         finally
         {
-            Directory.Move(moved, directory);
+            Directory.Delete(place, recursive: true);
         }
-
-        Assert.Equal(directory, HostKernel.MakeDirectoryOfNamedMemory());
     }
 
     [Fact]

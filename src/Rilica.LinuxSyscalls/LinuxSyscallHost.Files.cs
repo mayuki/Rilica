@@ -271,6 +271,9 @@ public sealed partial class LinuxSyscallHost
     private bool IsOfNamedMemory(string[] parts) =>
         parts is [WindowsPaths.Devices, WindowsPaths.NamedMemory, ..] && (HasDrives || (HasOwnNamedMemory && _root == FileSystemRoot));
 
+    /// <summary>Whether a directory is not the program's to remove or to rename: its root, and what Linux has mounted.</summary>
+    private bool IsMounted(string[] parts) => parts.Length == 0 || (parts.Length == 2 && IsOfNamedMemory(parts));
+
     private string HostPathOf(string[] parts) =>
         IsOfNamedMemory(parts) && HostKernel.MakeDirectoryOfNamedMemory() is { } directory ? Path.Join([directory, .. parts[2..]]) :
         HasDrives ? WindowsPaths.HostPathOf(parts, HostKernel.TemporaryDirectory) :
@@ -2292,8 +2295,7 @@ public sealed partial class LinuxSyscallHost
             return Error(LinuxErrno.NotDirectory);
         }
 
-        // (the root is not the program's to remove, nor is what Linux has mounted)
-        if (parts.Length == 0 || IsOfTheProgramAlone(hostPath) || (parts.Length == 2 && IsOfNamedMemory(parts)))
+        if (IsMounted(parts) || IsOfTheProgramAlone(hostPath))
         {
             return Error(LinuxErrno.Busy);
         }
@@ -2326,7 +2328,7 @@ public sealed partial class LinuxSyscallHost
             return Error(errno);
         }
 
-        if (fromParts.Length == 0 || toParts.Length == 0 || fromEnd == PathEnd.Dot || toEnd == PathEnd.Dot || IsOfTheProgramAlone(from) || IsOfTheProgramAlone(to))
+        if (IsMounted(fromParts) || IsMounted(toParts) || fromEnd == PathEnd.Dot || toEnd == PathEnd.Dot || IsOfTheProgramAlone(from) || IsOfTheProgramAlone(to))
         {
             return Error(LinuxErrno.Busy);
         }
