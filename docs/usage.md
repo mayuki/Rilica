@@ -368,8 +368,8 @@ await Tools.Backup.RunAsync(new ProgramOptions { Mounts = { ["/bin"] = bin } });
   to work for this: `dash`, for example, starts each command with `fork`, which
   [is not supported](design/linux-syscalls.md#other-programs), and can run only its built-in commands. For simple
   commands, a small program of your own that starts them with `posix_spawn` is enough.
-- **Scripts:** A file that starts with `#!` can be started if its interpreter is a registered program, also a file of
-  the OS. In memory and in overlays, other interpreters do not work (`EACCES`).
+- **Scripts:** A file that starts with `#!`, including a file of the OS, can be started if its interpreter is a
+  registered program. In memory and in overlays, other interpreters do not work (`EACCES`).
 - **End:** When the program that your application started ends, all programs started from it are killed. `Completion`
   waits for them.
 - **Failures:** If a started program fails, such as by a null access, it ends as if by a signal (`SIGSEGV`), and `Log`

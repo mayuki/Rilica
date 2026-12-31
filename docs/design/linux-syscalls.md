@@ -1313,8 +1313,8 @@ like `LinuxSyscallHost.Run` except as follows:
   together); (4) deadlock detection (`EDEADLK`) is absent. `F_GETLK` reports the holding run's ID within the process,
   while external processes see `-1` (as for any OFD lock). On Windows the host already tracks locks per run.
 - **Process impact** is limited to filesystem changes. `umask` and ignored signals are per-run. `execve` fails with
-  `EACCES` without `StartsProcesses` and otherwise with `ENOSYS`, because replacing the process would kill the
-  application.
+  `ENOSYS`, because replacing the process would kill the application, or on Linux and macOS (Arm64) with `EACCES`
+  without `StartsProcesses`.
 
 Limitations compared to OS processes:
 
@@ -1512,11 +1512,11 @@ in the usage guide has the API and an example. There are three types, all derive
 first bytes before they start a file. The code is in `LinuxSyscallHost.ProgramsInside.cs`.
 
 - **Which program is started.** With mounts, the host resolves the path of `posix_spawn` itself (`FindToStart`). For a
-  registered program it creates a second `LinuxSyscallHost` in the process, with its own memory. Any other file in
-  memory or in an overlay fails with `ENOEXEC`, unless it is a script (see below). Files outside memory and overlays,
-  except scripts for a registered program, are started by the OS under the rules of [Other programs](#other-programs).
-  With a mount at `/` this fails with `EACCES`, because an OS program would see files that the program itself cannot
-  see.
+  registered program it creates a second `LinuxSyscallHost` in the process, with its own memory. Any other executable
+  file in memory or in an overlay fails with `ENOEXEC`, unless it is a script (see below). Files outside memory and
+  overlays, except scripts for a registered program, are started by the OS under the rules of
+  [Other programs](#other-programs). With a mount at `/` this fails with `EACCES`, because an OS program would see files
+  that the program itself cannot see.
 - **Speed.** Starting a registered program and waiting for it takes about 0.35 ms, and 0.8 ms for `/bin/true` of the OS
   (Linux x64).
 - **Descriptors** are shared as on Linux: parent and child have the same file offset, and a `flock` lock ends when both
