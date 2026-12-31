@@ -71,6 +71,13 @@ if [ -z "$sysroot" ]; then
     RILICA="$rilica" eng/musl/build.sh --index
     RILICA_LIBCXX_VERSION=20 eng/libcxx/build.sh
     sysroot="$root/artifacts/package/sysroot/aarch64"
+
+    # (parts of musl are under other licenses than its own, the texts of which are in the files)
+    musl="$(mktemp -d)"
+    tar -xzf eng/musl/musl-*.tar.gz -C "$musl" --strip-components 1
+    (cd "$musl" && find src crt -type f -name '*.[chsS]' | LC_ALL=C sort | xargs "$root/eng/package/notices.sh") \
+        > "$sysroot/NOTICES.musl"
+    rm -rf "$musl"
 fi
 
 # (MSBuild does not know the paths of Git Bash)

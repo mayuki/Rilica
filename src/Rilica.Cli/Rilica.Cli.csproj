@@ -14,9 +14,9 @@
     <Authors>Mayuki Sawatari</Authors>
     <Copyright>Copyright (c) 2026 Mayuki Sawatari</Copyright>
     <PackageTags>llvm;llvm-ir;cil;msil;compiler;clang;c;musl;arm64;linux</PackageTags>
-    <!-- (the package that names the others has nothing of LLVM and of Arm in it: THIRD-PARTY-NOTICES.md) -->
+    <!-- (THIRD-PARTY-NOTICES.md. The package that names the others has only the README in it) -->
     <PackageLicenseExpression>MIT</PackageLicenseExpression>
-    <PackageLicenseExpression Condition="'$(RuntimeIdentifier)' != ''">MIT AND BSD-3-Clause AND Apache-2.0 WITH LLVM-exception</PackageLicenseExpression>
+    <PackageLicenseExpression Condition="'$(RuntimeIdentifier)' != ''">MIT AND BSD-2-Clause AND BSD-3-Clause AND ISC AND BSL-1.0 AND Unicode-DFS-2016 AND Apache-2.0 WITH LLVM-exception</PackageLicenseExpression>
     <PackageReadmeFile>README.md</PackageReadmeFile>
     <PackageProjectUrl>https://github.com/mayuki/Rilica</PackageProjectUrl>
     <RepositoryUrl>https://github.com/mayuki/Rilica</RepositoryUrl>
@@ -105,7 +105,7 @@
            Text="%(LicensedPackage.Identity) has no license to pack" />
   </Target>
   <Target Name="CheckSysroot" BeforeTargets="PrepareForBuild" Condition="'$(RilicaTool)' == 'true'">
-    <Error Condition="!Exists('$(SysrootToPack)sysroot.json')" Text="The package has the C library in it, which eng/package/pack.sh builds: use that script" />
+    <Error Condition="!Exists('$(SysrootToPack)sysroot.json') or !Exists('$(SysrootToPack)lib/libc++.a')" Text="The package has the libraries of C and C++ in it, which eng/package/pack.sh builds: use that script" />
   </Target>
 
   <!-- What the compile command puts into the assembly of an executable: files beside the tool, which refers to none of them -->

@@ -24,8 +24,8 @@ The projects are in `src` and `test` under the repository root.
 		- libcxx: the script that builds LLVM's libc++ as bitcode into the musl sysroot
 		- musl: the musl source archive, the script that builds it as bitcode for AArch64 Linux, the files that replace
     its assembly, and the list of unsupported functions that its headers warn about
-		- package: the scripts that make the NuGet packages of the `rilica` tool (`pack.sh`), try them (`check.sh`), and
-    publish them (`push.sh`), and the README of their pages on nuget.org
+		- package: the scripts that make the NuGet packages of the `rilica` tool (`pack.sh`), try them (`check.sh`),
+    publish them (`push.sh`), and collect the license texts in musl (`notices.sh`), and the README of their pages on nuget.org
 		- rust: the linker wrapper script for rustc, which calls `rilica compile`
 		- toolchain: the script that builds real C projects with `rilica make` and `rilica env` (`check.sh`)
 		- wasi: the script that fetches wasi-sdk's sysroot
@@ -241,7 +241,7 @@ publish, and GitHub creates an environment without rules when a run names one th
    `main`. The workflow does not look at them.
 2. Tag that commit of `main` and push the tag: `v0.1.0` for a release, or `v0.1.0-preview.1` for a prerelease. A
    tag with another number than `VersionPrefix`, or of a commit that is not in `main`, fails. If you move a tag before
-   you approve its run, approve the new run: the old one fails.
+   you approve its run, cancel that run: the new one waits for it to end.
 3. Approve the job "nuget.org". The packages it will publish are an artifact of the run.
 
 - **A published version is final.** nuget.org can hide it, but not delete or replace it.

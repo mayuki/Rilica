@@ -41,16 +41,17 @@ THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ## What the NuGet tool contains
 
 The packages `Rilica.linux-x64` and `Rilica.win-x64` ([eng/package](eng/package/pack.sh)) also contain the following.
-The license files are in the directory `licenses` beside the tool, and that of musl is
-`sysroot/aarch64-linux-musl/COPYRIGHT`.
+The license files are in the directory `licenses` beside the tool, except those of musl and libc++, which are in
+`sysroot/aarch64-linux-musl`.
 
 - **LLVM** (`libLLVM.so`, `LLVM-C.dll`): Apache License 2.0 with LLVM exceptions, `licenses/libLLVM`.
 - **LLVMSharp** (`libLLVMSharp.so`, `libLLVMSharp.dll`, and compiled into `rilica`): MIT License,
   `licenses/libLLVMSharp`.
-- **libc++ and libc++abi** (bitcode and headers in `sysroot/aarch64-linux-musl`): Apache License 2.0 with LLVM
-  exceptions, `sysroot/aarch64-linux-musl/LICENSE.libcxx`. `libc++.a` contains Ryu under the Boost Software License
-  below. Four headers in `include/c++/v1/__format` contain tables made from the Unicode Character Database, with its
-  license.
+- **musl** (bitcode and headers): MIT License, `COPYRIGHT`. Parts of it, such as its regular expressions and
+  mathematical functions, are under the BSD licenses, the ISC License, and similar terms: `NOTICES.musl`.
+- **libc++ and libc++abi** (bitcode and headers): Apache License 2.0 with LLVM exceptions, `LICENSE.libcxx`.
+  `libc++.a` contains Ryu under the Boost Software License below. Four headers in `include/c++/v1/__format` contain
+  tables made from the Unicode Character Database, with its license (`Unicode-DFS-2016`).
 - **.NET's runtime and libraries**, `Microsoft.Extensions.Logging`, and `System.CommandLine` (compiled into `rilica`):
   the MIT License below. Their own third-party notices are in `licenses/dotnet`.
 
