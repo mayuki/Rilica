@@ -474,11 +474,12 @@ dotnet publish src/Rilica.Cli -c Release -r linux-x64 -p:PublishAot=true
 export PATH="$PWD/src/Rilica.Cli/bin/Release/net10.0/linux-x64/publish:$PATH"
 ```
 
-Package it as a [.NET tool](docs/usage.md#installing-rilica-as-a-net-tool) for x64 Linux, with the musl sysroot inside:
+Package it as a [.NET tool](docs/usage.md#installing-rilica-as-a-net-tool) for x64 Linux or Windows, with
+the musl sysroot inside:
 
 ```sh
 eng/package/pack.sh
-dotnet tool install Rilica --version 0.1.0 --source artifacts/packages --tool-path "$HOME/rilica"
+dotnet tool install Rilica --source artifacts/packages --tool-path "$HOME/rilica"
 ```
 
 ## License
