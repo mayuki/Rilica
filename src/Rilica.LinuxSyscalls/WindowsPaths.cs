@@ -155,7 +155,9 @@ internal static class WindowsPaths
         }
 
         parts = [.. names];
-        return parts.Length == 0 || IsDrive(parts[0]) || parts[0] is Shares or Temporary || IsOfDevices(parts) ? LinuxErrno.None : LinuxErrno.NoEntry;
+        return parts.Length == 0 || IsDrive(parts[0]) || parts[0] is Shares or Temporary || IsOfDevices(parts) ? LinuxErrno.None
+            : parts is [Devices, _, _, ..] && (IsOfDevices(parts[..2]) || IsOfDevices(parts[..3])) ? LinuxErrno.NotDirectory
+            : LinuxErrno.NoEntry;
     }
 
     private static bool IsDrive(string name) => name is [_, ':'];
@@ -199,7 +201,7 @@ internal static class WindowsPaths
     public static bool IsDevice(string hostPath) => IsNull(hostPath) || hostPath.StartsWith(DeviceRoot, StringComparison.Ordinal);
 
     /// <summary>Whether it is what takes all that is written to it.</summary>
-    public static bool IsNull(string hostPath) => hostPath == HostNull;
+    private static bool IsNull(string hostPath) => hostPath == HostNull;
 
     /// <summary>The device of Linux that a host's path is that of, or null for any other path (<see cref="DescriptorAt"/>).</summary>
     public static Device? DeviceAt(string hostPath) =>

@@ -18,7 +18,7 @@ public sealed partial class LinuxSyscallHost
 
     private const int ModeFifo = 0x1000, ModeCharacterDevice = 0x2000, ModeDirectory = 0x4000, ModeRegularFile = 0x8000,
         ModeSymbolicLink = 0xa000, ModeKind = 0xf000;
-    private const byte EntryOfAnyKind = 0, EntryDirectory = 4, EntryRegularFile = 8, EntrySymbolicLink = 10;
+    private const byte EntryOfAnyKind = 0, EntryCharacterDevice = 2, EntryDirectory = 4, EntryRegularFile = 8, EntrySymbolicLink = 10;
     private const int StatSize = 128;
     private const long AtSymbolicLinkNoFollow = 0x100, AtRemoveDirectory = 0x200, AtEmptyPath = 0x1000, RenameNoReplace = 1;
     private const long GetLock = 5, SetLock = 6, SetLockAndWait = 7, GetOpenFileLock = 36, SetOpenFileLock = 37, SetOpenFileLockAndWait = 38;
@@ -947,13 +947,7 @@ public sealed partial class LinuxSyscallHost
                 return OpenConsole((int)(flags & OpenAccessMode), (flags & OpenNonBlocking) != 0, out opened);
             }
 
-            if (device != Device.Null)
-            {
-                opened = new DeviceFile(this, device, access, flags);
-                return 0;
-            }
-
-            file = new(hostPath, FileMode.Open, access, Appends: false, IsNonBlocking: false, FollowsLink: true, Permissions: 0, IsCompleted: false);
+            opened = new DeviceFile(this, device, access, flags);
             return 0;
         }
 
@@ -1718,6 +1712,9 @@ public sealed partial class LinuxSyscallHost
                 return ControlDescriptor(descriptor, SetDescriptorFlags, (uint)request == CloseOnExecute ? 1 : 0);
             case SystemDescriptor open:
                 return Control(open, request, argument);
+            case FileDescriptor file when (uint)request == NonBlocking:
+                long flags = file.GetFlags();
+                return flags < 0 ? flags : file.SetFlags(_memory.ReadInt32(argument) != 0 ? flags | OpenNonBlocking : flags & ~OpenNonBlocking);
             case StreamDescriptor standard when (uint)request == NonBlocking:
                 standard.IsNonBlocking = _memory.ReadInt32(argument) != 0;
                 return 0;
@@ -2011,9 +2008,6 @@ public sealed partial class LinuxSyscallHost
                 WriteStat(buffer, StatusOf(standard.Number, (standard.IsTerminal ? ModeCharacterDevice : ModeFifo) | 0x180, 0, DateTime.UnixEpoch, DateTime.UnixEpoch));
                 return 0;
 
-            case SystemFile { HostPath: var path } when HasDrives && WindowsPaths.IsNull(path):
-                return StatDevice(buffer, Device.Null);
-
             // By the file and not by its name, which the program may have taken from it since
             case FileDescriptor file:
                 long result = file.GetStatus(out var status);
@@ -2088,7 +2082,7 @@ public sealed partial class LinuxSyscallHost
 
         if (IsDevice(hostPath))
         {
-            return DescriptorAt(hostPath) is { } number && Find(number) is null ? Error(LinuxErrno.NoEntry) : 0;
+            return DescriptorAt(hostPath) is { } number && Find(number) is null ? Error(LinuxErrno.NoEntry) : (mode & MayExecute) != 0 ? Error(LinuxErrno.Access) : 0;
         }
 
         return !HostKernel.HasStatus ? (File.Exists(hostPath) ? 0 : Error(MissingEntry(hostPath)))
@@ -2126,9 +2120,9 @@ public sealed partial class LinuxSyscallHost
                 return Error(errno == LinuxErrno.None ? LinuxErrno.Access : errno);
             }
         }
-        else if (!IsDirectory(hostPath))
+        else if (DirectoryAt(hostPath) is not LinuxErrno.None and var none)
         {
-            return Error(HostKernel.IsFile(hostPath) ? LinuxErrno.NotDirectory : MissingEntry(hostPath));
+            return Error(none);
         }
 
         lock (_lock)
@@ -2200,7 +2194,8 @@ public sealed partial class LinuxSyscallHost
                 entries.AddRange(AreDescriptors(directory.Parts)
                     ? OpenDescriptors().Select(static number => (number.ToString(), EntrySymbolicLink))
                     : IsOfTheProgramAlone(hostPath)
-                    ? WindowsPaths.EntriesOf(hostPath).Select(name => (name, IsDevice(HostPathOf([.. directory.Parts, name])) ? EntryOfAnyKind : EntryDirectory))
+                    ? WindowsPaths.EntriesOf(hostPath).Select(name => (name, HostPathOf([.. directory.Parts, name]) is var path && !IsDevice(path) ? EntryDirectory
+                        : WindowsPaths.DeviceAt(path) is null ? EntryOfAnyKind : EntryCharacterDevice))
                     : new DirectoryInfo(hostPath).EnumerateFileSystemInfos().OrderBy(static i => i.Name, StringComparer.Ordinal).Select(
                         static i => (i.Name, i.LinkTarget is not null ? EntrySymbolicLink : i is DirectoryInfo ? EntryDirectory : EntryRegularFile)));
             }
