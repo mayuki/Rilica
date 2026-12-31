@@ -199,16 +199,15 @@ internal sealed partial class FunctionCompiler
             var lane = parameter.Lane;
             if (!CilTypes.IsFloat(lane))
             {
-                KeepFromStoreBefore(lane == Lane.U64 ? CilType.I8 : CilType.I4);
                 if (lane == Lane.U64)
                 {
                     lane = Lane.F64;
-                    Ops("Int64BitsToDouble", CilType.R8, CilType.I8);
+                    EmitReinterpret(CilType.I8, CilType.R8);
                 }
                 else
                 {
                     lane = Lane.F32;
-                    Ops("Int32BitsToSingle", CilType.R4, CilType.I4);
+                    EmitBitsToSingle(value);
                 }
             }
 

@@ -1226,6 +1226,15 @@ public static unsafe partial class Ops
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static float Int32BitsToSingle(int value) => BitConverter.Int32BitsToSingle(value);
 
+    /// <summary>
+    /// <see cref="Int32BitsToSingle"/> of an integer that may be loaded from fewer than 32 bits. The JIT makes a load of a <see langword="float"/> out of
+    /// both, and does not look at the size: it would read the bytes behind the integer too (<c>Lowering::TryRemoveBitCast</c>). Of a vector's first
+    /// element it does not.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static float NarrowInt32BitsToSingle(int value) =>
+        (AdvSimd.IsSupported ? AdvSimd.DuplicateToVector128(value) : Vector128.CreateScalarUnsafe(value)).AsSingle().ToScalar();
+
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static int SingleToInt32Bits(float value) => BitConverter.SingleToInt32Bits(value);
 
