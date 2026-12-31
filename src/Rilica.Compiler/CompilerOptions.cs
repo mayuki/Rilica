@@ -1,3 +1,5 @@
+using Rilica.Compiler.Types;
+
 namespace Rilica.Compiler;
 
 /// <summary>A type of the host whose static methods are the functions of an import module.</summary>
@@ -257,6 +259,16 @@ public sealed class CompilerOptions
     /// host (<c>Rilica.LinuxSyscalls.LinuxSyscallHost</c>), and those that are found by name when the program runs.
     /// </summary>
     public List<string> PublicTypes { get; } = [];
+
+    /// <summary>
+    /// What the headers of a library say of the functions that it exports, or null. The methods of the described functions have the types of C
+    /// then, and the types themselves are in the assembly. For a library for Linux on AArch64 whose pointers are addresses of the host
+    /// (<see cref="Linker.AddressModel.Host"/>) and whose state is static. A description that does not fit the program is an error.
+    /// </summary>
+    public TypeDescription? Types { get; set; }
+
+    /// <summary>The exported functions whose methods have no types of <see cref="Types"/>, whatever that says of them.</summary>
+    public HashSet<string> Untyped { get; } = new(StringComparer.Ordinal);
 
     /// <summary>What a call of a function that its header marks as one that cannot work is.</summary>
     public UnsupportedCalls UnsupportedCalls { get; set; }

@@ -1,0 +1,255 @@
+using System.Numerics;
+
+namespace Rilica.Compiler.Types;
+
+public sealed partial record TypeDescription
+{
+    /// <summary>
+    /// Looks at whether the parts of the description fit together, so that every type that is made of it is one that the runtime
+    /// loads: a description may have been written by hand.
+    /// </summary>
+    /// <exception cref="CompileException">They do not; the message says where.</exception>
+    public void Check()
+    {
+        if (Abi.Pointer != 8)
+        {
+            throw Wrong("abi", $"pointers of {Abi.Pointer} bytes are not supported");
+        }
+
+        foreach (var (name, type) in Types)
+        {
+            string where = $"types: {name}";
+            if (!CType.IsName(name) || CType.IsBasicName(name))
+            {
+                throw Wrong(where, CType.IsBasicName(name) ? "the name is that of a type which needs no description" : "this is no name of a type");
+            }
+
+            switch (type)
+            {
+                case DescribedRecord record:
+                    Check(record, where);
+                    break;
+                case DescribedEnum enumeration:
+                    Check(enumeration, where);
+                    break;
+            }
+        }
+
+        CheckThatNoneContainsItself();
+        foreach (var (name, function) in Functions)
+        {
+            string where = $"functions: {name}";
+            if (function.Returns is not CType.Basic { Type: BasicType.Void })
+            {
+                CheckValue(function.Returns, $"{where}: returns");
+            }
+
+            var names = new HashSet<string>(StringComparer.Ordinal);
+            for (int i = 0; i < function.Parameters.Count; i++)
+            {
+                var parameter = function.Parameters[i];
+                string whereItIs = $"{where}: parameter {i + 1} '{parameter.Name}'";
+                if (parameter.Name.Length == 0 || !names.Add(parameter.Name))
+                {
+                    throw Wrong(whereItIs, parameter.Name.Length == 0 ? "it has to have a name" : "another parameter has this name");
+                }
+
+                CheckValue(parameter.Type, whereItIs);
+            }
+        }
+
+        foreach (var (name, type) in Variables)
+        {
+            // (nobody has to know how large one is that is only pointed to)
+            if (type is not CType.Named { Name: var named } || !Types.TryGetValue(named, out var described) || described is not DescribedOpaque)
+            {
+                CheckValueOrArray(type, $"variables: {name}");
+            }
+        }
+    }
+
+    private void Check(DescribedRecord record, string where)
+    {
+        if (!BitOperations.IsPow2(record.Align) || record.Size % record.Align != 0)
+        {
+            // (the runtime would make it larger, up to a multiple)
+            throw Wrong(where, !BitOperations.IsPow2(record.Align) ? $"the alignment {record.Align} is no power of two" : $"the size {record.Size} is no multiple of the alignment {record.Align}");
+        }
+
+        var names = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var field in record.Fields)
+        {
+            string whereItIs = $"{where}: field '{field.Name}'";
+            if (field.Name.Length == 0 || !names.Add(field.Name))
+            {
+                throw Wrong(whereItIs, field.Name.Length == 0 ? "it has to have a name" : "another field has this name");
+            }
+
+            CheckValueOrArray(field.Type, whereItIs);
+            long size = SizeOf(field.Type, whereItIs);
+            if (size == 0)
+            {
+                throw Wrong(whereItIs, $"'{field.Type}' has no size, which a field of .NET always has: leave the field out");
+            }
+
+            if (field.Offset + size > record.Size)
+            {
+                throw Wrong(whereItIs, $"{size} bytes at {field.Offset} are not within the {record.Size} bytes of the type");
+            }
+        }
+    }
+
+    private void Check(DescribedEnum enumeration, string where)
+    {
+        if (RangeOf(enumeration.Type) is not var (least, most))
+        {
+            throw Wrong(where, $"an enumeration is of an integer, not of {new CType.Basic(enumeration.Type)}");
+        }
+
+        foreach (var (name, value) in enumeration.Members)
+        {
+            if (value < least || value > most)
+            {
+                throw Wrong($"{where}: {name}", $"{value} is no value of {new CType.Basic(enumeration.Type)}");
+            }
+        }
+    }
+
+    private void CheckValueOrArray(CType type, string where)
+    {
+        while (type is CType.Array array)
+        {
+            type = array.Element;
+        }
+
+        CheckValue(type, where);
+    }
+
+    /// <summary>Looks at a type of something that has a value: an argument, a result, a field.</summary>
+    private void CheckValue(CType type, string where)
+    {
+        string? problem = type switch
+        {
+            CType.Array => $"'{type}' is an array, which C passes as a pointer",
+            CType.Basic { Type: BasicType.Void or BasicType.Func } => $"there is no value of '{type}'",
+            CType.Named { Name: var name } when Types.TryGetValue(name, out var described) => described is DescribedOpaque
+                ? $"there is no value of '{name}', which has no definition"
+                : null,
+            _ => null,
+        };
+        if (problem is not null)
+        {
+            throw Wrong(where, problem);
+        }
+
+        // What a pointer points to can be anything that there is
+        for (var pointed = type; pointed is not CType.Basic;)
+        {
+            switch (pointed)
+            {
+                case CType.Pointer pointer:
+                    pointed = pointer.Element;
+                    break;
+                case CType.Array { Element: CType.Basic { Type: BasicType.Void or BasicType.Func } and var element }:
+                    throw Wrong(where, $"there is no value of '{element}'");
+                case CType.Array array:
+                    pointed = array.Element;
+                    break;
+                case CType.Named { Name: var name }:
+                    if (!Types.ContainsKey(name))
+                    {
+                        throw Wrong(where, $"there is no type '{name}' in 'types'");
+                    }
+
+                    return;
+            }
+        }
+    }
+
+    /// <summary>Looks for structures that are in themselves, which only a pointer can lead back to.</summary>
+    private void CheckThatNoneContainsItself()
+    {
+        var done = new HashSet<string>(StringComparer.Ordinal);
+        var within = new HashSet<string>(StringComparer.Ordinal);
+        foreach (string name in Types.Keys)
+        {
+            Visit(name);
+        }
+
+        void Visit(string name)
+        {
+            if (done.Contains(name) || Types[name] is not DescribedRecord record)
+            {
+                return;
+            }
+
+            if (!within.Add(name))
+            {
+                throw Wrong($"types: {name}", "the type contains itself");
+            }
+
+            foreach (var field in record.Fields)
+            {
+                var type = field.Type;
+                while (type is CType.Array array)
+                {
+                    type = array.Element;
+                }
+
+                if (type is CType.Named named)
+                {
+                    Visit(named.Name);
+                }
+            }
+
+            within.Remove(name);
+            done.Add(name);
+        }
+    }
+
+    /// <summary>The bytes that a value of a type has.</summary>
+    internal long SizeOf(CType type) => SizeOf(type, "types");
+
+    private long SizeOf(CType type, string where)
+    {
+        long size = type switch
+        {
+            CType.Pointer => Abi.Pointer,
+            CType.Array array => SizeOf(array.Element, where) * array.Count,
+            CType.Basic { Type: var basic } => SizeOf(basic),
+            CType.Named { Name: var name } => Types[name] switch
+            {
+                DescribedRecord record => record.Size,
+                DescribedEnum enumeration => SizeOf(enumeration.Type),
+                _ => 0,
+            },
+            _ => 0,
+        };
+        return size <= int.MaxValue ? size : throw Wrong(where, $"'{type}' is larger than a type of .NET can be");
+    }
+
+    private static int SizeOf(BasicType type) => type switch
+    {
+        BasicType.Bool or BasicType.I8 or BasicType.U8 => 1,
+        BasicType.I16 or BasicType.U16 => 2,
+        BasicType.I32 or BasicType.U32 or BasicType.F32 => 4,
+        BasicType.I64 or BasicType.U64 or BasicType.F64 => 8,
+        _ => 0,
+    };
+
+    /// <summary>The least and the greatest value of an integer, or null for what is none.</summary>
+    internal static (Int128 Least, Int128 Most)? RangeOf(BasicType type) => type switch
+    {
+        BasicType.I8 => (sbyte.MinValue, sbyte.MaxValue),
+        BasicType.U8 => (byte.MinValue, byte.MaxValue),
+        BasicType.I16 => (short.MinValue, short.MaxValue),
+        BasicType.U16 => (ushort.MinValue, ushort.MaxValue),
+        BasicType.I32 => (int.MinValue, int.MaxValue),
+        BasicType.U32 => (uint.MinValue, uint.MaxValue),
+        BasicType.I64 => (long.MinValue, long.MaxValue),
+        BasicType.U64 => (ulong.MinValue, ulong.MaxValue),
+        _ => null,
+    };
+
+    private CompileException Wrong(string where, string what) => new($"{Name}: {where}: {what}");
+}

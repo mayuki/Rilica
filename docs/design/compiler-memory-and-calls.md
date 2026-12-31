@@ -293,7 +293,7 @@ vectors — are computed by instructions emitted before use (`ConstantsOfAddress
 reported as unsupported. Block copies and fills (`Ops.CopyBlock`, `Ops.FillBlock`) are not capped at the 4 GiB guard
 limit.
 
-**Exports** use `void*` for pointer types in the IR and for variadic argument list addresses. Small structs lowered by
+**Exports** without [the types of a C header](typed-exports.md) use `void*` for pointer types in the IR and for variadic argument list addresses. Small structs lowered by
 clang to integers per the ABI (e.g., on AArch64 a two-pointer struct becomes two `long`s) remain integers in exports. A
 `bool` result (`i1` in the IR) is 0 or 1, and the upper bits of other results that are smaller than 32 bits are
 undefined. Internal program methods and bound host imports use integers in both models. Function pointers are also

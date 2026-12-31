@@ -131,6 +131,61 @@ public sealed class CompileCommandTests : IDisposable
         Assert.False(File.Exists(At("program.dll")));
     }
 
+    [Fact]
+    public void ADescriptionOfTheHeadersGivesTheExportsTheirTypes()
+    {
+        using var commandLine = new Toolchain.CommandLine();
+        File.WriteAllBytes(commandLine.At("sum.bc"), Clang.CompileToBitcode("int sum(const int *v, unsigned long n) { int s = 0; while (n--) s += v[n]; return s; }", Clang.TripleAArch64, []));
+        File.WriteAllText(commandLine.At("sum.types.json"),
+            """
+            {
+              "schema": 1, "target": "aarch64-unknown-linux-musl", "abi": { "pointer": 8, "long": 8, "charIsSigned": false },
+              "functions": { "sum": { "returns": "u32", "parameters": [{ "name": "v", "type": "i32*" }, { "name": "n", "type": "u64" }] } }
+            }
+            """);
+        string[] line = ["compile", "sum.bc", "--export", "sum", "--address-model", "host", "--types", "sum.types.json"];
+        commandLine.Rilica([.. line, "-o", "typed.dll"]).Succeeded();
+        commandLine.Rilica([.. line, "--untyped", "sum", "-o", "untyped.dll"]).Succeeded();
+        Assert.Equal("UInt32 sum(Int32*, UInt64)", SumOf("typed.dll"));
+        Assert.Equal("Int32 sum(Void*, Int64)", SumOf("untyped.dll"));
+
+        // What is wrong with the file is told with its name
+        File.WriteAllText(commandLine.At("sum.types.json"), """{ "schema": 2 }""");
+        var result = commandLine.Rilica([.. line, "-o", "other.dll"]);
+        Assert.Equal(
+            (1, "rilica: error: sum.types.json: schema 2 is not one that this version of Rilica reads, which is 1"), (result.ExitCode, result.Error.Trim()));
+        Assert.False(File.Exists(commandLine.At("other.dll")));
+
+        string SumOf(string assembly)
+        {
+            using var image = new PEReader(File.OpenRead(commandLine.At(assembly)));
+            var metadata = image.GetMetadataReader();
+            var exports = metadata.TypeDefinitions.Select(metadata.GetTypeDefinition).Single(type => metadata.GetString(type.Name) == "Exports");
+            var signature = exports.GetMethods().Select(metadata.GetMethodDefinition).Single(method => metadata.GetString(method.Name) == "sum")
+                .DecodeSignature(new Names(), genericContext: null);
+            return $"{signature.ReturnType} sum({string.Join(", ", signature.ParameterTypes)})";
+        }
+    }
+
+    /// <summary>The names of the types of a signature that has nothing but numbers and pointers.</summary>
+    private sealed class Names : ISignatureTypeProvider<string, object?>
+    {
+        public string GetPrimitiveType(PrimitiveTypeCode typeCode) => typeCode.ToString();
+        public string GetPointerType(string elementType) => elementType + "*";
+        public string GetArrayType(string elementType, ArrayShape shape) => throw new NotSupportedException();
+        public string GetByReferenceType(string elementType) => throw new NotSupportedException();
+        public string GetFunctionPointerType(MethodSignature<string> signature) => throw new NotSupportedException();
+        public string GetGenericInstantiation(string genericType, System.Collections.Immutable.ImmutableArray<string> typeArguments) => throw new NotSupportedException();
+        public string GetGenericMethodParameter(object? genericContext, int index) => throw new NotSupportedException();
+        public string GetGenericTypeParameter(object? genericContext, int index) => throw new NotSupportedException();
+        public string GetModifiedType(string modifier, string unmodifiedType, bool isRequired) => throw new NotSupportedException();
+        public string GetPinnedType(string elementType) => throw new NotSupportedException();
+        public string GetSZArrayType(string elementType) => throw new NotSupportedException();
+        public string GetTypeFromDefinition(MetadataReader reader, TypeDefinitionHandle handle, byte rawTypeKind) => throw new NotSupportedException();
+        public string GetTypeFromReference(MetadataReader reader, TypeReferenceHandle handle, byte rawTypeKind) => throw new NotSupportedException();
+        public string GetTypeFromSpecification(MetadataReader reader, object? genericContext, TypeSpecificationHandle handle, byte rawTypeKind) => throw new NotSupportedException();
+    }
+
     /// <summary>Compiles a program that calls a function its header warns of and one that it does not let it call.</summary>
     private int CompileCalls(string calls, params string[] options)
     {
