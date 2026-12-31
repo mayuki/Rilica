@@ -811,6 +811,7 @@ internal sealed partial class ModuleCompiler
                     ValuesKnownOnWays.Run(target.Function);
                     SteppedProducts.Run(this, flow);
                     LateNumbersLast.Run(flow);
+                    DigitsWithoutJumps.Run(this, flow);
                     ChoicesWithoutJumps.Run(this, flow);
                     if (UsesHostAddresses)
                     {

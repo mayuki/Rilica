@@ -793,6 +793,20 @@ depend on instruction contents, such as value liveness and block frequencies, st
   when only an offset into the chosen pointer is accessed, that offset is applied to the base and the masked delta
   added. Min and max stay branches (making them branchless with 65535 slowed LZ4's best compression by 1.7%), as do two
   loop-varying pointers (0.8% slower there).
+- **Branchless range decoding.** LZMA's range decoder takes one of two branches for each bit, on `code < bound`: one
+  sets `range = bound`, the other subtracts `bound` from `range` and `code`, and both update the bit's probability and
+  the symbol. The better the compression, the less predictable the branch. LLVM's backends compute both sides and select
+  with `csel` or `cmov` (`EarlyIfConversion`), which the JIT does not do in loops (see the item above). In
+  host-addressed mode, `DigitsWithoutJumps` therefore selects each result with a mask, the sign of the 64-bit difference
+  `code - bound`: `code` becomes `code - (bound & ~mask)`, and the probability takes one mask and one shift. This is
+  slower than a well-predicted branch (a small decoder took 2.5 times as long on all zeros), so it applies only to code
+  with the shape of such a decoder: in a loop, `<`, `<=`, `>`, or `>=` compares integers of up to 32 bits, one side
+  subtracts the bound from the compared number, and the two sides update a 16-bit probability with `p += (end - p) >> n`
+  and `p -= p >> n`. At most three more values may depend on the outcome, both sides together have at most 14 simple
+  integer instructions, and `!prof` weights of 8 to 1 or more keep the branch. Subtracting the bound alone is not
+  enough: `if (at >= size) { at -= size; … }`, as in a ring buffer, is usually well predicted. xz's `lzma_decode` runs
+  21% more instructions on Arm64, but a simulated branch predictor misses a third as often. Decompression takes 0.935 of
+  its time on an Apple M4 and 0.930 on a Ryzen 7 255.
 - **Loops with several entries.** A decoder that returns when its input runs out (bzip2's `BZ2_decompress`) resumes
   through a `switch` into the middle of its loops, and Duff's device starts the same way. The JIT recognizes only loops
   with one entry (`FlowGraphNaturalLoops::Find`). It weighs the blocks of other loops like code that runs once, so their
