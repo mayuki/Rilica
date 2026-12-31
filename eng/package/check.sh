@@ -5,7 +5,8 @@
 #
 #   eng/package/check.sh [DIRECTORY]
 #
-# DIRECTORY (a temporary one unless named) gets the tool, as `bin/rilica`, and keeps it. RILICA_CLANG names the clang.
+# DIRECTORY gets the tool, as `bin/rilica`, and keeps it. It has to be a new or empty one; unless named, it is a temporary
+# one. RILICA_CLANG names the clang.
 set -eu
 
 root="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -15,25 +16,28 @@ package="$(ls "$packages"/Rilica.linux-x64.*.nupkg)"
 version="$(basename "$package" .nupkg)"
 version="${version#Rilica.linux-x64.}"
 
-if [ $# -gt 0 ]; then
-    mkdir -p "$1"
-    directory="$(cd "$1" && pwd)"
-else
-    directory="$(mktemp -d)"
-    trap 'rm -rf "$directory"' EXIT
-fi
-
 fail() {
     echo "eng/package/check.sh: $*" >&2
     exit 1
 }
 
-rm -rf "$directory/bin"
+command -v objdump > /dev/null || fail "objdump is needed (binutils)"
+
+if [ $# -gt 0 ]; then
+    mkdir -p "$1"
+    directory="$(cd "$1" && pwd)"
+    [ -z "$(ls -A "$directory")" ] || fail "$directory is not empty"
+else
+    directory="$(mktemp -d)"
+    trap 'rm -rf "$directory"' EXIT
+fi
+
 dotnet tool install Rilica --version "$version" --source "$packages" --tool-path "$directory/bin"
 rilica="$directory/bin/rilica"
 
 # libLLVM needs glibc 2.38, and the tool must not need a later one: it does if it is made on too new a system
 needed="$(objdump -T "$(readlink -f "$rilica")" | grep -o 'GLIBC_[0-9.]*' | sed 's/GLIBC_//' | sort -uV | tail -1)"
+[ -n "$needed" ] || fail "objdump does not say which glibc rilica needs"
 [ "$(printf '%s\n' "$needed" 2.38 | sort -V | tail -1)" = 2.38 ] || fail "rilica needs glibc $needed"
 
 unset RILICA_MUSL_SYSROOT
@@ -43,8 +47,13 @@ case "$sysroot" in
     *) fail "the sysroot is $sysroot, and not the one of the package" ;;
 esac
 
+installed="$(dirname "$sysroot")/.."
+for file in LICENSE THIRD-PARTY-NOTICES.md sysroot/aarch64-linux-musl/COPYRIGHT licenses/dotnet/THIRD-PARTY-NOTICES.TXT \
+    licenses/libLLVM/LICENSE.TXT licenses/libLLVMSharp/LICENSE.md licenses/libLLVMSharp/NOTICE.md; do
+    [ -f "$installed/$file" ] || fail "the package has no $file"
+done
+
 work="$directory/work"
-rm -rf "$work"
 mkdir "$work"
 cd "$work"
 
