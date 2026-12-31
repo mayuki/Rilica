@@ -5,8 +5,9 @@ as a CIL server, serviced two simultaneous libpq connections, and recovered the
 committed data after a clean restart. Valkey 8.0.2 completed `BGSAVE`, an
 AOF rewrite and diskless synchronization between two CIL servers. nginx 1.28.0
 served static files with two workers, replaced a worker, reloaded its
-configuration and ran with guest daemonization enabled. The server builds
-use control flow to find replay entries. Neither
+configuration and ran with guest daemonization enabled. Git 2.50.0 ran its
+own subcommands by replacing the calling guest image. These builds use
+control flow to find replay entries. Neither
 the compiler nor the runner needs a list of application functions. A separate
 test runs zstd 1.5.7 with a live pthread pool across a fork.
 
@@ -204,6 +205,73 @@ up to six seconds to finish. This lets a logging child observe EOF on its pipe.
 `FORKLAB_WAIT_CHILDREN=1` keeps the runner alive until they finish. General
 reparenting is still missing. The harness provides no security boundary
 between guest and host.
+
+## Running Git subcommands
+
+The [Git experiment](../../eng/experiments/fork-isolated/gittest/prepare)
+compiled the original Git 2.50.0 sources at `-O1` for AArch64 musl with
+Clang 19 and linked zlib 1.3.1. The build omits curl, OpenSSL, gettext,
+iconv, Expat and the scripting language tools. It uses Git's bundled
+regular expression implementation. The automatic pass selected
+`start_command` from the IR and rewrote just that function, `fork` and
+`_Fork` out of 6,031 definitions. Although the PID was stored in a structure,
+Clang still tested the SSA result of `fork` directly.
+
+Before the new exec path, `git commit` could succeed even while its automatic
+maintenance subprocess failed. `git repack -ad` failed to execute
+`pack-objects`. The [runner](../../eng/experiments/fork-isolated/SelfExec.cs)
+now has an opt-in self-exec mode (`FORKLAB_EXEC_SELF=1`). It recognizes
+the exact absolute path of the loaded assembly. Other paths return
+`ENOENT`. It never delegates that request to a host executable.
+
+1. Read the pathname, argument vector and environment from the old guest.
+   The test supports bounded UTF-8 strings and unique environment keys.
+   An unsupported pathname leaves the caller and its descriptors intact.
+2. Allocate new linear memory and initialize fresh C globals and runtime
+   state from the same loaded assembly. Retain the guest working directory,
+   signal mask, ignored signals and descriptors without `FD_CLOEXEC`.
+   Reset caught signal handlers. Closing the old table releases the exec
+   notification pipe so the Git parent can proceed.
+3. Unwind the managed frames to the runner, discard the old guest memory,
+   and enter musl startup with new arguments and environment. The same
+   virtual process keeps its PID, parent, child table and wait status channel.
+
+The [C test](../../eng/experiments/fork-isolated/cases/selfexec.c) compares
+native and CIL behavior across a failed exec followed by a successful one.
+It checks PID and parent PID, a different argv[0], environment replacement,
+working directory, signal dispositions and mask, inherited pipe output, a
+closed descriptor and exit status 23. It also modifies a private file mapping
+before and after fork. Git exposed this case while merging packed history.
+With readable private mappings on 4 KiB pages the child keeps the copied
+bytes and restores read-only page protections. It does not reopen the
+backing file or keep the original file mapping after fork.
+
+The [integration test](../../eng/experiments/fork-isolated/gittest/run.py)
+ran three times on x86-64 Linux with fresh disposable repositories and
+64 MiB initial guest memory. Each run issued 30 CIL Git commands and
+matched 38 forks with execs of the same PID and successful waits.
+
+| Operation | Evidence |
+|---|---|
+| Init, add, commit and log | Two commits appeared in order. The maintenance children exited with status zero. |
+| Repack and garbage collection | Native Git verified the pack index and objects. During GC the child running `repack` spawned its own `pack-objects` children. |
+| Merge and stash | The merge commit had two parents. Stashing a change restored the original file and popping restored the edit. |
+| Local clone | `remote-ext` started `upload-pack`, which started `pack-objects`. The receiving side ran `index-pack`. Both HEADs matched. |
+| Local push and fetch | Each side created a new commit. The other repository received the expected object ID and file contents. Native `git fsck --full` passed in both repositories. |
+
+The test uses `maintenance.autoDetach=false`. The additional fork inside
+Git's default detached maintenance path has no recognized exit boundary.
+A plain local clone also tries `/bin/sh`, which this mode refuses. For
+the three transfers the test uses a private `ext::git %s <path>` URL so
+Git's own helper launches the same assembly directly. Only this disposable
+test enables that protocol per command. No user remote, network, host
+shell, SSH, external hook or credential helper participates in the transfer.
+
+Self-exec requires the sole remaining main guest thread. Other binaries,
+execveat, arbitrary byte strings, preservation of pending signals and full
+System V IPC behavior across exec remain outside the test. Fork still
+copies the guest before exec allocates the replacement image. The stock CLI
+and standalone exec path are unchanged.
 
 ## nginx workers and daemonization
 

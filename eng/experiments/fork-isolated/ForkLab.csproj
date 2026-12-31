@@ -11,7 +11,7 @@
     <DefineConstants Condition="'$(RunOnly)'=='true'">$(DefineConstants);RUN_ONLY</DefineConstants>
   </PropertyGroup>
   <ItemGroup>
-    <Compile Include="Program.cs;GuestThreads.cs"/>
+    <Compile Include="Program.cs;GuestThreads.cs;SelfExec.cs"/>
     <Reference Include="$(CLI)/Rilica.Runtime.dll" />
     <ProjectReference Include="host/Rilica.LinuxSyscalls.csproj" />
   </ItemGroup>

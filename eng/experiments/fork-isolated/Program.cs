@@ -32,7 +32,7 @@ public static partial class Bridge
     sealed partial class Process(int pid, int ppid, LinearMemory memory, Frame[]? path = null) : IDisposable
     {
         public readonly int Pid = pid, Parent = ppid;
-        public readonly LinearMemory Mem = memory;
+        public LinearMemory Mem = memory;
         public LinuxSyscallHost Host = null!;
         public object State = null!;
         public int Argc;
@@ -51,6 +51,7 @@ public static partial class Bridge
         public bool Done;
         public void Dispose()
         {
+            Host?.Dispose();
             Mem.Dispose();
         }
     }
@@ -96,8 +97,9 @@ public static partial class Bridge
         using var root = current = new Process(lastPid, 1, Allocate(size));
         if (timed) root.Mem.GetSpan(0, checked((int)size)).Clear();
         root.Minimum = min;
-        root.State = Invoke(module.GetMethod("Initialize")!, root.Mem);
-        using var host = root.Host = new LinuxSyscallHost(root.Mem, min);
+        initialize = module.GetMethod("Initialize")!;
+        root.State = Invoke(initialize, root.Mem);
+        var host = root.Host = new LinuxSyscallHost(root.Mem, min);
         if (Environment.GetEnvironmentVariable("FORKLAB_PORTABLE") == "1") host.UsePortableDescriptors();
         if (rootDirectory != null) host.RootDirectory = rootDirectory;
         if (Environment.GetEnvironmentVariable("FORKLAB_NET") == "1")
@@ -106,6 +108,7 @@ public static partial class Bridge
             host.EnvironmentVariables["LC_ALL"] = "C";
         }
         EnableThreads(root);
+        ConfigureExec(host, args[0]);
         host.Arguments.AddRange(args);
         // Test harness only: deliver a fast-shutdown request to the virtual
         // guest, never to an OS process or process group.
@@ -131,7 +134,7 @@ public static partial class Bridge
                 }
             }, token);
         }
-        int result = RunMain(root, () => host.Run(ptr => Invoke(start, ptr, root.State)));
+        int result = RunImages(root, ptr => Invoke(start, ptr, root.State));
         CheckFinished(root);
         stop.Cancel();
         return result;
@@ -207,6 +210,7 @@ public static partial class Bridge
     {
         if (current.Saved != null) throw new InvalidDataException("must not restart musl");
         current.Host.BindGuest(current.Pid);
+        current.Host.BindSignalFiles();
         live[current.Pid] = current;
         current.EntrySP = (long)sp.GetValue(current.State)!;
         current.Argc = argc;
@@ -330,14 +334,14 @@ public static partial class Bridge
             // Keep the inherited stack, arguments and existing mappings intact.
             // The child has a separate allocator with its parent's layout.
             current = child;
-            using var host = child.Host;
+            var host = child.Host;
             child.State = Invoke(attach, child.Mem);
             sp.SetValue(child.State, child.EntrySP);
             pointer.SetValue(child.State, child.MainTP);
             tlsDelta.SetValue(child.State, child.MainDelta);
             if (replay != null && child.Saved!.Length == 0) Invoke(replay, 1, child.State);
             Invoke(request, 0, child.State);
-            int rc = RunMain(child, () => host.Run(_ =>
+            int rc = RunImages(child, _ =>
             {
                 host.BindGuest(child.Pid);
                 host.BindSignalFiles();
@@ -354,7 +358,7 @@ public static partial class Bridge
                 }
                 int result = MainBody(child);
                 Invoke(exit, result, child.State);
-            }));
+            });
             CheckFinished(child);
             return rc;
         }
@@ -431,6 +435,7 @@ public static partial class Bridge
         25 when channels && b is 8 or 9 => current.Host.ChannelOwner(a, b, c, current.Pid),
         211 or 212 when channels => ChannelMessage(n, a, b, c),
         172 => current.Pid,
+        221 when self != null => SelfExec(a, b, c),
         long.MinValue + 2 => StackBounds(a),
         long.MinValue + 3 => CreateWorker(a, b, c),
         157 when current.SessionId != current.Pid => current.SessionId = current.Pid,

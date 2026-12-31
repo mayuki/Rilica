@@ -1,0 +1,10 @@
+#!/bin/bash
+set -eu
+case " $* " in
+    *" -c "*|*" -E "*)
+        exec clang --target=aarch64-unknown-linux-musl --sysroot="$S" -I"$Z" -emit-llvm -fno-discard-value-names "$@" ;;
+    *" -o git "*)
+        printf '%s\n' "$@" | grep -E '\.(o|a)$' | awk '!seen[$0]++' >"$G/inputs"
+        llvm-link @"$G/inputs" -o "$G/git.bc" ;;
+    *) echo "unexpected compiler invocation: $*" >&2; exit 1 ;;
+esac

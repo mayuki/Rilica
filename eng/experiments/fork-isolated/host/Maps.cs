@@ -73,6 +73,27 @@ internal sealed partial class LinearProgramMemory
         _free.AddRange(parent._free);
         foreach (var overlay in parent._overlays)
         {
+            if (overlay.Pages is { IsShared: false } && Environment.SystemPageSize == PageSize)
+            {
+                // The snapshot already holds the private bytes, including
+                // dirty pages. Reopening the file would lose those changes.
+                long first = _memory.Pointer + overlay.Start, end = _memory.Pointer + overlay.End;
+                var privatePages = new SystemPages(first, end, ReadWrite, shared: false, isFile: false);
+                var snapshot = new Overlay(overlay.Start, overlay.End, (0, 0), privatePages);
+                snapshot.Mapped.AddRange(overlay.Mapped);
+                _overlays.Add(snapshot);
+                foreach (var (from, to) in overlay.Mapped)
+                {
+                    for (long page = from; page < to; page += PageSize)
+                    {
+                        if (parent.CountAccessible(page, 1, writes: true, mayBeNone: true) != 0) continue;
+                        if (privatePages.Protect(_memory.Pointer + page, _memory.Pointer + page + PageSize, 1) < 0)
+                            throw new IOException("private mapping protection");
+                        SetProtection(page, page + PageSize, 1);
+                    }
+                }
+                continue;
+            }
             if (!parent.aliases.TryGetValue(overlay, out var alias))
                 throw new NotSupportedException("unknown mapping at fork");
             var region = alias.Region;

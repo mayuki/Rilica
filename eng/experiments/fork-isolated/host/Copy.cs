@@ -79,13 +79,17 @@ public sealed partial class LinuxSyscallHost
 
     // Called synchronously before either side of a fork may close its files.
     // Each table owns one reference per distinct file, including aliases.
-    public void Inherit(LinuxSyscallHost parent)
+    public void Inherit(LinuxSyscallHost parent, bool exec = false)
     {
         lock (parent._lock)
         {
-            ((LinearProgramMemory)_memory).CopyLayout((LinearProgramMemory)parent._memory);
-            _segments = new FamilySegments(this, (LinearProgramMemory)_memory, (FamilySegments)parent.Segments);
-            for (int i = 1; i <= SignalSet.Count; ++i) _signalActions[i] = parent._signalActions[i];
+            if (!exec)
+            {
+                ((LinearProgramMemory)_memory).CopyLayout((LinearProgramMemory)parent._memory);
+                _segments = new FamilySegments(this, (LinearProgramMemory)_memory, (FamilySegments)parent.Segments);
+            }
+            for (int i = 1; i <= SignalSet.Count; ++i)
+                _signalActions[i] = !exec || parent._signalActions[i].IsIgnored ? parent._signalActions[i] : default;
             _blockedAtStart = parent.CurrentSignals.Mask;
             RootDirectory = parent.RootDirectory;
             _currentDirectory = [.. parent._currentDirectory];
@@ -94,6 +98,11 @@ public sealed partial class LinuxSyscallHost
             HashSet<FileDescriptor> seen = new();
             foreach (var open in parent._descriptors)
             {
+                if (exec && parent._closedOnExecute.Contains(_descriptors.Count))
+                {
+                    _descriptors.Add(null);
+                    continue;
+                }
                 switch (open)
                 {
                     case SystemDescriptor { Signals: { } queue }:
@@ -117,8 +126,8 @@ public sealed partial class LinuxSyscallHost
                         break;
                 }
             }
-            _lowestFree = parent._lowestFree;
-            _closedOnExecute.UnionWith(parent._closedOnExecute);
+            _lowestFree = exec ? 0 : parent._lowestFree;
+            if (!exec) _closedOnExecute.UnionWith(parent._closedOnExecute);
         }
     }
 }

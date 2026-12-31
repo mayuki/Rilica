@@ -2,7 +2,7 @@
 
 This standalone harness compiles small AArch64 Linux programs to CIL and resumes a
 child in a separate `LinearMemory`. The [technical note](../../../docs/design/fork-isolated.md)
-covers the design, nginx, Valkey and PostgreSQL results, costs, and limitations. The harness is outside
+covers the design, Git, nginx, Valkey and PostgreSQL results, costs, and limitations. The harness is outside
 `Rilica.slnx`. Building the CLI or an ordinary host-addressed application does not
 enable it.
 
@@ -90,6 +90,39 @@ The script builds the same portable C sources with `ZSTD_MULTITHREAD` for the
 guest and native Linux. The test compresses and verifies 4 MiB twice, reusing
 a three-worker pool in the parent after a fork between the two operations. The
 child reads the snapshot and exits. Only the parent uses the existing pool.
+
+## Run the Git experiment
+
+Use Linux x86-64, a native Git for independent read-only checks, GNU make,
+Perl, xz and the [Git 2.50.0](https://www.kernel.org/pub/software/scm/git/git-2.50.0.tar.xz)
+and [zlib 1.3.1](https://zlib.net/fossils/zlib-1.3.1.tar.gz) source releases.
+Start with a new absolute build directory without spaces. Run `./build`
+first if you have not run `./verify.sh`.
+
+```bash
+export GIT_SOURCE=/absolute/path/to/git-2.50.0.tar.xz
+export ZLIB_SOURCE=/absolute/path/to/zlib-1.3.1.tar.gz
+export GITLAB_BUILD="$PWD/work/git"
+./gittest/prepare
+python3 gittest/run.py
+```
+
+The build verifies both archive hashes. It compiles the original sources
+to bitcode, combines Git's objects and archives before the automatic fork
+pass and links zlib separately. The resulting `bin/git` is a CIL assembly.
+Only the runner loads it. Git's own command lookup requires its executable
+bit. Check `zlib.log`, `build.log`, `link.log` and `run.log` in the build
+directory for details.
+
+The test makes disposable repositories, enables `FORKLAB_EXEC_SELF=1` and
+sets the guest environment from a JSON file with `FORKLAB_ENV`. The guest
+PATH contains only this build's bin directory. It uses foreground automatic
+maintenance and Git's built-in `remote-ext` helper for a local transfer.
+The test permits that transport only on the three commands using the
+generated local URL. Use trusted input only. This runner sees the host
+filesystem. It needs no listening port, SSH server or remote repository.
+See [the technical note](../../../docs/design/fork-isolated.md#running-git-subcommands)
+for the scope of virtual exec.
 
 ## Run the nginx experiment
 

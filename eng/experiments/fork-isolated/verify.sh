@@ -85,3 +85,13 @@ clang "${ccargs[@]}" -O1 cases/rights.c -o work/rights.bc
 FORKLAB_CHANNELS=1 timeout 20 dotnet "$runner" run work/rights.dll >work/rights.out
 diff -u work/rights.expected work/rights.out
 say "rights PASS (SIGIO and socket transfer after fork)"
+gcc -O2 -Wall cases/selfexec.c -o work/selfexec.native
+native=$(mktemp -d -p work)
+(cd "$native"; timeout 15 "$OLDPWD/work/selfexec.native") >work/selfexec.expected
+clang "${ccargs[@]}" -O1 cases/selfexec.c -o work/selfexec.bc
+FORKLAB_PASS=auto ./lab build "$S" work/root.bc work/selfexec.bc work/selfexec.dll 2>work/selfexec.link
+dir=$(mktemp -d -p work)
+FORKLAB_DIR="$PWD/$dir" FORKLAB_EXEC_SELF=1 FORKLAB_TRACE=1 timeout 20 dotnet "$runner" run "$PWD/work/selfexec.dll" >work/selfexec.out 2>work/selfexec.trace
+diff -u work/selfexec.expected work/selfexec.out
+grep -q '^exec pid=.* command=after' work/selfexec.trace
+say "selfexec PASS (new image, process identity and inheritance)"

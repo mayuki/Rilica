@@ -1,0 +1,32 @@
+#!/bin/bash
+source ./setup.sh
+: "${GIT_SOURCE:?path to git-2.50.0.tar.xz}"
+: "${ZLIB_SOURCE:?path to zlib-1.3.1.tar.gz}"
+echo "dff3c000e400ace3a63b8a6f8b3b76b88ecfdffd4504a04aba4248372cdec045  $GIT_SOURCE" | sha256sum -c -
+echo "9a93b2b7dfdac77ceba5a558a580e74667dd6fede4585b91eefb60f03b72df23  $ZLIB_SOURCE" | sha256sum -c -
+export G="${GITLAB_BUILD:-$PWD/work/git}"
+mkdir "$G"
+G=$(realpath "$G")
+mkdir "$G/bin"
+tar xJf "$GIT_SOURCE" -C "$G"
+tar xzf "$ZLIB_SOURCE" -C "$G"
+export Z="$G/zlib-1.3.1"
+(
+    cd "$Z"
+    clang --target=aarch64-unknown-linux-musl --sysroot="$S" -O2 -emit-llvm -c \
+        adler32.c crc32.c deflate.c infback.c inffast.c inflate.c inftrees.c trees.c zutil.c \
+        compress.c uncompr.c gzclose.c gzlib.c gzread.c gzwrite.c -DHAVE_UNISTD_H
+    llvm-ar rcs libz.a ./*.bc
+) >"$G/zlib.log" 2>&1
+compiler="$PWD/gittest/cc"
+(
+    cd "$G/git-2.50.0"
+    make -j3 git CC="$compiler" AR=llvm-ar RANLIB=llvm-ranlib CFLAGS="-O1 -Wno-unknown-warning-option" \
+        uname_M=aarch64 prefix=/usr NO_CURL=1 NO_EXPAT=1 NO_OPENSSL=1 NO_ICONV=1 NO_PERL=1 \
+        NO_PYTHON=1 NO_TCLTK=1 NO_GETTEXT=1 NO_REGEX=1 NO_SYS_POLL_H=1 NO_GECOS_IN_PWENT=1 NO_MKSTEMPS=1
+) >"$G/build.log" 2>&1
+echo "$Z/libz.a" >"$G/libs"
+FORKLAB_STACK_MIB=8 FORKLAB_PASS=auto FORKLAB_INPUTS="$G/libs" \
+    ./lab build "$S" work/root.bc "$G/git.bc" "$G/bin/git" 2>&1 | tee "$G/link.log"
+# Git's PATH check expects a file named git with the execute bit.
+chmod +x "$G/bin/git"
