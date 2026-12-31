@@ -72,7 +72,8 @@ creates one with scripts that call `rilica` with the clang and the sysroot that 
   given as `CC`, because Autoconf prefers the host's `gcc` to a prefixed `cc` or `clang`.
 - **`strip` is the exception**, because builds also call it without a variable: FFmpeg's `configure` ignores `STRIP`,
   and `install -s` runs the `strip` of `PATH`. The host's fails for Rilica's files. Hiding it is safe, because
-  `rilica strip` passes other files to the `strip` that `PATH` has without the toolchain.
+  `rilica strip` passes other files to the `strip` that `PATH` has without the toolchain, or else to the one in
+  `/usr/local/bin`, `/usr/bin`, or `/bin`.
 - **The directory name contains a hash of everything it depends on**: the scripts, the version of `rilica`, clang's
   path, size, and date, and the sysroot's description. A different clang gets a different directory, and an existing
   directory never changes, so old build trees keep working as long as that `rilica` exists. The exception is a link to a

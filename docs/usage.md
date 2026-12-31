@@ -148,7 +148,7 @@ Both commands set these variables:
 |---|---|
 | `CC`, `CXX` | The paths of the compilers for C and [C++](#c-projects) |
 | `STRIP` | The path of a `strip` that leaves Rilica's files unchanged, because they have no symbols to remove, and runs the system's `strip` for other files |
-| `PATH` | Starts with the directory of the compiler, and with `--shims` with that of `gcc` and the other names. The command `strip` is the one of `STRIP`, for builds that do not use the variable, such as FFmpeg's, and for `install -s` |
+| `PATH` | Starts with the directory of the compiler, and with `--shims` with that of `gcc` and the other names. `strip` is always Rilica's, for builds that do not use `STRIP` (such as FFmpeg's) and for `install -s` |
 | `PKG_CONFIG_LIBDIR` | The sysroot's `lib/pkgconfig`, so that `pkg-config` does not find the host's libraries. Not changed if set, and neither is `PKG_CONFIG_PATH` |
 | `CMAKE_TOOLCHAIN_FILE` | The [toolchain file](#cmake-and-meson) for CMake. Not changed if set |
 | `XDG_DATA_DIRS` | Starts with the directory in which Meson finds the cross file `rilica` |
