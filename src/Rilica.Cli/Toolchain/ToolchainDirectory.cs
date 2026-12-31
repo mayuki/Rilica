@@ -85,9 +85,11 @@ internal sealed record ToolchainDirectory(string Path, string Clang, string Sysr
     public static string? SearchPath => Environment.GetEnvironmentVariable("PATH");
 
     /// <summary>The directories of a search path that are of no toolchain.</summary>
-    public static string? WithoutToolchains(string? searchPath) => searchPath is null
-        ? null
-        : string.Join(System.IO.Path.PathSeparator, searchPath.Split(System.IO.Path.PathSeparator).Where(static directory => !File.Exists(System.IO.Path.Combine(directory, "..", DescriptionFile))));
+    public static string? WithoutToolchains(string? searchPath)
+    {
+        string[] directories = [.. searchPath?.Split(System.IO.Path.PathSeparator).Where(static directory => !File.Exists(System.IO.Path.Combine(directory, "..", DescriptionFile))) ?? []];
+        return directories is [] ? null : string.Join(System.IO.Path.PathSeparator, directories); // (an empty path names the current directory)
+    }
 
     /// <inheritdoc cref="Find(Toolchain.Sysroot, ILogger)"/>
     /// <param name="command">How this tool is started.</param>

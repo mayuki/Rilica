@@ -51,4 +51,23 @@ public class ArchiveTests
         var error = Assert.Throws<LinkException>(() => Read(ArchiveOf((name, content))));
         Assert.Equal("lib.a: a member's name is damaged at offset 8", error.Message);
     }
+
+    [Fact]
+    public void AnArchiveThatEndsTooEarlyIsAnError()
+    {
+        byte[] archive = ArchiveOf(("a.o/", "abc"), ("b.o/", "defgh"));
+        Assert.Equal("lib.a: the archive ends within the member at offset 72", Assert.Throws<LinkException>(() => Read(archive[..^3])).Message);
+
+        archive[8 + 48] = (byte)'x';
+        Assert.Equal("lib.a: a member's header is damaged at offset 8", Assert.Throws<LinkException>(() => Read(archive)).Message);
+    }
+
+    [Theory]
+    [InlineData("/9")]
+    [InlineData("/0x")]
+    public void ANameThatIsNotInTheTableOfNamesIsAnError(string name)
+    {
+        var error = Assert.Throws<LinkException>(() => Read(ArchiveOf(("//", "long.o/\n"), (name, "abc"))));
+        Assert.Equal("lib.a: a member's name is outside the table of names", error.Message);
+    }
 }
