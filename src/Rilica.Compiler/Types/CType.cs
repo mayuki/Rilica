@@ -59,9 +59,10 @@ public abstract record CType
     /// <summary>Whether a described type cannot have the name, because a type without a description has it.</summary>
     public static bool IsBasicName(string name) => s_basicTypes.ContainsKey(name);
 
-    /// <summary>Whether a name is one that a type of C can have, and that a type expression can therefore contain.</summary>
+    /// <summary>Whether a name is one that C can have, and that a type expression can therefore contain.</summary>
+    /// <remarks>Which of the letters beyond ASCII C takes, its compiler has decided before.</remarks>
     public static bool IsName(string name) =>
-        name.Length > 0 && !char.IsAsciiDigit(name[0]) && name.All(static c => c is '_' or '$' || char.IsLetterOrDigit(c) || char.IsSurrogate(c));
+        name.Length > 0 && !char.IsAsciiDigit(name[0]) && name.All(static c => c is '_' or '$' || char.IsAsciiLetterOrDigit(c) || (!char.IsAscii(c) && !char.IsControl(c) && !char.IsWhiteSpace(c)));
 
     /// <summary>Reads a type as a type description writes it.</summary>
     /// <param name="problem">What is wrong with the text, if it is no type.</param>

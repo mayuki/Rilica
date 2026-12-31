@@ -77,10 +77,10 @@ error.
 
 **Everything is checked before the program is compiled** (`TypeDescription.Read` and `Check`), because the file may
 have been written by hand and a mistake would otherwise appear as a `TypeLoadException` in the user's program. Unknown
-items are errors. So are unknown type names, fields outside their structure, a size that is not a multiple of the
-alignment, enumerators outside the range of their type, structures that contain themselves, and arrays without
-elements (omit such a field: the runtime does not load an `InlineArray` of length 0). Fields have to end within the
-first 128 MiB (minus 8 bytes) of a structure, because the runtime does not load others.
+items are errors. So are unknown type names, names that C cannot have, fields outside their structure, a size that is
+not a multiple of the alignment, enumerators outside the range of their type, structures that contain themselves, and
+arrays without elements (omit such a field: the runtime does not load an `InlineArray` of length 0). Fields have to end
+within the first 128 MiB (minus 8 bytes) of a structure, because the runtime does not load others.
 
 ## Reading the headers
 

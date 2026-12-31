@@ -233,6 +233,10 @@ public sealed class TypeDescriptionTests
     [InlineData(""" "types": { "s": { "kind": "struct", "size": 6, "align": 4, "fields": [] } } """, "types: s: the size 6 is no multiple of the alignment 4")]
     [InlineData(""" "types": { "s": { "kind": "struct", "size": 8, "align": 4, "fields": [{ "name": "a", "offset": 4, "type": "i32[2]" }] } } """, "types: s: field 'a': 8 bytes at 4 are not within the 8 bytes of the type")]
     [InlineData(""" "types": { "s": { "kind": "struct", "size": 8, "align": 4, "fields": [{ "name": "a", "offset": 0, "type": "i32" }, { "name": "a", "offset": 4, "type": "i32" }] } } """, "types: s: field 'a': another field has this name")]
+    [InlineData(""" "types": { "s": { "kind": "struct", "size": 4, "align": 4, "fields": [{ "name": "", "offset": 0, "type": "i32" }] } } """, "types: s: field '': it has to have a name")]
+    [InlineData(""" "types": { "s": { "kind": "struct", "size": 4, "align": 4, "fields": [{ "name": "a\u0000b", "offset": 0, "type": "i32" }] } } """, "types: s: field 'a\0b': this is no name of C")]
+    [InlineData(""" "types": { "e": { "kind": "enum", "type": "u8", "members": { "a b": 1 } } } """, "types: e: 'a b': this is no name of C")]
+    [InlineData(""" "constants": { "": { "type": "i32", "value": 1 } } """, "constants: '': it has to have a name")]
     [InlineData(""" "types": { "s": { "kind": "struct", "size": 4, "align": 4, "fields": [{ "name": "a", "offset": 4, "type": "e" }] }, "e": { "kind": "struct", "size": 0, "align": 1, "fields": [] } } """, "types: s: field 'a': 'e' has no size, which a field of .NET always has: leave the field out")]
     [InlineData(""" "types": { "s": { "kind": "struct", "size": 4, "align": 4, "fields": [{ "name": "a", "offset": 0, "type": "t[1]" }] }, "t": { "kind": "struct", "size": 4, "align": 4, "fields": [{ "name": "b", "offset": 0, "type": "s" }] } } """, "types: s: the type contains itself")]
     public void TellsWhatDoesNotFitTogether(string items, string message) => Assert.Equal("a.types.json: " + message, ErrorOf(items));
