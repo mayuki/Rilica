@@ -8,7 +8,7 @@ namespace Rilica.Compiler;
 /// A decoder has several things in one number of its table, and the bits of a code in the lowest byte: <c>bits >>= (uint8_t)entry</c>. To cut
 /// that byte off is one more instruction between the load of an entry and that of the next. A processor takes the lower 5 or 6 bits of a
 /// count, and in LLVM a shift has no result by a count that is not less than the number's own bits. So the byte is as good as those lower bits,
-/// and the instruction that is asked to cut off all others the JIT leaves out (<c>Lowering::TryRemoveShiftRotateMask</c>). LLVM's back ends
+/// and the instruction that is asked to cut off all others the JIT leaves out (<c>Lowering::LowerShift</c>). LLVM's back ends
 /// leave out the first as well.
 /// </para>
 /// <para>

@@ -43,9 +43,9 @@ previous time, at level 6 0.97, and LAME's decoder 0.98.
 consume the bits with `bits >>= (uint8_t)entry`. Processors use only the lower 5 or 6 bits of a count, and in IR a shift
 by a count that is not less than the width has no defined result. `CountsOfShifts` therefore replaces a zero extension
 or a mask that keeps at least those bits (`& 255`) with `& 31` or `& 63`, which the JIT removes
-(`Lowering::TryRemoveShiftRotateMask`); it does not remove a conversion to a byte. This is done only if nothing but
+(`Lowering::LowerShift`); it does not remove a conversion to a byte. This is done only if nothing but
 shifts uses the count. It removes an instruction between one table lookup and the next: on an Apple M4, libdeflate
-decompresses in 0.91 of its previous time.
+decompresses in 0.91 of its previous time. On x64, the time stays the same.
 
 **Non-power-of-two integer loads and stores.** clang loads adjacent bit fields at once—for example, a 12-byte DNS
 header as `i96`. Such integers must be loaded and stored using only their exact bytes, because trailing bytes may belong
