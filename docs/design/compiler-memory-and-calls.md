@@ -272,9 +272,10 @@ reported as unsupported. Block copies and fills (`Ops.CopyBlock`, `Ops.FillBlock
 limit.
 
 **Exports** use `void*` for pointer types in the IR and for variadic argument list addresses. Small structs lowered by
-clang to integers per the ABI (e.g., on AArch64 a two-pointer struct becomes two `long`s) remain integers in exports.
-Internal program methods and bound host imports use integers in both models. Function pointers are also `void*`, but
-point to table entries rather than code; callers obtain them through [`Callbacks`](#callbacks) or
+clang to integers per the ABI (e.g., on AArch64 a two-pointer struct becomes two `long`s) remain integers in exports. A
+`bool` result (`i1` in the IR) is 0 or 1, and the upper bits of other results that are smaller than 32 bits are
+undefined. Internal program methods and bound host imports use integers in both models. Function pointers are also
+`void*`, but point to table entries rather than code; callers obtain them through [`Callbacks`](#callbacks) or
 [`FunctionPointers`](#pointers-to-exported-functions).
 
 ## Pointers to functions

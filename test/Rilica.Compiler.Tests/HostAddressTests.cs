@@ -39,6 +39,7 @@ public unsafe class HostAddressTests
     private delegate long Sum(void* values, long count);
     private delegate void* Find(void* text, int character);
     private delegate void Reverse(void* text, long length);
+    private delegate int First(void* flags);
 
     [Theory]
     [InlineData(Clang.Triple)]
@@ -72,6 +73,25 @@ public unsafe class HostAddressTests
         }
 
         Assert.Equal("txet a\0"u8.ToArray(), text);
+    }
+
+    /// <summary>
+    /// The compiler for C gives a truth value as <c>i1</c>, of which one bit has a value: of <c>b</c> here it is the lowest of the
+    /// byte, whose others are those of the next fields.
+    /// </summary>
+    [Theory]
+    [InlineData(Clang.Triple)]
+    [InlineData(Clang.TripleAArch64)]
+    public void AnExportGivesATruthValueAsZeroOrOne(string triple)
+    {
+        using var program = Build(
+            """
+            struct flags { _Bool b : 1, c : 1; };
+            _Bool first(const struct flags *flags) { return flags->b; }
+            """,
+            triple);
+        var first = Export(program, "first").CreateDelegate<First>();
+        Assert.Equal([0, 1, 0, 1], Enumerable.Range(0, 4).Select(value => { byte flags = (byte)value; return first(&flags); }));
     }
 
     [Fact]
