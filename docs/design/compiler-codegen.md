@@ -35,10 +35,10 @@ between one load and the next that depends on it. In host-addressed mode, `Numbe
 extend as they load (`ldrsh`), other incoming values are extended where they are computed, equality and signed
 comparisons compare the wide values, and remaining users truncate, which costs nothing. Phis that feed each other are
 widened together, and only if this removes more than 1.5 times as many extensions as it adds, by estimated block
-frequency. Unsigned numbers need no such pass, because loads leave zeros above them. When the pass also covered unsigned
-numbers and phis of 32 bits, libdeflate executed 3% more instructions.
+frequency and as if all were held with 64 bits. Unsigned numbers need no such pass, because loads leave zeros above
+them. When the pass also covered unsigned numbers and phis of 32 bits, libdeflate executed 3% more instructions.
 
-The width is the same for all these phis of a function:
+Phis that feed each other have the same width:
 
 - **64 bits** if all their loads use a pointer with or without a constant offset (LAME). The JIT extends in such a load.
 - **32 bits** if one of the loads has an indexed address (libdeflate), for which the JIT needs a second instruction to

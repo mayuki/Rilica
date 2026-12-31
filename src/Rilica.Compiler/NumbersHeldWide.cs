@@ -16,8 +16,9 @@ namespace Rilica.Compiler;
 /// </para>
 /// <para>
 /// The JIT has a load widen to 64 bits only if its address is a pointer with or without a constant (<c>Lowering::ContainCheckCast</c>), and makes
-/// <c>ldrsh w; sxtw</c> of one from an element of an array. If there is one of those, the numbers have 32 bits: an addition and an address
-/// widen such a number themselves (<c>add x, x, w, sxtw</c>), and the lower bits of it are the place of the next with nothing in between.
+/// <c>ldrsh w; sxtw</c> of one from an element of an array. If phis take one of those, they and all that they hand the number on to have 32 bits:
+/// an addition and an address widen such a number themselves (<c>add x, x, w, sxtw</c>), and the lower bits of it are the place of the next with
+/// nothing in between.
 /// </para>
 /// <para>
 /// What needs the lower bits only takes them from the wide number, for which the JIT needs no instruction. A comparison of two such numbers, for equality or
@@ -32,14 +33,14 @@ internal sealed class NumbersHeldWide
 
     private readonly Function _function;
 
-    /// <summary>What the numbers of the function are held as.</summary>
-    private IntType _held = FunctionLowering.IntegerOf(64);
-
     private readonly double[] _frequencies;
     private readonly Dictionary<Value, List<Instruction>> _users = new(ReferenceEqualityComparer.Instance);
 
     /// <summary>The wide form of each number that has one.</summary>
     private readonly Dictionary<Value, Instruction> _wide = new(ReferenceEqualityComparer.Instance);
+
+    /// <summary>The same with the other number of bits, for what loops of both kinds take.</summary>
+    private readonly Dictionary<Value, Instruction> _otherwise = new(ReferenceEqualityComparer.Instance);
 
     /// <summary>What is made for an instruction, and comes after it.</summary>
     private readonly Dictionary<Instruction, List<Instruction>> _after = new(ReferenceEqualityComparer.Instance);
@@ -113,13 +114,15 @@ internal sealed class NumbersHeldWide
             return;
         }
 
-        if (groups.Exists(phis => phis.Exists(phi => Array.Exists(phi.Operands, IsElement))))
+        groups.ForEach(HoldWide);
+
+        var held = _wide.ToArray();
+        foreach (var (number, _) in held)
         {
-            _held = FunctionLowering.IntegerOf(32);
+            CompareWide(number);
         }
 
-        groups.ForEach(HoldWide);
-        foreach (var (number, wide) in _wide.ToArray())
+        foreach (var (number, wide) in held)
         {
             ReplaceUses(number, wide);
         }
@@ -154,47 +157,59 @@ internal sealed class NumbersHeldWide
 
     private void HoldWide(List<PhiInst> phis)
     {
+        var held = FunctionLowering.IntegerOf(phis.Exists(phi => Array.Exists(phi.Operands, IsElement)) ? 32 : 64);
         foreach (var phi in phis)
         {
-            var wide = new PhiInst { Type = _held, Op = Opcode.Phi, IncomingBlocks = phi.IncomingBlocks };
+            var wide = new PhiInst { Type = held, Op = Opcode.Phi, IncomingBlocks = phi.IncomingBlocks };
             _wide[phi] = wide;
             PutAfter(phi, wide);
         }
 
         foreach (var phi in phis)
         {
-            _wide[phi].Operands = Array.ConvertAll(phi.Operands, WideOf);
+            _wide[phi].Operands = Array.ConvertAll(phi.Operands, number => WideOf(number, held));
             _dropped.Add(phi);
         }
     }
 
-    /// <summary>A number with the bits that it is held with, which is made where the number is if there is none.</summary>
-    private Value WideOf(Value number)
+    /// <summary>A number with the bits that it is to be held with, which is made where the number is if there is none.</summary>
+    private Value WideOf(Value number, IntType held)
     {
         if (number is ConstantInt constant)
         {
-            return new ConstantInt { Type = _held, Value = (ulong)constant.SExtValue & (ulong.MaxValue >> (64 - _held.Bits)) };
+            return new ConstantInt { Type = held, Value = (ulong)constant.SExtValue & (ulong.MaxValue >> (64 - held.Bits)) };
         }
 
         if (number is ConstantUndef)
         {
-            return new ConstantInt { Type = _held, Value = 0 };
+            return new ConstantInt { Type = held, Value = 0 };
         }
 
         if (!_wide.TryGetValue(number, out var wide))
         {
-            wide = _wide[number] = new Instruction { Type = _held, Op = Opcode.SExt, Operands = [number] };
-            if (number is Instruction instruction)
-            {
-                PutAfter(instruction, wide);
-            }
-            else
-            {
-                _ofArguments.Add(wide);
-            }
+            wide = _wide[number] = new Instruction { Type = held, Op = Opcode.SExt, Operands = [number] };
+            PutAfterNumber(wide);
+        }
+        else if (wide.Type.IntegerBits != held.Bits && !_otherwise.TryGetValue(number, out wide))
+        {
+            var from = _wide[number];
+            wide = _otherwise[number] = new Instruction { Type = held, Op = held.Bits > from.Type.IntegerBits ? Opcode.SExt : Opcode.Trunc, Operands = [from] };
+            PutAfterNumber(wide);
         }
 
         return wide;
+
+        void PutAfterNumber(Instruction made)
+        {
+            if (number is Instruction instruction)
+            {
+                PutAfter(instruction, made);
+            }
+            else
+            {
+                _ofArguments.Add(made);
+            }
+        }
     }
 
     private void PutAfter(Instruction instruction, Instruction made)
@@ -203,7 +218,22 @@ internal sealed class NumbersHeldWide
         (_after.TryGetValue(instruction, out var others) ? others : _after[instruction] = []).Add(made);
     }
 
-    /// <summary>Has everything that takes a number take the wide one, or its lower bits.</summary>
+    /// <summary>Has the comparisons that can take the wide number do so.</summary>
+    private void CompareWide(Value number)
+    {
+        foreach (var comparison in UsersOf(number).OfType<ICmpInst>())
+        {
+            if (!_compared.Contains(comparison) && IsComparedWide(comparison))
+            {
+                // (the numbers of two loops may be held in two ways, of which the lower 32 bits cost nothing)
+                var held = FunctionLowering.IntegerOf(comparison.Operands.Min(operand => _wide.TryGetValue(operand, out var wide) ? wide.Type.IntegerBits : 64));
+                comparison.Operands = Array.ConvertAll(comparison.Operands, operand => WideOf(operand, held));
+                _compared.Add(comparison);
+            }
+        }
+    }
+
+    /// <summary>Has everything else that takes a number take the wide one, or its lower bits.</summary>
     private void ReplaceUses(Value number, Instruction wide)
     {
         Instruction? lower = null;
@@ -214,7 +244,7 @@ internal sealed class NumbersHeldWide
                 continue;
             }
 
-            if (user.Op == Opcode.SExt && user.Type.IntegerBits == _held.Bits)
+            if (user.Op == Opcode.SExt && user.Type.IntegerBits == wide.Type.IntegerBits)
             {
                 Replace(user, wide);
             }
@@ -222,11 +252,6 @@ internal sealed class NumbersHeldWide
             {
                 user.Operands = [wide];
                 UsersOf(user).ForEach(next => MaskBeforeWidening(next, user, wide));
-            }
-            else if (user is ICmpInst comparison && IsComparedWide(comparison))
-            {
-                comparison.Operands = Array.ConvertAll(comparison.Operands, WideOf);
-                _compared.Add(comparison);
             }
             else if (number is PhiInst or LoadInst)
             {
@@ -249,7 +274,7 @@ internal sealed class NumbersHeldWide
     {
         if (masked is { Op: Opcode.And, Operands: [var one, ConstantInt { ZExtValue: <= int.MaxValue and var mask }] } && one == widened)
         {
-            var lower = new Instruction { Type = _held, Op = Opcode.And, Operands = [number, new ConstantInt { Type = _held, Value = mask }] };
+            var lower = new Instruction { Type = number.Type, Op = Opcode.And, Operands = [number, new ConstantInt { Type = number.Type, Value = mask }] };
             var whole = new Instruction { Type = masked.Type, Op = Opcode.ZExt, Operands = [lower] };
             PutAfter(masked, lower);
             PutAfter(masked, whole);
@@ -259,7 +284,7 @@ internal sealed class NumbersHeldWide
 
     private void Replace(Instruction instruction, Instruction other)
     {
-        foreach (var user in UsersOf(instruction))
+        foreach (var user in UsersOf(instruction).Distinct())
         {
             user.Operands = Array.ConvertAll(user.Operands, operand => operand == instruction ? other : operand);
         }

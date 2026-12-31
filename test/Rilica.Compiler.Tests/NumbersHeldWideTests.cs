@@ -11,7 +11,7 @@ namespace Rilica.Compiler.Tests;
 /// A number of 8 or 16 bits that a loop hands on, and that is widened with its sign each time it is used, is held with 64 bits, or with 32 if
 /// it is loaded from an element of an array: a load widens it.
 /// </summary>
-public class NumbersHeldWideTests
+public unsafe class NumbersHeldWideTests
 {
     private static readonly (int Bits, bool IsElement)[] s_forms = [(8, true), (16, true), (8, false), (16, false)];
 
@@ -266,6 +266,80 @@ public class NumbersHeldWideTests
 
             Assert.Equal(sum, program.Call<long>("run", first, 3L));
         }
+    }
+
+    /// <summary>
+    /// A loop through the elements of an array, whose numbers have 32 bits, and one by a pointer, whose numbers have 64. Both begin with one number,
+    /// and the second compares its own with the first's.
+    /// </summary>
+    [Fact]
+    public void EachLoopHoldsItsNumbersAsItLoadsThem()
+    {
+        using var program = Build("""
+            define i64 @run(ptr %start, i64 %steps) {
+            entry:
+              %first = load i16, ptr %start
+              br label %elements
+            elements:
+              %x = phi i16 [ %first, %entry ], [ %n, %elements ]
+              %sum = phi i64 [ 0, %entry ], [ %added, %elements ]
+              %step = phi i64 [ 0, %entry ], [ %counted, %elements ]
+              %i = sext i16 %x to i64
+              %lower = and i64 %i, 15
+              %at = getelementptr inbounds i16, ptr @next, i64 %lower
+              %n = load i16, ptr %at
+              %three = mul i64 %sum, 3
+              %added = add i64 %three, %i
+              %counted = add i64 %step, 1
+              %ends = icmp eq i64 %counted, %steps
+              br i1 %ends, label %pointers, label %elements
+            pointers:
+              %y = phi i16 [ %first, %elements ], [ %m, %pointers ]
+              %total = phi i64 [ %added, %elements ], [ %more, %pointers ]
+              %turn = phi i64 [ 0, %elements ], [ %turned, %pointers ]
+              %j = sext i16 %y to i64
+              %bits = and i64 %j, 15
+              %entries = getelementptr inbounds i16, ptr @next, i64 %bits
+              %pointer = getelementptr inbounds i8, ptr %entries, i64 0
+              %m = load i16, ptr %pointer
+              %less = icmp slt i16 %y, %x
+              %one = zext i1 %less to i64
+              %five = mul i64 %total, 5
+              %with = add i64 %five, %j
+              %more = add i64 %with, %one
+              %turned = add i64 %turn, 1
+              %last = icmp eq i64 %turned, %steps
+              br i1 %last, label %done, label %pointers
+            done:
+              ret i64 %more
+            }
+            """,
+            isElement: true);
+        foreach (short first in (short[])[0, 1, -1, 7, -128, 127])
+        {
+            foreach (int steps in (int[])[1, 2, 40])
+            {
+                (long sum, short x, short last) = (0, first, first);
+                for (int i = 0; i < steps; i++)
+                {
+                    (sum, last, x) = ((sum * 3) + x, x, s_next[x & 15]);
+                }
+
+                x = first;
+                for (int i = 0; i < steps; i++)
+                {
+                    (sum, x) = ((sum * 5) + x + (x < last ? 1 : 0), s_next[x & 15]);
+                }
+
+                Assert.Equal(sum, program.Call<long>("run", (nint)(&first), (long)steps));
+            }
+        }
+
+        Assert.Equal(0, WidenedAfterwards(program));
+
+        // The first loop's number has 32 bits when its lower bits are taken, and the second's has 64
+        var code = MethodCode.Of(program, "run");
+        Assert.Equal([true, false], code.Index().Where(static at => at.Item == OpCodes.And).Select(at => code[at.Index + 1] == OpCodes.Conv_U8));
     }
 
     /// <summary>Without LLVM's optimizer there are phis that nothing takes, and phis that only take each other's numbers.</summary>
