@@ -178,7 +178,8 @@ Structures, unions, and enumerations are defined directly in the library's names
   the order of the entries and texts such as `c` and `skipped`.
 - **A name that the compiler uses gets a `_` at the end** (`Exports_`). The compiler's own names are listed in
   `ModuleCompiler.IsNameOfCompiler`. `F0` and `Frame64` are known only by their form, because these types are created
-  while functions are compiled.
+  while functions are compiled. The same goes for an enumerator called `value__`, the name of the value in every .NET
+  enumeration.
 
 ## The exports
 

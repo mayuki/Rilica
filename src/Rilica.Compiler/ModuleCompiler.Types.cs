@@ -143,17 +143,18 @@ internal sealed partial class ModuleCompiler
     {
         if (type is DescribedEnum enumeration)
         {
+            const string NameOfValue = "value__";
             var defined = Writer.DefineType(
                 _namespace, name, TypeAttributes.Public | TypeAttributes.Sealed, Writer.GetTypeReference(_systemRuntime, "System", "Enum"));
             defined.Fields.Add(new FieldDef
             {
-                Name = "value__",
+                Name = NameOfValue,
                 Attributes = FieldAttributes.Public | FieldAttributes.SpecialName | FieldAttributes.RTSpecialName,
                 Signature = Signature.Field(Sig(enumeration.Type)),
             });
             foreach (var (member, value) in enumeration.Members)
             {
-                defined.Fields.Add(Literal(member, SigType.ValueType(defined.Handle), ValueOf(enumeration.Type, value)));
+                defined.Fields.Add(Literal(member == NameOfValue ? NameOfValue + "_" : member, SigType.ValueType(defined.Handle), ValueOf(enumeration.Type, value)));
             }
 
             return defined;
