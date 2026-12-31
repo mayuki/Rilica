@@ -9,6 +9,7 @@
 #include "lock.h"
 #include <sched.h>
 #include <sys/mman.h>
+#include <string.h>
 #include <stddef.h>
 
 static void dummy_0()

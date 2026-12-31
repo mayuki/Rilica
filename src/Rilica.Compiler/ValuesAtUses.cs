@@ -20,7 +20,9 @@ namespace Rilica.Compiler;
 /// <para>A pointer that an index is added to stays, as the start of a table in a structure is. AArch64 loads from a pointer and
 /// an index or from a pointer and a constant, and not from all three: what was one instruction became four in LZ4's search for
 /// a match. x64 has such an address, and the loops of LZ4 read and write memory less there as well where the pointer is kept.
-/// </para>
+/// But it is computed at its uses, by one instruction more in each, in a loop that calls often and holds more than the ten registers
+/// that a call keeps: it would be loaded from the stack there, by one instruction too, and what the loop changes went to the stack
+/// with it. The decoder of arithmetic codes in libjpeg-turbo had nine such pointers in registers, and its counters in memory.</para>
 /// <para>The address of an element (<c>&amp;p[i]</c>) that is only loaded from and stored to, as in <c>p[i] += x</c>, is in none of the
 /// instructions if it is held: it is made by one or two of its own. Each access has the pointer and the index otherwise, and the index is
 /// held in the place of the address.</para>
@@ -34,8 +36,13 @@ internal sealed class ValuesAtUses
 
     // What uses each value, once for each time that it does. A use as a function to be called is not among them: such a
     // value stays where it is
-    private readonly Dictionary<Value, List<Instruction>> _users = new(ReferenceEqualityComparer.Instance);
+    private readonly InstructionUsers _users;
     private readonly HashSet<Value> _called = new(ReferenceEqualityComparer.Instance);
+
+    // Scratch space belongs to one pass. A cast can exhaust the search budget with work still on the stack.
+    private Dictionary<int, int>? _lastRead;
+    private Stack<int>? _open;
+    private Dictionary<Instruction, Instruction>? _copiesAt;
 
     // The copies that are put in front of an instruction, and what they stand for
     private readonly Dictionary<Instruction, List<Instruction>> _copies = new(ReferenceEqualityComparer.Instance);
@@ -52,25 +59,27 @@ internal sealed class ValuesAtUses
     private int[] _enteredFor = [];
     private int _casts, _left = 1_000_000;
 
-    private ValuesAtUses(Function function)
+    private ValuesAtUses(Function function, Dominators? dominators = null)
     {
         _function = function;
-        _dominators = new Dominators(function);
+        _users = new InstructionUsers(function);
+        _dominators = dominators ?? new Dominators(function);
         foreach (var instruction in function.Blocks.SelectMany(static block => block.Instructions))
         {
             AddUses(instruction);
-            if (instruction is CallInst call)
+            if (instruction is CallInst { Callee: Instruction callee })
             {
-                _called.Add(call.Callee);
+                _called.Add(callee);
             }
         }
     }
 
-    public static void Run(ModuleCompiler module, Function function)
+    public static void Run(ModuleCompiler module, FunctionControlFlow flow)
     {
+        var function = flow.Function;
         if (module.UsesHostAddresses)
         {
-            new ValuesAtUses(function).Run();
+            new ValuesAtUses(function, flow.Dominators).Run();
         }
     }
 
@@ -84,12 +93,18 @@ internal sealed class ValuesAtUses
             for (int i = block.Instructions.Count - 1; i >= 0; i--)
             {
                 var value = block.Instructions[i];
-                if (_called.Contains(value) || !_users.TryGetValue(value, out var users) || (users is [var only] && only.Parent == block && only is not PhiInst))
+                if (_called.Contains(value) || _users.HasSingleLocalUse(value))
                 {
                     continue;
                 }
 
-                if (IsCheap(value) ? !IsIndexed(value, users) && (value.Op is not (Opcode.PtrToInt or Opcode.IntToPtr) || IsThereAnyway(value, users))
+                bool cheap = IsCheap(value);
+                if ((!cheap && value is not GetElementPtrInst) || _users.Get(value) is not { } users)
+                {
+                    continue;
+                }
+
+                if (cheap ? IsIndexed(value, users) ? IsHeldOverCalls(value, users) : value.Op is not (Opcode.PtrToInt or Opcode.IntToPtr) || IsThereAnyway(value, users)
                     : value is GetElementPtrInst element && IsPartOfAll(element, users) && LeavesRegisters(users) && IsThereAnyway(value, users))
                 {
                     CopyToUses(value, users);
@@ -102,9 +117,11 @@ internal sealed class ValuesAtUses
             return;
         }
 
+        var code = new List<Instruction>();
         foreach (var block in _function.Blocks)
         {
-            var code = new List<Instruction>(block.Instructions.Count);
+            code.Clear();
+            code.EnsureCapacity(block.Instructions.Count);
             foreach (var instruction in block.Instructions)
             {
                 if (!_replaced.Contains(instruction))
@@ -121,8 +138,10 @@ internal sealed class ValuesAtUses
     private void CopyToUses(Instruction value, List<Instruction> users)
     {
         // One for each place: what several phis take from the same block is computed there once
-        var copies = new Dictionary<Instruction, Instruction>(ReferenceEqualityComparer.Instance);
-        foreach (var user in users.Distinct().ToArray())
+        var copies = _copiesAt ??= new Dictionary<Instruction, Instruction>(ReferenceEqualityComparer.Instance);
+        copies.Clear();
+        ReadOnlySpan<Instruction> distinct = users.Count == 1 ? [users[0]] : users.Distinct().ToArray();
+        foreach (var user in distinct)
         {
             Value[] operands = [.. user.Operands];
             for (int i = 0; i < operands.Length; i++)
@@ -149,10 +168,7 @@ internal sealed class ValuesAtUses
         _replaced.Add(value);
         foreach (var operand in value.Operands)
         {
-            if (_users.TryGetValue(operand, out var others))
-            {
-                others.Remove(value);
-            }
+            _users.Get(operand)?.Remove(value);
         }
     }
 
@@ -186,12 +202,14 @@ internal sealed class ValuesAtUses
         }
 
         // Where the others read it, and all blocks that are entered with it for them
-        var lastRead = new Dictionary<int, int>();
-        var open = new Stack<int>();
+        var lastRead = _lastRead ??= [];
+        var open = _open ??= new Stack<int>();
+        lastRead.Clear();
+        open.Clear();
         var predecessors = _predecessors ??= FindPredecessors();
         _casts++;
         int definedIn = (from as Instruction)?.Parent.Index ?? 0;
-        foreach (var other in (_users.GetValueOrDefault(from) ?? []).Distinct())
+        foreach (var other in (_users.Get(from) ?? []).Distinct())
         {
             // (the address of an element reads its pointer wherever it is computed: in a loop it is needed for the next turn)
             if (other == step && cast is not GetElementPtrInst)
@@ -261,16 +279,79 @@ internal sealed class ValuesAtUses
         return users.TrueForAll(user => _held[user.Parent.Index] <= MostHeld);
     }
 
-    /// <summary>By the block: how many numbers and pointers it is entered with.</summary>
-    internal static int[] HeldInto(Function function) => new ValuesAtUses(function).CountHeld();
+    /// <summary>By the block: whether it is in a loop whose calls leave no register for the tables in structures; null for one in no loop.</summary>
+    private bool?[]? _isFull;
 
-    private int[] CountHeld()
+    /// <summary>
+    /// Whether a pointer that an index is added to would be in memory over the calls of the loops that use it, and is a constant away
+    /// from one that is held there for others, or that several such pointers are computed from: one is held in the place of all then.
+    /// </summary>
+    private bool IsHeldOverCalls(Instruction address, List<Instruction> users)
     {
-        int[] held = new int[_function.Blocks.Count];
+        _isFull ??= FindFullLoops();
+        return IsInFullLoop(users) && (IsThereAnyway(address, users) || _users.Get(address.Operands[0])!.Exists(other =>
+            --_left >= 0 && other != address && other is GetElementPtrInst near && IsNear(near) && _users.Get(near) is { } others && IsInFullLoop(others)));
+
+        bool IsInFullLoop(List<Instruction> users) =>
+            users.Exists(user => _isFull[user.Parent.Index] is true) && users.TrueForAll(user => _isFull[user.Parent.Index] is not false);
+    }
+
+    private bool?[] FindFullLoops()
+    {
+        int[] held = _held ??= CountHeld();
+        double[] frequencies = BlockFrequencies.Of(_function, _dominators);
+        var loops = _dominators.Loops();
+        var around = new List<int>?[held.Length];
+        for (int loop = 0; loop < loops.Count; loop++)
+        {
+            foreach (int block in loops[loop].Blocks)
+            {
+                (around[block] ??= []).Add(loop);
+            }
+        }
+
+        // The count of what is held has no addresses that are copied to their uses, so those that would stay come to it
+        int[] tables = new int[loops.Count];
+        foreach (var address in _function.Blocks.SelectMany(static block => block.Instructions))
+        {
+            if (address is GetElementPtrInst near && IsNear(near) && _users.Get(near) is { } users && IsIndexed(near, users))
+            {
+                foreach (int loop in users.SelectMany(user => around[user.Parent.Index] ?? []).Distinct())
+                {
+                    tables[loop] += loops[loop].Blocks.Contains(near.Parent.Index) ? 0 : 1;
+                }
+            }
+        }
+
+        // (a loop comes after those around it: in one without calls, what they hold may still have a register)
+        bool?[] isFull = new bool?[held.Length];
+        for (int loop = 0; loop < loops.Count; loop++)
+        {
+            var (header, _, blocks) = loops[loop];
+            var calls = TablesBeforeLoops.CallsOf(_function, header, blocks, frequencies);
+            bool isLoopFull = calls.Any(block => held[block] + tables[loop] > TablesBeforeLoops.MostOverCalls);
+            foreach (int block in blocks)
+            {
+                isFull[block] = isLoopFull || (calls.Count > 0 && isFull[block] is true);
+            }
+        }
+
+        return isFull;
+    }
+
+    /// <summary>By the block: how many numbers and pointers it is entered with.</summary>
+    internal static int[] HeldInto(Function function) => CountHeld(function, Dominators.SuccessorsOf(function));
+
+    private int[] CountHeld() => CountHeld(_function, _dominators.Successors);
+
+    // Counting live values needs neither the map of instruction users nor the set of callees.
+    private static int[] CountHeld(Function function, int[][] successors)
+    {
+        int[] held = new int[function.Blocks.Count];
         var numbers = new Dictionary<Value, int>(ReferenceEqualityComparer.Instance);
         List<int> definedIn = [];
         List<List<int>?> readIn = [];
-        foreach (var block in _function.Blocks)
+        foreach (var block in function.Blocks)
         {
             foreach (var instruction in block.Instructions)
             {
@@ -301,7 +382,7 @@ internal sealed class ValuesAtUses
             }
         }
 
-        var live = new Liveness(_dominators.Successors, [.. definedIn], [.. readIn]);
+        var live = new Liveness(successors, [.. definedIn], [.. readIn]);
         for (int number = 0; number < definedIn.Count; number++)
         {
             foreach (int block in live.BlocksOf(number))
@@ -425,12 +506,7 @@ internal sealed class ValuesAtUses
         {
             if (operand is Instruction or Argument)
             {
-                if (!_users.TryGetValue(operand, out var users))
-                {
-                    _users[operand] = users = [];
-                }
-
-                users.Add(user);
+                _users.Add(operand, user);
             }
         }
     }

@@ -94,7 +94,7 @@ internal sealed partial class ModuleCompiler
         var called = calls.Select(static call => call.Signature).ToHashSet();
         foreach (var (export, _) in _exportMethods)
         {
-            var (target, signature) = (export.Target, Lower(export.Target.Type));
+            var (target, signature) = (export.Function, Lower(export.Function.Type));
             if (IsStart(export) || IsMain(export) || ReferenceEquals(signature, s_noSignature) || !called.Contains(signature))
             {
                 continue;

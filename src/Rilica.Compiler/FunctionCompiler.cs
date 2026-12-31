@@ -78,6 +78,22 @@ internal sealed partial class FunctionCompiler
         _function = function;
         _type = module.Lowered(function.FunctionType);
 
+        int count = NumberInstructions(function);
+        _uses = new int[count];
+        _marks = module.WritesLines ? [] : null;
+        _addressBase = new Value?[count];
+        _displacement = new long[count];
+        _omittedConstant = new long[count];
+        FindJumps();
+        FindMachineStack();
+    }
+
+    /// <summary>
+    /// Assigns dense IDs for one pass. Renumber after changing the set of instructions
+    /// and before allocating the next pass's tables. Moving an instruction preserves its ID.
+    /// </summary>
+    internal static int NumberInstructions(Function function)
+    {
         int count = 0;
         foreach (var block in function.Blocks)
         {
@@ -87,13 +103,7 @@ internal sealed partial class FunctionCompiler
             }
         }
 
-        _uses = new int[count];
-        _marks = module.WritesLines ? [] : null;
-        _addressBase = new Value?[count];
-        _displacement = new long[count];
-        _omittedConstant = new long[count];
-        FindJumps();
-        FindMachineStack();
+        return count;
     }
 
     private int VarArgsParameter => _type.Params.Length;
@@ -245,37 +255,35 @@ internal sealed partial class FunctionCompiler
         int end = _il.Count;
         EmitPrologue();
         int moved = _il.Count - end;
-        byte[]? locals = null, partLocals = null;
-        if (_locals.Count > 0)
+        var types = new SigType[_locals.Count];
+        for (int i = 0; i < types.Length; i++)
         {
-            var types = new SigType[_locals.Count];
-            for (int i = 0; i < types.Length; i++)
-            {
-                types[i] = i == _frameVariable ? SigType.ValueType(_module.FrameType(FrameVariableSize)) : _module.Sig(_locals[i]);
-            }
-
-            locals = Signature.Locals(types);
-
-            if (_frameVariable >= 0)
-            {
-                _module.NoteFrame(FrameVariableSize);
-            }
-
-            // (the parts are given the frame's address, and have none of their own: it is the last local, which only
-            // the prologue has asked for)
-            partLocals = IsSplit && _frameVariable >= 0 ? Signature.Locals(types[..^1]) : locals;
+            types[i] = i == _frameVariable ? SigType.ValueType(_module.FrameType(FrameVariableSize)) : _module.Sig(_locals[i]);
         }
 
-        // Every method of the function has all its locals: a value has the same local in each
+        if (_frameVariable >= 0)
+        {
+            _module.NoteFrame(FrameVariableSize);
+        }
+
         foreach (var made in IsSplit ? _parts.Select(part => (part.Method ?? method, part.Il)) : [(method, _il)])
         {
+            // A value has the same local in every method of the function until here. A part has only those that its code names: the JIT
+            // inlines no method that has very many. (The frame is not among them: the parts are given its address)
             var (definition, il) = made;
-            bool isPart = definition != method;
+            var own = types;
+            if (definition != method)
+            {
+                int[] used = [.. il.Locals()];
+                il.RenumberLocals(used);
+                own = Array.ConvertAll(used, local => types[local]);
+            }
+
             definition.Body = il.Assemble();
             definition.InitLocals = _keptOffsets is not null;
             definition.SequencePoints = SequencePointsOf(definition.Body);
-            definition.LocalsSignature = isPart ? partLocals : locals;
-            definition.LocalCount = isPart && _frameVariable >= 0 ? _locals.Count - 1 : _locals.Count;
+            definition.LocalsSignature = own.Length > 0 ? Signature.Locals(own) : null;
+            definition.LocalCount = own.Length;
         }
 
         PlanNext(method, blocksEnd, moved);
@@ -339,10 +347,13 @@ internal sealed partial class FunctionCompiler
                     continue;
                 }
 
-                // (every landing pad that nothing has made ordinary code of, and with it the exceptions that come to it)
+                // (for the one target that has them the linker has made ordinary code of these: Unwinding)
                 if (instruction.Op is Opcode.LandingPad or Opcode.Resume)
                 {
-                    Report($"the instruction '{(instruction.Op == Opcode.Resume ? "resume" : "landingpad")}' is not supported", instruction);
+                    Report(
+                        $"the instruction '{(instruction.Op == Opcode.Resume ? "resume" : "landingpad")}' is not supported: "
+                        + "functions that exceptions pass or that catch them are compiled for aarch64-unknown-linux-musl only",
+                        instruction);
                     continue;
                 }
 
@@ -411,6 +422,8 @@ internal sealed partial class FunctionCompiler
                         _uses[callee.Id]++;
                     }
 
+                    // (a landing pad may have a function called to say whether it takes what came)
+                    _callsOut |= call.IntrinsicName == Unwinding.Landed;
                     if (IsRealCall(call))
                     {
                         _callsOut = true;
@@ -1598,6 +1611,12 @@ internal sealed partial class FunctionCompiler
         if (!branch.IsConditional)
         {
             EmitEdge(block, branch.TrueTarget);
+            return;
+        }
+
+        if (branch.IsOfLanding)
+        {
+            EmitLanding(branch, (CallInst)branch.Operands[0]);
             return;
         }
 

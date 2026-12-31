@@ -565,7 +565,7 @@ internal sealed partial class FunctionCompiler
             {
                 Name = $"{method.Name}${number}",
                 Attributes = MethodAttributes.Assembly | MethodAttributes.Static | MethodAttributes.HideBySig,
-                ImplAttributes = MethodImplAttributes.IL | MethodImplAttributes.Managed | MethodImplAttributes.NoInlining,
+                ImplAttributes = MethodImplAttributes.IL | MethodImplAttributes.Managed,
                 Signature = Signature.Method(SigType.Int32, types),
             });
         }
@@ -574,7 +574,7 @@ internal sealed partial class FunctionCompiler
         _restsHeld = 0;
         var end = _il.DefineLabel();
         bool returns = false;
-        for (int number = 1; number < _parts.Length; number++)
+        foreach (int number in InlineParts())
         {
             var part = _parts[number];
             _il.MarkLabel(part.Call);
@@ -700,6 +700,28 @@ internal sealed partial class FunctionCompiler
     }
 
     /// <summary>
+    /// Tells the JIT which parts to inline into the function's method again: those that run most often, as many as the function may have in one
+    /// method (<see cref="MethodLimits.InlinedParts"/>), or none (<see cref="MethodPlan.InlinesParts"/>). Returns the parts in the order in which they are to be called. The JIT inlines the calls in
+    /// the order of the code until the method has as many locals as it tracks, so those that run most often come first.
+    /// </summary>
+    private int[] InlineParts()
+    {
+        var limits = _module.Options.MethodLimits;
+        var numbers = Enumerable.Range(1, _parts.Length - 1);
+        int[] order = [.. _plan!.InlinesParts ? numbers.OrderByDescending(number => _plan.Frequencies[_parts[number].Entry!.Index]) : numbers];
+        var together = _il.Measure();
+        foreach (int number in order)
+        {
+            var with = together + _parts[number].Il.Measure();
+            bool isInlined = _plan.InlinesParts && MethodPlan.ShareOf(limits, with, with.Instructions * _plan.BytesPerInstruction) <= limits.InlinedParts;
+            _parts[number].Method!.ImplAttributes |= isInlined ? MethodImplAttributes.AggressiveInlining : MethodImplAttributes.NoInlining;
+            together = isInlined ? with : together;
+        }
+
+        return order;
+    }
+
+    /// <summary>
     /// Looks at the methods that were made, and says how to compile the function again where one of them is past
     /// what the JIT optimizes (<see cref="NextPlan"/>).
     /// </summary>
@@ -733,7 +755,7 @@ internal sealed partial class FunctionCompiler
             long wide = _locals.Sum(static type => (long)(CilTypes.SizeOf(type) / 8) - 1);
             NextPlan = MethodPlan.Make(
                 _function, costs, (double)method.Body.Code.Length / Math.Max(whole.Instructions, 1), limits, share: 0.95,
-                reserve: 16 + (8 * (_locals.Count + wide + 32)), ownsAllocas: _module.UsesHostAddresses);
+                reserve: 16 + (8 * (_locals.Count + wide + 32)), ownsAllocas: _module.UsesHostAddresses, _module.IsRecursive(_function));
             return;
         }
 
@@ -753,7 +775,7 @@ internal sealed partial class FunctionCompiler
         _module.Writer.DropLateMethods(_parts.Length - 1);
         double share = Math.Min(_plan.Share / most, _plan.Share - 0.05);
         NextPlan = (share > 0.25
-            ? MethodPlan.Make(_function, _plan.Costs, _plan.BytesPerInstruction, limits, share, _plan.Reserve, _plan.OwnsAllocas)
+            ? MethodPlan.Make(_function, _plan.Costs, _plan.BytesPerInstruction, limits, share, _plan.Reserve, _plan.OwnsAllocas, isRecursive: !_plan.InlinesParts)
             : null) ?? MethodPlan.Whole;
     }
 }

@@ -212,20 +212,15 @@ public sealed class NamedPipeTests : IDisposable
             make.WaitForExit();
         }
 
-        var program = LinuxProgram.BuildWithLibc(source, model);
+        using var program = LinuxProgram.BuildWithLibc(source, model);
         program.Host.RootDirectory = _directory;
         int code = -1;
         Exception? error = null;
         var thread = new Thread(() => error = Record.Exception(() => code = program.Run()), 8 << 20) { IsBackground = true };
         thread.Start();
-
-        // (a program that still waits keeps its memory: it may go on when the test is over)
         Assert.True(thread.Join(TimeSpan.FromSeconds(30)), $"The program does not end. It said: {program.Output}");
-        using (program)
-        {
-            Assert.Null(error);
-            Assert.Equal((output, "", 0), (program.Output, program.Error, code));
-            Assert.Empty(program.Logged);
-        }
+        Assert.Null(error);
+        Assert.Equal((output, "", 0), (program.Output, program.Error, code));
+        Assert.Empty(program.Logged);
     }
 }

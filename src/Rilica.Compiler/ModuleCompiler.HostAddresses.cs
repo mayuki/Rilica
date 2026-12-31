@@ -114,7 +114,7 @@ internal sealed partial class ModuleCompiler
     public bool KeepsCompilerBarriers => HasThreads;
 
     /// <summary>What a program is started by: what <c>crt1-reactor.o</c> has, and the start of the host's calls.</summary>
-    private const string InitializeName = "_initialize", StartName = "Start";
+    private const string InitializeName = ProgramTargets.StartOfLibrary, StartName = "Start";
 
     private bool IsStart(FunctionExport export) => Options.Start is not null && export.Name == InitializeName;
 

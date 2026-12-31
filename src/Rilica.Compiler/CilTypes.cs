@@ -28,6 +28,12 @@ internal enum CilType : byte
     /// </summary>
     Frame,
 
+    /// <summary>
+    /// An exception of the program's language, as the runtime's object (<see cref="ModuleCompiler.UnwindExceptionType"/>). It is
+    /// for the local that holds one that was caught.
+    /// </summary>
+    Exception,
+
     // A vector, as System.Runtime.Intrinsics.Vector128<T>, Vector256<T> or Vector512<T>: the width, then what its
     // elements are (Lane), in that order, so that the number of a type says both (CilTypes.Vector)
     V128U8 = CilTypes.FirstVector,

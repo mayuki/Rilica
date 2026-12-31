@@ -8,19 +8,15 @@ namespace Rilica.Compiler;
 /// </summary>
 internal sealed class Dominators
 {
+    private IReadOnlyList<(int Header, IReadOnlyList<int> Latches, IReadOnlySet<int> Blocks)>? _loops;
     private readonly int[] _numberOf;
     private readonly int[] _of;
     private readonly List<int>[] _predecessors;
 
     public Dominators(Function function)
     {
-        var blocks = function.Blocks;
-        int count = blocks.Count;
-        Successors = new int[count][];
-        for (int b = 0; b < count; b++)
-        {
-            Successors[b] = [.. SuccessorsOf(blocks[b].Terminator).Select(static s => s.Index).Distinct()];
-        }
+        int count = function.Blocks.Count;
+        Successors = SuccessorsOf(function);
 
         var order = new List<int>(count);
         _numberOf = new int[count];
@@ -140,12 +136,23 @@ internal sealed class Dominators
     /// The loops that are entered by one block alone, by that: the blocks that lead back to it, and all from which one of those
     /// is reached without it.
     /// </summary>
-    public IEnumerable<(int Header, IReadOnlyList<int> Latches, IReadOnlySet<int> Blocks)> Loops()
+    public IReadOnlyList<(int Header, IReadOnlyList<int> Latches, IReadOnlySet<int> Blocks)> Loops() =>
+        _loops ??= FindLoops().ToArray();
+
+    private IEnumerable<(int Header, IReadOnlyList<int> Latches, IReadOnlySet<int> Blocks)> FindLoops()
     {
         foreach (int header in Order)
         {
-            var latches = _predecessors[header].FindAll(b => IsDominatedBy(b, header));
-            if (latches.Count == 0)
+            List<int>? latches = null;
+            foreach (int predecessor in _predecessors[header])
+            {
+                if (IsDominatedBy(predecessor, header))
+                {
+                    (latches ??= []).Add(predecessor);
+                }
+            }
+
+            if (latches is null)
             {
                 continue;
             }
@@ -156,7 +163,10 @@ internal sealed class Dominators
             {
                 if (blocks.Add(block))
                 {
-                    _predecessors[block].ForEach(next.Push);
+                    foreach (int predecessor in _predecessors[block])
+                    {
+                        next.Push(predecessor);
+                    }
                 }
             }
 
@@ -186,6 +196,25 @@ internal sealed class Dominators
         }
 
         return false;
+    }
+
+    // Liveness also uses these edges and can skip the dominator tree.
+    internal static int[][] SuccessorsOf(Function function)
+    {
+        var successors = new int[function.Blocks.Count][];
+        for (int b = 0; b < successors.Length; b++)
+        {
+            var terminator = function.Blocks[b].Terminator;
+            successors[b] = terminator switch
+            {
+                BranchInst { TrueTarget.Index: var first, FalseTarget.Index: var second } when first != second => [first, second],
+                BranchInst branch => [branch.TrueTarget.Index],
+                SwitchInst or IndirectBrInst => [.. SuccessorsOf(terminator).Select(static target => target.Index).Distinct()],
+                _ => [],
+            };
+        }
+
+        return successors;
     }
 
     internal static IEnumerable<BasicBlock> SuccessorsOf(Instruction terminator) => terminator switch

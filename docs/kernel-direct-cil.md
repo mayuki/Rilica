@@ -1,3 +1,5 @@
+<!-- Documentation style guide: see docs/Guidelines.md (Documentation / Writing style). -->
+
 # The kernel straight to CIL: Research & Design
 
 > This is a copy of `docs/kernel-direct-cil.md` of [mayuki/Rulidot](https://github.com/mayuki/Rulidot) with its
@@ -5,6 +7,10 @@
 > [`7f3b2cc`](https://github.com/mayuki/Rulidot/tree/7f3b2cce771413cefd9b3ca4b6a516c9822ebd15), or, where it
 > says upstream's, of [pithings/unkernel](https://github.com/pithings/unkernel) at commit
 > [`8a09fc1`](https://github.com/pithings/unkernel/tree/8a09fc177abc18a8b5b92dba0ddb2f1ee2a0ae2f).
+>
+> The study precedes the implementation: where it says that nothing is built, that was true when it was written. Rilica
+> is what was built from it. [design.md](design.md) describes the result, and [kernel.md](kernel.md) the kernels built
+> with it.
 
 Rulidot's kernel is built as upstream unkernel builds it, as a WebAssembly module, and Rulidot compiles that module to
 CIL ([architecture.md](https://github.com/mayuki/Rulidot/blob/7f3b2cce771413cefd9b3ca4b6a516c9822ebd15/docs/architecture.md), Wasm-to-CIL compiler). This document asks what it would take to leave

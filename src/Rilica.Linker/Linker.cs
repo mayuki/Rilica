@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Globalization;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Rilica.IR;
@@ -117,7 +118,7 @@ public sealed class Linker
     private readonly LinkOptions _options;
     private readonly ILogger _logger;
     private readonly List<Module> _modules = [];
-    private readonly List<List<Module>> _archives = [];
+    private readonly List<ArchiveCandidate> _archiveMembers = [];
     private readonly HashSet<Module> _members = [];
 
     /// <summary>For the assembly of a module that is a module of its own here, the one that it is a part of.</summary>
@@ -126,6 +127,13 @@ public sealed class Linker
 
     /// <summary>The declarations that have a definition of their own (<see cref="BoundMachineCode.Declarations"/>).</summary>
     private IReadOnlyDictionary<Function, Function> _bound = new Dictionary<Function, Function>();
+
+    /// <summary>The first module that has functions with landing pads, or null.</summary>
+    private Module? _landing;
+
+    /// <summary>Whether the program throws exceptions of its language, and what the host calls in the place of its exports then.</summary>
+    private bool _throws;
+    private readonly Dictionary<Function, Function> _entries = new(ReferenceEqualityComparer.Instance);
 
     /// <summary>What was named since the archives were last looked through for it (<see cref="ExtractArchiveMembers"/>).</summary>
     private readonly HashSet<string> _named = new(StringComparer.Ordinal);
@@ -157,6 +165,11 @@ public sealed class Linker
         {
             throw new LinkException(
                 $"{module.Name} is for a program that is linked with --address-model {ModelOf(module).ToString()!.ToLowerInvariant()}, and this one is not");
+        }
+
+        if (ProgramTargets.Of(module.TargetTriple) == ProgramTarget.AArch64Linux && Landings.Run(module))
+        {
+            _landing ??= module;
         }
 
         AddAssemblyAliases(module);
@@ -245,7 +258,52 @@ public sealed class Linker
     /// than the program's is as if it were not there, and one that is for the program's comes before those that are for any.
     /// </summary>
     public void AddArchive(IEnumerable<Module> members) =>
-        _archives.Add([.. members.Where(IsForThisModel).OrderBy(static member => ModelOf(member) is null)]);
+        AddIndexedArchive(members.Select(static module => new ArchiveCandidate(module)));
+
+    /// <summary>The linker can select a member from its definitions and address model alone.</summary>
+    public sealed class ArchiveCandidate
+    {
+        private readonly Func<Module>? _read;
+        private Module? _module;
+
+        public ArchiveCandidate(Module module)
+        {
+            _module = module;
+            Model = ModelOf(module);
+            Definitions = DefinitionsOf(module);
+        }
+
+        /// <summary>Supply metadata recorded from the same module and reader options, in archive order.</summary>
+        public ArchiveCandidate(AddressModel? model, IReadOnlyList<string> definitions, Func<Module> read)
+        {
+            Model = model;
+            Definitions = definitions;
+            _read = read;
+        }
+
+        public AddressModel? Model { get; }
+        public IEnumerable<string> Definitions { get; }
+        public bool IsLoaded => _module is not null;
+
+        internal Module Load() => _module ??= _read!();
+    }
+
+    private static IEnumerable<string> DefinitionsOf(Module module)
+    {
+        var values = module.AssemblyPart is { } part ? AllValues(module).Concat(AllValues(part)) : AllValues(module);
+        foreach (var value in values)
+        {
+            if (IsSymbol(value) && !value.IsDeclaration && value.Linkage != Linkage.AvailableExternally)
+            {
+                yield return value.Name!;
+            }
+        }
+    }
+
+    /// <summary>Keep archive order within each group of candidates, including those with the same file name.</summary>
+    public void AddIndexedArchive(IEnumerable<ArchiveCandidate> members) =>
+        _archiveMembers.AddRange(members.Where(m => m.Model is null || m.Model == _options.AddressModel)
+            .OrderBy(static m => m.Model is null));
 
     public LinkedProgram Link()
     {
@@ -256,6 +314,7 @@ public sealed class Linker
         ExtractArchiveMembers();
         var target = Target();
         AddJumps();
+        AddUnwinder(target);
         AddConstructors();
         var definitions = Resolve();
         if (BindMachineCode())
@@ -263,6 +322,7 @@ public sealed class Linker
             definitions = Resolve();
         }
 
+        GuardEntries(target, definitions);
         var targets = ResolveFunctions(out var imports);
 
         var chunks = CollectChunks();
@@ -566,19 +626,16 @@ public sealed class Linker
 
     private void ExtractArchiveMembers()
     {
-        var members = _archives.SelectMany(static a => a).ToList();
+        var members = _archiveMembers;
 
         // A name that members of two archives define is taken from the first of them, whichever member asks for it
         // and wherever that one is: a library that is put before another replaces what it defines of the other's
         var first = new Dictionary<string, int>(StringComparer.Ordinal);
         for (int i = 0; i < members.Count; i++)
         {
-            foreach (var value in ValuesOf(members[i]))
+            foreach (string name in members[i].Definitions)
             {
-                if (IsSymbol(value) && !value.IsDeclaration && value.Linkage != Linkage.AvailableExternally)
-                {
-                    first.TryAdd(value.Name!, i);
-                }
+                first.TryAdd(name, i);
             }
         }
 
@@ -603,43 +660,74 @@ public sealed class Linker
             }
 
             _named.Clear();
-            if (names.TryDequeue(out string? next, out int index) && IsWanted(members[index], _symbols[next]) && _members.Add(members[index]))
+            if (names.TryDequeue(out string? next, out int index) && IsWanted(members[index], _symbols[next]))
             {
-                Add(members[index]);
+                var module = members[index].Load();
+                if (_members.Add(module))
+                {
+                    Add(module);
+                }
             }
         }
         while (names.Count > 0 || _named.Count > 0);
 
-        bool IsWanted(Module member, Symbol symbol) =>
+        bool IsWanted(ArchiveCandidate member, Symbol symbol) =>
             symbol.Definition is null ? symbol.IsNeeded : (symbol.IsReferenced || symbol.IsNeeded) && TakesThePlaceOf(member, symbol);
-
-        // (what the assembly in a member defines is the member's too)
-        static IEnumerable<GlobalValue> ValuesOf(Module member) =>
-            member.AssemblyPart is { } part ? AllValues(member).Concat(AllValues(part)) : AllValues(member);
 
         // Of a member that is for the program's address model, what another member defines weakly does not keep it out:
         // which of the two was asked for first, that one for something else, would decide otherwise
-        bool TakesThePlaceOf(Module member, Symbol symbol) =>
+        bool TakesThePlaceOf(ArchiveCandidate member, Symbol symbol) =>
             symbol.IsWeak && _wholes.GetValueOrDefault(symbol.Definition!.Parent, symbol.Definition.Parent) is var other &&
-            _members.Contains(other) && ModelOf(member) is not null && ModelOf(other) is null;
+            _members.Contains(other) && member.Model is not null && ModelOf(other) is null;
     }
 
     // ---- Constructors ----
 
     /// <summary>
     /// Makes <see cref="CallConstructorsSymbol"/>: a function that calls what the modules list in
-    /// <c>llvm.global_ctors</c> (C's <c>constructor</c> attribute, the initializers of C++'s static objects), by
-    /// priority and then in the order of the link. A linker of objects makes this function too, since only it sees
-    /// every module's list; nothing calls it but the program (its C library's start) or the host.
+    /// <c>llvm.global_ctors</c> (C's <c>constructor</c> attribute, the initializers of C++'s static objects) or put into the
+    /// section that these become in an object (<see cref="PriorityOfSection"/>), by priority and then in the order of the
+    /// link. A linker of objects makes this function too, since only it sees every module's list; nothing calls it but the
+    /// program (its C library's start) or the host.
     /// </summary>
     private void AddConstructors()
     {
         var constructors = new List<(ulong Priority, Function Function)>();
         int destructors = 0;
+        var notCalled = new SortedSet<string>(StringComparer.Ordinal);
         foreach (var module in _modules)
         {
             foreach (var variable in module.Globals)
             {
+                if (PriorityOfSection(variable) is { } priorityOfSection)
+                {
+                    // (linkonce data that lost to another of its name is dropped)
+                    if (variable.Linkage is Linkage.LinkOnceAny or Linkage.LinkOnceODR && _symbols[variable.Name!].Definition != variable)
+                    {
+                        continue;
+                    }
+
+                    foreach (var entry in variable.Initializer is ConstantAggregate several ? several.Elements : [variable.Initializer!])
+                    {
+                        if (entry is Function function)
+                        {
+                            constructors.Add((priorityOfSection, function));
+                        }
+                        else if (entry is not (ConstantNull or ConstantZero))
+                        {
+                            throw new LinkException($"{module.Name}: '{variable.Name}' is in the section {variable.Section} and names no function that is to run at the start");
+                        }
+                    }
+
+                    continue;
+                }
+
+                if (IsInSectionThatIsNotCalled(variable))
+                {
+                    notCalled.Add(variable.Section!);
+                    continue;
+                }
+
                 if (variable.Linkage != Linkage.Appending || variable.Initializer is not ConstantAggregate list)
                 {
                     continue;
@@ -675,6 +763,11 @@ public sealed class Linker
             // (clang makes these of C's destructor attribute alone: C++ registers its destructors with __cxa_atexit)
             _logger.LogWarning(
                 "{Count} function(s) of llvm.global_dtors (C's destructor attribute) are not called when the program ends: this is not supported", destructors);
+        }
+
+        foreach (string section in notCalled)
+        {
+            _logger.LogWarning("The functions that variables in the section {Section} name are not called when the program starts or ends: this is not supported", section);
         }
 
         _symbols.TryGetValue(CallConstructorsSymbol, out var symbol);
@@ -730,6 +823,37 @@ public sealed class Linker
         Add(made);
     }
 
+    /// <summary>
+    /// The priority of the constructors that a variable in <c>.init_array</c> names, or null for any other variable. Natively
+    /// the startup code calls the functions in that section, and Rust has no other way to declare a constructor.
+    /// </summary>
+    private ulong? PriorityOfSection(GlobalVariable variable)
+    {
+        const ulong Usual = 65535;
+        return !IsInSection(variable, Constructors) ? null
+            : variable.Section!.Length == Constructors.Length ? Usual
+            : ulong.TryParse(variable.Section.AsSpan(Constructors.Length + 1), NumberStyles.None, CultureInfo.InvariantCulture, out ulong priority) ? priority
+            : null;
+    }
+
+    private const string Constructors = ".init_array";
+
+    /// <summary>
+    /// Whether a variable is in another of the sections whose functions a native program calls when it starts or ends, or in
+    /// <c>.init_array</c> with a suffix that is no priority.
+    /// </summary>
+    private bool IsInSectionThatIsNotCalled(GlobalVariable variable) =>
+        PriorityOfSection(variable) is null &&
+        SectionsOfStartAndEnd.Any(name => IsInSection(variable, name));
+
+    private static readonly string[] SectionsOfStartAndEnd = [Constructors, ".preinit_array", ".fini_array", ".ctors", ".dtors"];
+
+    /// <summary>Whether the program has a variable in a section NAME or NAME.SUFFIX.</summary>
+    /// <remarks>With a linker script the program finds the section by symbols of the script, and calls the functions itself.</remarks>
+    private bool IsInSection(GlobalVariable variable, string name) =>
+        _options.Script is null && variable is { IsDeclaration: false, Linkage: not Linkage.AvailableExternally, Section: { } section } &&
+        section.StartsWith(name, StringComparison.Ordinal) && (section.Length == name.Length || section[name.Length] == '.');
+
     // ---- Jumps ----
 
     /// <summary>
@@ -770,6 +894,98 @@ public sealed class Linker
         if (made is not null)
         {
             Add(made);
+        }
+    }
+
+    // ---- Exceptions ----
+
+    /// <summary>
+    /// Makes the functions by which exceptions of the program's language are thrown and taken (<see cref="Unwinder"/>): those
+    /// that the program refers to, not only weakly, and that nothing of it defines.
+    /// </summary>
+    private void AddUnwinder(ProgramTarget target)
+    {
+        // (elsewhere the registers that a pad is entered with have other numbers, or none: nothing is compiled there that throws)
+        if (target != ProgramTarget.AArch64Linux)
+        {
+            return;
+        }
+
+        Module? made = null;
+        foreach (string name in Unwinder.Names)
+        {
+            if (!_symbols.TryGetValue(name, out var symbol))
+            {
+                continue;
+            }
+
+            if (symbol.Definition is not null)
+            {
+                // One that walks the frames of a machine's stack finds none here, and would say of each exception that nobody
+                // takes it
+                if (_landing is not null)
+                {
+                    throw new LinkException(
+                        $"{symbol.Definition.Parent.Name} defines '{name}', and functions of {_landing.Name} catch exceptions, for which Rilica makes that function: "
+                        + "the library that has it (libunwind, libgcc_eh) is to be left out of the link");
+                }
+
+                continue;
+            }
+
+            if (symbol.IsNeeded)
+            {
+                var first = _modules[0];
+                made ??= new Module { Name = Unwinder.ModuleName, TargetTriple = first.TargetTriple, DataLayout = first.DataLayout, PointerType = first.PointerType };
+                made.Add(Unwinder.Make(name, first.PointerType));
+                _throws |= Unwinder.Throws(name);
+            }
+        }
+
+        if (made is not null)
+        {
+            Add(made);
+        }
+    }
+
+    /// <summary>
+    /// Has no exception get out of a program that throws any: the host calls functions that have a landing pad
+    /// (<see cref="EntryGuards"/>). Once it is known what every name is.
+    /// </summary>
+    private void GuardEntries(ProgramTarget target, Dictionary<string, GlobalValue> definitions)
+    {
+        if (!_throws)
+        {
+            return;
+        }
+
+        var guards = new EntryGuards(
+            _modules.Find(static module => module.Name == Unwinder.ModuleName)!,
+            hasStack: _options.AddressModel != AddressModel.Host,
+            name => FunctionOf(definitions.GetValueOrDefault(name)));
+
+        // The first function of each thread, which the host is given the address of
+        foreach (var module in _modules.Where(static module => module.Functions.Exists(static function => function.IsMethodAddress)))
+        {
+            foreach (var call in module.Functions.SelectMany(static function => function.Blocks).SelectMany(static block => block.Instructions).OfType<CallInst>())
+            {
+                if (call is { Callee: Function { IsMethodAddress: true }, Operands: [Function first] } && FunctionOf(first.Resolved) is { IsDeclaration: false } function)
+                {
+                    call.Operands[0] = guards.StartOf(function);
+                }
+            }
+        }
+
+        // The exports, of which one starts the program or the library
+        var exported = new HashSet<Function>(ReferenceEqualityComparer.Instance);
+        exported.UnionWith(
+            _options.Exports.Concat(_options.ExportsIfDefined).Select(name => FunctionOf(definitions.GetValueOrDefault(name)))
+                .Concat(_modules.SelectMany(static module => module.Functions).Where(function => ExportedNameOf(function) is not null))
+                .OfType<Function>().Where(static function => !function.IsDeclaration));
+        Function?[] starts = [.. ((string[])[ProgramTargets.StartOf(target), ProgramTargets.StartOfLibrary]).Select(name => FunctionOf(definitions.GetValueOrDefault(name)))];
+        foreach (var function in exported)
+        {
+            _entries.Add(function, starts.Contains(function) ? guards.StartOf(function) : guards.ExportOf(function));
         }
     }
 
@@ -930,6 +1146,17 @@ public sealed class Linker
         }
 
         return aliasee is GlobalValue value ? value.Resolved : null;
+    }
+
+    /// <summary>The function that a symbol stands for, through aliases, or null for one that is no function.</summary>
+    private static Function? FunctionOf(GlobalValue? value)
+    {
+        for (int depth = 0; value is GlobalAlias alias && depth < 16; depth++)
+        {
+            value = AliasTarget(alias);
+        }
+
+        return value as Function;
     }
 
     // ---- Layout ----
@@ -1457,9 +1684,9 @@ public sealed class Linker
 
         void ExportFunction(string name, Function function)
         {
-            if (program.ResolveFunction(function) is { } target && seen.Add(name))
+            if (program.ResolveFunction(function) is { } itself && seen.Add(name))
             {
-                functions.Add(new FunctionExport(name, target));
+                functions.Add(new FunctionExport(name, _entries.TryGetValue(function, out var entry) ? program.ResolveFunction(entry)! : itself) { Function = itself });
             }
         }
 
@@ -1467,13 +1694,7 @@ public sealed class Linker
         {
             if (definitions.TryGetValue(name, out var definition))
             {
-                GlobalValue? resolved = definition;
-                for (int depth = 0; resolved is GlobalAlias alias && depth < 16; depth++)
-                {
-                    resolved = AliasTarget(alias);
-                }
-
-                if (resolved is Function function)
+                if (FunctionOf(definition) is { } function)
                 {
                     ExportFunction(name, function);
                     return true;
@@ -1506,30 +1727,25 @@ public sealed class Linker
             ExportSymbol(name);
         }
 
-        // A function that says by its attribute under which name the host knows it
-        foreach (var module in _modules)
+        foreach (var function in _modules.SelectMany(static module => module.Functions))
         {
-            foreach (var function in module.Functions)
+            if (ExportedNameOf(function) is { } name)
             {
-                if (function.IsDeclaration || function.Resolved != function)
-                {
-                    continue;
-                }
-
-                if (function.GetAttribute("wasm-export-name") is { } exportName)
-                {
-                    ExportFunction(exportName, function);
-                }
-                else if (_options.ExportAllFunctions && !function.IsLocal)
-                {
-                    ExportFunction(function.Name!, function);
-                }
+                ExportFunction(name, function);
             }
         }
 
         program.FunctionExports = functions;
         program.AddressExports = addresses;
     }
+
+    /// <summary>
+    /// The name that the host knows a function by which the options do not name: a function may say it by its attribute, and all may
+    /// be asked for.
+    /// </summary>
+    private string? ExportedNameOf(Function function) =>
+        function.IsDeclaration || function.Resolved != function ? null :
+        function.GetAttribute("wasm-export-name") ?? (_options.ExportAllFunctions && !function.IsLocal ? function.Name : null);
 
     /// <summary>A variable that nothing defines cannot be an import: its address would have to be known.</summary>
     private void CheckUndefinedData(LinkedProgram program)

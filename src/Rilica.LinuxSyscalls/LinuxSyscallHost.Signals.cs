@@ -111,12 +111,13 @@ public sealed partial class LinuxSyscallHost
     /// <param name="sender">The thread that sends it, if it is one of them.</param>
     private void Raise(in SignalInfo signal, ThreadGroup group, ThreadSignals? to = null, ThreadSignals? sender = null)
     {
+        ulong bit = SignalSet.Of(signal.Number);
         ThreadSignals? taker;
-        List<ThreadSignals> woken;
-        bool endsProgram;
+        List<ThreadSignals> woken = [];
+        bool hasForgotten, hasCome = false, endsProgram = false;
         lock (_signalLock)
         {
-            ulong bit = SignalSet.Of(signal.Number);
+            hasForgotten = ForgetOpposite(signal.Number, group);
             var effect = _signalActions[signal.Number].EffectOf(signal.Number);
             taker = to ?? group.FindTaker(bit, sender);
             bool isTaken = taker is not null && ((taker.Mask | taker.Awaited) & bit) == 0;
@@ -125,37 +126,92 @@ public sealed partial class LinuxSyscallHost
             // be a handler
             if (effect is SignalEffect.None or SignalEffect.Stop && isTaken)
             {
-                return;
+                if (effect == SignalEffect.Stop)
+                {
+                    StopProcess(signal.Number);
+                }
             }
-
-            bool isAnother = (group.Pending.Set & bit) != 0;
-            if (!(to?.Pending ?? group.Pending).Add(signal))
+            else
             {
-                return;
-            }
+                bool isAnother = (group.Pending.Set & bit) != 0;
+                hasCome = (to?.Pending ?? group.Pending).Add(signal);
+                if (hasCome)
+                {
+                    _signals++;
 
-            _signals++;
-
-            // (a thread that blocks it looks for it when it does so no longer. Woken before, it would go on with its wait, and
-            // the system counts the time of a socket, SO_RCVTIMEO, from the beginning then)
-            woken = to is null ? group.LeaveTo(taker, bit, sender, isAnother) : isTaken || (to.Awaited & bit) != 0 ? [to] : [];
-            endsProgram = effect == SignalEffect.End && isTaken;
-            if (isTaken && taker != CurrentThread?.Signals)
-            {
-                group.HaveProgramLook();
+                    // (a thread that blocks it looks for it when it does so no longer. Woken before, it would go on with its
+                    // wait, and the system counts the time of a socket, SO_RCVTIMEO, from the beginning then)
+                    woken = to is null ? group.LeaveTo(taker, bit, sender, isAnother) : isTaken || (to.Awaited & bit) != 0 ? [to] : [];
+                    endsProgram = effect == SignalEffect.End && isTaken;
+                    if (isTaken && taker != CurrentThread?.Signals)
+                    {
+                        group.HaveProgramLook();
+                    }
+                }
             }
         }
 
-        TellSignalQueues(SignalSet.Of(signal.Number));
+        if (hasCome || hasForgotten)
+        {
+            TellSignalQueues(hasCome ? bit : 0);
+        }
 
         if (endsProgram && IsTheProcess && taker != CurrentThread?.Signals)
         {
             // (the thread that takes it may be where nothing wakes it, or compute; the one that this is may be none of the
             // program's, and goes on)
+            EndProcessBy(signal);
             EndProgram(128 + signal.Number);
         }
 
         Wake(woken);
+    }
+
+    /// <summary>
+    /// Forgets those that would stop a program that is to go on now, and the other way round. Linux does so as the signal
+    /// comes, whatever the program does about it and whoever blocks it. With the lock of the signals, and at once with what
+    /// comes: .NET tells of two that come close together on two threads.
+    /// </summary>
+    /// <returns>Whether there were any.</returns>
+    private bool ForgetOpposite(int signal, ThreadGroup group)
+    {
+        ulong opposite = signal == SignalSet.Continue ? SignalSet.Stops : (SignalSet.Stops & SignalSet.Of(signal)) != 0 ? SignalSet.Of(SignalSet.Continue) : 0;
+        int count = 0;
+        for (; HasSignals && opposite != 0; opposite &= opposite - 1)
+        {
+            count += group.Forget(BitOperations.TrailingZeroCount(opposite) + 1);
+        }
+
+        _signals -= count;
+        return count != 0;
+    }
+
+    /// <summary>
+    /// Ends the process by a signal that another one has sent it, as if nobody had kept it from that: whoever has started it is
+    /// told so. This returns for any other signal, which ends the program with an exit code, and where the system does
+    /// not end the process by it (the first one of a container).
+    /// </summary>
+    private void EndProcessBy(in SignalInfo signal)
+    {
+        if (signal.IsFromOutside && IsTheProcess && HostKernel.HasProcesses)
+        {
+            HostKernel.EndBy(signal.Number);
+        }
+    }
+
+    /// <summary>Whether a signal stops the program (<c>SIGTSTP</c>, <c>SIGSTOP</c>), which is all of a process then that can be stopped.</summary>
+    private bool CanStop => IsTheProcess && HostKernel.HasProcesses;
+
+    /// <summary>
+    /// Stops the process with all its threads until it goes on. (This may hold the lock of the signals: nobody is there who
+    /// would wait for it.)
+    /// </summary>
+    private void StopProcess(int signal)
+    {
+        if (CanStop)
+        {
+            HostKernel.Stop(signal);
+        }
     }
 
     private static void Wake(List<ThreadSignals> threads)
@@ -266,7 +322,7 @@ public sealed partial class LinuxSyscallHost
         var action = _signalActions[signal.Number];
         switch (action.EffectOf(signal.Number))
         {
-            case SignalEffect.Stop:
+            case SignalEffect.Stop when !CanStop:
                 Log($"Rilica.LinuxSyscalls: the signal {signal.Number} is not sent: a program cannot be stopped here");
                 return Error(LinuxErrno.NotImplemented);
 
@@ -362,15 +418,21 @@ public sealed partial class LinuxSyscallHost
                     switch (found.EffectOf(next))
                     {
                         case SignalEffect.End:
+                            EndProcessBy(pending.Find(next));
                             throw new LinuxExitException(128 + next);
                         case SignalEffect.Handler:
                             restarts = from is null ? endsWait && found.Restarts : restarts;
                             (from, number, maskBelow) = (pending, next, mask);
                             mask |= found.Mask | SignalSet.Of(next);
                             break;
-                        default:
+                        case var effect:
                             pending.Take(next);
                             _signals--;
+                            if (effect == SignalEffect.Stop)
+                            {
+                                StopProcess(next);
+                            }
+
                             break;
                     }
                 }
@@ -386,7 +448,12 @@ public sealed partial class LinuxSyscallHost
             thread.Call = new(from.Take(number), action, thread.MaskAfterCall ?? thread.Mask, restarts);
             thread.MaskAfterCall = null;
             thread.Mask = maskBelow | action.MaskOf(number);
-            action = action.After;
+            if (action.IsForOne)
+            {
+                action = action.After;
+                Arrange(number);
+            }
+
             return true;
         }
     }
@@ -466,6 +533,7 @@ public sealed partial class LinuxSyscallHost
     {
         var thread = CurrentSignals;
         var call = thread.Call ?? throw new InvalidOperationException("The program asks for a handler to call, and there is none.");
+        Keep(thread.Mask);
         _memory.WriteInt64(words, call.Signal.Number);
         _memory.WriteInt64(words + 8, call.Action.Handler);
         _memory.WriteInt64(words + 16, call.Result);
@@ -485,7 +553,9 @@ public sealed partial class LinuxSyscallHost
     private long FinishHandler(long mask)
     {
         var thread = CurrentSignals;
-        ChangeMask(thread, (ulong)_memory.ReadInt64(mask));
+        ulong after = (ulong)_memory.ReadInt64(mask);
+        Keep(after & ~thread.Mask);
+        ChangeMask(thread, after);
         return HasSignals && TakeHandler(thread, endsWait: false) ? 1 : 0;
     }
 
@@ -555,7 +625,12 @@ public sealed partial class LinuxSyscallHost
 
         ulong signals = (ulong)_memory.ReadInt64(mask);
         ulong before = thread.Mask;
+        Keep(signals & ~before);
         ChangeMask(thread, signals);
+
+        // (what is blocked again afterwards: the process may have been started to block it, and the system does not hold it back
+        // any more. Not before that: one that has come already ends the program at once, however short the call is)
+        Keep(before);
         thread.MaskAfterCall = before;
         return true;
     }
@@ -613,6 +688,7 @@ public sealed partial class LinuxSyscallHost
 
         var thread = CurrentSignals;
         ulong asked = (ulong)_memory.ReadInt64(signals) & ~SignalSet.Unblockable;
+        Keep(asked);
         var deadline = new Deadline(limit is { } nanoseconds && nanoseconds < s_longestWait ? TimeSpan.FromTicks((long)((nanoseconds + 99) / 100)) : null);
         try
         {
@@ -687,7 +763,12 @@ public sealed partial class LinuxSyscallHost
     /// </summary>
     internal void TakeSignalsOfTheProcess()
     {
-        _blockedAtStart = HostKernel.FindBlocked() & ~SignalSet.Unblockable;
+        _blockedAtStart = _heldBack = HostKernel.FindBlocked() & ~SignalSet.Unblockable;
+        if (_blockedAtStart != 0)
+        {
+            HostKernel.AllowInterruptions();
+        }
+
         ulong ignored = HostKernel.FindIgnored();
         for (int signal = 1; signal <= SignalSet.Count; signal++)
         {
@@ -728,6 +809,7 @@ public sealed partial class LinuxSyscallHost
         }
 
         var told = previous != 0 ? _memory.GetWritableSpan(previous, SignalAction.Size) : default;
+        PassOverChildren(changed is { HasHandler: true } ? SignalSet.Of(number) : 0);
         SignalAction before;
         lock (_signalLock)
         {
@@ -748,12 +830,9 @@ public sealed partial class LinuxSyscallHost
                     _signals -= thread.Group.Forget(number);
                 }
 
-                if (IsTheProcess)
-                {
-                    // (what the process ignores is ignored by the programs that it starts, too. With the lock, so that of two
-                    // threads the one that comes last is so for both)
-                    HostKernel.Ignore(number, set.IsIgnored);
-                }
+                // (what the process ignores is ignored by the programs that it starts, too. With the lock, so that of two
+                // threads the one that comes last is so for both)
+                Arrange(number);
             }
         }
 
@@ -777,12 +856,14 @@ public sealed partial class LinuxSyscallHost
         lock (_signalLock)
         {
             thread.Mask = mask & ~SignalSet.Unblockable;
+            LetThrough(~thread.Mask);
         }
 
         LeaveToOthers(thread, thread.Mask & ~before);
     }
 
-    private long SetSignalMask(long how, long mask, long previous, long maskSize)
+    /// <param name="isForLibrary">Whether it is the C library that keeps signals away for a moment (<see cref="BlocksForItself"/>).</param>
+    private long SetSignalMask(long how, long mask, long previous, long maskSize, bool isForLibrary)
     {
         const long Block = 0, Unblock = 1, Set = 2;
         if (maskSize != 8)
@@ -800,12 +881,14 @@ public sealed partial class LinuxSyscallHost
                 return Error(LinuxErrno.Invalid);
             }
 
-            ChangeMask(thread, how switch
+            ulong now = how switch
             {
                 Block => before | value,
                 Unblock => before & ~value,
                 _ => value,
-            });
+            };
+            Keep(isForLibrary ? 0 : how == Block ? value : now & ~before);
+            ChangeMask(thread, now);
         }
 
         if (previous != 0)
@@ -826,7 +909,9 @@ public sealed partial class LinuxSyscallHost
 
         var thread = CurrentSignals;
         Span<byte> bytes = stackalloc byte[8];
-        BinaryPrimitives.WriteUInt64LittleEndian(bytes, (thread.Pending.Set | thread.Group.Pending.Set) & thread.Mask);
+        ulong heldBack = Volatile.Read(ref _heldBack);
+        ulong come = thread.Pending.Set | thread.Group.Pending.Set | (heldBack == 0 ? 0 : HostKernel.FindPending() & heldBack);
+        BinaryPrimitives.WriteUInt64LittleEndian(bytes, come & thread.Mask);
         bytes[..(int)maskSize].CopyTo(_memory.GetWritableSpan(signals, (int)maskSize));
         return 0;
     }

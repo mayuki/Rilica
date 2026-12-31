@@ -1,3 +1,5 @@
+<!-- Documentation style guide: see docs/Guidelines.md (Documentation / Writing style). -->
+
 # Native AOT and clang on the same x86-64 host
 
 The [program benchmark](programs-benchmark.md) took **1.32 times as long under Native AOT** as the C built
@@ -10,7 +12,7 @@ The largest improvement in the follow-up experiments came from
 20% for the JIT on Zstandard level 9. A different option,
 [`--whole-functions`](#sqlite-with-the-interpreter-in-one-method), saved 5.9% on SQLite under AOT.
 
-The current compiler [preserves data prefetch hints](design.md#memory) automatically. To use this
+The current compiler [preserves data prefetch hints](design/compiler-memory-and-calls.md#memory) automatically. To use this
 optimization, recompile the original bitcode and use the matching version of `Rilica.Runtime`. The
 baseline tables below predate this change. The [measurements after integration](#measurements-after-integration)
 use the compiler in the repository.
