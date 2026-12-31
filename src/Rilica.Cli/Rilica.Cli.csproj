@@ -1,11 +1,32 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
+  <!-- The NuGet tool, which eng/package/pack.sh makes: one package that names those of the runtimes, and one for each of them
+       (https://learn.microsoft.com/dotnet/core/tools/rid-specific-tools). An ordinary build knows nothing of it -->
+  <PropertyGroup Condition="'$(RilicaTool)' == 'true'">
+    <PublishAot>true</PublishAot>
+    <IsPackable>true</IsPackable>
+    <PackAsTool>true</PackAsTool>
+    <PackageId>Rilica</PackageId>
+    <ToolCommandName>rilica</ToolCommandName>
+    <ToolPackageRuntimeIdentifiers>linux-x64</ToolPackageRuntimeIdentifiers>
+    <RuntimeIdentifiers>$(ToolPackageRuntimeIdentifiers)</RuntimeIdentifiers>
+    <Description>Compiles LLVM IR to .NET assemblies: programs and libraries of C and other languages of LLVM, built by clang, run on .NET without native code.</Description>
+    <Authors>Mayuki Sawatari</Authors>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <RepositoryUrl>https://github.com/mayuki/Rilica</RepositoryUrl>
+    <!-- What is beside the tool is published with it, and would be packed a second time as content for projects -->
+    <IncludeContentInPack>false</IncludeContentInPack>
+    <CopyOutputSymbolsToPublishDirectory>false</CopyOutputSymbolsToPublishDirectory>
+    <!-- (nor what a debugger reads of the projects that the tool is compiled from) -->
+    <AllowedReferenceRelatedFileExtensions>none</AllowedReferenceRelatedFileExtensions>
+  </PropertyGroup>
+
   <PropertyGroup>
     <OutputType>Exe</OutputType>
     <AssemblyName>rilica</AssemblyName>
     <RootNamespace>Rilica.Cli</RootNamespace>
-    <!-- libLLVM's native library comes in a package for the runtime it is restored for -->
-    <RuntimeIdentifier Condition="'$(RuntimeIdentifier)' == ''">$(NETCoreSdkRuntimeIdentifier)</RuntimeIdentifier>
+    <!-- libLLVM's native library comes in a package for the runtime it is restored for. (The package that names the others is for none) -->
+    <RuntimeIdentifier Condition="'$(RuntimeIdentifier)' == '' and '$(RilicaTool)' != 'true'">$(NETCoreSdkRuntimeIdentifier)</RuntimeIdentifier>
     <SelfContained Condition="'$(PublishAot)' != 'true'">false</SelfContained>
     <IsAotCompatible>true</IsAotCompatible>
   </PropertyGroup>
@@ -36,7 +57,7 @@
 
   <!-- Where eng/musl/build.sh writes the sysroot, which a build of the repository uses from there: a copy would be an old one
        once the script is run again. (Before the items are, so that whoever refers to this project has the file too) -->
-  <Target Name="WriteSysrootLocation" BeforeTargets="AssignTargetPaths">
+  <Target Name="WriteSysrootLocation" BeforeTargets="AssignTargetPaths" Condition="'$(RilicaTool)' != 'true'">
     <PropertyGroup>
       <SysrootLocationFile>$(IntermediateOutputPath)sysroot.location</SysrootLocationFile>
     </PropertyGroup>
@@ -45,6 +66,30 @@
     <ItemGroup>
       <Content Include="$(SysrootLocationFile)" Link="sysroot.location" CopyToOutputDirectory="PreserveNewest" />
     </ItemGroup>
+  </Target>
+
+  <!-- The tool from NuGet has the sysroot with it -->
+  <PropertyGroup Condition="'$(RilicaTool)' == 'true'">
+    <SysrootToPack>$(MSBuildThisFileDirectory)../../artifacts/package/sysroot/aarch64/</SysrootToPack>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(RilicaTool)' == 'true'">
+    <Content Include="$(SysrootToPack)**/*" Link="sysroot/aarch64-linux-musl/%(RecursiveDir)%(Filename)%(Extension)" CopyToPublishDirectory="PreserveNewest" />
+    <Content Include="../../LICENSE" Link="LICENSE" CopyToPublishDirectory="PreserveNewest" />
+    <Content Include="../../THIRD-PARTY-NOTICES.md" Link="THIRD-PARTY-NOTICES.md" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+  <!-- The licenses of what is compiled into the tool or lies beside it (THIRD-PARTY-NOTICES.md), from the packages that it comes from -->
+  <Target Name="AddLicenses" BeforeTargets="ComputeResolvedFilesToPublishList" Condition="'$(RilicaTool)' == 'true' and '$(RuntimeIdentifier)' != ''">
+    <ItemGroup>
+      <LicensedPackage Include="@(ResolvedILCompilerPack->'%(PackageDirectory)')" Part="dotnet" />
+      <LicensedPackage Include="@(NativeCopyLocalItems->'%(RootDir)%(Directory)../../..')" Part="%(Filename)" />
+      <LicenseFile Include="%(LicensedPackage.Identity)/LICENSE.*;%(LicensedPackage.Identity)/NOTICE.*;%(LicensedPackage.Identity)/THIRD-PARTY-NOTICES.*" Part="%(LicensedPackage.Part)" />
+      <ResolvedFileToPublish Include="@(LicenseFile)" RelativePath="licenses/%(LicenseFile.Part)/%(Filename)%(Extension)" CopyToPublishDirectory="PreserveNewest" />
+    </ItemGroup>
+    <Error Condition="!Exists('%(LicensedPackage.Identity)/LICENSE.TXT') and !Exists('%(LicensedPackage.Identity)/LICENSE.md') and !Exists('%(LicensedPackage.Identity)/THIRD-PARTY-NOTICES.TXT')"
+           Text="%(LicensedPackage.Identity) has no license to pack" />
+  </Target>
+  <Target Name="CheckSysroot" BeforeTargets="PrepareForBuild" Condition="'$(RilicaTool)' == 'true'">
+    <Error Condition="!Exists('$(SysrootToPack)sysroot.json')" Text="The package has the C library in it, which eng/package/pack.sh builds: use that script" />
   </Target>
 
   <!-- What the compile command puts into the assembly of an executable: files beside the tool, which refers to none of them -->

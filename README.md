@@ -353,7 +353,8 @@ dotnet test
   [runtime bug](docs/design/compiler-memory-and-calls.md#addresses-of-the-host)).
 - **Clang & LLVM.** Tests compile C with `clang` on `PATH` (or `RILICA_CLANG`), requiring AArch64 and WebAssembly
   targets.
-  - **Linux:** NuGet `libLLVM` requires `libz3.so.4` (`apt-get install libz3-4`).
+  - **Linux:** NuGet `libLLVM` needs other libraries (`apt-get install libz3-4 libxml2 libedit2`). On Ubuntu 26.04,
+    which has only a later libxml2, install `libllvm22` instead.
   - **macOS:** Apple's clang lacks WebAssembly and NuGet `libLLVM` fails to load; install `brew install llvm@22` and set
     `RILICA_CLANG=/opt/homebrew/opt/llvm@22/bin/clang`.
 - **Whole-program tests.** Require the musl sysroot (`eng/musl/build.sh`), `wasi-sdk` sysroot
@@ -364,6 +365,13 @@ Publish `rilica` itself with Native AOT:
 
 ```sh
 dotnet publish src/Rilica.Cli -c Release -r linux-x64 -p:PublishAot=true
+```
+
+Package it as a [.NET tool](docs/usage.md#installing-rilica-as-a-net-tool) for x64 Linux, with the musl sysroot inside:
+
+```sh
+eng/package/pack.sh
+dotnet tool install Rilica --version 0.1.0 --source artifacts/packages --tool-path "$HOME/rilica"
 ```
 
 ## License
