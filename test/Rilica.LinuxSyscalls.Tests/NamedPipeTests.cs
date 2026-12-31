@@ -1,4 +1,6 @@
 using System.Diagnostics;
+using System.Runtime.InteropServices;
+using Microsoft.Win32.SafeHandles;
 using Rilica.Linker;
 
 namespace Rilica.LinuxSyscalls.Tests;
@@ -7,7 +9,7 @@ namespace Rilica.LinuxSyscalls.Tests;
 /// A pipe that has a name (<c>mkfifo</c>), whose <c>open</c> waits until somebody opens the other end. The programs say
 /// what they say as built for Linux by itself.
 /// </summary>
-public sealed class NamedPipeTests : IDisposable
+public sealed partial class NamedPipeTests : IDisposable
 {
     private readonly string _directory = Directory.CreateTempSubdirectory("rilica-named-pipe-").FullName;
 
@@ -206,12 +208,7 @@ public sealed class NamedPipeTests : IDisposable
     public void IsOpenedAsOnLinux(string source, string output, AddressModel model)
     {
         Assert.SkipWhen(OperatingSystem.IsWindows(), "Windows has no pipes among its files.");
-        string pipe = Path.Combine(_directory, "pipe");
-        using (var make = Process.Start("mkfifo", [pipe]))
-        {
-            make.WaitForExit();
-        }
-
+        _ = MakePipe();
         using var program = LinuxProgram.BuildWithLibc(source, model);
         program.Host.RootDirectory = _directory;
         int code = -1;
@@ -223,4 +220,92 @@ public sealed class NamedPipeTests : IDisposable
         Assert.Equal((output, "", 0), (program.Output, program.Error, code));
         Assert.Empty(program.Logged);
     }
+    private string MakePipe()
+    {
+        string pipe = Path.Combine(_directory, "pipe");
+        using var make = Process.Start("mkfifo", [pipe]);
+        make.WaitForExit();
+        return pipe;
+    }
+
+    /// <summary>
+    /// .NET sends a thread a signal to stop it for the garbage collector, which may come when the thread has just begun to wait. macOS forgets whoever
+    /// opens the other end at that moment: that one has the pipe open, and this one would wait for another.
+    /// </summary>
+    /// <param name="access">Which end is opened by the thread that has the signals.</param>
+    [Theory]
+    [InlineData(FileAccess.Read)]
+    [InlineData(FileAccess.Write)]
+    public void ASignalOfTheRuntimeLosesNobodyAtTheOtherEnd(FileAccess access)
+    {
+        Assert.SkipWhen(OperatingSystem.IsWindows(), "Windows has no pipes among its files.");
+        const int Rounds = 3000;
+        string pipe = MakePipe();
+        nint thread = 0;
+        int opened = 0, right = 0;
+        bool isOver = false, isReleased = false;
+
+        // (not disposed: where the test fails, threads are left that use it)
+        var rounds = new Barrier(2);
+        var other = new Thread(() => Go(access == FileAccess.Read ? FileAccess.Write : FileAccess.Read)) { IsBackground = true };
+        var signalled = new Thread(() =>
+        {
+            Volatile.Write(ref thread, pthread_self());
+            Go(access);
+            Volatile.Write(ref isOver, true);
+
+            // (whoever sends the signals has to be done with this thread before it ends)
+            SpinWait.SpinUntil(() => Volatile.Read(ref isReleased));
+        }) { IsBackground = true };
+        signalled.Start();
+        other.Start();
+        SpinWait.SpinUntil(() => Volatile.Read(ref thread) != 0);
+        long begun = Stopwatch.GetTimestamp();
+        while (!Volatile.Read(ref isOver) && Stopwatch.GetElapsedTime(begun) < TimeSpan.FromSeconds(30))
+        {
+            _ = pthread_kill(thread, OperatingSystem.IsMacOS() ? 30 : 34);
+            Thread.SpinWait(200);
+        }
+
+        Assert.True(Volatile.Read(ref isOver), $"Round {Volatile.Read(ref opened)} does not end.");
+        Volatile.Write(ref isReleased, true);
+        other.Join();
+        Assert.Equal(Rounds, right);
+
+        void Go(FileAccess end)
+        {
+            Span<byte> bytes = stackalloc byte[2];
+            for (int i = 0; i < Rounds; i++)
+            {
+                rounds.SignalAndWait(CancellationToken.None);
+                long result = HostKernel.Open(pipe, FileMode.Open, end, append: false, nonBlocking: false, followsLink: true, 0, out var file);
+                using (file)
+                {
+                    if (end == FileAccess.Write)
+                    {
+                        try
+                        {
+                            // (which says what round it is of)
+                            RandomAccess.Write(file, [(byte)i], 0);
+                        }
+                        catch (IOException)
+                        {
+                            // (nobody is at the other end, which says so too)
+                        }
+                    }
+                    else
+                    {
+                        right += result == 0 && RandomAccess.Read(file, bytes, 0) == 1 && bytes[0] == (byte)i ? 1 : 0;
+                        Volatile.Write(ref opened, i + 1);
+                    }
+                }
+            }
+        }
+    }
+
+    [LibraryImport("libc")]
+    private static partial nint pthread_self();
+
+    [LibraryImport("libc")]
+    private static partial int pthread_kill(nint thread, int signal);
 }
