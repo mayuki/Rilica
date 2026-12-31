@@ -25,7 +25,8 @@ The projects are in `src` and `test` under the repository root.
 		- musl: the musl source archive, the script that builds it as bitcode for AArch64 Linux, the files that replace
     its assembly, and the list of unsupported functions that its headers warn about
 		- package: the scripts that make the NuGet packages of the `rilica` tool (`pack.sh`), try them (`check.sh`),
-    publish them (`push.sh`), and collect the license texts in musl (`notices.sh`), and the README of their pages on nuget.org
+    publish them (`push.sh`), and collect the license texts in musl (`notices.sh`), and the README of their pages on
+    nuget.org
 		- rust: the linker wrapper script for rustc, which calls `rilica compile`
 		- toolchain: the script that builds real C projects with `rilica make` and `rilica env` (`check.sh`)
 		- wasi: the script that fetches wasi-sdk's sysroot
