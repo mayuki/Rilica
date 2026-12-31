@@ -193,6 +193,14 @@ LLVM places all products in such functions before the first sum, relying on its 
 input order, spilling 24 words of the 25 products to memory. Moving each product to its first sum use brings Arm64
 signatures and key exchange to 1.20 to 1.26x native instructions, in 0.90 to 0.92 of the previous time on an Apple M4.
 
+Divisions call `Ops.Divide128` and `Ops.Remainder128`. C mostly uses them for long division by a single word, where the
+upper word of the dividend is the remainder of the previous step and therefore less than the divisor. The quotient then
+fits in one word, and `WideDivision` computes it with x64's `div` instruction (`X86Base.X64.DivRem`, which .NET marks as
+experimental) or, on Arm64, which has no such instruction, with two 64-bit divisions. All other divisions use the
+operators of `UInt128`. For one-word quotients, .NET 11's operator returns the quotient and the remainder through
+memory, which takes 18 ns on x64 instead of 8 ns: LibTomMath writes decimal numbers in 0.46 of its previous time, and
+mpdecimal computes pi in 0.84.
+
 **Integers wider than 128 bits.** Neither WebAssembly nor AArch64 C supports them directly (clang caps `_BitInt` at 128
 bits), but LLVM creates them from vectors: after `--lto` inlining, extracting part of a `<32 x i32>` becomes bitcasting
 to `i1024`, shifting by 928, and truncating to `i64`, or slicing four `i256` values (Zstandard at `-O3`). LLVM also
@@ -210,9 +218,9 @@ errors; none have been observed.
 128 raw bits and every operation calls the runtime (`SoftFloat`). It implements full IEEE 754 arithmetic: the four basic
 operations, remainder, square root, `fma`, integer roundings, comparisons, and conversions to and from every other
 numeric type. The significand sits in two 64-bit integers with the leading bit at the MSB and lower bits ORed into the
-LSB, ensuring single rounding to nearest. Addition takes 10 ns and division 40 ns, compared to 1 ns for `double`. Nothing
-allocates except `fma` and square root, which use arbitrary-precision integers (rarely used; when all operations did so,
-the others were 100x slower). musl uses `long double` in every double-to-string and string-to-double conversion
+LSB, ensuring single rounding to nearest. Addition takes 10 ns and division 20 ns on x64, compared to 1 ns for `double`.
+Nothing allocates except `fma` and square root, which use arbitrary-precision integers (rarely used; when all operations
+did so, the others were 100x slower). musl uses `long double` in every double-to-string and string-to-double conversion
 (`printf`, `strtod`), so this governs AArch64 numeric I/O speed; wasi-libc converts and prints doubles without it.
 
 Each format is a type (`IBinaryFormat`, exposing significand digits and exponent bit count as static members), and the

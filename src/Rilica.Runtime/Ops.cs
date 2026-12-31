@@ -1105,9 +1105,31 @@ public static unsafe partial class Ops
         return exact >= range || exact < (signed != 0 ? -range : BigInteger.Zero) ? 1 : 0;
     }
 
-    public static UInt128 Divide128(UInt128 left, UInt128 right) => left / right;
+    /// <summary>A quotient of numbers of 128 bits. Long numbers are divided by a digit so, with what the digit before has left above the next.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static UInt128 Divide128(UInt128 left, UInt128 right)
+    {
+        ulong high = (ulong)(left >> 64), divisor = (ulong)right;
+        return (ulong)(right >> 64) == 0 && high < divisor ? WideDivision.Divide(high, (ulong)left, divisor, out _) : DivideAny128(left, right);
+    }
 
-    public static UInt128 Remainder128(UInt128 left, UInt128 right) => left % right;
+    private static UInt128 DivideAny128(UInt128 left, UInt128 right) => left / right;
+
+    /// <inheritdoc cref="Divide128"/>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static UInt128 Remainder128(UInt128 left, UInt128 right)
+    {
+        ulong high = (ulong)(left >> 64), divisor = (ulong)right;
+        if ((ulong)(right >> 64) == 0 && high < divisor)
+        {
+            WideDivision.Divide(high, (ulong)left, divisor, out ulong rest);
+            return rest;
+        }
+
+        return RemainderOfAny128(left, right);
+    }
+
+    private static UInt128 RemainderOfAny128(UInt128 left, UInt128 right) => left % right;
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static UInt128 And128(UInt128 left, UInt128 right) => left & right;
