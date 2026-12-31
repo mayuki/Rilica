@@ -56,7 +56,7 @@ creates one with scripts that call `rilica` with the clang and the sysroot that 
 |---|---|
 | `bin/aarch64-unknown-linux-musl-clang`, `-cc` | `rilica cc` |
 | `bin/aarch64-unknown-linux-musl-ld` | `rilica ld.lld` with the sysroot, for a build that links without the compiler |
-| `bin/aarch64-unknown-linux-musl-ar`, `-ranlib`, `-nm` | Links to LLVM's tools, if they are installed in the version of clang |
+| `bin/aarch64-unknown-linux-musl-ar`, `-ranlib`, `-nm` | Links to LLVM's tools, if they are installed. Tools older than clang are not used, because they may not read its bitcode |
 | `shims/gcc`, `shims/cc` | `rilica cc` under the names that a Makefile may contain |
 | `shims/uname` | The system's `uname`, with `aarch64` in place of `x86_64` in its output |
 | `libexec/ld.lld` | `rilica ld.lld`, which clang gets as `--ld-path` |
@@ -137,8 +137,8 @@ for, and may run it.
 
 - **Old files are deleted before the link**, and a failed link leaves none of them. Otherwise a new script could
   start an old assembly.
-- **An `app.dll` that is not an assembly named `app` is an error.** The build does not know that this file is written,
-  so another rule may have made it.
+- **An `app.dll` that is not an assembly named `app` made by Rilica is an error.** The build does not know that this
+  file is written, so another rule may have made it. `ProgramOutput` recognizes Rilica's assemblies by their types.
 - **`-o /dev/null` links completely and discards the result**, because `configure` scripts use it to test whether a link
   works.
 
@@ -149,6 +149,9 @@ linked as. If it is a symbolic link, it looks beside the target too.
 
 - **Two names:** Makefiles often link to a temporary name and rename the result (`cc -o app.tmp && mv app.tmp app`),
   which leaves `app` beside `app.tmp.dll`.
+- **A renamed script checks the assembly.** `app.dll` may be from an earlier link, and `app.tmp.dll` from a later one, so
+  the script contains the output of `cksum` for its assembly and starts no other. A script that still has its original
+  name skips this check, because the linker replaces both files together.
 - **No absolute path:** with one, a copied build directory would start the assembly of the original directory.
 
 It is meant for running programs during a build. To distribute a program, use `eng/executable/Executable.csproj`

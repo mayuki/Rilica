@@ -81,6 +81,12 @@ public sealed class CcArgumentsTests : IDisposable
     public void RefusesAnotherTarget(params string[] target) =>
         Assert.Equal($"this compiler is for aarch64-unknown-linux-musl, not {target[^1].Replace("--target=", "")}", Assert.Throws<ToolchainException>(() => Parse(target)).Message);
 
+    [Theory]
+    [InlineData("-mbig-endian")]
+    [InlineData("-EB")]
+    public void RefusesTheOtherOrderOfBytes(string option) =>
+        Assert.Equal($"this compiler is for aarch64-unknown-linux-musl, and has no {option}", Assert.Throws<ToolchainException>(() => Parse(option, "a.c")).Message);
+
     [Fact]
     public void KnowsAValueFromAnArgument()
     {
@@ -101,6 +107,12 @@ public sealed class CcArgumentsTests : IDisposable
         var parsed = Parse("--sysroot", "/s", "a.c");
         Assert.Equal("/s", parsed.Sysroot);
         Assert.Equal(["--sysroot", "/s", "a.c"], parsed.Arguments);
+
+        // (a Makefile has an empty variable there, and clang would take the root of the host)
+        parsed = Parse("--sysroot=", "--sysroot", "", "a.c");
+        Assert.Null(parsed.Sysroot);
+        Assert.Equal(["a.c"], parsed.Arguments);
+
         Assert.True(Parse("-print-prog-name=ld").AsksForLinker);
         Assert.False(Parse("-print-prog-name=ar").AsksForLinker);
     }

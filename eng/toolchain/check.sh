@@ -54,6 +54,7 @@ start="$(date +%s)"
     fail "Lua was not built"
 }
 seconds="$(($(date +%s) - start))"
+[ -f src/lua.dll ] || fail "another compiler built Lua: there is no src/lua.dll"
 expect 0 5050 src/lua -e 'local sum = 0; for i = 1, 100 do sum = sum + i end; print(sum)'
 expect 37 "" src/lua -e 'os.exit(37)'
 echo 'print(string.format("%s %d", ..., select("#", ...)))' > script.lua
