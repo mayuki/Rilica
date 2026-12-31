@@ -323,19 +323,19 @@ that `dotnet program.dll` also runs as a process.
   is never released, because threads may still be computing when the process exits, and `malloc` is that of standalone
   executables, without the per-run lists that let the host free a hosted program's blocks.
 - **The host assembly is embedded, not merged.** The application, and every program it runs, must share the types of
-  `Rilica.LinuxSyscalls`. If two programs each contained them as public types, C# could not tell them apart (CS0433).
-  So the assembly references the host, and carries it and the `Rilica.Runtime` it needs as Brotli-compressed resources
-  (`ModuleCompiler.Carrying.cs`). It treats assemblies that `--import` binds in the same way if they are given by
-  `--reference`.
-- **Finding it.** `Main` calls `CarriedAssemblies.Provide` (`Rilica.Runtime`), which handles `AssemblyLoadContext.Resolving`,
-  before the runtime compiles the method that calls the host. The event is raised only for an assembly that is found
-  nowhere else, so a host beside the program takes precedence. Applications never use the embedded copies, because only
-  `Main` calls `Provide`. They need both assemblies, as with `--hosted` alone.
-- **Trimming and Native AOT.** Applications published in these ways have the host in them, because they reference it, and
-  Native AOT could not load a copy at run time. An embedded `ILLink.Substitutions.xml` therefore removes the compressed
-  copies. For the program itself, `Executable.csproj` rejects `PublishAot` and `PublishTrimmed`: the host would be missing, which
-  neither the trimmer nor the AOT compiler reports, and the program would fail at startup. A program compiled with
-  `--executable` alone has its host merged.
+  `Rilica.LinuxSyscalls`. If two programs each contained them as public types, C# could not tell them apart (CS0433). So
+  the assembly references the host, and carries it and the `Rilica.Runtime` it needs as Brotli-compressed resources
+  (`ModuleCompiler.Carrying.cs`). Assemblies that `--import` binds are carried in the same way if `--reference` names
+  them.
+- **Finding it.** `Main` calls `CarriedAssemblies.Provide` (`Rilica.Runtime`), which handles
+  `AssemblyLoadContext.Resolving`, before the runtime compiles the method that calls the host. The event is raised only
+  for an assembly that is found nowhere else, so a host beside the program takes precedence. Applications never use the
+  embedded copies, because only `Main` calls `Provide`. They need both assemblies, as with `--hosted` alone.
+- **Trimming and Native AOT.** Applications published in these ways have the host in them, because they reference it,
+  and Native AOT could not load a copy at run time. An embedded `ILLink.Substitutions.xml` therefore removes the
+  compressed copies. For the program itself, `Executable.csproj` rejects `PublishAot` and `PublishTrimmed`: the host
+  would be missing, which neither the trimmer nor the AOT compiler reports, and the program would fail at startup. A
+  program compiled with `--executable` alone has its host merged.
 - **Cost** (Linux x64, .NET 11, a program that prints one line):
 
   | | `--executable` | `--executable --hosted` | `--hosted` |
@@ -345,8 +345,8 @@ that `dotnet program.dll` also runs as a process.
 
   Across 35 benchmark cases of seven libraries, the instance state costs 0.4% under the JIT; QuickJS, the most affected,
   is 6% slower. Native AOT shows no difference.
-- **Compression** uses Brotli quality 9 rather than the maximum of 11, which would save another 19 KB but add 1.2 seconds
-  to every compilation.
+- **Compression** uses Brotli quality 9 rather than the maximum of 11, which would save another 19 KB but add 1.2
+  seconds to every compilation.
 
 ## An assembly for Rulidot's host
 
