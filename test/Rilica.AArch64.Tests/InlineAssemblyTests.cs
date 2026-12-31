@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using System.Text;
 using Rilica.Compiler;
 using Rilica.IR;
@@ -374,6 +375,49 @@ public sealed class InlineAssemblyTests
         }
         """,
         model);
+
+    // ---- Memory that others change ----
+
+    /// <summary>Loops that wait for another thread, which only the word "memory" tells the compiler: the load is no volatile one.</summary>
+    [Theory]
+    [InlineData("""__asm__ volatile("nop" : : : "memory");""")]
+    [InlineData("""__asm__ volatile("add %w0, %w0, #1" : "+r"(rounds) : : "cc", "memory");""")]
+    [InlineData("""__asm__ volatile("prfm pldl1keep, [%0]" : : "r"(flag) : "memory");""")]
+    [InlineData("""u32 low, high; __asm__ volatile("add %w0, %w2, #1\n\tlsr %w1, %w2, #1" : "=&r"(low), "=r"(high) : "r"(rounds) : "memory"); rounds = low + high;""")]
+    [InlineData("""__asm__ goto("cbz %w0, %l1" : : "r"(rounds) : "memory" : next); rounds = 0; next:;""")]
+    public void ALoopThatWaitsSeesWhatAnotherThreadWrites(string wait)
+    {
+        foreach (string optimization in (string[])["-O2", "-O0"])
+        {
+            using var program = Build([ReadC($"int wait(int *flag) {{ u32 rounds = 0; while (!*flag) {{ {wait} }} return *flag; }}", optimization: optimization)], AddressModel.Host);
+            Assert.Contains("ReadBarrier", MethodCode.CallsOf(program, "wait"));
+            var call = program.Type("Exports").GetMethod("wait")!;
+            nint flag = Marshal.AllocHGlobal(4);
+            Marshal.WriteInt32(flag, 0);
+            int result = 0;
+            unsafe
+            {
+                var thread = new Thread(() => result = (int)call.Invoke(null, [System.Reflection.Pointer.Box((void*)flag, call.GetParameters()[0].ParameterType)])!) { IsBackground = true };
+                thread.Start();
+                Thread.Sleep(200);
+                Marshal.WriteInt32(flag, 5);
+                Assert.True(thread.Join(TimeSpan.FromSeconds(20)), $"{wait} with {optimization} does not end");
+            }
+
+            Assert.Equal(5, result);
+            Marshal.FreeHGlobal(flag);
+        }
+    }
+
+    [Theory]
+    [InlineData("""__asm__ volatile("add %w0, %w0, #1" : "+r"(v) : : "cc");""", AddressModel.Host)]
+    [InlineData("""__asm__ volatile("add %w0, %w0, #1" : "+r"(v) : : "cc", "memory");""", AddressModel.Isolated)]
+    public void AssemblyThatSaysNothingOfMemoryOrThatOneThreadRunsIsNoBarrier(string assembly, AddressModel model)
+    {
+        using var program = Build([ReadC($"int more(int v) {{ {assembly} return v; }}")], model);
+        Assert.DoesNotContain("ReadBarrier", MethodCode.CallsOf(program, "more"));
+        Assert.Equal(6, program.Call<int>("more", 5));
+    }
 
     // ---- Functions ----
 

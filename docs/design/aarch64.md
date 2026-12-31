@@ -311,6 +311,10 @@ both or neither.
   template with a different constant becomes a separate function.
 - **`asm goto`** can branch to C labels. Its outlined function returns a target index, and the caller dispatches via a
   `switch`.
+- **A `"memory"` clobber** stays at the call as an empty template, which is a
+  [compiler barrier](compiler-codegen.md#thread-and-synchronization-instructions) where multiple threads can call the
+  program. Without it, `while (!*flag) asm("nop" ::: "memory")` would never end: the JIT inlines the outlined function,
+  sees that it stores nothing, and hoists the load out of the loop.
 - **`naked` functions** (whose body is pure assembly) are compiled as-is, preserving their own returns.
 - **Module-level assembly** (top-level `asm`) defines symbols like a standalone assembly file and is linked the same way.
   `--machine-code skip` skips it, except for `.set` directives that the linker reads directly
