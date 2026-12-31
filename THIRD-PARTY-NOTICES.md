@@ -45,8 +45,8 @@ license files are in the package, in the directory `licenses` beside the tool.
 
 - **LLVM** (`libLLVM.so`): Apache License 2.0 with LLVM exceptions, `licenses/libLLVM`.
 - **LLVMSharp** (`libLLVMSharp.so`, and compiled into `rilica`): MIT License, `licenses/libLLVMSharp`.
-- **.NET's runtime and libraries**, `Microsoft.Extensions.Logging`, and `System.CommandLine` (compiled into `rilica`): the
-  MIT License below. What they have of others is in `licenses/dotnet`.
+- **.NET's runtime and libraries**, `Microsoft.Extensions.Logging`, and `System.CommandLine` (compiled into `rilica`):
+  the MIT License below. Their own third-party notices are in `licenses/dotnet`.
 
 ```text
 The MIT License (MIT)
