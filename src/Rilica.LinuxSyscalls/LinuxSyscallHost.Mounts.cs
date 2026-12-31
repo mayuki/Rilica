@@ -341,10 +341,7 @@ public sealed partial class LinuxSyscallHost
             return null;
         }
 
-        // (a whole path of Windows' that is in the directory is one of the place that this is mounted at)
-        return _mounts?.Find(here) is { Files: DirectoryFileSystem directory, Names: var place }
-            && new FileInfo(hostPath).LinkTarget is { } target && Path.IsPathFullyQualified(target) && directory.TargetOf(target) is { } inside
-            ? $"/{string.Join('/', place)}{inside}" : LinkTargetOf("", here, hostPath);
+        return LinkTargetOf("", here, hostPath);
     }
 
     /// <summary>Takes a path that the user of Windows has written, or its <c>nul</c>, for the names that it is of.</summary>

@@ -153,7 +153,7 @@ public sealed partial class LinuxSyscallHost
     private long ChangeOwner(long descriptor, uint user, uint group) => Find(descriptor) switch
     {
         null => Error(LinuxErrno.BadDescriptor),
-        FileDescriptor file when HasOwners || file is ContentFile => file.SetOwner(user, group),
+        FileDescriptor file when HasOwners || file is ContentFile or SystemFile { StaysAsItIs: true } => file.SetOwner(user, group),
         DirectoryDescriptor directory => ChangeOwner(directory.Parts, HostPathOf(directory.Parts), user, group, follows: true),
         var open when HasOwners && TerminalOf(open) is { } terminal => HostKernel.SetOwner(terminal, user, group),
         _ => LeaveOwner(user, group),
@@ -366,7 +366,7 @@ public sealed partial class LinuxSyscallHost
             bool isDirectory;
             if (text[0] == '/')
             {
-                errno = Follow([], text, out string[] parts);
+                errno = FollowText([], text, out string[] parts);
                 if (errno != LinuxErrno.None)
                 {
                     return Error(errno);
@@ -388,7 +388,7 @@ public sealed partial class LinuxSyscallHost
             }
             else
             {
-                isDirectory = Follow(names[..^1], text, out string[] parts) == LinuxErrno.None && IsDirectory(HostPathOf(parts));
+                isDirectory = FollowText(names[..^1], text, out string[] parts) == LinuxErrno.None && IsDirectory(HostPathOf(parts));
             }
 
             // (Windows has two kinds of links, for files and for directories)
@@ -402,5 +402,11 @@ public sealed partial class LinuxSyscallHost
 
         File.CreateSymbolicLink(hostPath, text);
         return 0;
+
+        LinuxErrno FollowText(string[] from, string text, out string[] parts)
+        {
+            var textEnd = PathEnd.Name;
+            return _mounts is null ? Follow(from, text, out parts) : Walk(from, text, follows: false, out parts, ref textEnd);
+        }
     }
 }

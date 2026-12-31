@@ -2513,6 +2513,13 @@ public sealed partial class LinuxSyscallHost
             return info.LinkTarget;
         }
 
+        // (a whole path of Windows' that is in a directory which is mounted is one of the place that this is mounted at)
+        if (_mounts?.Find(parts) is { Files: DirectoryFileSystem mounted, Names: var place } && Path.IsPathFullyQualified(target)
+            && mounted.TargetOf(target) is { } inside)
+        {
+            return $"/{string.Join('/', [.. place, .. inside.Split('/', StringSplitOptions.RemoveEmptyEntries)])}";
+        }
+
         if (!HasDrives || !Path.IsPathFullyQualified(target) || WindowsPaths.Follow([], target, (0, target.Length), out string[] names) != LinuxErrno.None)
         {
             target = target.Replace('\\', '/');

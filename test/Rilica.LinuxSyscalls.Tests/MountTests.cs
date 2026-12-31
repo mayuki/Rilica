@@ -95,7 +95,7 @@ public sealed class MountTests(MountTests.PlacesProgram places) : IClassFixture<
 
                 /* a place is nobody's to take away, nor what leads to it */
                 FAILS(rmdir("/memory"), EBUSY);
-                FAILS(rename("/memory", "/other"), EBUSY);
+                FAILS(rename("/memory", "/again"), EBUSY);
                 FAILS(rmdir("/missing/one"), EBUSY);
                 FAILS(mkdir("/memory", 0755), EEXIST);
                 FAILS(mkdir("/missing/new", 0755), EROFS);
@@ -209,7 +209,11 @@ public sealed class MountTests(MountTests.PlacesProgram places) : IClassFixture<
                 CHECK(!mkdir("/tmp", 01777));
                 FILE *t = tmpfile();
                 CHECK(t && fputs("temporary", t) >= 0 && !fseek(t, 0, SEEK_SET) && fgets(text, 100, t) && !strcmp(text, "temporary") && !fclose(t));
-                CHECK(!put("/data/new", "new") && !rename("/data/new", "/data/renamed") && !symlink("/data/file", "/tmp/link") && has("/tmp/link", "of the root"));
+                CHECK(!put("/data/new", "new"));
+                CHECK(!rename("/data/new", "/data/renamed"));
+                CHECK(!symlink("/data/file", "/tmp/link"));
+                CHECK(readlink("/tmp/link", text, 100) == 10 && !memcmp(text, "/data/file", 10));
+                CHECK(has("/tmp/link", "of the root"));
                 return 0;
             }
 

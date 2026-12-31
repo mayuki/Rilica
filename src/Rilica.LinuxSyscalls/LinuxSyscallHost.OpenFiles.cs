@@ -92,6 +92,7 @@ public sealed partial class LinuxSyscallHost
         public SafeFileHandle Handle { get; } = handle;
         public string HostPath { get; } = hostPath;
         public Stream? StandardStream { get; } = standard;
+        public bool StaysAsItIs { get; } = staysAsItIs;
         public override bool StaysOpen => StandardStream is not null;
 
         public override bool MayWait => _mayWait ??= HostKernel.Seek(Handle, 0, HostKernel.FromHere) < 0;
@@ -177,7 +178,7 @@ public sealed partial class LinuxSyscallHost
 
         public override long SetMode(int mode)
         {
-            if (staysAsItIs)
+            if (StaysAsItIs)
             {
                 return Error(LinuxErrno.ReadOnly);
             }
@@ -186,10 +187,10 @@ public sealed partial class LinuxSyscallHost
             return 0;
         }
 
-        public override long SetOwner(uint user, uint group) => staysAsItIs ? Error(LinuxErrno.ReadOnly) : HostKernel.SetOwner(Handle, user, group);
+        public override long SetOwner(uint user, uint group) => StaysAsItIs ? Error(LinuxErrno.ReadOnly) : HostKernel.SetOwner(Handle, user, group);
 
         public override long SetTimes(HostKernel.NewTime accessed, HostKernel.NewTime modified) =>
-            staysAsItIs ? Error(LinuxErrno.ReadOnly) : HostKernel.SetTimes(Handle, accessed, modified);
+            StaysAsItIs ? Error(LinuxErrno.ReadOnly) : HostKernel.SetTimes(Handle, accessed, modified);
 
         public override bool HasLocks => HostKernel.HasLocks;
 

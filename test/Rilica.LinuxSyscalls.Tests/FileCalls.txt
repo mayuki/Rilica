@@ -160,6 +160,11 @@ close(f) = 0
 faccessat(99, "x", F_OK, 0): EBADF
 .: ./4 ../4 a/4 b/4 cf/8 hard/8 loop/10 lost/10 nothing/8 tolink/10
 a: ./4 ../4 up/10
+rename("b/c/f", "b"): ENOTEMPTY
+rename("b/c", "b"): ENOTEMPTY
+rename("b", "b/c/x"): EINVAL
+rename("b", "b/c"): EINVAL
+renameat2(AT_FDCWD, "b/c/f", AT_FDCWD, "b", RENAME_NOREPLACE): EEXIST
 -- contents
 f >= 0 = 1
 f: 100640 1 links, size 0

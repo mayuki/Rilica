@@ -106,6 +106,7 @@ static void links(void)
     int f = open("hard", O_RDONLY);
     T(faccessat(f, "x", F_OK, 0)); T(fchdir(f)); T(close(f)); T(faccessat(99, "x", F_OK, 0));
     list("."); list("a");
+    T(rename("b/c/f", "b")); T(rename("b/c", "b")); T(rename("b", "b/c/x")); T(rename("b", "b/c")); T(renameat2(AT_FDCWD, "b/c/f", AT_FDCWD, "b", RENAME_NOREPLACE));
 }
 
 static void contents(void)

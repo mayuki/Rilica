@@ -70,7 +70,16 @@ public sealed class MountedFileTests(MountedFileTests.CallsProgram calls) : ICla
     /// <summary>Compares line by line, so that a failure names the call.</summary>
     private static void AssertAnswers(string answers, bool exceptLocks = false)
     {
-        string[] expected = Read(ReadResource("FileCalls.txt")), actual = Read(answers);
+        string text = ReadResource("FileCalls.txt");
+        if (OperatingSystem.IsWindows())
+        {
+            // (Windows leaves a file as long as its pages are that somebody has)
+            const string OfLinux = "ftruncate(f, 4) = 0\nf: 100644 1 links, size 4\nftruncate(f, 9000) = 0\ns[4000] = 0\nABW3\n";
+            Assert.Contains(OfLinux, text);
+            text = text.Replace(OfLinux, "ftruncate(f, 4): EBUSY\nf: 100644 1 links, size 5000\nftruncate(f, 9000) = 0\ns[4000] = 0\nABW3456789\n");
+        }
+
+        string[] expected = Read(text), actual = Read(answers);
         string[] different = [.. expected.Zip(actual).Where(static pair => pair.First != pair.Second).Select(static pair => $"{pair.First}, but not: {pair.Second}")];
         Assert.True(different.Length == 0, string.Join('\n', different));
         Assert.Equal(expected.Length, actual.Length);

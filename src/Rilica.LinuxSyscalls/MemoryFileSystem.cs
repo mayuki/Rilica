@@ -395,6 +395,7 @@ public sealed partial class MemoryFileSystem : ProgramFileSystem
             errno = _isReadOnly ? LinuxErrno.ReadOnly
                 : replaced is not null && !replaces ? LinuxErrno.Exists
                 : node is DirectoryNode && to.Length > from.Length && to.StartsWith(from) ? LinuxErrno.Invalid
+                : from.Length > to.Length && from.StartsWith(to) ? LinuxErrno.NotEmpty
                 : replaced is null || replaced == node ? LinuxErrno.None
                 : node is DirectoryNode && replaced is not DirectoryNode ? LinuxErrno.NotDirectory
                 : node is not DirectoryNode && replaced is DirectoryNode ? LinuxErrno.IsDirectory

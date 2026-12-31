@@ -30,7 +30,7 @@ Program.dll  →  Rilica.Runtime (memory, function table, helpers), or embedded 
 | [Compiler: memory, host interop, calls, and exceptions](design/compiler-memory-and-calls.md) | Linear memory, `--address-model host`, threads, callbacks, pointer width, stack, calls, `setjmp`/C++ exceptions, and AArch64 ABI |
 | [Compiler: values, vectors, optimization, and debug info](design/compiler-codegen.md) | Value lowering, SIMD vectors, inlining, atomics, register/loop/interpreter/branch optimizations, JIT tiers, and source line PDBs |
 | [Runtime and WASI host](design/runtime-and-wasi.md) | `Rilica.Runtime` helpers and `Rilica.Wasi` preview 1 host |
-| [musl and Linux system calls](design/linux-syscalls.md) | `eng/musl` (including .NET-backed `malloc`), `eng/libcxx` (LLVM `libc++`/`libc++abi`), `eng/rust` (rustc's linker), and `Rilica.LinuxSyscalls` (signals, sockets, process spawning, hosted runs, `ProgramNetwork`, and non-Linux hosts) |
+| [musl and Linux system calls](design/linux-syscalls.md) | `eng/musl` (including .NET-backed `malloc`), `eng/libcxx` (LLVM `libc++`/`libc++abi`), `eng/rust` (rustc's linker), and `Rilica.LinuxSyscalls` (signals, sockets, process spawning, hosted runs, `ProgramNetwork`, `Mounts`, and non-Linux hosts) |
 
 ## What is not there yet
 
