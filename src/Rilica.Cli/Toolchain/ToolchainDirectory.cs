@@ -22,7 +22,7 @@ internal sealed partial class ToolchainJson : JsonSerializerContext;
 /// <remarks>
 /// A build writes the paths of its compiler into its own files and calls it again days later. So the directory is one for ever:
 /// its name is made of all that is in it, another clang or another version of this tool has another directory, and nothing is
-/// changed or removed.
+/// changed or removed. Only links to tools of LLVM that are installed later are added (<see cref="AddTools"/>).
 /// </remarks>
 /// <param name="Path">The directory.</param>
 /// <param name="Clang">The clang that its compiler runs.</param>
@@ -30,12 +30,21 @@ internal sealed partial class ToolchainJson : JsonSerializerContext;
 internal sealed record ToolchainDirectory(string Path, string Clang, string Sysroot)
 {
     /// <summary>The variable that names the directory of what this tool keeps for a user.</summary>
-    private const string Variable = "RILICA_HOME";
+    public const string Variable = "RILICA_HOME";
 
     private const string DescriptionFile = "toolchain.json", LinkerFile = "libexec/ld.lld";
 
     /// <summary>What the linker of the directory is called by a build that calls it itself.</summary>
     private const string LinkerTool = $"bin/{Toolchain.Sysroot.Target}-ld";
+
+    /// <summary>The directory of the tools, whose names no tool of the host has.</summary>
+    public string Tools => System.IO.Path.Combine(Path, "bin");
+
+    /// <summary>The name of the compiler in it.</summary>
+    public const string CompilerName = $"{Toolchain.Sysroot.Target}-clang";
+
+    /// <summary>The directory of what takes the place of the host's tools, for a build that names its compiler itself.</summary>
+    public string Shims => System.IO.Path.Combine(Path, "shims");
 
     /// <summary>The linker as clang is told it, by whose name clang knows how to call it.</summary>
     public string Linker => System.IO.Path.Combine(Path, LinkerFile);
@@ -53,15 +62,17 @@ internal sealed record ToolchainDirectory(string Path, string Clang, string Sysr
     /// <summary>Finds a clang and makes the directory for it and a sysroot, if it is not there from an earlier time.</summary>
     /// <exception cref="ToolchainException">There is no clang, or the directory cannot be made.</exception>
     public static ToolchainDirectory Find(Sysroot sysroot, ILogger logger) =>
-        Find(sysroot, Command, HomeOfUser(), ClangLocator.Candidates(Environment.GetEnvironmentVariable(ClangLocator.Variable), SearchPath), logger);
+        Find(sysroot, Command, HomeOfUser(), ClangLocator.Candidates(Environment.GetEnvironmentVariable(ClangLocator.Variable), SearchPath), SearchPath, logger);
 
-    private static string? SearchPath => Environment.GetEnvironmentVariable("PATH");
+    /// <summary>The directories of the programs of the host.</summary>
+    public static string? SearchPath => Environment.GetEnvironmentVariable("PATH");
 
     /// <inheritdoc cref="Find(Toolchain.Sysroot, ILogger)"/>
     /// <param name="command">How this tool is started.</param>
     /// <param name="home">The directory of what is kept for the user.</param>
     /// <param name="compilers">The compilers to look at, of which the first is taken that can be used.</param>
-    internal static ToolchainDirectory Find(Sysroot sysroot, string[] command, string home, IEnumerable<string> compilers, ILogger logger)
+    /// <param name="searchPath">Where tools of LLVM are looked for that are not beside the compiler.</param>
+    internal static ToolchainDirectory Find(Sysroot sysroot, string[] command, string home, IEnumerable<string> compilers, string? searchPath, ILogger logger)
     {
         var unusable = new List<string>();
         foreach (string clang in compilers)
@@ -80,7 +91,7 @@ internal sealed record ToolchainDirectory(string Path, string Clang, string Sysr
                 continue;
             }
 
-            toolchain.Make(command, version);
+            toolchain.Make(command, version, searchPath);
             logger.LogInformation("Made {Directory} for clang {Version} ({Clang})", directory, version, clang);
             return toolchain;
         }
@@ -127,10 +138,13 @@ internal sealed record ToolchainDirectory(string Path, string Clang, string Sysr
             $"cc {CcCommand.ClangOption}{Quote(clang)} {CcCommand.SysrootOption}{Quote(sysroot)} {CcCommand.LinkerOption}{Quote(System.IO.Path.Combine(directory, LinkerFile))}");
         return
         [
-            ($"bin/{Toolchain.Sysroot.Target}-clang", compiler),
+            ($"bin/{CompilerName}", compiler),
             ($"bin/{Toolchain.Sysroot.Target}-cc", compiler),
             (LinkerTool, Script($"{GnuLdCommand.Name} --sysroot={Quote(sysroot)}")),
             (LinkerFile, Script(GnuLdCommand.Name)),
+            ("shims/gcc", compiler),
+            ("shims/cc", compiler),
+            ("shims/uname", MachineName),
         ];
 
         // (a build that was configured with a tool that has gone since is told so, and not that there is no such file)
@@ -148,7 +162,20 @@ internal sealed record ToolchainDirectory(string Path, string Clang, string Sysr
         static string Quote(string text) => $"'{text.Replace("'", @"'\''", StringComparison.Ordinal)}'";
     }
 
-    private void Make(string[] command, string? version)
+    /// <summary>
+    /// The system's <c>uname</c> with the target's processor. Makefiles choose sources and options by it: assembly for x64
+    /// would not be compiled for the target. (<c>command -p</c> does not find this script again.)
+    /// </summary>
+    private const string MachineName =
+        """
+        #!/bin/sh
+        # Made by rilica: says the machine of the target where the system's uname says its own
+        o=$(command -p uname "$@") || exit
+        printf '%s\n' "$o" | sed 's/x86_64/aarch64/g'
+
+        """;
+
+    private void Make(string[] command, string? version, string? searchPath)
     {
         string temporary = $"{Path}.{Guid.NewGuid():n}";
         try
@@ -160,14 +187,7 @@ internal sealed record ToolchainDirectory(string Path, string Clang, string Sysr
                 FileSystem.WriteScript(file, text);
             }
 
-            foreach (string tool in (string[])["ar", "ranlib", "nm"])
-            {
-                if (ClangLocator.FindTool($"llvm-{tool}", Clang, version, SearchPath) is { } program)
-                {
-                    File.CreateSymbolicLink(System.IO.Path.Combine(temporary, "bin", $"{Toolchain.Sysroot.Target}-{tool}"), program);
-                }
-            }
-
+            AddTools(System.IO.Path.Combine(temporary, "bin"), version, searchPath);
             File.WriteAllBytes(
                 System.IO.Path.Combine(temporary, DescriptionFile),
                 JsonSerializer.SerializeToUtf8Bytes(new ToolchainDescription(VersionOfTool, command, Clang, version, Sysroot), ToolchainJson.Default.ToolchainDescription));
@@ -186,5 +206,41 @@ internal sealed record ToolchainDirectory(string Path, string Clang, string Sysr
         {
             throw new ToolchainException($"cannot make the toolchain {Path}: {e.Message} ({Variable} names another place for it)");
         }
+    }
+
+    /// <summary>
+    /// Adds links to tools of LLVM that were not installed when the directory was made. The path of the compiler stays, which
+    /// a build that is configured has written down.
+    /// </summary>
+    /// <param name="searchPath">Where they are looked for if they are not beside the compiler.</param>
+    public void AddTools(string? searchPath)
+    {
+        try
+        {
+            var description = JsonSerializer.Deserialize(File.ReadAllBytes(System.IO.Path.Combine(Path, DescriptionFile)), ToolchainJson.Default.ToolchainDescription);
+            AddTools(Tools, description?.ClangVersion, searchPath);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException)
+        {
+            // (a build does without them: the host's own tools read archives too)
+        }
+    }
+
+    private void AddTools(string directory, string? version, string? searchPath)
+    {
+        foreach (string tool in (string[])["ar", "ranlib", "nm"])
+        {
+            string link = System.IO.Path.Combine(directory, $"{Toolchain.Sysroot.Target}-{tool}");
+            if (!IsToProgram(link) && ClangLocator.FindTool($"llvm-{tool}", Clang, version, searchPath) is { } program)
+            {
+                // (there may be a link to a tool that has gone, and other commands of the build that do the same)
+                string temporary = $"{link}.{Guid.NewGuid():n}";
+                File.CreateSymbolicLink(temporary, program);
+                File.Move(temporary, link, overwrite: true);
+            }
+        }
+
+        // (File.Exists says of a link to nothing that it is there)
+        static bool IsToProgram(string link) => File.Exists(link) && File.Exists(File.ResolveLinkTarget(link, returnFinalTarget: true)?.FullName);
     }
 }

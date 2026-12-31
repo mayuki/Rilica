@@ -21,35 +21,15 @@ internal static class CcCommand
     private static readonly string[] s_variablesOfHost =
         ["CPATH", "C_INCLUDE_PATH", "CPLUS_INCLUDE_PATH", "OBJC_INCLUDE_PATH", "OBJCPLUS_INCLUDE_PATH", "LIBRARY_PATH", "CCC_OVERRIDE_OPTIONS"];
 
-    public static int Run(IReadOnlyList<string> commandLine)
-    {
-        // The console of .NET sets the terminal up for a program that reads from it, and nobody would set it back
-        using var output = new StreamWriter(Console.OpenStandardOutput(), new UTF8Encoding(false)) { AutoFlush = true };
-        using var error = new StreamWriter(Console.OpenStandardError(), new UTF8Encoding(false)) { AutoFlush = true };
-        var logger = MessageLogger.ForBuild($"rilica {Name}", error);
-        try
-        {
-            if (!Exec.IsSupported)
-            {
-                throw new ToolchainException("this command needs Linux");
-            }
-
-            if (Environment.GetEnvironmentVariable(ClangLocator.Mark) is not null)
-            {
-                throw new ToolchainException($"the clang that this command runs has run it again: {ClangLocator.Variable} has to name clang itself");
-            }
-
-            return Run(commandLine, output, logger);
-        }
-        catch (ToolchainException e)
-        {
-            logger.LogError("{Message}", e.Message);
-            return 1;
-        }
-    }
+    public static int Run(IReadOnlyList<string> commandLine) => BuildCommand.Run(Name, (output, logger) => Run(commandLine, output, logger));
 
     private static int Run(IReadOnlyList<string> commandLine, StreamWriter output, MessageLogger logger)
     {
+        if (Environment.GetEnvironmentVariable(ClangLocator.Mark) is not null)
+        {
+            throw new ToolchainException($"the clang that this command runs has run it again: {ClangLocator.Variable} has to name clang itself");
+        }
+
         string? clang = null, sysroot = null, linker = null;
         int own = 0;
         for (; own < commandLine.Count; own++)
@@ -124,9 +104,6 @@ internal static class CcCommand
             logger.LogInformation("clang does not see these variables, which are for programs of the host: {Variables}", string.Join(' ', variables));
         }
 
-        logger.LogInformation("{Command}", Shell.Line([clang, .. words]));
-        int exitCode = Exec.Replace(clang, words, [(ClangLocator.Mark, "1"), .. variables.Select(static name => (name, (string?)null))], out string problem);
-        logger.LogError("{Message}", problem);
-        return exitCode;
+        return BuildCommand.Become(clang, words, [(ClangLocator.Mark, "1"), .. variables.Select(static name => (name, (string?)null))], logger);
     }
 }

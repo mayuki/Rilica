@@ -19,6 +19,9 @@ internal static partial class ClangLocator
     [GeneratedRegex(@"clang version (\d+)[0-9.]*")]
     private static partial Regex VersionPattern { get; }
 
+    [GeneratedRegex(@"LLVM version (\d+)[0-9.]*")]
+    private static partial Regex VersionOfToolPattern { get; }
+
     /// <summary>
     /// The compilers to look at, the first of a version that can be used being the one: the one that is asked for, or the
     /// <c>clang</c> of the path and then those with a version in their names, the newest first.
@@ -43,17 +46,19 @@ internal static partial class ClangLocator
         $"install one, or name it with {Variable}");
 
     /// <summary>The version that a compiler says it has, or null if it is no clang.</summary>
-    public static string? VersionOf(string clang)
+    public static string? VersionOf(string clang) => VersionOf(clang, VersionPattern);
+
+    private static string? VersionOf(string program, Regex pattern)
     {
         try
         {
             using var process = Process.Start(
-                new ProcessStartInfo(clang, ["--version"]) { RedirectStandardOutput = true, RedirectStandardError = true, Environment = { [Mark] = "1" } })!;
+                new ProcessStartInfo(program, ["--version"]) { RedirectStandardOutput = true, RedirectStandardError = true, Environment = { [Mark] = "1" } })!;
             var error = process.StandardError.ReadToEndAsync();
-            var match = VersionPattern.Match(process.StandardOutput.ReadToEnd());
+            var match = pattern.Match(process.StandardOutput.ReadToEnd());
             process.WaitForExit();
             error.Wait();
-            return match.Success ? match.Value["clang version ".Length..] : null;
+            return match.Success ? match.Value[(match.Value.LastIndexOf(' ') + 1)..] : null;
         }
         catch (System.ComponentModel.Win32Exception)
         {
@@ -67,12 +72,14 @@ internal static partial class ClangLocator
     private static int? MajorOf(string? version) => int.TryParse(version?.Split('.')[0], out int major) ? major : null;
 
     /// <summary>
-    /// A tool of LLVM (<c>llvm-ar</c>): the one beside a compiler, the one of its version on the path, or any on the path.
+    /// A tool of LLVM (<c>llvm-ar</c>): the one beside a compiler, or one on the path. One that is older than the compiler may not
+    /// read what that writes, and a build without one takes the host's, which need not read it.
     /// </summary>
     public static string? FindTool(string name, string clang, string? version, string? searchPath)
     {
         string beside = Path.Combine(Path.GetDirectoryName(FileSystem.RealPathOf(clang))!, name);
-        return IsProgram(beside) ? beside : FindProgram($"{name}-{MajorOf(version)}", searchPath) ?? FindProgram(name, searchPath);
+        return ((string?[])[IsProgram(beside) ? beside : null, FindProgram($"{name}-{MajorOf(version)}", searchPath), FindProgram(name, searchPath)])
+            .OfType<string>().FirstOrDefault(program => MajorOf(VersionOf(program, VersionOfToolPattern)) >= MajorOf(version));
     }
 
     /// <summary>The path of a program that is named as a shell takes it: by its path, or by a name that is looked for.</summary>

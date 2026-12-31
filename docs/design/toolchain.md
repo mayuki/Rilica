@@ -56,7 +56,9 @@ creates one with scripts that call `rilica` with the clang and the sysroot that 
 |---|---|
 | `bin/aarch64-unknown-linux-musl-clang`, `-cc` | `rilica cc` |
 | `bin/aarch64-unknown-linux-musl-ld` | `rilica ld.lld` with the sysroot, for a build that links without the compiler |
-| `bin/aarch64-unknown-linux-musl-ar`, `-ranlib`, `-nm` | Links to LLVM's tools, if they are installed |
+| `bin/aarch64-unknown-linux-musl-ar`, `-ranlib`, `-nm` | Links to LLVM's tools, if they are installed. Tools older than clang are not used, because they may not read its bitcode |
+| `shims/gcc`, `shims/cc` | `rilica cc` under the names that a Makefile may contain |
+| `shims/uname` | The system's `uname`, with `aarch64` in place of `x86_64` in its output |
 | `libexec/ld.lld` | `rilica ld.lld`, which clang gets as `--ld-path` |
 | `toolchain.json` | What the directory was created from, for information only |
 
@@ -65,10 +67,24 @@ creates one with scripts that call `rilica` with the clang and the sysroot that 
   given as `CC`, because Autoconf prefers the host's `gcc` to a prefixed `cc` or `clang`.
 - **The directory name contains a hash of everything it depends on**: the scripts, the version of `rilica`, clang's
   path, size, and date, and the sysroot's description. A different clang gets a different directory, and an existing
-  directory never changes, so old build trees keep working.
+  directory never changes, so old build trees keep working. The exception is a link to a tool that was installed later:
+  `rilica env` and `rilica make` add it.
 - **It is created under a temporary name and then renamed**, because `make -j` may start several first compilers at
   once.
-- **The scripts contain no logic.** Everything that can be tested is in C#.
+- **The scripts contain no logic**, except `uname`, which replaces one word. Everything else is in C#, where it can be
+  tested.
+
+### `rilica env` and `rilica make`
+
+Both set the variables of a build ([usage](../usage.md#makefiles-and-configure)) and replace themselves with the
+command, like `rilica cc`: `make` keeps the file descriptors and `MAKEFLAGS` of a `make` that started it.
+
+- **`rilica make` only adds `CC=...`**, before the user's arguments, so that a `CC=` of the user wins. `AR`, `HOSTCC`,
+  and others keep the values of the Makefile: the host's `ar` can store bitcode, and host tools need a host compiler.
+- **`CC` is a path**, because `configure` and Makefiles may store it and run later without `PATH`. If the path contains
+  characters that a shell would interpret, `CC` is only the name, with a warning.
+- **Replacing `gcc` and `uname` is optional (`--shims`)**, because it also affects programs that the build compiles for
+  the host. The `uname` script does not affect scripts that ask the system without this command (Perl's `Config`).
 
 ## Arguments of the linker
 

@@ -11,7 +11,8 @@ namespace Rilica.Cli.Toolchain;
 /// </remarks>
 internal static partial class Exec
 {
-    private const int ExitCodeOfNoProgram = 127; // (as a shell has it)
+    /// <summary>The exit codes of a shell for a program that is not there, and for one that cannot be run.</summary>
+    private const int ExitCodeOfNoProgram = 127, ExitCodeOfNoRun = 126;
 
     /// <summary>Whether the system has what this needs.</summary>
     public static bool IsSupported => OperatingSystem.IsLinux();
@@ -20,7 +21,7 @@ internal static partial class Exec
     /// Starts a program in the place of this one. The environment is the one that this process was started with, but for what
     /// is given here.
     /// </summary>
-    /// <param name="file">The path of the program, which is also the name that it is told.</param>
+    /// <param name="file">The program as a shell takes it: its path, or a name that is looked for. It is told that name.</param>
     /// <param name="arguments">Its arguments.</param>
     /// <param name="environment">Variables that it has with another value, or, where that is null, has not.</param>
     /// <param name="error">Receives why it could not be started.</param>
@@ -40,9 +41,11 @@ internal static partial class Exec
         _ = sigprocmask(setMask, new byte[128], 0);
 
         nint[] words = [Marshal.StringToCoTaskMemUTF8(file), .. arguments.Select(Marshal.StringToCoTaskMemUTF8), 0];
-        _ = execv(file, words);
-        error = $"cannot run {file}: {Marshal.GetLastPInvokeErrorMessage()}";
-        return ExitCodeOfNoProgram;
+        _ = execvp(file, words);
+        const int noEntry = 2;
+        int problem = Marshal.GetLastPInvokeError();
+        error = $"cannot run {file}: {Marshal.GetPInvokeErrorMessage(problem)}";
+        return problem == noEntry ? ExitCodeOfNoProgram : ExitCodeOfNoRun;
     }
 
     /// <summary>
@@ -69,7 +72,7 @@ internal static partial class Exec
     }
 
     [LibraryImport("libc", SetLastError = true, StringMarshalling = StringMarshalling.Utf8)]
-    private static partial int execv(string path, nint[] arguments);
+    private static partial int execvp(string file, nint[] arguments);
 
     [LibraryImport("libc", StringMarshalling = StringMarshalling.Utf8)]
     private static partial int setenv(string name, string value, int overwrite);
