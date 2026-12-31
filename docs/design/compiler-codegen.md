@@ -380,11 +380,12 @@ settings request them.
   operations; any remaining lanes for non-power-of-two lengths fold one by one.
 - **Minimum and maximum of values that are in vectors** (`ExtremesOfVectors`, before lowering). LLVM keeps a chain of
   scalar `smin`, `smax`, `umin`, or `umax` calls even where the same block inserts these values into vectors for another
-  computation: AV1's CDEF filter weights the 12 pixels around one in vectors, and also needs the minimum and maximum of
-  all 13. Native code has `csel` or `cmov` for each step, but the JIT emits a branch inside a loop, and the data decides
-  it. If vectors of two or four 32-bit lanes that the block has already built contain only operands of the chain, and at
-  least four of them, the pass combines these vectors and reduces the result once. Any other operand is compared with
-  that result. The pass never builds a vector for this, since inserting a value costs as much as comparing it.
+  computation: AV1's CDEF filter weights the 12 pixels around each pixel in vectors, and also needs the minimum and
+  maximum of all 13. In a loop, each call becomes a data-dependent branch ([Conditional selects](#values)). In any
+  block, in a loop or not, the pass takes the vectors of two or four 32-bit lanes that the block has already built and
+  that contain only operands of the chain. If they hold at least four operands together, it combines them and reduces
+  the result once. Any other operand is compared with that result. The pass never builds a vector for this, since
+  inserting a value costs as much as comparing it.
 - **Whole-vector tests** (`Ops.VectorTests.cs`): testing whether every lane is non-zero, testing shared set bits
   (`cmtst`), and finding horizontal min/max (`umaxv`) map to single Arm64 instructions.
 - **First true lane** (`llvm.experimental.cttz.elts`, emitted by LLVM 22's vectorizer—and thus by `--lto` regardless of
