@@ -12,7 +12,10 @@ internal sealed class Probe(string headers)
     /// <summary>What the names begin with that this declares.</summary>
     private const string Prefix = "rilica_probe_";
 
-    private readonly StringBuilder _text = new(headers);
+    /// <summary>The words of C in the questions, which a header can have made macros (<c>#define char signed char</c>).</summary>
+    private static readonly string[] s_words = ["char", "short", "int", "long", "void", "struct", "union", "enum", "typedef", "sizeof"];
+
+    private readonly StringBuilder _text = new StringBuilder(headers).AppendJoin("", s_words.Select(static word => $"#undef {word}\n"));
 
     /// <summary>Whether a name is one of a question, and none of the headers.</summary>
     public static bool IsQuestion(string name) => name.StartsWith(Prefix, StringComparison.Ordinal);

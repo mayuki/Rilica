@@ -119,6 +119,66 @@ public sealed class HeaderReaderTests : IDisposable
             messages.Where(static message => !message.Contains("-fsyntax-only") && !message.Contains(" -E ")));
     }
 
+    /// <summary>A build gives clang options that say what it writes, such as the file with the names of the headers for make.</summary>
+    [Fact]
+    public void OptionsForWhatClangWritesHaveNoEffect()
+    {
+        Write("include/part.h", "int function(void);\n");
+        Write("library.h", "#include <part.h>\n");
+
+        var description = Read(_directory.FullName, ["library.h"], ["-P", "-c", "-MMD", "-MP", "-MF", "part.d", "-MTpart.o", "-Wp,-MD,other.d", "-o", "part.o", "-opart.o", "-E", "-Iinclude"]);
+
+        Assert.Equal(["function"], description.Functions.Keys);
+        Assert.Equal(["library.h", "part.h"], _directory.GetFiles("*", SearchOption.AllDirectories).Select(static file => file.Name).Order(StringComparer.Ordinal));
+    }
+
+    [Fact]
+    public void AMacroWithTheNameOfATypeOfCIsNoneToTheQuestions()
+    {
+        Write("library.h", "typedef struct { int a; } s;\nint function(s *of);\n#define int long\n#define struct union\n#define char int\n");
+
+        var description = Read(_directory.FullName, ["library.h"]);
+
+        Assert.Equal(new CType.Basic(BasicType.I32), description.Functions["function"].Returns);
+        Assert.Equal(4, Assert.IsType<DescribedRecord>(description.Types["s"]).Size);
+    }
+
+    /// <summary>The code of a function can be nested deeper than the stack is, and the places in it still count: clang names a file only where it changes.</summary>
+    [Fact]
+    public void AFunctionInAHeaderCanBeOfAnyDepth()
+    {
+        const int Depth = 100_000;
+        string within = string.Concat(Enumerable.Repeat("""{"kind":"IfStmt","range":{"begin":{},"end":{}},"inner":[{"kind":"Condition","type":{"qualType":"int"}},""", Depth));
+        string json =
+            """{ "kind": "TranslationUnitDecl", "inner": [{ "kind": "FunctionDecl", "loc": { "file": "a.h" }, "name": "deep", "inner": [{ "kind": "CompoundStmt", "inner": [""" + within +
+            """{ "kind": "ReturnStmt", "range": { "begin": { "spellingLoc": { "file": "b.h" } }, "end": {} } }""" + string.Concat(Enumerable.Repeat("]}", Depth)) +
+            """] }] }, { "kind": "FunctionDecl", "loc": { "line": 1 }, "name": "next" }] }""";
+
+        Assert.Equal([("deep", "a.h"), ("next", "b.h")], ClangAst.Read(Encoding.UTF8.GetBytes(json)).Select(static node => (node.Name!, node.File!)));
+    }
+
+    [Fact]
+    public void WhatHasAValueOfATypeThatIsTooLargeIsLeftOut()
+    {
+        Write("library.h",
+            """
+            struct large { char data[3000000000L]; };
+            struct outer { struct large *to; struct large large; };
+            struct large make(int n);
+            int take(int n, struct large large);
+            int point(struct large *large);
+            extern struct large several[2];
+            """);
+
+        var description = Read(_directory.FullName, ["library.h"]);
+
+        Assert.Equal(["point"], description.Functions.Keys);
+        Assert.Equal(
+            ["make: the result is a structure that is too large", "take: parameter 2 'large' is a structure that is too large"],
+            description.Skipped.Select(static function => $"{function.Key}: {function.Value}"));
+        Assert.Empty(description.Variables);
+    }
+
     [Fact]
     public void FindsOwnDeclarationsInAPathOfAnyName()
     {

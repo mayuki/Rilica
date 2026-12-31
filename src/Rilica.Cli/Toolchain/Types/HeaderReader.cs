@@ -242,7 +242,7 @@ internal sealed class HeaderReader
             Constants = constants,
             Skipped = skipped,
         };
-        description = WithoutFieldsThatDoNotFit(description);
+        description = WithoutValuesThatAreTooLarge(WithoutFieldsThatDoNotFit(description));
         description.Check();
         Tell(description);
         return description;
@@ -390,8 +390,11 @@ internal sealed class HeaderReader
     /// <summary>A function or a variable that other files can use.</summary>
     /// <param name="Name">Its name in C.</param>
     /// <param name="Symbol">Its name in the object.</param>
-    /// <param name="Parameters">The names of the parameters, null for one that no declaration names.</param>
-    private sealed record Linked(string Name, string Symbol, List<string?> Parameters);
+    /// <param name="Parameters">
+    /// The names of the parameters, null for one that no declaration names, and their types as the first declaration has them. (The type of a
+    /// function that clang itself knows, as <c>fread</c>, has others there, which are not the same in all versions.)
+    /// </param>
+    private sealed record Linked(string Name, string Symbol, List<(string? Name, string? Type)> Parameters);
 
     private List<Linked> FindFunctions()
     {
@@ -416,10 +419,11 @@ internal sealed class HeaderReader
             {
                 if (i == function.Function.Parameters.Count)
                 {
-                    function.Function.Parameters.Add(null);
+                    function.Function.Parameters.Add((null, parameter.Type));
                 }
 
-                function.Function.Parameters[i++] ??= string.IsNullOrEmpty(parameter.Name) ? null : parameter.Name;
+                var known = function.Function.Parameters[i];
+                function.Function.Parameters[i++] = known with { Name = known.Name ?? (string.IsNullOrEmpty(parameter.Name) ? null : parameter.Name) };
             }
 
             functions[symbol] = (function.Function, function.IsOwn || IsOwn(node), function.IsForOthers || (node.StorageClass != "static" && (!node.IsInline || node.StorageClass == "extern")));
@@ -573,10 +577,10 @@ internal sealed class HeaderReader
         }
 
         var parameters = new List<DescribedParameter>();
-        var names = new HashSet<string>(function.Parameters.OfType<string>(), StringComparer.Ordinal);
+        var names = new HashSet<string>(function.Parameters.Select(static parameter => parameter.Name).OfType<string>(), StringComparer.Ordinal);
         for (int i = 1; i < types.Count; i++)
         {
-            string? given = i <= function.Parameters.Count ? function.Parameters[i - 1] : null;
+            var (given, written) = i <= function.Parameters.Count ? function.Parameters[i - 1] : (null, types[i].Type);
             if (!IsVariableArguments(types[i], out var parameter) && !TryDescribe(types[i], null, out parameter, out problem))
             {
                 problem = $"parameter {i}{(given is null ? "" : $" '{given}'")} is {problem}";
@@ -591,8 +595,7 @@ internal sealed class HeaderReader
             }
 
             // (of a type without a name clang writes where it is, with the path)
-            string? declared = types[i].Type is { } text && !text.Contains(" at ", StringComparison.Ordinal) ? text : null;
-            parameters.Add(new DescribedParameter(name, parameter, declared));
+            parameters.Add(new DescribedParameter(name, parameter, written?.Contains(" at ", StringComparison.Ordinal) == true ? null : written));
         }
 
         return new DescribedFunction(returns, parameters, prototype.IsVariadic);
@@ -907,6 +910,53 @@ internal sealed class HeaderReader
             0 => "empty",
             var size when size > TypeDescription.LargestField - field.Offset => "too large for a field of .NET",
             _ => null,
+        };
+    }
+
+    /// <summary>
+    /// Leaves out the functions and variables that have a value of a structure whose size no type of .NET can have. The description has it
+    /// as one without a definition, to which there can be pointers.
+    /// </summary>
+    private TypeDescription WithoutValuesThatAreTooLarge(TypeDescription description)
+    {
+        const string Problem = "a structure that is too large";
+        var tooLarge = _types.Where(static type => type is { Definition: not null, Description: null }).Select(static type => type.Name).ToHashSet(StringComparer.Ordinal);
+        if (tooLarge.Count == 0)
+        {
+            return description;
+        }
+
+        var functions = new OrderedDictionary<string, DescribedFunction>(StringComparer.Ordinal);
+        var skipped = new OrderedDictionary<string, string>(description.Skipped, StringComparer.Ordinal);
+        foreach (var (name, function) in description.Functions)
+        {
+            int parameter = function.Parameters.Select(static parameter => parameter.Type).ToList().FindIndex(IsTooLarge);
+            if (IsTooLarge(function.Returns))
+            {
+                skipped.Add(name, $"the result is {Problem}");
+            }
+            else if (parameter >= 0)
+            {
+                skipped.Add(name, $"parameter {parameter + 1} '{function.Parameters[parameter].Name}' is {Problem}");
+            }
+            else
+            {
+                functions.Add(name, function);
+            }
+        }
+
+        return description with
+        {
+            Functions = functions,
+            Skipped = skipped,
+            Variables = InOrder(description.Variables.Where(variable => !IsTooLarge(variable.Value)), static variable => variable.Key, static variable => variable.Value),
+        };
+
+        bool IsTooLarge(CType type) => type switch
+        {
+            CType.Array { Element: var element } => IsTooLarge(element),
+            CType.Named { Name: var name } => tooLarge.Contains(name),
+            _ => false,
         };
     }
 

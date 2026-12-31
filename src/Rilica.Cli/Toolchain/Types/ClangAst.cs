@@ -90,11 +90,10 @@ internal ref struct ClangAst
     {
         var ast = new ClangAst(json);
         ast._reader.Read();
-        return ast.ReadNode(isKept: true).Inner;
+        return ast.ReadNode().Inner;
     }
 
-    /// <param name="isKept">Whether anybody asks for the node: if not, it is read for its places alone.</param>
-    private AstNode ReadNode(bool isKept)
+    private AstNode ReadNode()
     {
         var node = new AstNode();
         Expect(JsonTokenType.StartObject);
@@ -125,7 +124,7 @@ internal ref struct ClangAst
             }
             else if (_reader.ValueTextEquals("inner"u8))
             {
-                node.Inner = ReadInner(isKept && HasPartsToKeep(node.Kind));
+                node.Inner = ReadInner(HasPartsToKeep(node.Kind));
             }
             else if (_reader.ValueTextEquals("name"u8))
             {
@@ -200,10 +199,15 @@ internal ref struct ClangAst
         _reader.Read();
         Expect(JsonTokenType.StartArray);
         List<AstNode>? inner = null;
-        while (_reader.Read() && _reader.TokenType == JsonTokenType.StartObject)
+        if (!isKept)
         {
-            var node = ReadNode(isKept);
-            if (isKept && node.Kind.Length > 0)
+            ReadPlacesInArray();
+        }
+
+        while (isKept && _reader.Read() && _reader.TokenType == JsonTokenType.StartObject)
+        {
+            var node = ReadNode();
+            if (node.Kind.Length > 0)
             {
                 (inner ??= []).Add(node);
             }
@@ -211,6 +215,28 @@ internal ref struct ClangAst
 
         Expect(JsonTokenType.EndArray);
         return inner ?? (IReadOnlyList<AstNode>)[];
+    }
+
+    /// <summary>Reads an array of nodes for their places alone, and not node by node: a function can be nested deeper than the stack is.</summary>
+    private void ReadPlacesInArray()
+    {
+        int depth = _reader.CurrentDepth;
+        while (_reader.Read() && _reader.CurrentDepth > depth)
+        {
+            if (_reader.TokenType != JsonTokenType.PropertyName || _reader.ValueTextEquals("inner"u8))
+            {
+                // (a node or an array of nodes begins or ends)
+            }
+            else if (_reader.ValueTextEquals("loc"u8) || _reader.ValueTextEquals("range"u8))
+            {
+                ReadPlace();
+            }
+            else
+            {
+                _reader.Read();
+                _reader.Skip();
+            }
+        }
     }
 
     /// <summary>

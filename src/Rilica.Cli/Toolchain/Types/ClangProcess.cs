@@ -21,13 +21,36 @@ internal sealed class ClangProcess(string clang, string sysroot, IReadOnlyList<s
     /// <summary>Lets clang describe the declarations of a file. No code is made.</summary>
     public Task<Result> Describe(string source) => Run(["-fsyntax-only", "-Xclang", "-ast-dump=json"], source);
 
+    /// <summary>What the options for other files begin with: that of the object, and those with the names of the headers for make.</summary>
+    private static readonly string[] s_outputs = ["-o", "-M", "-Wp,-M"];
+
+    /// <summary>
+    /// The options without those that say what clang writes and where, which a build has among its others: this reads what clang writes, and
+    /// functions would be missing without a word (<c>-P</c> leaves out where they are from).
+    /// </summary>
+    private static IEnumerable<string> WithoutOutputs(IReadOnlyList<string> flags)
+    {
+        for (int i = 0; i < flags.Count; i++)
+        {
+            string flag = flags[i];
+            if (flag is "-o" or "-MF" or "-MT" or "-MQ" or "-MJ")
+            {
+                i++;
+            }
+            else if (flag is not ("-c" or "-S" or "-E" or "-P" or "-fsyntax-only") && !s_outputs.Any(output => flag.StartsWith(output, StringComparison.Ordinal)))
+            {
+                yield return flag;
+            }
+        }
+    }
+
     private async Task<Result> Run(string[] mode, string source)
     {
         // (as `rilica cc` compiles, so that the types are those of the build)
         string[] arguments =
         [
             "--no-default-config", $"--target={Sysroot.Target}", $"--sysroot={sysroot}", $"--gcc-toolchain={sysroot}", "-x", "c",
-            .. flags,
+            .. WithoutOutputs(flags),
             "-w", "-ferror-limit=0", "-fno-color-diagnostics", "-fno-caret-diagnostics", .. mode, "-",
         ];
         logger.LogInformation("{Command}", Shell.Line([clang, .. arguments]));
