@@ -624,8 +624,9 @@ byte[] mp3 = work.ReadAllBytes("/out.mp3");
   appear as empty, read-only directories. A mount hides what the OS has at that path. An invalid path, a second mount at
   the same place, or a path at or below a file throws `ArgumentException`.
 - **Replacing all files:** A mount at `/` hides all files of the OS. The program then finds only the mounts,
-  `/proc/self/fd`, and these entries of `/dev`: `null`, `zero`, `full`, `random`, `urandom`, `tty`, `ptmx`, `pts`, `fd`,
-  `stdin`, `stdout`, `stderr`, and an empty `shm`. It starts in `/` unless `WorkingDirectory` is set.
+  `/proc/self/fd`, and these entries of `/dev`, as far as the OS has them (macOS has no `full`, and Windows no `ptmx` or
+  `pts`): `null`, `zero`, `full`, `random`, `urandom`, `tty`, `ptmx`, `pts`, `fd`, `stdin`, `stdout`, `stderr`, and an
+  empty `shm`. It starts in `/` unless `WorkingDirectory` is set.
 - **Sharing:** Several programs can use the same file system, at the same time and at different paths.
 - **Access from the application:** All types have `OpenRead`, `Open`, `ReadAllBytes`, `WriteAllBytes`, `FileExists`,
   `DirectoryExists`, `CreateDirectory`, `Delete`, and `EnumerateFiles`. Their paths start at the root of the file

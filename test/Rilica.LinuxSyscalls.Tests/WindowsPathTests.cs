@@ -150,7 +150,12 @@ public sealed class WindowsPathTests : IDisposable
     [InlineData("/dev/fd/-1", null)]
     [InlineData("/dev/fd", null)]
     [InlineData("/dev/stdout/x", null)]
-    [InlineData("/dev/zero", null)]
+    [InlineData("/dev/zero", "dev|zero")]
+    [InlineData("/dev/full", "dev|full")]
+    [InlineData("/dev/random", "dev|random")]
+    [InlineData("/dev/urandom", "dev|urandom")]
+    [InlineData("/dev/urandom/x", null)]
+    [InlineData("/dev/kmsg", null)]
 
     // (one that the user has not named is not asked)
     [InlineData("/UNC/other/share/x", null)]
@@ -729,6 +734,7 @@ public sealed class WindowsPathTests : IDisposable
     [InlineData("dev|stdout", @"\\?\dev\stdout", false)]
     [InlineData("dev|fd|1", @"\\?\dev\stdout", false)]
     [InlineData("dev|null", @"\\.\NUL", false)]
+    [InlineData("dev|urandom", @"\\?\dev\urandom", false)]
     public void TheHostHasAPathThatIsTakenAsItIs(string parts, string expected, bool isOfTheProgramAlone)
     {
         string hostPath = WindowsPaths.HostPathOf(parts.Split('|', StringSplitOptions.RemoveEmptyEntries), @"C:\Temp\");
@@ -1032,7 +1038,7 @@ public sealed class WindowsPathTests : IDisposable
 
                 printf("%d %d %d %d %d %d\n", kind("/dev"), kind("/dev/null"), kind("/dev/tty"), kind("/dev/stdout"), kind("/dev/fd/3"), kind("/dev/none"));
                 printf("%d %d", access("/dev/stdout", W_OK), access("/dev/fd/3", 0) ? errno : 0);
-                printf(" %d", unlink("/dev/null") ? errno : 0);
+                printf(" %d %d %d", unlink("/dev/null") ? errno : 0, unlink("/dev/urandom") ? errno : 0, chmod("/dev/urandom", 0600) ? errno : 0);
                 printf(" %d", rename("own", "/dev/stdout") ? errno : 0);
                 printf(" %d", mkdir("/dev/stdout", 0700) ? errno : 0);
                 printf(" %d", open("/dev/null", O_WRONLY | O_CREAT | O_EXCL, 0600) < 0 ? errno : 0);
@@ -1054,8 +1060,8 @@ public sealed class WindowsPathTests : IDisposable
         Assert.Equal(0, program.Run());
         Assert.Equal(
         [
-            "by a path", "by a number", "0 typed", "2 4 0", "4 2 2 1 -2 -2", "0 2 13 13 17 17 13 20 1 2", "/dev/stdout",
-            "null:0 tty:0 stdin:0 stdout:0 stderr:0 shm:4 ", "none", "0 2 0 103", "",
+            "by a path", "by a number", "0 typed", "2 4 0", "4 2 2 1 -2 -2", "0 2 13 13 1 13 17 17 13 20 1 2", "/dev/stdout",
+            "null:0 zero:0 full:0 random:0 urandom:0 tty:0 stdin:0 stdout:0 stderr:0 shm:4 ", "none", "0 2 0 103", "",
         ], program.Output.Split('\n'));
         Assert.Equal("error\n", program.Error);
         Assert.Equal(["file.txt", "own"], EntriesOf(_directory));
