@@ -193,21 +193,22 @@ internal sealed partial class FunctionCompiler
         }
         else
         {
-            // (an integer goes to a register for vectors as the bits of floating point: that is one instruction, fmov, and what the
+            // (an integer goes to a register for vectors as the bits of floating point: that is one instruction, and what the
             // register had is of no matter to it. For an integer the JIT puts it into the vector that is there)
             EmitValue(value);
             var lane = parameter.Lane;
             if (!CilTypes.IsFloat(lane))
             {
+                KeepFromStoreBefore(lane == Lane.U64 ? CilType.I8 : CilType.I4);
                 if (lane == Lane.U64)
                 {
                     lane = Lane.F64;
-                    EmitReinterpret(CilType.I8, CilType.R8);
+                    Ops("Int64BitsToDouble", CilType.R8, CilType.I8);
                 }
                 else
                 {
                     lane = Lane.F32;
-                    EmitBitsToSingle(value);
+                    Ops("Int32BitsToSingle", CilType.R4, CilType.I4);
                 }
             }
 

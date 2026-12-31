@@ -1223,16 +1223,14 @@ public static unsafe partial class Ops
 
     // ---- Floating point ----
 
+    /// <summary>The number whose bits an integer has.</summary>
+    /// <remarks>
+    /// Not <see cref="BitConverter.Int32BitsToSingle"/>: of that and a load of the integer the JIT of .NET 10 and 11 makes a load of a <see langword="float"/>, also where the
+    /// integer has 8 or 16 bits in memory (dotnet/runtime#133580). Where the integer comes from is not to be seen here, nor in the function that has it: the JIT finds
+    /// the load through locals, inlined calls, and operations that cancel each other out. An element of a vector it loads by its size.
+    /// </remarks>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public static float Int32BitsToSingle(int value) => BitConverter.Int32BitsToSingle(value);
-
-    /// <summary>
-    /// <see cref="Int32BitsToSingle"/> of an integer that may be loaded from fewer than 32 bits. The JIT makes a load of a <see langword="float"/> out of
-    /// both, and does not look at the size: it would read the bytes behind the integer too (<c>Lowering::TryRemoveBitCast</c>). Of a vector's first
-    /// element it does not.
-    /// </summary>
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public static float NarrowInt32BitsToSingle(int value) =>
+    public static float Int32BitsToSingle(int value) =>
         (AdvSimd.IsSupported ? AdvSimd.DuplicateToVector128(value) : Vector128.CreateScalarUnsafe(value)).AsSingle().ToScalar();
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]

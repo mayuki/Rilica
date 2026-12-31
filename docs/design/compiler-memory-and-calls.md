@@ -81,14 +81,15 @@ The compiler does all this for every host and version of .NET, because the same 
 emits two `str` in place of the wrong `stp`, as .NET 11 does without this. On emulated Arm64, SQLite, Lua, and QuickJS run
 0 to 0.6% more instructions.
 
-**Narrow loads taken as a `float`.** The JIT of .NET 10 and 11 merges `BitConverter.Int32BitsToSingle` with the load of
-its operand without comparing their sizes (`Lowering::TryRemoveBitCast`, fixed on dotnet/runtime's main branch). An 8-
-or 16-bit integer in memory whose value becomes the bits of a `float` is then loaded as 4 bytes, and the bytes behind it
-end up in the upper bits. The load may be hidden: the JIT narrows the load of `x & 0xffff` as well, and an argument may
-be loaded in a caller that the JIT inlines into. `EmitBitsToSingle` therefore uses the JIT's conversion only for a
-32-bit load and for operations with a constant that cannot disappear. Everything else goes through the first element of
-a vector (`Ops.NarrowInt32BitsToSingle`), whose load the JIT does size correctly. That is the same instruction on x64
-(`vmovd`), and `dup` instead of `fmov` on Arm64.
+**Narrow loads taken as a `float`.** In optimized code, the JIT of .NET 10 and 11 merges
+`BitConverter.Int32BitsToSingle` with the load of its operand without comparing their sizes
+([dotnet/runtime#133580](https://github.com/dotnet/runtime/issues/133580), fixed for .NET 12). An 8- or 16-bit integer
+in memory whose value becomes the bits of a `float` is then loaded as 4 bytes, and the bytes behind it end up in the
+upper bits. The compiler cannot tell where this may happen, because the JIT finds the load through locals, inlined
+calls, and operations that cancel each other out. `Ops.Int32BitsToSingle` therefore always goes through the first
+element of a vector, whose load the JIT does size correctly. For a value in a register, that is the same instruction on
+x64 (`vmovd`), and `dup` instead of `fmov` on Arm64. Conversions of 64 bits are not affected: the JIT does not merge
+across the widening to 64 bits.
 
 **Short comparisons.** Calls to `memcmp` or `bcmp` with a constant length are lowered to inline integer comparisons
 (`ShortComparisons`), matching what LLVM backends do after the last IR pass. For equality-only checks, up to 32 bytes

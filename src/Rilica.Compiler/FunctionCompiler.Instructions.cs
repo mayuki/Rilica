@@ -532,34 +532,7 @@ internal sealed partial class FunctionCompiler
         var from = CilTypes.Of(cast.Operands[0].Type);
         var to = CilTypes.Of(cast.Type);
         EmitValue(cast.Operands[0]);
-        if ((from, to) == (CilType.I4, CilType.R4))
-        {
-            EmitBitsToSingle(cast.Operands[0]);
-        }
-        else
-        {
-            EmitReinterpret(from, to);
-        }
-    }
-
-    /// <summary>
-    /// Has the bits of the integer on the stack be a number of floating point. Where the JIT may find a load of 8 or 16 bits there, it is not the
-    /// JIT's own conversion, which would load 32.
-    /// </summary>
-    private void EmitBitsToSingle(Value integer)
-    {
-        KeepFromStoreBefore(CilType.I4);
-        Ops(IsWhole(integer) ? "Int32BitsToSingle" : "NarrowInt32BitsToSingle", CilType.R4, CilType.I4);
-
-        // (An argument may be loaded in the caller, a result in the callee, and what a mask or a conversion leaves of a number is loaded alone. What is
-        // computed with a constant is no load, and one of 32 bits is loaded whole)
-        static bool IsWhole(Value integer) => integer switch
-        {
-            Constant or LoadInst { Type: IntType { Bits: 32 } } => true,
-            Instruction { Op: Opcode.And, Operands: [_, ConstantInt { ZExtValue: > 0xffff }] } => true,
-            Instruction { Op: Opcode.Add or Opcode.Sub or Opcode.Or or Opcode.Xor or Opcode.Shl, Operands: [_, ConstantInt { IsZero: false }] } => true,
-            _ => false,
-        };
+        EmitReinterpret(from, to);
     }
 
     /// <summary>Has the bits of the value on the stack be one of another type of the same width.</summary>
