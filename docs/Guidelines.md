@@ -24,8 +24,9 @@ The projects are in `src` and `test` under the repository root.
 		- libcxx: the script that builds LLVM's libc++ as bitcode into the musl sysroot
 		- musl: the musl source archive, the script that builds it as bitcode for AArch64 Linux, the files that replace
     its assembly, and the list of unsupported functions that its headers warn about
-		- package: the scripts that make the NuGet packages of the `rilica` tool (`pack.sh`), try them (`check.sh`), and
-    publish them (`push.sh`), and the README of their pages on nuget.org
+		- package: the scripts that make the NuGet packages of the `rilica` tool (`pack.sh`), try them (`check.sh`),
+    publish them (`push.sh`), and collect the license texts in musl (`notices.sh`), and the README of their pages on
+    nuget.org
 		- rust: the linker wrapper script for rustc, which calls `rilica compile`
 		- toolchain: the script that builds real C projects with `rilica make` and `rilica env` (`check.sh`)
 		- wasi: the script that fetches wasi-sdk's sysroot
@@ -64,8 +65,8 @@ The projects are in `src` and `test` under the repository root.
 - Keep the docs up to date so the developer can follow the progress
 - .NET CLI tools must not be installed globally
 - Commit messages follow the conventional commit format
-- Dependencies must be licensed under MIT, Apache 2.0, BSD, ISC, MPL or be in the
-  public domain
+- Dependencies must be licensed under MIT, Apache 2.0, BSD, ISC, MPL, Boost
+  (`BSL-1.0`) or Unicode (`Unicode-DFS-2016`), or be in the public domain
   - Exceptions may be granted for proprietary licenses such as the Windows SDK,
     or for LGPL packages that come in as a direct or transitive dependency of a
     development tool. Ask the user whenever one of those is needed
@@ -166,7 +167,8 @@ change that could affect a C library.
 - **Requiring clang and musl:** with `RILICA_TESTS_REQUIRE_TOOLCHAIN=1`, tests fail instead of skipping when clang or the
   musl sysroot is missing.
 - **libc++** is built from the version of the clang in use (18 to 22). The script downloads all of LLVM's sources for
-  that version once (130 to 170 MB, of which 60 MB are kept); the build itself takes 10 seconds.
+  that version once (130 to 170 MB, of which 60 MB are kept); the build itself takes 10 seconds. `eng/package/pack.sh`
+  builds one of its own, version 20.
 - **Rust:** the first test run compiles the standard library to `artifacts/rust-tests` (30 seconds). Nothing is
   downloaded.
 - **Publishing tests** (`ExecutableTests.Publish.cs`): the .NET SDK downloads what it needs for single-file and Native
@@ -191,8 +193,8 @@ change that could affect a C library.
 and Release on .NET 10. `.github/workflows/linux-toolchain.yml` runs the tests of `src/Rilica.Cli/Toolchain`
 (`test/Rilica.Cli.Tests/Toolchain`) on Linux, and those that read C headers with each version of clang from 18 to 22;
 the other tests do not run on Linux there. It also calls `package.yml`, which makes the NuGet packages of the tool,
-installs them, compiles a library and a program with the installed tool, and keeps the packages as an artifact of the
-run.
+installs them, compiles a library and programs with the installed tool, and keeps the packages as an artifact of the
+run. The Linux package is also tried with each version of clang.
 
 - **When:** for every pull request and for `main` after a merge, unless only documentation changed.
 - **What:** the pull request merged into `main`, not its newest commit alone. A pull request that conflicts with `main`
@@ -239,10 +241,16 @@ publish, and GitHub creates an environment without rules when a run names one th
 1. Set `VersionPrefix` in `Directory.Build.props` to the version, merge that to `main`, and wait for the tests of
    `main`. The workflow does not look at them.
 2. Tag that commit of `main` and push the tag: `v0.1.0` for a release, or `v0.1.0-preview.1` for a prerelease. A
-   tag with another number than `VersionPrefix` fails.
+   tag with another number than `VersionPrefix`, or of a commit that is not in `main`, fails. If you move a tag before
+   you approve its run, cancel that run: the new one waits for it to end.
 3. Approve the job "nuget.org". The packages it will publish are an artifact of the run.
 
-- **A published version is final.** nuget.org can hide it, but not delete or replace it.
+- **A new musl or libc++ can bring other licenses.** Nothing checks that. Compare `NOTICES.musl` in the packed sysroot
+  and the license files with `PackageLicenseExpression` in `src/Rilica.Cli/Rilica.Cli.csproj` and with
+  `THIRD-PARTY-NOTICES.md`.
+- **A published version is final.** nuget.org can hide it, but not delete or replace it. That includes its page, which is
+  `eng/package/README.md`. Before the tag, check the install command in it: `--prerelease` is needed while there are only
+  prereleases, and has to go before the first release, because it also installs prereleases that are newer.
 - **After a failure,** run the failed job alone again, within the 14 days that the run keeps its packages.
   `eng/package/push.sh` skips packages that are already published, and stops if they were made from another commit: use
   a new version then. It publishes `Rilica` last, when the packages it refers to can be downloaded, because it cannot be

@@ -23,7 +23,7 @@ this was found](#how-this-was-found) describes how to repeat that.
 | C | Yes | 128-bit atomics; floating-point rounding modes ([C, C++ and Rust](#c-c-and-rust)) |
 | C++ | Yes, for Linux | Exceptions for WebAssembly |
 | Rust | Yes, for Linux | Backtraces, and processes that need `fork` ([C, C++ and Rust](#c-c-and-rust)) |
-| [Builds of existing C projects](usage.md#building-existing-c-projects) | Partly, on Linux: Makefiles (tested with Lua 5.4.8, zlib 1.3.1, and BusyBox 1.37.0), Autoconf (GNU hello 2.12.1, GNU sed 4.9, Expat 2.7.1, and libpng 1.6.50), CMake (libdeflate 1.24, and libarchive 3.8.1 with zlib), Meson (pixman 0.44.2), and a `configure` of its own (nginx 1.28.0). A shared library becomes a .NET class library | Programs that link against a shared library. C++ needs a sysroot with libc++, which the .NET tool does not contain |
+| [Builds of existing C projects](usage.md#building-existing-c-projects) | Partly, on Linux: Makefiles (tested with Lua 5.4.8, zlib 1.3.1, and BusyBox 1.37.0), Autoconf (GNU hello 2.12.1, GNU sed 4.9, Expat 2.7.1, and libpng 1.6.50), CMake (libdeflate 1.24, and libarchive 3.8.1 with zlib), Meson (pixman 0.44.2), and a `configure` of its own (nginx 1.28.0). A shared library becomes a .NET class library | Programs that link against a shared library |
 | [C types in the exports of a library](design/typed-exports.md) | Partly: functions, variables, structures and unions (also by value), enumerations, arrays, and macros with a value | Bit-fields; `long double` and 128-bit integers; types of function pointers; macros with parameters |
 | [Archive indexes](usage.md#archive-indexes) | Regular AArch64 Linux bitcode archives | Thin and mixed archives use the ordinary reader. |
 | Vectors | Yes | Scalable vectors in the IR (SVE), and masked operations |
@@ -100,7 +100,7 @@ are errors that name the intrinsic:
 
 | Feature | Supported | Result | Notes |
 |---|---|---|---|
-| C++ without exceptions | Yes | | With LLVM's libc++ as bitcode: `eng/libcxx` builds it for Linux, and wasi-sdk's sysroot contains it. Missing: `std::execution::par`, the time zones of `<chrono>`, `std::osyncstream`, `import std`, and with clang 18 and 19 `std::jthread` ([why](design/linux-syscalls.md#the-library-of-c-englibcxx)) |
+| C++ without exceptions | Yes | | With LLVM's libc++ as bitcode: the [.NET tool](usage.md#installing-rilica-as-a-net-tool) contains it, `eng/libcxx` builds it for Linux, and wasi-sdk's sysroot contains it for WebAssembly. Missing: `std::execution::par`, the time zones of `<chrono>`, `std::osyncstream`, `import std`, and with libc++ 18 and 19 `std::jthread` ([why](design/linux-syscalls.md#the-library-of-c-englibcxx)) |
 | **C++ exceptions**, including destructors during unwinding | Partly | For WebAssembly: error (`landingpad`, `resume`) | For AArch64 Linux, [as .NET exceptions](design/compiler-memory-and-calls.md#exceptions-of-the-programs-language). An uncaught exception runs the destructors on its way before `std::terminate`. C# receives an `UnwindException` |
 | **Rust** with `panic=unwind` (`catch_unwind`) or `panic=abort` | Yes | | For AArch64 Linux, with [`eng/rust`](design/linux-syscalls.md#rust-programs-engrust) as the linker, the standard library built as bitcode (`-Zbuild-std`), and a rustc whose LLVM is not newer than Rilica's (up to 1.98) |
 | Rust backtraces (`RUST_BACKTRACE`, `std::backtrace`) | No | Empty, or `unsupported backtrace` | The unwinder reports no frames |

@@ -1,7 +1,8 @@
 #!/bin/sh
 # Installs the tool from the packages that eng/package/pack.sh made, and uses it as somebody would who has no repository:
-# a library of C called from C#, and a program of C, linked by hand and, on Linux, by `rilica cc`. That the packages can be
-# made does not say that the tool finds libLLVM, the sysroot and Rilica's assemblies where it is installed.
+# a library of C called from C#, and programs of C and C++, linked by hand and, on Linux, by `rilica cc` and `rilica c++`.
+# That the packages can be made does not say that the tool finds libLLVM, the sysroot and Rilica's assemblies where it is
+# installed.
 #
 #   eng/package/check.sh [DIRECTORY]
 #
@@ -71,8 +72,9 @@ unset RILICA_MUSL_SYSROOT
 sysroot="$("$rilica" sysroot | text)"
 [ "$sysroot" -ef "$tool/sysroot/aarch64-linux-musl" ] || fail "the sysroot is $sysroot, and not the one of the package"
 
-for file in LICENSE THIRD-PARTY-NOTICES.md sysroot/aarch64-linux-musl/COPYRIGHT licenses/dotnet/THIRD-PARTY-NOTICES.TXT \
-    licenses/libLLVM/LICENSE.TXT licenses/libLLVMSharp/LICENSE.md licenses/libLLVMSharp/NOTICE.md; do
+for file in LICENSE THIRD-PARTY-NOTICES.md sysroot/aarch64-linux-musl/COPYRIGHT sysroot/aarch64-linux-musl/LICENSE.libcxx \
+    sysroot/aarch64-linux-musl/NOTICES.musl licenses/dotnet/THIRD-PARTY-NOTICES.TXT licenses/libLLVM/LICENSE.TXT \
+    licenses/libLLVMSharp/LICENSE.md licenses/libLLVMSharp/NOTICE.md; do
     [ -f "$tool/$file" ] || fail "the package has no $file"
 done
 
@@ -103,7 +105,50 @@ int main(int count, char **arguments)
     return 7;
 }
 END
-"$clang" --target=aarch64-unknown-linux-musl --sysroot="$sysroot" --gcc-toolchain="$sysroot" -flto=full -O2 -c library.c program.c
+cat > words.cc << 'END'
+#include <future>
+#include <iostream>
+#include <map>
+#include <sstream>
+#include <stdexcept>
+#include <string>
+int main(int count, char **arguments)
+{
+    std::map<std::string, int> words;
+    std::istringstream text(arguments[1]);
+    for (std::string word; text >> word;) words[word]++;
+    int total = std::async(std::launch::async, [&] { return static_cast<int>(words.size()); }).get();
+    try {
+        std::cout << words.at("a") << " of " << total << std::endl;
+        return words.at("c") + count;
+    } catch (const std::out_of_range &) {
+        std::cout << "no c" << std::endl;
+        return 7;
+    }
+}
+END
+
+compile() {
+    "$clang" --target=aarch64-unknown-linux-musl --sysroot="$sysroot" --gcc-toolchain="$sysroot" -flto=full -O2 -Wall -Wextra -Werror "$@"
+}
+compile -c library.c program.c
+compile_cxx() {
+    compile -xc++ -nostdinc++ -isystem "$sysroot/include/c++/v1" "$@"
+}
+compile_cxx -c words.cc -o words.o
+
+# The headers of libc++ are of one version for all of clang (those with a dot or _ in front are its own)
+for header in "$sysroot"/include/c++/v1/[a-z]*; do
+    case "$(basename "$header")" in
+        *.*) ;;
+        *) [ ! -f "$header" ] || echo "#include <$(basename "$header")>" ;;
+    esac
+done > headers.cc
+[ "$(wc -l < headers.cc)" -gt 90 ] || fail "libc++ has too few headers: $(cat headers.cc)"
+for standard in 03 11 14 17 20 23 2c; do
+    compile_cxx -std=c++$standard -fsyntax-only headers.cc
+done
+compile_cxx -std=c++20 -fno-exceptions -fno-rtti -fsyntax-only headers.cc
 
 # (for the types of the header the tool starts clang)
 RILICA_CLANG="$clang" "$rilica" library library.o --header library.h -o Library.dll
@@ -138,13 +183,20 @@ expect 0 abab dotnet called/caller.dll
 
 "$rilica" compile program.o "$sysroot/lib/crt1.o" "$sysroot/lib/libc.a" --executable -o compiled.dll
 expect 7 "it has 2 arguments" dotnet compiled.dll it
+"$rilica" compile words.o "$sysroot/lib/crt1.o" "$sysroot/lib/libc++.a" "$sysroot/lib/libc++abi.a" "$sysroot/lib/libc.a" --executable -o words.dll
+expect 7 "2 of 2
+no c" dotnet words.dll "a b a"
 
 # As a build has it: the tool becomes clang, which starts the tool again as its linker
 if [ "$system" = linux-x64 ]; then
-    RILICA_CLANG="$clang" RILICA_HOME="$work/home" "$rilica" cc -O2 program.c -o program
+    export RILICA_CLANG="$clang" RILICA_HOME="$work/home"
+    "$rilica" cc -O2 program.c -o program
     expect 7 "it has 2 arguments" ./program it
+    "$rilica" c++ -O2 words.cc -o words
+    expect 7 "2 of 2
+no c" ./words "a b a"
 else
     expect 1 "rilica cc: error: this command needs Linux" "$rilica" cc program.c -o program
 fi
 
-echo "Rilica $version works: $(($(wc -c < "$package") / 1000000)) MB, for $needs"
+echo "Rilica $version works with $clang: $(($(wc -c < "$package") / 1000000)) MB, for $needs"
