@@ -94,7 +94,8 @@ jobs:
           retention-days: 14
 
   # What clang says of a header is not a format that it promises to keep: each version that Rilica is used with has to
-  # give the same description of the headers of the tests
+  # give the same description of the headers of the tests. What it makes of a structure by value and its debug information
+  # differ between versions too
   headers:
     name: Headers
     needs: changes
@@ -130,7 +131,10 @@ jobs:
         run: eng/musl/build.sh
 
       - name: Build
-        run: dotnet build test/Rilica.Cli.Tests -c Release
+        run: |
+          for project in Cli Compiler Llvm; do
+            dotnet build "test/Rilica.$project.Tests" -c Release
+          done
 
       - name: Test
         timeout-minutes: 10
@@ -138,10 +142,14 @@ jobs:
           mkdir results
           for version in $VERSIONS; do
             echo "::group::clang $version"
-            RILICA_CLANG="clang-$version" dotnet exec test/Rilica.Cli.Tests/bin/Release/net10.0/linux-x64/Rilica.Cli.Tests.dll \
-              -class Rilica.Cli.Tests.Toolchain.HeaderReaderTests -class Rilica.Cli.Tests.Toolchain.TypesCommandTests \
-              -noColor -result-trx "results/clang-$version.trx"
-            grep -qE '<Counters total="[1-9]' "results/clang-$version.trx"
+            for tests in Cli.Tests.Toolchain.HeaderReaderTests Cli.Tests.Toolchain.TypesCommandTests \
+              Compiler.Tests.StructureByValueTests Llvm.Tests.RecordLayoutTests; do
+              project="Rilica.${tests%%.*}.Tests"
+              result="results/clang-$version-${tests##*.}.trx"
+              RILICA_CLANG="clang-$version" dotnet exec "test/$project/bin/Release/net10.0/linux-x64/$project.dll" \
+                -class "Rilica.$tests" -noColor -result-trx "$result"
+              grep -qE '<Counters total="[1-9]' "$result"
+            done
             echo "::endgroup::"
           done
 

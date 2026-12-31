@@ -149,6 +149,9 @@ public sealed class LibraryTypesTests : IDisposable
         Assert.Equal(File.ReadAllBytes(At("build/Point.types.json")), File.ReadAllBytes(At("dist/Point.types.json")));
         Assert.Equal(("point*", "Void*"), (ParameterOf("dist/Point.dll", "point_sum", "Points"), ParameterOf("dist/Point.dll", "point_move", "Points")));
 
+        Set(""" "types": "types.json" """);
+        Assert.Equal("rilica ld.lld: error: there is no file types.json, which types in rilica.json names", ErrorOf(LinkLibrary("build/libpoint.so")));
+
         // (the message says what has an effect on these headers, and not the option of the linker, which is for its own)
         Set(""" "headers": ["../../include/point.h"] """);
         Assert.Contains("such as -I or -D: headerFlags in rilica.json gives them to clang", ErrorOf(LinkLibrary("build/libpoint.so")));
@@ -308,6 +311,39 @@ public sealed class LibraryTypesTests : IDisposable
             ErrorOf(Link(line)).Replace(@".\wide.h", "./wide.h"));
         Assert.Equal((0, "", ""), Link(["--rilica-header-flag=-DWIDE", .. line]));
         Assert.Equal((0, "", ""), Link(["--rilica-untyped=wide", .. line]));
+    }
+
+    [Fact]
+    public void AreThoseOfStructuresByValue()
+    {
+        Write("vector.h", """
+            struct vector { float x, y, z; };
+            struct range { const char *text; int length; };
+            struct matrix { struct vector rows[3]; };
+            struct vector scaled(struct vector v, double by);
+            struct range without_first(struct range r);
+            struct matrix diagonal(struct vector v);
+            float sum(struct matrix m, struct range unused, struct vector v);
+            """);
+        _commandLine.Compile("vector.o", """
+            #include "vector.h"
+            struct vector scaled(struct vector v, double by) { return (struct vector){ v.x * by, v.y * by, v.z * by }; }
+            struct range without_first(struct range r) { return (struct range){ r.text + 1, r.length - 1 }; }
+            struct matrix diagonal(struct vector v) { return (struct matrix){ { { v.x }, { 0, v.y }, { 0, 0, v.z } } }; }
+            float sum(struct matrix m, struct range unused, struct vector v) { return m.rows[0].x + m.rows[1].y + m.rows[2].z + v.x; }
+            """, "-I.", "-g");
+        Assert.Equal((0, "", ""), Link("-shared", "-o", "<dir>/libvector.so", "--rilica-header=<dir>/vector.h", "crti.o", "<dir>/vector.o", "-lc", "crtn.o"));
+
+        Assert.Equal("(2, 4, 6) bc 12.5 0", _commandLine.Use("libvector.dll", """
+            var twice = Exports.scaled(new vector { x = 1, y = 2, z = 3 }, 2);
+            var diagonal = Exports.diagonal(twice);
+            fixed (byte* text = "abc"u8)
+            {
+                var rest = Exports.without_first(new range { text = text, length = 3 });
+                return System.FormattableString.Invariant(
+                    $"({twice.x}, {twice.y}, {twice.z}) {System.Text.Encoding.ASCII.GetString(rest.text, rest.length)} {Exports.sum(diagonal, rest, new vector { x = 0.5f })} {diagonal.rows[0].y}");
+            }
+            """));
     }
 
     [Fact]

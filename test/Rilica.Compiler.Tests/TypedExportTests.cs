@@ -165,29 +165,6 @@ public sealed class TypedExportTests
     }
 
     [Fact]
-    public void AStructureByValueLeavesAFunctionAsItIs()
-    {
-        using var program = Build(
-            """
-            struct pair { long a, b; };
-            long sum(struct pair p) { return p.a + p.b; }
-            struct pair make(long a) { struct pair p = { a, a }; return p; }
-            long first(const struct pair *p) { return p->a; }
-            """,
-            """
-            "functions": {
-              "sum": { "returns": "i64", "parameters": [{ "name": "p", "type": "pair" }] },
-              "make": { "returns": "pair", "parameters": [{ "name": "a", "type": "i64" }] },
-              "first": { "returns": "i64", "parameters": [{ "name": "p", "type": "pair*" }] }
-            },
-            "types": { "pair": { "kind": "struct", "size": 16, "align": 8, "fields": [] } }
-            """);
-        Assert.Equal("Int64 sum(Int64 , Int64 )", SignatureOf(program, "sum"));
-        Assert.Equal("Void make(Void* , Int64 )", SignatureOf(program, "make"));
-        Assert.Equal("Int64 first(pair* p)", SignatureOf(program, "first"));
-    }
-
-    [Fact]
     public void ATypeIsAsLargeAsInC()
     {
         using var program = Build(

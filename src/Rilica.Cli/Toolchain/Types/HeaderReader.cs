@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using Microsoft.Extensions.Logging;
 using Rilica.Compiler.Types;
 
@@ -37,7 +38,7 @@ internal sealed record HeaderRequest
 /// Makes a description of what C headers declare, with the C compiler of the build: it is asked for the types of the functions, and for
 /// the layout of every structure that they lead to. The library's own headers are those that are no system headers to clang.
 /// </summary>
-internal sealed class HeaderReader
+internal sealed partial class HeaderReader
 {
     /// <summary>The structure that clang declares by itself for <c>va_list</c>.</summary>
     private const string VariableArguments = "__va_list";
@@ -650,11 +651,22 @@ internal sealed class HeaderReader
             }
 
             // (of a type without a name clang writes where it is, with the path)
-            parameters.Add(new DescribedParameter(name, parameter, written?.Contains(" at ", StringComparison.Ordinal) == true ? null : written));
+            parameters.Add(new DescribedParameter(
+                name, parameter, written is null || written.Contains(" at ", StringComparison.Ordinal) ? null : WithoutNullability(written)));
         }
 
         return new DescribedFunction(returns, parameters, prototype.IsVariadic);
     }
+
+    /// <summary>
+    /// The type without the words that say whether it can be null: from version 22 on, clang adds them itself to the functions of the C
+    /// library that it knows, and a description is not to depend on the version.
+    /// </summary>
+    private static string WithoutNullability(string type) =>
+        Nullability.Replace(type, match => match.Index == 0 || match.Index + match.Length == type.Length || type[match.Index - 1] == '*' ? "" : " ");
+
+    [GeneratedRegex(@"(?: *\b_(?:Nonnull|Nullable|Nullable_result|Null_unspecified)\b)+ *")]
+    private static partial Regex Nullability { get; }
 
     private static bool IsVoid(AstNode type, out CType described)
     {

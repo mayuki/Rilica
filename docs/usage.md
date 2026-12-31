@@ -1026,7 +1026,7 @@ static unsafe int Compress(ReadOnlySpan<byte> input, Span<byte> output)
 | `bool`, `float`, `double` | `bool`, `float`, `double` |
 | Pointers, and arrays as parameters | A pointer to the type: `z_stream*`, `byte**` |
 | Function pointers | `void*` ([Callbacks](#callbacks-and-function-pointers)) |
-| `struct`, `union`, `enum` | A type in the library's namespace, named after its typedef, or its tag if it has none |
+| `struct`, `union`, `enum`, also by value | A type in the library's namespace, named after its typedef, or its tag if it has none |
 | An array in a structure | A structure that C# can index: `s.name[3]` |
 | Macros with a value (`#define Z_OK 0`), and enumerators without a type | Constants of the class `Constants` |
 | `...` (variable arguments) | `void* arguments`, an [area](#types-of-exported-functions) as without headers |
@@ -1051,9 +1051,8 @@ static unsafe int Compress(ReadOnlySpan<byte> input, Span<byte> output)
   to `configure`, which links test libraries. If a build links several shared libraries, use `rilica.json`: `LDFLAGS`
   would give all of them the same headers.
 - **Some functions keep the types of the [table above](#types-of-exported-functions):** those that the headers do not
-  declare, those with a type such as `long double`, and those that take or return a structure by value (a later version
-  of Rilica will change the signatures of these). `-v` (`RILICA_VERBOSE=1` in a build) lists all of them. `--untyped`
-  (`"untyped"`) adds others.
+  declare, and those with a type that has no equivalent in C#, such as `long double` or a structure by value that
+  contains one. `-v` (`RILICA_VERBOSE=1` in a build) lists all of them. `--untyped` (`"untyped"`) adds others.
 - **Some fields are missing:** bit-fields, arrays without a length, and types that C# does not have
   ([list](design/typed-exports.md#what-has-no-description)). They are zero if C# creates the structure.
 - **`NAME.types.json`** is written beside the `.dll`. It contains the types and constants, and the functions
