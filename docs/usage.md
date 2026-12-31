@@ -32,8 +32,8 @@ export PATH="$HOME/rilica:$PATH"
 
 ### Building the sysroot in the repository
 
-If you use `rilica` from the repository instead, build the AArch64 musl bitcode sysroot once (and add LLVM `libc++` /
-`libc++abi` if compiling C++):
+If you use [`rilica` from the repository](../README.md#building) instead, build the AArch64 musl bitcode sysroot once
+(and add LLVM `libc++` / `libc++abi` if compiling C++):
 
 ```sh
 eng/musl/build.sh
@@ -72,7 +72,7 @@ rilica compile app.bc "$MUSL/lib/crt1.o" "$MUSL/lib/libc++.a" "$MUSL/lib/libc++a
 
 ## Building existing C projects
 
-| Build of the project | Commands |
+| Build system | Commands |
 |---|---|
 | Makefile | `rilica make -j4` |
 | Autoconf | `rilica env ./configure --host=aarch64-unknown-linux-musl`, then `rilica env make -j4` |
@@ -157,8 +157,8 @@ The compiler is a script in a [toolchain directory](design/toolchain.md#the-dire
 creates:
 
 - **Location:** `~/.local/share/rilica/toolchains/`, or `$RILICA_HOME/toolchains/`. `XDG_DATA_HOME` replaces
-  `~/.local/share`. If the path contains spaces or quotes, `CC` is only the compiler's name, with a warning, because
-  Makefiles do not quote it. Such a build works only through `rilica make` and `rilica env`.
+  `~/.local/share`. If the path contains spaces or quotes, `CC`, `CXX`, and `STRIP` are only names, with a warning,
+  because Makefiles do not quote them. Such a build works only through `rilica make` and `rilica env`.
 - **It stays when clang is updated**, so a configured build keeps its compiler. After an update of `rilica` that
   removes the old version, as `dotnet tool update` does, configure the build again.
 - **LLVM's `ar`, `ranlib`, and `nm`** are also in it if they are installed and not older than clang (package `llvm` on
@@ -181,16 +181,21 @@ ninja -C build
   `meson test`.
 - **Libraries come from the sysroot, not from the host.** CMake also searches `CMAKE_PREFIX_PATH` for libraries that you
   have built with Rilica, and Meson uses `PKG_CONFIG_PATH`.
-- **Build static libraries** (`-DBUILD_SHARED_LIBS=OFF`, `-Ddefault_library=static`) if programs of the project use
-  them, and [shared libraries](#shared-libraries) for C#.
+- **Build static libraries** (CMake: `-DBUILD_SHARED_LIBS=OFF`, Meson: `-Ddefault_library=static`) if programs of the
+  project use them, and [shared libraries](#shared-libraries) for C#.
 
 ### Common changes to a build
 
 - **Linux kernel headers** (`linux/*.h`, `asm/*.h`) are not in the sysroot. On Ubuntu and Debian, install the package
   `linux-libc-dev-arm64-cross` and add `-idirafter /usr/aarch64-linux-gnu/include` to `CFLAGS`, which searches that
   directory after the sysroot.
+
+  ```sh
+  rilica env ./configure --host=aarch64-unknown-linux-musl CFLAGS="-O2 -idirafter /usr/aarch64-linux-gnu/include"
+  ```
+
 - **Servers that `fork`:** `fork` is not supported and returns an error (`ENOSYS`), and the compiler warns about calls
-  of it. Run a server in the foreground and in one process. For nginx, that is `-g 'daemon off; master_process off;'`.
+  to it. Run a server in the foreground and in one process. For nginx, that is `-g 'daemon off; master_process off;'`.
 - **Programs that choose their command by the name of a link**, like BusyBox, need the command as an argument
   (`./busybox ls`), because `argv[0]` is the path of the `.dll`.
 
@@ -199,8 +204,9 @@ ninja -C build
 `rilica c++` compiles C++ like `rilica cc` compiles C. The C++ standard library (libc++) must be in the sysroot:
 
 - **In the repository,** `eng/libcxx/build.sh` builds it into the sysroot.
-- **The .NET tool does not contain it.** Only code without its headers compiles then. `#include <string>` ends in an
-  error that says so, and `configure` scripts and CMake projects that look for a C++ compiler still find one.
+- **The .NET tool does not contain it.** To use libc++ with the tool, build the sysroot in the repository and name it
+  with `RILICA_MUSL_SYSROOT`. Otherwise, only code without its headers compiles. `#include <string>` ends in an error
+  that says so, and `configure` scripts and CMake projects that look for a C++ compiler still find one.
 
 ### Shared libraries
 
@@ -428,7 +434,8 @@ This also copies `Rilica.LinuxSyscalls.dll` and `Rilica.Runtime.dll` to the dire
 `Tools.App.dll` and `Rilica.LinuxSyscalls.dll` from your .NET project.
 
 **For a program with a Makefile or `configure`,** [build it](#building-existing-c-projects) first. Then link its objects
-and its own archives again with `--hosted`: they are the files on the link command that `make` prints. For GNU sed:
+and its own archives again with `--hosted`: they are the files on the link command that `make` prints (with `V=1` if it
+prints only `CCLD`). For GNU sed:
 
 ```sh
 rilica env ./configure --host=aarch64-unknown-linux-musl
@@ -606,9 +613,9 @@ The parameters and results of the functions have these types:
 | Pointers, arrays, and function pointers | `void*` |
 | `long`, `size_t`, `int64_t`, `uint64_t` | `long` |
 | `int`, `unsigned`, `enum` | `int` |
-| `char`, `short`, `bool` | `int`. Cast a result to the type of the same size, such as `(byte)`, `(short)`, or `(byte)result != 0`: the upper bits have no defined value |
+| `char`, `short`, `bool` | `int`. The upper bits of a result have no defined value: read it as `(byte)result`, `(short)result`, or for `bool` as `(result & 1) != 0` |
 | `float`, `double` | `float`, `double` |
-| A structure by value | Usually one or two `long` that contain its bytes, or `void*` to a copy if it is larger than 16 bytes. An additional first parameter `void*` receives a result that does not fit in one value |
+| A structure by value | One to four `float` or `double` members of the same type: one parameter for each. Otherwise one or two `long` that contain its bytes, or `void*` to a copy if it is larger than 16 bytes. If a result does not fit in one value, the method returns `void` and has an additional first parameter `void*` for it |
 | `...` (variable arguments) | One `void*` |
 
 **Variable arguments** are passed as the address of an area with 8 bytes per argument. It must have at least 64 bytes,
@@ -859,8 +866,7 @@ With `-shared` only. They are an error for a program, so do not pass them to `co
 - **`-r`** joins objects into one file, which only a later link of Rilica can read.
 - **Not supported:** a `.so` as an input, and linker scripts.
 - **An undefined function is an error** even if only unused functions call it. `--gc-sections` does not change that.
-- **`argv[0]` is the path of the `.dll`**, so a program that chooses its command by the name of a link (like BusyBox)
-  does not work.
+- **`argv[0]` is the path of the `.dll`** ([Common changes to a build](#common-changes-to-a-build)).
 - **Diagnostics:** see [Environment variables](#environment-variables). The equivalent `rilica compile` command is
   among what `RILICA_VERBOSE=1` prints (with the same exception as for [`rilica library`](#rilica-library)).
 

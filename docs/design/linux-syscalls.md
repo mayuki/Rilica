@@ -75,10 +75,10 @@ host operations as warnings: process forking, timers, user switching, system adm
 single-threaded runs (`error:` entries mark functions undefined in the library; currently none). `build.sh` prepends the
 annotation to each declaration in the installed headers, preserving conditional guards (`_GNU_SOURCE`); the library
 itself compiles against the unmodified headers. The annotation is a section name (`dontcall-warn it cannot work, ...`)
-instead of Clang's `warning` attribute, because Clang rejects that attribute if the function was declared before, as some
-programs do (BusyBox: `klogctl`) and Clang itself does for `vfork`. Functions declared in two headers (`setgroups`) must
-be listed for each. Functions are removed from the list as the host implements them; a test calls every listed function
-to check which ones work.
+instead of Clang's `warning` attribute, because Clang rejects that attribute if the function was declared before, as
+some programs do (BusyBox: `klogctl`) and Clang itself does for `vfork`. Functions declared in two headers (`setgroups`)
+must be listed for each. Functions are removed from the list as the host implements them; a test calls every listed
+function to check which ones work.
 
 `build.sh` also adds a cast to `CMSG_NXTHDR` in `sys/socket.h`, whose comparison of a signed with an unsigned value
 stops programs that are compiled with `-Wextra -Werror` (nginx).

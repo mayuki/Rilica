@@ -87,8 +87,8 @@ command, like `rilica cc`: `make` keeps the file descriptors and `MAKEFLAGS` of 
 - **`rilica make` only adds `CC=`, `CXX=`, and `STRIP=`**, before the user's arguments, so that a `CC=` of the user
   wins. `AR`, `HOSTCC`, and others keep the values of the Makefile: the host's `ar` can store bitcode, and host tools
   need a host compiler. The host's `strip` rejects bitcode and scripts, so BusyBox would not build.
-- **`CC` is a path**, because `configure` and Makefiles may store it and run later without `PATH`. If the path contains
-  characters that a shell would interpret, `CC` is only the name, with a warning.
+- **`CC`, `CXX`, and `STRIP` are paths**, because `configure` and Makefiles may store them and run later without `PATH`.
+  If the path contains characters that a shell would interpret, they are only names, with a warning.
 - **Replacing `gcc` and `uname` is optional (`--shims`)**, because it also affects programs that the build compiles for
   the host. The `uname` script does not affect scripts that ask the system without this command (Perl's `Config`).
 

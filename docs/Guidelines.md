@@ -47,8 +47,8 @@ The projects are in `src` and `test` under the repository root.
 		- Rilica.LinuxSyscalls: the Linux system calls of AArch64 Linux programs (musl's)
 		- Rilica.Wasi: the WASI host (files, clocks, and arguments for wasi-libc)
 		- Rilica.Cli: the `rilica` command
-			- Toolchain: the commands that build C programs and libraries with a sysroot (`rilica cc`, `rilica env`,
-    `rilica make`, `rilica ld.lld`, `rilica library`, `rilica sysroot`)
+			- Toolchain: the commands that build C programs and libraries with a sysroot (`rilica cc`, `rilica c++`,
+    `rilica env`, `rilica make`, `rilica strip`, `rilica ld.lld`, `rilica library`, `rilica sysroot`)
 	- test
 		- Rilica.*.Tests
 		- Rilica.TestSupport: code shared by the tests (clang, a compiled program, a program started as Rulidot's host starts

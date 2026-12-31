@@ -75,10 +75,12 @@ Full support matrix and limitations: [docs/support-status.md](docs/support-statu
 The sections below show what Rilica can do. [docs/usage.md](docs/usage.md) describes each use in more detail and lists
 the [CLI options](docs/usage.md#common-cli-options).
 
+The commands below need `rilica`: install [the .NET tool](docs/usage.md#installing-rilica-as-a-net-tool), or
+[build it in the repository](#building).
+
 ### 1. Build the musl sysroot
 
-If you use [the .NET tool](docs/usage.md#installing-rilica-as-a-net-tool), skip this step: it contains the sysroot
-(`MUSL="$(rilica sysroot)"`).
+If you use the .NET tool, skip this step: it contains the sysroot (`MUSL="$(rilica sysroot)"`).
 
 In the repository, build the AArch64 musl bitcode sysroot once before compiling Arm64 Linux targets. The repository
 includes the musl 1.2.6 source archive, so this step works offline.
@@ -113,7 +115,7 @@ CMake, and Meson. To run the steps yourself, on any system, compile C to LLVM bi
 link with `crt1.o` and `libc.a`, and pass `--executable`:
 
 ```sh
-MUSL=artifacts/musl-sysroot/aarch64
+MUSL=artifacts/musl-sysroot/aarch64             # with the .NET tool: MUSL="$(rilica sysroot)"
 
 clang --target=aarch64-unknown-linux-musl -nostdinc -isystem "$MUSL/include" \
     -isystem "$(clang -print-resource-dir)/include" -O2 -c -emit-llvm hello.c -o hello.bc
@@ -178,10 +180,10 @@ await using RunningProgram hello = Tools.Hello.Start(new ProgramOptions
 exitCode = await hello.Completion;
 ```
 
-Reference the generated assembly with `Rilica.LinuxSyscalls.dll`, which is written beside it. Multiple
-instances run concurrently with isolated state and threads, and stop via `StopAsync` or a `CancellationToken`. Setting
-`Network = new ProgramNetwork()` lets a server listen on any port solely inside the application—opening no OS port—and
-accept `Stream` connections via `hello.ConnectAsync(80)`
+Reference the generated assembly with `Rilica.LinuxSyscalls.dll`. `rilica` writes it and `Rilica.Runtime.dll`, which it
+needs, to the same directory. Multiple instances run concurrently with isolated state and threads, and stop via
+`StopAsync` or a `CancellationToken`. Setting `Network = new ProgramNetwork()` lets a server listen on any port solely
+inside the application—opening no OS port—and accept `Stream` connections via `hello.ConnectAsync(80)`
 ([A network inside of an application](docs/design/linux-syscalls.md#a-network-inside-of-an-application)). Because
 pointers are host addresses, memory errors in the compiled program can still affect the host process
 ([docs/design/linux-syscalls.md](docs/design/linux-syscalls.md#a-program-inside-of-an-application)).
@@ -354,7 +356,7 @@ Rulidot's `wasm64` Linux kernel (`rilica ld`, `rilica compile --host rulidot`, `
 | `Rilica.Runtime` | Linear memory, function table, soft-float/vector/cipher helpers, and runtime support |
 | `Rilica.Wasm` | Reads WebAssembly objects (kernel assembly and non-bitcode archive members) into the IR model |
 | `Rilica.Wasi` | WASI preview 1 host for `wasm32-wasip1` programs linked with `wasi-libc` |
-| `Rilica.Cli` | The `rilica` CLI (`cc`, `make`, `env`, `compile`, `library`, `sysroot`, `index`, `inspect`, `ld`, `ld.lld`, `nm`, `map`, `section`, `modules`) |
+| `Rilica.Cli` | The `rilica` CLI (`cc`, `c++`, `make`, `env`, `strip`, `compile`, `library`, `sysroot`, `index`, `inspect`, `ld`, `ld.lld`, `nm`, `map`, `section`, `modules`) |
 
 ## Building
 
