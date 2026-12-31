@@ -935,8 +935,8 @@ disables splitting):
   0.94–1.03x regardless of splitting).
 
 Dynamic stack frames (VLAs, `alloca`) split normally in linear-memory programs, where parts can update the program's
-stack pointer. In host-addressed mode, `localloc` memory belongs to the allocating method and disappears on return, so
-every allocating block and every block dominating it stays in the root method. QuickJS's interpreter loop
+stack pointer. In host-addressed mode, the memory of dynamic-size locals belongs to the allocating method and ends with
+it, so every allocating block and every block dominating it stays in the root method. QuickJS's interpreter loop
 (`JS_CallInternal`, which `alloca`s its stack at entry) requires this: without splitting, a call-heavy script runs 26x
 native instructions on Arm64, dropping to 1.7x with splitting and
 [what is done for an interpreter's loop](#from-one-instruction-of-an-interpreter-to-the-next).
