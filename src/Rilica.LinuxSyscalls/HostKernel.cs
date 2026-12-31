@@ -386,6 +386,7 @@ internal static unsafe partial class HostKernel
         if (s_isWindows)
         {
             Windows.Unmap(address);
+            DeleteSetAside();
         }
         else
         {

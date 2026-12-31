@@ -261,7 +261,18 @@ public sealed partial class LinuxSyscallHost
     /// <summary>Whether the program has the files of Windows as they are, and not those under a directory.</summary>
     private bool HasDrives => _root == WindowsPaths.Root;
 
+    /// <summary>
+    /// Whether <c>/dev/shm</c>, by which C libraries have memory with a name, is a directory of the host's own
+    /// (<see cref="HostKernel.MakeDirectoryOfNamedMemory"/>) where the program has all files: macOS has none. Windows has none either,
+    /// and there it always is.
+    /// </summary>
+    internal bool HasOwnNamedMemory { get; set; } = OperatingSystem.IsMacOS();
+
+    private bool IsOfNamedMemory(string[] parts) =>
+        parts is [WindowsPaths.Devices, WindowsPaths.NamedMemory, ..] && (HasDrives || (HasOwnNamedMemory && _root == FileSystemRoot));
+
     private string HostPathOf(string[] parts) =>
+        IsOfNamedMemory(parts) && HostKernel.MakeDirectoryOfNamedMemory() is { } directory ? Path.Join([directory, .. parts[2..]]) :
         HasDrives ? WindowsPaths.HostPathOf(parts, HostKernel.TemporaryDirectory) :
         parts.Length == 0 ? _hostRoot :
         FindDescriptor(parts, out int number, out string[] rest) ? HostPathOf(number, rest) :
@@ -2268,7 +2279,7 @@ public sealed partial class LinuxSyscallHost
                 return Error(end == PathEnd.Dot ? LinuxErrno.IsDirectory : LinuxErrno.NotDirectory);
             }
 
-            return HostKernel.Delete(hostPath);
+            return IsOfNamedMemory(parts) ? HostKernel.DeleteNamedMemory(hostPath) : HostKernel.Delete(hostPath);
         }
 
         if (end == PathEnd.Dot && parts.Length != 0)
@@ -2281,8 +2292,8 @@ public sealed partial class LinuxSyscallHost
             return Error(LinuxErrno.NotDirectory);
         }
 
-        // (the root is not the program's to remove)
-        if (parts.Length == 0 || IsOfTheProgramAlone(hostPath))
+        // (the root is not the program's to remove, nor is what Linux has mounted)
+        if (parts.Length == 0 || IsOfTheProgramAlone(hostPath) || (parts.Length == 2 && IsOfNamedMemory(parts)))
         {
             return Error(LinuxErrno.Busy);
         }

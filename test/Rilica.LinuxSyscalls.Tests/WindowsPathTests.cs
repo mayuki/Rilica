@@ -1053,7 +1053,7 @@ public sealed class WindowsPathTests : IDisposable
         Assert.Equal(
         [
             "by a path", "by a number", "0 typed", "2 4 0", "4 2 1 -2 -2", "0 2 13 13 17 17 13 20 1 2", "/dev/stdout",
-            "null:0 stdin:0 stdout:0 stderr:0 ", "none", "0 2 0 103", "",
+            "null:0 stdin:0 stdout:0 stderr:0 shm:4 ", "none", "0 2 0 103", "",
         ], program.Output.Split('\n'));
         Assert.Equal("error\n", program.Error);
         Assert.Equal(["file.txt", "own"], EntriesOf(_directory));
