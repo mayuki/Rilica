@@ -378,6 +378,12 @@ public sealed class Function : GlobalValue
     public bool TakesRegisters { get; init; }
 
     /// <summary>
+    /// The function was compiled for WebAssembly before it was read: its own instructions take its frame off the stack pointer, and give it
+    /// back before it returns.
+    /// </summary>
+    public bool TakesItsFrame { get; init; }
+
+    /// <summary>
     /// A number that is noted of the function where its address is taken, by which machine code that calls it through the
     /// address knows how (<see cref="MachineCodeFunctions.Shape"/>); 0 for none.
     /// </summary>

@@ -388,10 +388,10 @@ isolated libraries, export `_initialize` and use `LinuxSyscallHost.Initialize` /
   - Pass `-march=armv8-a+crc` to clang so libraries like zlib use hardware CRC32 on Arm64 and folded equivalents on x64;
     override runtime CPU feature reporting with `--machine-cpu` (together with `--executable` or `--main`)
     ([docs/design/aarch64.md](docs/design/aarch64.md#the-processor-that-a-program-finds)).
-  - For assemblies built **only** for Native AOT, pass `--whole-functions` and `--widest-vector 128` to
-    `rilica compile`. On x64 Native AOT, `-p:IlcInstructionSet=x86-64-v3` (or `x86-64-v3%2caes` for AES-heavy code)
-    improves FP and cipher throughput; on Apple Silicon, pass `-p:IlcInstructionSet=apple-m1%2caes` for AES-heavy code
-    and `-mtune=apple-m1` to clang for longer vector loops
+  - For assemblies built **only** for Native AOT, pass `--whole-functions` (except for cryptography, which runs faster
+    without it) and `--widest-vector 128` to `rilica compile`. On x64 Native AOT, `-p:IlcInstructionSet=x86-64-v3` (or
+    `x86-64-v3%2caes` for AES-heavy code) improves FP and cipher throughput; on Apple Silicon, pass
+    `-p:IlcInstructionSet=apple-m1%2caes` for AES-heavy code and `-mtune=apple-m1` to clang for longer vector loops
     ([docs/design/compiler-codegen.md](docs/design/compiler-codegen.md#vectors),
     [docs/programs-benchmark.md](docs/programs-benchmark.md)).
 

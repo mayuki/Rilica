@@ -8,15 +8,16 @@ internal readonly record struct ILLabel(int Id);
 
 /// <summary>
 /// What the JIT counts of a method's code before it decides whether to optimize the method: the instructions, those
-/// of them that name a local or an argument, and the blocks.
+/// of them that name a local or an argument, and the blocks. And how many locals it makes, by an estimate, for the
+/// helpers that it inlines into it (<see cref="MethodLimits.Locals"/>).
 /// </summary>
-internal readonly record struct ILMeasure(int Instructions, int LocalReferences, int Blocks)
+internal readonly record struct ILMeasure(int Instructions, int LocalReferences, int Blocks, int Temporaries = 0)
 {
     public static ILMeasure operator +(ILMeasure a, ILMeasure b) =>
-        new(a.Instructions + b.Instructions, a.LocalReferences + b.LocalReferences, a.Blocks + b.Blocks);
+        new(a.Instructions + b.Instructions, a.LocalReferences + b.LocalReferences, a.Blocks + b.Blocks, a.Temporaries + b.Temporaries);
 
     public static ILMeasure operator -(ILMeasure a, ILMeasure b) =>
-        new(a.Instructions - b.Instructions, a.LocalReferences - b.LocalReferences, a.Blocks - b.Blocks);
+        new(a.Instructions - b.Instructions, a.LocalReferences - b.LocalReferences, a.Blocks - b.Blocks, a.Temporaries - b.Temporaries);
 }
 
 /// <summary>The code of a method, assembled.</summary>
@@ -99,9 +100,10 @@ internal sealed partial class ILBuilder
     /// What the JIT counts of the instructions from one position (<see cref="Count"/>) to before another. A block
     /// begins at an instruction that a branch goes to or that follows a branch, a return or a throw.
     /// </summary>
-    public ILMeasure Measure(int from, int to, bool beginsBlock = false)
+    /// <param name="temporaries">By the token of a helper: how many locals the JIT makes where it inlines it.</param>
+    public ILMeasure Measure(int from, int to, IReadOnlyDictionary<int, int> temporaries, bool beginsBlock = false)
     {
-        int instructions = 0, references = 0, blocks = 0;
+        int instructions = 0, references = 0, blocks = 0, made = 0;
         bool begins = beginsBlock;
         for (int i = from; i < to; i++)
         {
@@ -134,13 +136,16 @@ internal sealed partial class ILBuilder
                 case ILOpCode.Ret or ILOpCode.Throw or ILOpCode.Rethrow:
                     begins = true;
                     break;
+                case ILOpCode.Call:
+                    made += temporaries.GetValueOrDefault((int)instruction.Operand);
+                    break;
                 default:
                     begins = instruction.Kind is Kind.Branch or Kind.Switch;
                     break;
             }
         }
 
-        return new(instructions, references, blocks);
+        return new(instructions, references, blocks, made);
     }
 
     /// <summary>The locals that the instructions from one position to before another write, or take the address of.</summary>
@@ -294,7 +299,7 @@ internal sealed partial class ILBuilder
     }
 
     /// <summary>What the JIT counts of all the code.</summary>
-    public ILMeasure Measure() => Measure(0, _instructions.Count, beginsBlock: true);
+    public ILMeasure Measure(IReadOnlyDictionary<int, int> temporaries) => Measure(0, _instructions.Count, temporaries, beginsBlock: true);
 
     public ILLabel DefineLabel()
     {
