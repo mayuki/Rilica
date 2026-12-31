@@ -24,7 +24,7 @@ this was found](#how-this-was-found) describes how to repeat that.
 | C++ | Yes, for Linux | Exceptions for WebAssembly |
 | Rust | Yes, for Linux | Backtraces, and processes that need `fork` ([C, C++ and Rust](#c-c-and-rust)) |
 | [Builds of existing C projects](usage.md#building-existing-c-projects) | Partly, on Linux: Makefiles (tested with Lua 5.4.8, zlib 1.3.1, and BusyBox 1.37.0), Autoconf (GNU hello 2.12.1, GNU sed 4.9, Expat 2.7.1, and libpng 1.6.50), CMake (libdeflate 1.24, and libarchive 3.8.1 with zlib), Meson (pixman 0.44.2), and a `configure` of its own (nginx 1.28.0). A shared library becomes a .NET class library | Programs that link against a shared library. C++ needs a sysroot with libc++, which the .NET tool does not contain |
-| [C types in the exports of a library](design/typed-exports.md) | Partly: from a type description that is written by hand | Reading the headers; structures passed by value; bit-fields |
+| [C types in the exports of a library](design/typed-exports.md) | Partly: functions, variables, structures, unions, enumerations, arrays, and macros with a value | Structures passed by value; bit-fields; types of function pointers; macros with parameters |
 | [Archive indexes](usage.md#archive-indexes) | Regular AArch64 Linux bitcode archives | Thin and mixed archives use the ordinary reader. |
 | Vectors | Yes | Scalable vectors in the IR (SVE), and masked operations |
 | `arm_neon.h` | Yes | Four small extensions and three kinds of ciphers ([AArch64](#aarch64)) |
@@ -252,6 +252,7 @@ one of each family.
 | Starting programs of the OS | Yes | Yes | No | No: `ENOSYS` |
 | [Signals from other processes](design/linux-syscalls.md#signals-of-other-processes), in standalone executables | Yes | Yes, except `SIGUSR1` | No | Console events only: Ctrl+C (`SIGINT`), Ctrl+Break (`SIGQUIT`), closing the window (`SIGHUP`), shutdown (`SIGTERM`), and [window resizes](design/linux-syscalls.md#the-windows-console) (`SIGWINCH`) |
 | [Terminal settings](design/linux-syscalls.md#terminals) (`tcgetattr`, `tcsetattr`), `/dev/tty` | Yes | Yes | No | [Yes](design/linux-syscalls.md#the-windows-console), without job control |
+| [Devices](design/linux-syscalls.md#windows-paths-and-console) `/dev/null`, `zero`, `full`, `random`, `urandom` | The system's | The system's, which has no `full` | The same | Yes |
 | Creating pseudo-terminals (`openpty`) | Yes | No: `ENOTTY` | No | No |
 | [File-backed mappings](design/linux-syscalls.md#memory) (`mmap` of a descriptor), and file locks between processes | Yes | Yes | No: mapping a file fails (`ENODEV`), and with it SQLite's `PRAGMA journal_mode=WAL` fails with an I/O error. Every requested lock is granted, which is safe only while no other process has the file open | Yes; file-backed mappings only in host-addressed programs |
 | [Named semaphores and shared memory](design/linux-syscalls.md#memory) (`sem_open`, `shm_open`) | Yes; semaphores only within the process | The same | No: `ENOENT` | The same as Linux, but only in host-addressed programs |

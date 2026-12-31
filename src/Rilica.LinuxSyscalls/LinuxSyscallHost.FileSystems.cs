@@ -50,7 +50,7 @@ public sealed partial class LinuxSyscallHost
                 return GetFileSystem(HostPathOf(directory.Parts), buffer);
 
             // (a pipe among the files is on a file system as they are)
-            case FileDescriptor file when !(HasDrives && file is SystemFile { HostPath: var path } && WindowsPaths.IsNull(path)):
+            case FileDescriptor file:
                 long result = file.GetFileSystem(out var status);
                 return result < 0 ? result : WriteFileSystem(buffer, in status);
 
@@ -58,7 +58,6 @@ public sealed partial class LinuxSyscallHost
             default:
                 return WriteFileSystem(buffer, HostKernel.FileSystemStatus.Empty(open switch
                 {
-                    FileDescriptor => HostKernel.FileSystemStatus.Memory,
                     StreamDescriptor { IsTerminal: true } or SystemDescriptor { Kind: SystemKind.Terminal } => HostKernel.FileSystemStatus.Terminals,
                     StreamDescriptor or SystemDescriptor { Kind: SystemKind.Pipe } => Pipes,
                     SystemDescriptor { Kind: SystemKind.Socket } => HostKernel.FileSystemStatus.Sockets,
@@ -222,7 +221,8 @@ public sealed partial class LinuxSyscallHost
             return Error(LinuxErrno.IsDirectory);
         }
 
-        if (source is not FileDescriptor { MayWait: false } read || target is not FileDescriptor { MayWait: false } written)
+        if (source is not FileDescriptor { MayWait: false } read || target is not FileDescriptor { MayWait: false } written
+            || source is DeviceFile || target is DeviceFile)
         {
             return Error(LinuxErrno.Invalid);
         }

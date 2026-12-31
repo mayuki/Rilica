@@ -18,7 +18,7 @@ public sealed partial class LinuxSyscallHost
 
     private const int ModeFifo = 0x1000, ModeCharacterDevice = 0x2000, ModeDirectory = 0x4000, ModeRegularFile = 0x8000,
         ModeSymbolicLink = 0xa000, ModeKind = 0xf000;
-    private const byte EntryOfAnyKind = 0, EntryDirectory = 4, EntryRegularFile = 8, EntrySymbolicLink = 10;
+    private const byte EntryOfAnyKind = 0, EntryCharacterDevice = 2, EntryDirectory = 4, EntryRegularFile = 8, EntrySymbolicLink = 10;
     private const int StatSize = 128;
     private const long AtSymbolicLinkNoFollow = 0x100, AtRemoveDirectory = 0x200, AtEmptyPath = 0x1000, RenameNoReplace = 1;
     private const long GetLock = 5, SetLock = 6, SetLockAndWait = 7, GetOpenFileLock = 36, SetOpenFileLock = 37, SetOpenFileLockAndWait = 38;
@@ -526,10 +526,13 @@ public sealed partial class LinuxSyscallHost
     /// </summary>
     private bool IsOfTheProgramAlone(string hostPath) => HasDrives && WindowsPaths.IsOfTheProgramAlone(hostPath);
 
-    /// <summary>Whether a host's path is that of <c>/dev/null</c> or of a descriptor of the program's (<c>/dev/stdout</c>), which Linux has as files.</summary>
+    /// <summary>
+    /// Whether a host's path is that of a descriptor of the program's (<c>/dev/stdout</c>), which Linux has as a file, or on Windows of a device
+    /// (<see cref="WindowsPaths.DeviceAt"/>).
+    /// </summary>
     private bool IsDevice(string hostPath) => HasDrives ? WindowsPaths.IsDevice(hostPath) : hostPath.StartsWith(OwnDevice, StringComparison.Ordinal);
 
-    /// <summary>The descriptor that such a device is, or null for <c>/dev/null</c>.</summary>
+    /// <summary>The descriptor that such a path is that of, or null for a device.</summary>
     private int? DescriptorAt(string hostPath) =>
         HasDrives ? WindowsPaths.DescriptorAt(hostPath) : int.Parse(hostPath.AsSpan(OwnDevice.Length));
 
@@ -936,15 +939,15 @@ public sealed partial class LinuxSyscallHost
                 return OpenAnother(number, read, write, flags, out opened);
             }
 
-            if (HasDrives && WindowsPaths.IsTerminal(hostPath))
+            // (none is made or emptied)
+            var access = read && write ? FileAccess.ReadWrite : write ? FileAccess.Write : FileAccess.Read;
+            var device = WindowsPaths.DeviceAt(hostPath)!;
+            if (device == Device.Terminal)
             {
                 return OpenConsole((int)(flags & OpenAccessMode), (flags & OpenNonBlocking) != 0, out opened);
             }
 
-            // (it is neither made nor emptied)
-            file = new(
-                hostPath, FileMode.Open, read && write ? FileAccess.ReadWrite : write ? FileAccess.Write : FileAccess.Read,
-                Appends: false, IsNonBlocking: false, FollowsLink: true, Permissions: 0, IsCompleted: false);
+            opened = new DeviceFile(this, device, access, flags);
             return 0;
         }
 
@@ -1709,6 +1712,9 @@ public sealed partial class LinuxSyscallHost
                 return ControlDescriptor(descriptor, SetDescriptorFlags, (uint)request == CloseOnExecute ? 1 : 0);
             case SystemDescriptor open:
                 return Control(open, request, argument);
+            case FileDescriptor file when (uint)request == NonBlocking:
+                long flags = file.GetFlags();
+                return flags < 0 ? flags : file.SetFlags(_memory.ReadInt32(argument) != 0 ? flags | OpenNonBlocking : flags & ~OpenNonBlocking);
             case StreamDescriptor standard when (uint)request == NonBlocking:
                 standard.IsNonBlocking = _memory.ReadInt32(argument) != 0;
                 return 0;
@@ -1940,7 +1946,7 @@ public sealed partial class LinuxSyscallHost
 
         if (IsDevice(hostPath))
         {
-            return DescriptorAt(hostPath) is not { } number ? HasDrives && WindowsPaths.IsTerminal(hostPath) ? StatDevice(buffer, "/dev/tty", 5, 0) : StatNull(buffer)
+            return DescriptorAt(hostPath) is not { } number ? StatDevice(buffer, WindowsPaths.DeviceAt(hostPath)!)
                 : Find(number) is null ? Error(LinuxErrno.NoEntry)
                 : StatDescriptor(number, buffer);
         }
@@ -1978,14 +1984,9 @@ public sealed partial class LinuxSyscallHost
         return 0;
     }
 
-    /// <summary>What <c>/dev/null</c> is on Linux: a device that anybody may read and write.</summary>
-    private long StatNull(long buffer) => StatDevice(buffer, "/dev/null", 1, 3);
-
-    private long StatDevice(long buffer, string path, uint major, uint minor)
+    private long StatDevice(long buffer, Device device)
     {
-        var status = StatusOf(FileNumber(path), ModeCharacterDevice | 0x1b6, 0, DateTime.UnixEpoch, DateTime.UnixEpoch);
-        (status.SpecialMajor, status.SpecialMinor) = (major, minor);
-        WriteStat(buffer, in status);
+        WriteStat(buffer, StatusOf(device));
         return 0;
     }
 
@@ -2006,9 +2007,6 @@ public sealed partial class LinuxSyscallHost
             case StreamDescriptor standard:
                 WriteStat(buffer, StatusOf(standard.Number, (standard.IsTerminal ? ModeCharacterDevice : ModeFifo) | 0x180, 0, DateTime.UnixEpoch, DateTime.UnixEpoch));
                 return 0;
-
-            case SystemFile { HostPath: var path } when HasDrives && WindowsPaths.IsNull(path):
-                return StatNull(buffer);
 
             // By the file and not by its name, which the program may have taken from it since
             case FileDescriptor file:
@@ -2084,7 +2082,7 @@ public sealed partial class LinuxSyscallHost
 
         if (IsDevice(hostPath))
         {
-            return DescriptorAt(hostPath) is { } number && Find(number) is null ? Error(LinuxErrno.NoEntry) : 0;
+            return DescriptorAt(hostPath) is { } number && Find(number) is null ? Error(LinuxErrno.NoEntry) : (mode & MayExecute) != 0 ? Error(LinuxErrno.Access) : 0;
         }
 
         return !HostKernel.HasStatus ? (File.Exists(hostPath) ? 0 : Error(MissingEntry(hostPath)))
@@ -2122,9 +2120,9 @@ public sealed partial class LinuxSyscallHost
                 return Error(errno == LinuxErrno.None ? LinuxErrno.Access : errno);
             }
         }
-        else if (!IsDirectory(hostPath))
+        else if (DirectoryAt(hostPath) is not LinuxErrno.None and var none)
         {
-            return Error(HostKernel.IsFile(hostPath) ? LinuxErrno.NotDirectory : MissingEntry(hostPath));
+            return Error(none);
         }
 
         lock (_lock)
@@ -2196,7 +2194,8 @@ public sealed partial class LinuxSyscallHost
                 entries.AddRange(AreDescriptors(directory.Parts)
                     ? OpenDescriptors().Select(static number => (number.ToString(), EntrySymbolicLink))
                     : IsOfTheProgramAlone(hostPath)
-                    ? WindowsPaths.EntriesOf(hostPath).Select(name => (name, IsDevice(HostPathOf([.. directory.Parts, name])) ? EntryOfAnyKind : EntryDirectory))
+                    ? WindowsPaths.EntriesOf(hostPath).Select(name => (name, HostPathOf([.. directory.Parts, name]) is var path && !IsDevice(path) ? EntryDirectory
+                        : WindowsPaths.DeviceAt(path) is null ? EntryOfAnyKind : EntryCharacterDevice))
                     : new DirectoryInfo(hostPath).EnumerateFileSystemInfos().OrderBy(static i => i.Name, StringComparer.Ordinal).Select(
                         static i => (i.Name, i.LinkTarget is not null ? EntrySymbolicLink : i is DirectoryInfo ? EntryDirectory : EntryRegularFile)));
             }

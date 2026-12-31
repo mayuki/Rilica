@@ -96,3 +96,17 @@ public sealed class DebugLocation
 
     public override string ToString() => InlinedAt is null ? $"{File}:{Line}:{Column}" : $"{File}:{Line}:{Column} (in {InlinedAt})";
 }
+
+/// <summary>The layout that the C compiler gave a structure or a union, as debug information has it.</summary>
+/// <param name="Name">The name after <c>struct</c> or <c>union</c>, or that of a typedef.</param>
+/// <param name="IsTypedef">Whether the name is that of a typedef. A type that has both kinds of name is there once with each.</param>
+/// <param name="Size">The bytes that a value has.</param>
+/// <param name="Members">
+/// The members without the bit-fields, in the order of the source. The place of a member without a name is taken by its own members.
+/// </param>
+/// <param name="Place">The file and the line of the declaration, or null if nothing says them.</param>
+public sealed record RecordLayout(string Name, bool IsTypedef, bool IsUnion, long Size, IReadOnlyList<RecordMember> Members, string? Place);
+
+/// <param name="Offset">Where the member is in the type, in bytes.</param>
+/// <param name="Size">How many bytes it has.</param>
+public readonly record struct RecordMember(string Name, long Offset, long Size);

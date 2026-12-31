@@ -33,12 +33,15 @@ internal static class WindowsPaths
     /// <summary>The directory of devices, and the one in it for memory that has a name (<see cref="LinuxSyscallHost.HasOwnNamedMemory"/>).</summary>
     public const string Devices = "dev", NamedMemory = "shm";
 
-    private const string Temporary = "tmp", Null = "null", Terminal = "tty", ByNumber = "fd";
-    private const string ShareRoot = Root + Shares, DeviceRoot = $@"{Root}{Devices}\", HostNull = @"\\.\NUL", HostTerminal = DeviceRoot + Terminal;
+    private const string Temporary = "tmp", ByNumber = "fd";
+    private const string ShareRoot = Root + Shares, DeviceRoot = $@"{Root}{Devices}\", HostNull = @"\\.\NUL";
     private static readonly string[] s_standard = ["stdin", "stdout", "stderr"];
 
+    /// <summary>The devices of Linux that the program finds. Of these Windows has only the first, by another name, and the terminal.</summary>
+    private static readonly Device[] s_devices = [Device.Null, Device.Zero, Device.Full, Device.Random, Device.RandomWithoutWait, Device.Terminal];
+
     /// <summary>What takes all that is written to it, <c>/dev/null</c>, which users of Windows call <c>nul</c>.</summary>
-    public static readonly string[] NullDevice = [Devices, Null];
+    public static readonly string[] NullDevice = [Devices, Device.Null.Name];
 
     /// <summary>What no name of a file has in it: Windows would read more into the path, or a pattern.</summary>
     private static readonly SearchValues<char> s_notInNames = SearchValues.Create(
@@ -152,7 +155,9 @@ internal static class WindowsPaths
         }
 
         parts = [.. names];
-        return parts.Length == 0 || IsDrive(parts[0]) || parts[0] is Shares or Temporary || IsOfDevices(parts) ? LinuxErrno.None : LinuxErrno.NoEntry;
+        return parts.Length == 0 || IsDrive(parts[0]) || parts[0] is Shares or Temporary || IsOfDevices(parts) ? LinuxErrno.None
+            : parts is [Devices, _, _, ..] && (IsOfDevices(parts[..2]) || IsOfDevices(parts[..3])) ? LinuxErrno.NotDirectory
+            : LinuxErrno.NoEntry;
     }
 
     private static bool IsDrive(string name) => name is [_, ':'];
@@ -162,8 +167,8 @@ internal static class WindowsPaths
     /// starts with: any other may be somebody's connection, which nobody is to have by a path.
     /// </summary>
     private static bool IsOfDevices(string[] names) =>
-        names is [Devices] or [Devices, NamedMemory, ..] or [Devices, Null or Terminal] or [Devices, ByNumber, "0" or "1" or "2"]
-            || (names is [Devices, var name] && s_standard.Contains(name));
+        names is [Devices] or [Devices, NamedMemory, ..] or [Devices, ByNumber, "0" or "1" or "2"]
+            || (names is [Devices, var name] && (s_standard.Contains(name) || Array.Exists(s_devices, device => device.Name == name)));
 
     /// <summary>Whether a path is one only here, and none of Linux's: with a <c>\</c>, or a drive that is not where the root holds it.</summary>
     public static bool IsWrittenAsOnWindows(string path)
@@ -180,7 +185,7 @@ internal static class WindowsPaths
     public static string HostPathOf(string[] parts, string temporary) => parts switch
     {
         [Temporary, .. var names] => AsItIs(temporary).TrimEnd('\\') + '\\' + string.Join('\\', names),
-        [Devices, Null] => HostNull,
+        [Devices, var name] when name == Device.Null.Name => HostNull,
         [Devices, ByNumber, [var number]] => DeviceRoot + s_standard[number - '0'],
 
         // (the drive alone would be the directory that the process is in there)
@@ -196,14 +201,17 @@ internal static class WindowsPaths
     public static bool IsDevice(string hostPath) => IsNull(hostPath) || hostPath.StartsWith(DeviceRoot, StringComparison.Ordinal);
 
     /// <summary>Whether it is what takes all that is written to it.</summary>
-    public static bool IsNull(string hostPath) => hostPath == HostNull;
+    private static bool IsNull(string hostPath) => hostPath == HostNull;
 
-    /// <summary>Whether it is the terminal that the program is in, whichever that is.</summary>
-    public static bool IsTerminal(string hostPath) => hostPath == HostTerminal;
+    /// <summary>The device of Linux that a host's path is that of, or null for any other path (<see cref="DescriptorAt"/>).</summary>
+    public static Device? DeviceAt(string hostPath) =>
+        IsNull(hostPath) ? Device.Null
+        : hostPath.StartsWith(DeviceRoot, StringComparison.Ordinal) ? Array.Find(s_devices, device => hostPath.AsSpan(DeviceRoot.Length).SequenceEqual(device.Name))
+        : null;
 
-    /// <summary>The descriptor of the program's that such a device is (<c>/dev/stdout</c>, <c>/dev/fd/1</c>), or null.</summary>
+    /// <summary>The descriptor of the program's that such a path is that of (<c>/dev/stdout</c>, <c>/dev/fd/1</c>), or null for a device.</summary>
     public static int? DescriptorAt(string hostPath) =>
-        hostPath.StartsWith(DeviceRoot, StringComparison.Ordinal) && !IsTerminal(hostPath) ? Array.IndexOf(s_standard, hostPath[DeviceRoot.Length..]) : null;
+        hostPath.StartsWith(DeviceRoot, StringComparison.Ordinal) && DeviceAt(hostPath) is null ? Array.IndexOf(s_standard, hostPath[DeviceRoot.Length..]) : null;
 
     /// <summary>A whole path of the host's for Windows to take as it is.</summary>
     public static string AsItIs(string path) =>
@@ -230,7 +238,7 @@ internal static class WindowsPaths
     public static IEnumerable<string> EntriesOf(string hostPath) => hostPath switch
     {
         Root => [.. DriveInfo.GetDrives().Select(static drive => drive.Name[..2]), Shares, Devices, Temporary],
-        Root + Devices => [Null, Terminal, .. s_standard, NamedMemory],
+        Root + Devices => [.. s_devices.Select(static device => device.Name), .. s_standard, NamedMemory],
         _ => [],
     };
 }

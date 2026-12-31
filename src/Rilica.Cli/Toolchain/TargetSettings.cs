@@ -25,6 +25,20 @@ internal sealed class TargetSettings
 
     /// <summary>The functions that a library makes public, or none if the file does not say.</summary>
     public IReadOnlyList<string> Exports { get; private set; } = [];
+
+    /// <summary>The headers from which the public functions of a library have types of C, and what clang is given to read them.</summary>
+    public IReadOnlyList<string> Headers { get; private set; } = [];
+    public IReadOnlyList<string> HeaderFlags { get; private set; } = [];
+
+    /// <summary>The path of a description of such types, from the directory of the file as the headers are.</summary>
+    public string? Types { get; private set; }
+
+    /// <summary>The functions that have no types of C.</summary>
+    public IReadOnlyList<string> Untyped { get; private set; } = [];
+
+    /// <summary>The items that are there and are of a library alone.</summary>
+    public IReadOnlyList<string> ItemsOfLibrary => _itemsOfLibrary;
+    private readonly List<string> _itemsOfLibrary = [];
     public bool? LinkTimeOptimization { get; private set; }
     public DebugInformation? Debug { get; private set; }
 
@@ -96,6 +110,11 @@ internal sealed class TargetSettings
                 case "targets":
                     foreach (var item in ItemsOf(part.Value, "targets: "))
                     {
+                        if (item.Name.Contains('\0'))
+                        {
+                            throw new FormatException("targets: the path of a target has the character \\u0000");
+                        }
+
                         var settings = new TargetSettings { File = file, IsTarget = true };
                         settings.ReadItems(item.Value, $"targets: {item.Name}: ", ofAll: false);
                         string path = FileSystem.PathWithoutLinks(Path.GetFullPath(item.Name, Path.GetDirectoryName(file)!));
@@ -140,7 +159,7 @@ internal sealed class TargetSettings
             var value = item.Value;
             switch (item.Name)
             {
-                case "assemblyName" or "exports" or "copyTo" when ofAll:
+                case "assemblyName" or "exports" or "headers" or "headerFlags" or "types" or "untyped" or "copyTo" when ofAll:
                     throw new FormatException($"{where}{item.Name} is of one target, and not of all");
                 case "assemblyName":
                     AssemblyName = AssemblyNames.IsNameOfFile(Text()) ? Text() : throw Error($"a name, not '{Text()}'");
@@ -149,10 +168,19 @@ internal sealed class TargetSettings
                     Namespace = AssemblyNames.ReadNamespace(Text()) ?? throw Error($"names of C# with dots between them, not '{Text()}'");
                     break;
                 case "exports":
-                    Exports = value.ValueKind == JsonValueKind.Array && value.GetArrayLength() > 0 &&
-                        value.EnumerateArray().All(static name => name.ValueKind == JsonValueKind.String && name.GetString()!.Length > 0)
-                        ? [.. value.EnumerateArray().Select(static name => name.GetString()!)]
-                        : throw Error("a list of the names of functions");
+                    Exports = AsList() ?? throw Error("a list of the names of functions");
+                    break;
+                case "headers":
+                    Headers = AsList() ?? throw Error("a list of the paths of headers");
+                    break;
+                case "headerFlags":
+                    HeaderFlags = AsList() ?? throw Error("a list of options for clang");
+                    break;
+                case "types":
+                    Types = Text() is { Length: > 0 } types ? types : throw Error("the path of a type description");
+                    break;
+                case "untyped":
+                    Untyped = AsList() ?? throw Error("a list of the names of functions or variables");
                     break;
                 case "lto":
                     LinkTimeOptimization = AsBoolean() ?? throw Error("true or false");
@@ -175,9 +203,32 @@ internal sealed class TargetSettings
                     throw new FormatException($"{where}unknown item '{item.Name}'");
             }
 
-            string Text() => value.ValueKind == JsonValueKind.String ? value.GetString()! : throw Error("a string");
+            if (item.Name is "assemblyName" or "exports" or "headers" or "headerFlags" or "types" or "untyped")
+            {
+                _itemsOfLibrary.Add(item.Name);
+            }
+
+            string Text() => value.ValueKind == JsonValueKind.String ? Checked(value.GetString()!) : throw Error("a string");
+            string[]? AsList() =>
+                value.ValueKind == JsonValueKind.Array && value.GetArrayLength() > 0 &&
+                value.EnumerateArray().All(static text => text.ValueKind == JsonValueKind.String && text.GetString()!.Length > 0)
+                    ? [.. value.EnumerateArray().Select(text => Checked(text.GetString()!))]
+                    : null;
+
+            // (it ends a path and a word of a command line)
+            string Checked(string text) => text.Contains('\0') ? throw Error("without the character \\u0000") : text;
             bool? AsBoolean() => value.ValueKind switch { JsonValueKind.True => true, JsonValueKind.False => false, _ => null };
             FormatException Error(string expected) => new($"{where}{item.Name} has to be {expected}");
+        }
+
+        string? contradiction =
+            Headers.Count > 0 && Types is not null ? "types names the types that are made of headers, and headers the headers: only one of them can be" :
+            Headers.Count == 0 && HeaderFlags.Count > 0 ? "headerFlags is for headers" :
+            Headers.Count == 0 && Types is null && Untyped.Count > 0 ? "untyped is for headers or types: without them, every function has the types of the program" :
+            null;
+        if (contradiction is not null)
+        {
+            throw new FormatException($"{where}{contradiction}");
         }
     }
 }

@@ -489,6 +489,12 @@ public sealed class Module
     /// <summary>Module-level inline assembly, as its text.</summary>
     public string ModuleAsm { get; init; } = "";
 
+    /// <summary>
+    /// The structures and unions of the file that the debug information has; null if the module has none, or nobody asked for them when it
+    /// was read.
+    /// </summary>
+    public IReadOnlyList<RecordLayout>? Records { get; init; }
+
     public List<GlobalVariable> Globals { get; } = [];
     public List<Function> Functions { get; } = [];
     public List<GlobalAlias> Aliases { get; } = [];

@@ -281,8 +281,14 @@ public sealed partial class LinuxSyscallHost : IDisposable
         }
     }
 
-    /// <summary>Where the program's random bytes come from: the system's generator, until it is set.</summary>
+    /// <summary>
+    /// Where the program's random bytes come from: the system's generator, until it is set. This is what <c>getrandom</c> gives, and on
+    /// Windows also <c>/dev/random</c> and <c>/dev/urandom</c>. Elsewhere these are the system's own devices. One thread of the program calls it at a time.
+    /// </summary>
     public LinuxRandomSource Random { get; set; } = RandomNumberGenerator.Fill;
+
+    /// <summary>Held while <see cref="Random"/> is called, and not the host's own lock: it may take long, for many bytes or by an application's source.</summary>
+    private Lock _randomLock = new();
 
     /// <summary>
     /// How the program waits for a time to pass: the thread sleeps, until it is set. Threads that wait at the same time
@@ -631,7 +637,7 @@ public sealed partial class LinuxSyscallHost : IDisposable
         }
 
         long random = text;
-        Random(_memory.GetWritableSpan(random, RandomSize));
+        FillWithRandom(_memory.GetWritableSpan(random, RandomSize));
         text += RandomSize;
 
         Word(arguments.Length);
@@ -832,11 +838,26 @@ public sealed partial class LinuxSyscallHost : IDisposable
         return Error(LinuxErrno.Interrupted);
     }
 
-    private long GetRandom(long buffer, long length)
+    private long GetRandom(long buffer, long length, uint flags)
     {
+        // (none of which changes anything here: the bytes are always there, and one source is as good as the other)
+        const uint NonBlocking = 1, Random = 2, Insecure = 4;
+        if ((flags & ~(NonBlocking | Random | Insecure)) != 0 || (flags & (Random | Insecure)) == (Random | Insecure))
+        {
+            return Error(LinuxErrno.Invalid);
+        }
+
         var bytes = _memory.GetWritableSpan(buffer, (int)Math.Clamp(length, 0, MaximumTransfer));
-        Random(bytes);
+        FillWithRandom(bytes);
         return bytes.Length;
+    }
+
+    private void FillWithRandom(Span<byte> bytes)
+    {
+        lock (_randomLock)
+        {
+            Random(bytes);
+        }
     }
 
     // ---- The system ----

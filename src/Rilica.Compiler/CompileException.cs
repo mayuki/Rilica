@@ -11,6 +11,19 @@ namespace Rilica.Compiler;
 /// <param name="Note">What there is to say of this one alone, or null: problems of one message are told together.</param>
 public sealed record CompileProblem(string Module, string Function, string Message, int Line = 0, string? Place = null, string? Note = null);
 
+/// <summary>How a program is another than the description of its types says.</summary>
+public enum TypesError
+{
+    /// <summary>The error is another.</summary>
+    None,
+
+    /// <summary>The description has none of the functions that the program exports.</summary>
+    NothingDeclared,
+
+    /// <summary>The description and the program disagree about a function or a variable.</summary>
+    Disagreement,
+}
+
 /// <summary>Thrown when a program has something the compiler does not compile.</summary>
 public sealed class CompileException : Exception
 {
@@ -40,6 +53,9 @@ public sealed class CompileException : Exception
 
     /// <summary>The functions that neither the program nor its host has, each with the modules that refer to it.</summary>
     public IReadOnlyList<string> UndefinedFunctions { get; init; } = [];
+
+    /// <summary>What is wrong with the description of the types (<see cref="CompilerOptions.Types"/>), for whoever knows how it was made.</summary>
+    public TypesError TypesError { get; init; }
 
     /// <summary>The functions named for one kind of problem before the rest are only counted.</summary>
     private const int FunctionsNamed = 6;

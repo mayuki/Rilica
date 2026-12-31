@@ -1,0 +1,1126 @@
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using Microsoft.Extensions.Logging;
+using Rilica.Compiler.Types;
+
+namespace Rilica.Cli.Toolchain.Types;
+
+/// <summary>Which headers are read, and how.</summary>
+internal sealed record HeaderRequest
+{
+    /// <summary>The paths of the headers, in the order in which a program would include them.</summary>
+    public required IReadOnlyList<string> Headers { get; init; }
+
+    /// <summary>What a build gives the C compiler to read them: <c>-DNAME</c>, <c>-Iinclude</c>.</summary>
+    public IReadOnlyList<string> Flags { get; init; } = [];
+
+    /// <summary>How the user gives <see cref="Flags"/>, for the message of headers that need some.</summary>
+    public required string WayOfFlags { get; init; }
+
+    /// <summary>The directory from which the paths are.</summary>
+    public required string Directory { get; init; }
+
+    public required string Clang { get; init; }
+
+    /// <summary>The version of <see cref="Clang"/>, for the description.</summary>
+    public string? ClangVersion { get; init; }
+
+    /// <summary>The directory of the C library.</summary>
+    public required string Sysroot { get; init; }
+
+    /// <summary>What clang may take for the values of the macros (OpenSSL's 10,000 need 2 seconds and 64 MB), which is no reason to have no types.</summary>
+    public ClangProcess.Limit LimitOfMacros { get; init; } = new(TimeSpan.FromMinutes(1), 1L << 29);
+}
+
+/// <summary>
+/// Makes a description of what C headers declare, with the C compiler of the build: it is asked for the types of the functions, and for
+/// the layout of every structure that they lead to. The library's own headers are those that are no system headers to clang.
+/// </summary>
+internal sealed class HeaderReader
+{
+    /// <summary>The structure that clang declares by itself for <c>va_list</c>.</summary>
+    private const string VariableArguments = "__va_list";
+
+    private readonly HeaderRequest _request;
+    private readonly ILogger _logger;
+    private readonly ClangProcess _clang;
+
+    /// <summary>The C that includes the headers.</summary>
+    private readonly string _includes;
+
+    /// <summary>All macros of the headers, of whatever file.</summary>
+    private readonly MacroList _macros = new();
+
+    /// <summary>The files that are the library's.</summary>
+    private readonly OrderedDictionary<string, bool> _ownFiles = new(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+
+    /// <summary>What the newest run of clang declared.</summary>
+    private ClangDeclarations _declarations = new([]);
+
+    /// <summary>The types that the description gets.</summary>
+    private readonly List<FoundType> _types = [];
+    private readonly HashSet<string> _namesOfTypes = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, FoundType> _typesByTag = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, FoundType> _typesByTypedef = new(StringComparer.Ordinal);
+
+    /// <summary>The types that only an expression names, by the numbers of the newest run.</summary>
+    private readonly Dictionary<ulong, FoundType> _typesByExpression = [];
+
+    /// <summary>The integers of the target.</summary>
+    private readonly Dictionary<string, BasicType> _numbers = new(StringComparer.Ordinal)
+    {
+        ["void"] = BasicType.Void,
+        ["_Bool"] = BasicType.Bool,
+        ["bool"] = BasicType.Bool, // (its name in C23)
+        ["signed char"] = BasicType.I8,
+        ["unsigned char"] = BasicType.U8,
+        ["float"] = BasicType.F32,
+        ["double"] = BasicType.F64,
+    };
+
+    /// <summary>A structure, union, or enumeration that the description gets.</summary>
+    /// <param name="Name">Its name in the description.</param>
+    /// <param name="Expression">What <c>__typeof__</c> takes for it.</param>
+    /// <param name="NamesInExpression">The names that are the header's in <paramref name="Expression"/>.</param>
+    /// <param name="Order">Its place among all declarations.</param>
+    /// <param name="Definition">What it is made of, or null for one that is not defined.</param>
+    private sealed record FoundType(string Name, string Expression, string[] NamesInExpression, int Order, AstNode? Definition)
+    {
+        public string? Tag { get; init; }
+        public string? Typedef { get; init; }
+
+        /// <summary>Whether neither a tag nor a typedef names it, so that a run of clang has to be asked which one it is.</summary>
+        public bool IsNamedByExpression => Tag is null && Typedef is null;
+
+        public DescribedType? Description { get; set; }
+        public DescribedType DescriptionOrOpaque => Description ?? new DescribedOpaque { Tag = Tag, Typedef = Typedef };
+    }
+
+    /// <summary>Where a type is that has no name: an expression that has it as its type.</summary>
+    /// <param name="Name">The name that it gets by its place.</param>
+    private readonly record struct Place(string Name, string Expression, string[] NamesInExpression)
+    {
+        /// <summary>The place of what a pointer points to, or of an element.</summary>
+        public Place Element => this with { Expression = $"({Expression})[0]" };
+    }
+
+    private HeaderReader(HeaderRequest request, ILogger logger)
+    {
+        _request = request;
+        _logger = logger;
+        _clang = new ClangProcess(request.Clang, request.Sysroot, request.Flags, request.Directory, logger);
+        _includes = string.Concat(request.Headers.Select(header => $"#include \"{PathInC(header)}\"\n"));
+    }
+
+    /// <summary>Reads the headers.</summary>
+    /// <exception cref="ToolchainException">A header is not there, or clang does not take it.</exception>
+    public static TypeDescription Read(HeaderRequest request, ILogger logger) => new HeaderReader(request, logger).ReadAsync().GetAwaiter().GetResult();
+
+    private string PathInC(string header)
+    {
+        string path = Path.GetFullPath(header, _request.Directory);
+        return
+            !File.Exists(path) ? throw new ToolchainException($"there is no header {header}") :
+            path.AsSpan().ContainsAny("\"\r\n") ? throw new ToolchainException($"the path of the header {header} has a character that C does not allow there") :
+            OperatingSystem.IsWindows() ? path.Replace('\\', '/') : path;
+    }
+
+    private async Task<TypeDescription> ReadAsync()
+    {
+        // (two processors are cheaper than two waits)
+        var preprocessed = _clang.Preprocess(_includes);
+        var described = _clang.Describe(_includes);
+        await Task.WhenAll(preprocessed, described);
+        ThrowForErrors([.. preprocessed.Result.Errors, .. described.Result.Errors]);
+        if (!ReadPreprocessed(preprocessed.Result.Output.Span))
+        {
+            throw DoesNotRead();
+        }
+
+        // (the values of the macros need nothing of what follows, and so no time of their own)
+        var macros = _macros.FindCandidates(IsOwn);
+        var values = ValuesOf(macros);
+        _declarations = DeclarationsOf(described.Result);
+
+        var functions = FindFunctions();
+        var variables = FindVariables();
+        FindOwnTypes();
+        var enumerators = FindEnumeratorsWithoutType();
+
+        // The functions and what is known of the types are asked for first, and then what that has led to, until there is nothing new
+        var describedFunctions = new OrderedDictionary<string, DescribedFunction>(StringComparer.Ordinal);
+        var describedVariables = new OrderedDictionary<string, CType>(StringComparer.Ordinal);
+        var skipped = new OrderedDictionary<string, string>(StringComparer.Ordinal);
+        var constants = new OrderedDictionary<string, DescribedConstant>(StringComparer.Ordinal);
+        DescribedAbi? abi = null;
+        for (int asked = 0, run = 1; abi is null || asked < _types.Count; run++)
+        {
+            var probe = new Probe(_includes);
+            for (int i = 0; i < asked; i++)
+            {
+                AskWhich(probe, i);
+            }
+
+            if (run == 1)
+            {
+                AskAboutTarget(probe);
+                AskAll(functions, "function", static function => function.Name);
+                AskAll(variables, "variable", static variable => variable.Name);
+                for (int i = 0; i < enumerators.Count; i++)
+                {
+                    probe.AskNumber($"constant_{i}", enumerators[i], enumerators[i]);
+                }
+            }
+
+            int end = _types.Count;
+            for (int i = asked; i < end; i++)
+            {
+                AskWhich(probe, i);
+                AskAboutType(probe, i);
+            }
+
+            var answers = await Ask(probe);
+            for (int i = 0; i < end; i++)
+            {
+                if (_types[i].IsNamedByExpression && answers.TypeOf($"type_{i}") is { } type && ClangTypes.Strip(type)?.Declaration is { } declaration)
+                {
+                    _typesByExpression[declaration.Id] = _types[i];
+                }
+            }
+
+            if (run == 1)
+            {
+                abi = ReadTarget(answers);
+                for (int i = 0; i < functions.Count; i++)
+                {
+                    if (Describe(functions[i], answers.TypeOf($"function_{i}"), out string problem) is { } function)
+                    {
+                        describedFunctions[functions[i].Symbol] = function;
+                    }
+                    else
+                    {
+                        skipped[functions[i].Symbol] = problem;
+                    }
+                }
+
+                for (int i = 0; i < variables.Count; i++)
+                {
+                    if (TryDescribeWithArrays(answers.TypeOf($"variable_{i}"), null, isVariable: true, out var type, out string problem))
+                    {
+                        describedVariables[variables[i].Symbol] = type;
+                    }
+                    else
+                    {
+                        _logger.LogInformation("The variable {Name} has no type: {Problem}", variables[i].Symbol, problem);
+                    }
+                }
+
+                for (int i = 0; i < enumerators.Count; i++)
+                {
+                    if (answers.NumberOf($"constant_{i}") is { } value)
+                    {
+                        constants[enumerators[i]] = new DescribedConstant(ConstantOf(value));
+                    }
+                }
+            }
+
+            for (int i = asked; i < end; i++)
+            {
+                _types[i].Description = DescribeType(i, answers);
+            }
+
+            asked = end;
+
+            void AskAll(List<Linked> symbols, string kind, Func<Linked, string> nameOf)
+            {
+                for (int i = 0; i < symbols.Count; i++)
+                {
+                    probe.AskType($"{kind}_{i}", nameOf(symbols[i]), nameOf(symbols[i]));
+                }
+            }
+        }
+
+        // (an enumeration that turned out to be the type of a field has its enumerators itself)
+        foreach (string member in _types.Where(static type => type.IsNamedByExpression).SelectMany(static type => type.Description is DescribedEnum of ? of.Members.Keys : []))
+        {
+            constants.Remove(member);
+        }
+
+        // (a macro with the name of an enumerator is what C has after the headers, also where it is no constant)
+        foreach (string member in constants.Keys.Where(_macros.IsReplaced).ToList())
+        {
+            constants.Remove(member);
+        }
+
+        int constantMacros = 0;
+        foreach (var macro in await values)
+        {
+            if (ConstantOf(macro) is { } value)
+            {
+                constants[macro.Name] = new DescribedConstant(value);
+                constantMacros++;
+            }
+        }
+
+        var description = new TypeDescription
+        {
+            Name = string.Join(", ", _request.Headers.Select(static header => Path.GetFileName(header))),
+            Target = Sysroot.Target,
+            Abi = abi,
+            Source = SourceOf(),
+            Functions = describedFunctions,
+            Variables = describedVariables,
+            Types = InOrder(_types.OrderBy(static type => type.Order), static type => type.Name, static type => type.DescriptionOrOpaque),
+            Constants = constants,
+            Skipped = skipped,
+        };
+        description = WithoutValuesThatAreTooLarge(WithoutFieldsThatDoNotFit(description));
+        description.Check();
+        Tell(description);
+        if (macros.Count > 0)
+        {
+            _logger.LogInformation("{Constants} of the {Macros} macros that can have a value are constants", constantMacros, macros.Count);
+        }
+
+        return description;
+    }
+
+    private static OrderedDictionary<string, TValue> InOrder<T, TValue>(IEnumerable<T> items, Func<T, string> key, Func<T, TValue> value)
+    {
+        var entries = new OrderedDictionary<string, TValue>(StringComparer.Ordinal);
+        foreach (var item in items)
+        {
+            entries.Add(key(item), value(item));
+        }
+
+        return entries;
+    }
+
+    private async Task<Probe.Answers> Ask(Probe probe)
+    {
+        // (the headers have no errors; what the questions have is that something is not answered)
+        var result = await _clang.Describe(probe.ToString());
+        foreach (string error in result.Errors)
+        {
+            _logger.LogInformation("{Error}", error);
+        }
+
+        _declarations = DeclarationsOf(result);
+        _typesByExpression.Clear();
+        return new Probe.Answers(_declarations.Nodes);
+    }
+
+    private ClangDeclarations DeclarationsOf(ClangProcess.Result result)
+    {
+        try
+        {
+            return new ClangDeclarations(ClangAst.Read(result.Output.Span));
+        }
+        catch (JsonException)
+        {
+            throw DoesNotRead();
+        }
+    }
+
+    /// <summary>Why clang has ended without an error, and has written something else than what it was asked for.</summary>
+    private ToolchainException DoesNotRead() =>
+        new($"clang does something else than read the headers with one of these options: {Shell.Line(_request.Flags)}");
+
+    private void ThrowForErrors(IReadOnlyList<string> errors)
+    {
+        if (errors.Count > 0)
+        {
+            const int Told = 3;
+            var told = errors.Distinct().ToList();
+            throw new ToolchainException(
+                $"clang cannot read the headers:\n  {string.Join("\n  ", told.Take(Told))}{(told.Count > Told ? $"\n  and {told.Count - Told} more errors" : "")}\n" +
+                $"  note: they may need options of the build, such as -I or -D: {_request.WayOfFlags} gives them to clang");
+        }
+    }
+
+    // ---- The library's own files ----
+
+    /// <summary>
+    /// Finds the macros, and the files that are the library's in the marks of the preprocessor (<c># 12 "zlib.h" 1</c>). A <c>3</c> after the
+    /// name marks a system header: one of the C library, of clang, or from a directory of <c>-isystem</c>.
+    /// </summary>
+    /// <returns>Whether there are any marks, without which the functions of all files but the ones that are named would be missing.</returns>
+    private bool ReadPreprocessed(ReadOnlySpan<byte> preprocessed)
+    {
+        // (what is named is meant, also if another of the headers includes it by way of a directory of -isystem)
+        foreach (string header in _request.Headers)
+        {
+            _ownFiles.TryAdd(FullPathOf(header), true);
+        }
+
+        string? file = null;
+        foreach (var range in preprocessed.Split((byte)'\n'))
+        {
+            var line = preprocessed[range];
+            if (_macros.TryRead(line, file ?? "") || !line.StartsWith("# "u8) || line.Length < 3 || !char.IsAsciiDigit((char)line[2]) || line.IndexOf((byte)'"') is not (> 0 and var open) || line.LastIndexOf((byte)'"') is var close && close == open)
+            {
+                continue;
+            }
+
+            file = NameInMark(line[(open + 1)..close]);
+            if (!file.StartsWith('<') && line[(close + 1)..].IndexOf((byte)'3') < 0)
+            {
+                _ownFiles.TryAdd(FullPathOf(file), true);
+            }
+        }
+
+        return file is not null;
+    }
+
+    /// <summary>The name in a mark, in which bytes that are no letters are written as in a string of C.</summary>
+    private static string NameInMark(ReadOnlySpan<byte> text)
+    {
+        var bytes = new List<byte>(text.Length);
+        for (int i = 0; i < text.Length; i++)
+        {
+            if (text[i] != '\\' || i + 1 == text.Length)
+            {
+                bytes.Add(text[i]);
+            }
+            else if (i + 3 < text.Length && text[i + 1] is >= (byte)'0' and <= (byte)'3')
+            {
+                bytes.Add((byte)(((text[i + 1] - '0') << 6) | ((text[i + 2] - '0') << 3) | (text[i + 3] - '0')));
+                i += 3;
+            }
+            else
+            {
+                bytes.Add(text[++i]);
+            }
+        }
+
+        return Encoding.UTF8.GetString([.. bytes]);
+    }
+
+    private string FullPathOf(string file) => Path.GetFullPath(file, _request.Directory);
+
+    private readonly Dictionary<string, bool> _isOwn = new(StringComparer.Ordinal);
+
+    private bool IsOwn(AstNode node) => node.File is { } file && IsOwn(file);
+
+    private bool IsOwn(string file)
+    {
+        if (!_isOwn.TryGetValue(file, out bool isOwn))
+        {
+            _isOwn[file] = isOwn = !file.StartsWith('<') && _ownFiles.ContainsKey(FullPathOf(file));
+        }
+
+        return isOwn;
+    }
+
+    private DescribedSource SourceOf()
+    {
+        string root = Path.GetDirectoryName(FullPathOf(_request.Headers[0]))!;
+        return new DescribedSource(
+            _request.Headers, _request.Flags, _request.ClangVersion, [.. _ownFiles.Keys.Select(file => new DescribedSourceFile(NameOf(file), HashOf(file)))]);
+
+        // (a path that leads out of the directory would tell where the files were)
+        string NameOf(string file)
+        {
+            string relative = Path.GetRelativePath(root, file);
+            return Path.IsPathRooted(relative) || relative.Split(Path.DirectorySeparatorChar)[0] == ".." ? Path.GetFileName(file) : relative.Replace('\\', '/');
+        }
+
+        static string? HashOf(string file)
+        {
+            try
+            {
+                return Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(file)));
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                // (#line names what a header was made from, which need not be there)
+                return null;
+            }
+        }
+    }
+
+    // ---- What is declared ----
+
+    /// <summary>A function or a variable that other files can use.</summary>
+    /// <param name="Name">Its name in C.</param>
+    /// <param name="Symbol">Its name in the object.</param>
+    /// <param name="Parameters">
+    /// The names of the parameters, null for one that no declaration names, and their types as the first declaration has them. (The type of a
+    /// function that clang itself knows, as <c>fread</c>, has others there, which are not the same in all versions.)
+    /// </param>
+    private sealed record Linked(string Name, string Symbol, List<(string? Name, string? Type)> Parameters);
+
+    private List<Linked> FindFunctions()
+    {
+        var functions = new OrderedDictionary<string, (Linked Function, bool IsOwn, bool IsForOthers)>(StringComparer.Ordinal);
+        foreach (var node in _declarations.Nodes)
+        {
+            if (node is not { Kind: "FunctionDecl", IsImplicit: false, Name: { } name })
+            {
+                continue;
+            }
+
+            // Of several declarations each may name some parameters. One of them alone makes an inline function one of this file,
+            // and it stays static in all if it is so in one
+            string symbol = node.SymbolName ?? name;
+            if (!functions.TryGetValue(symbol, out var function))
+            {
+                function = (new Linked(name, symbol, []), false, false);
+            }
+
+            int i = 0;
+            foreach (var parameter in node.Inner.Where(static inner => inner.Kind == "ParmVarDecl"))
+            {
+                if (i == function.Function.Parameters.Count)
+                {
+                    function.Function.Parameters.Add((null, parameter.Type));
+                }
+
+                var known = function.Function.Parameters[i];
+                function.Function.Parameters[i++] = known with { Name = known.Name ?? (string.IsNullOrEmpty(parameter.Name) ? null : parameter.Name) };
+            }
+
+            functions[symbol] = (function.Function, function.IsOwn || IsOwn(node), function.IsForOthers || (node.StorageClass != "static" && (!node.IsInline || node.StorageClass == "extern")));
+        }
+
+        return [.. functions.Values.Where(static function => function.IsOwn && function.IsForOthers).Select(static function => function.Function)];
+    }
+
+    private List<Linked> FindVariables() =>
+    [
+        .. _declarations.Nodes.Where(node => node is { Kind: "VarDecl", IsImplicit: false, Name: not null } && node.StorageClass != "static" && IsOwn(node))
+            .Select(static node => new Linked(node.Name!, node.SymbolName ?? node.Name!, [])).DistinctBy(static variable => variable.Symbol),
+    ];
+
+    /// <summary>Takes the types that the library's headers declare, whether a function has them or not: a program can need any of them.</summary>
+    private void FindOwnTypes()
+    {
+        foreach (var (tag, declared) in _declarations.Tagged)
+        {
+            if (IsOwn(declared.Definition ?? declared.First))
+            {
+                FindByTag(tag);
+            }
+        }
+
+        foreach (var (id, declared) in _declarations.Unnamed)
+        {
+            if (IsOwn(declared.First) && _declarations.TypedefsOfUnnamed.ContainsKey(id))
+            {
+                FindUnnamed(id, null);
+            }
+        }
+    }
+
+    /// <summary>The enumerators of enumerations that have no name, which are constants and nothing else.</summary>
+    private List<string> FindEnumeratorsWithoutType() =>
+    [
+        .. _declarations.Unnamed.Where(entry => entry.Value.First.Kind == "EnumDecl" && IsOwn(entry.Value.First) && !_declarations.TypedefsOfUnnamed.ContainsKey(entry.Key))
+            .SelectMany(static entry => NamesOfEnumerators(entry.Value.First)),
+    ];
+
+    private static IEnumerable<string> NamesOfEnumerators(AstNode enumeration) =>
+        enumeration.Inner.Where(static inner => inner is { Kind: "EnumConstantDecl", Name: not null }).Select(static inner => inner.Name!);
+
+    // ---- The types by their names ----
+
+    /// <summary>Finds the type that clang means, or null for one that nothing names.</summary>
+    /// <param name="type">A <c>RecordType</c> or an <c>EnumType</c>.</param>
+    /// <param name="place">Where it is, if that can give it a name.</param>
+    private FoundType? Find(AstNode type, Place? place) =>
+        type.Declaration is not { } declaration ? null : declaration.Name.Length > 0 ? FindByTag(declaration.Name, type) : FindUnnamed(declaration.Id, place);
+
+    private FoundType FindByTag(string tag, AstNode? type = null)
+    {
+        if (_typesByTag.TryGetValue(tag, out var found))
+        {
+            return found;
+        }
+
+        // (one that only a prototype declares is another type each time to C, and one to everybody else)
+        var declared = _declarations.Tagged.GetValueOrDefault(tag);
+        string keyword = declared is null ? (type!.Kind == "EnumType" ? "enum" : "struct") : KeywordOf(declared.First);
+        string? typedef = _declarations.TypedefsOfTags.GetValueOrDefault(tag);
+        return _typesByTag[tag] = Add(new FoundType(
+            TakeName(typedef ?? tag, keyword), $"{keyword} {tag}", [tag], declared?.Order ?? int.MaxValue, declared?.Definition) { Tag = tag, Typedef = typedef });
+    }
+
+    private FoundType? FindUnnamed(ulong id, Place? place)
+    {
+        if (_typesByExpression.TryGetValue(id, out var found))
+        {
+            return found;
+        }
+
+        if (!_declarations.Unnamed.TryGetValue(id, out var declared))
+        {
+            return null;
+        }
+
+        string keyword = KeywordOf(declared.First);
+        if (_declarations.TypedefsOfUnnamed.TryGetValue(id, out var named))
+        {
+            string typedef = named.Typedef;
+            if (_typesByTypedef.TryGetValue(typedef, out found))
+            {
+                return found;
+            }
+
+            // (typedef struct { ... } *Handle: the structure is Handle_struct, and Handle a pointer to it)
+            return _typesByTypedef[typedef] = Add(named.Depth == 0
+                ? new FoundType(TakeName(typedef, keyword), typedef, [typedef], declared.Order, declared.Definition) { Typedef = typedef }
+                : new FoundType(
+                    TakeName($"{typedef}_{keyword}", keyword), $"(*({typedef} *)0){string.Concat(Enumerable.Repeat("[0]", named.Depth))}", [typedef], declared.Order, declared.Definition));
+        }
+
+        return place is { } at
+            ? _typesByExpression[id] = Add(new FoundType(TakeName(at.Name, keyword), at.Expression, at.NamesInExpression, declared.Order, declared.Definition))
+            : null;
+    }
+
+    private FoundType Add(FoundType type)
+    {
+        _types.Add(type);
+        return type;
+    }
+
+    private static string KeywordOf(AstNode declaration) => declaration.Kind == "EnumDecl" ? "enum" : declaration.Tag ?? "struct";
+
+    /// <summary>
+    /// Takes a name for a type. In C a tag can be the name of another type too, and a type of the description's own form can be a name
+    /// (<c>struct u8</c>).
+    /// </summary>
+    private string TakeName(string name, string keyword)
+    {
+        if (!CType.IsBasicName(name) && _namesOfTypes.Add(name))
+        {
+            return name;
+        }
+
+        for (int i = 1; ; i++)
+        {
+            string other = i == 1 ? $"{name}_{keyword}" : $"{name}_{keyword}{i}";
+            if (_namesOfTypes.Add(other))
+            {
+                return other;
+            }
+        }
+    }
+
+    // ---- The types of functions and fields ----
+
+    private DescribedFunction? Describe(Linked function, AstNode? type, out string problem)
+    {
+        problem = "clang does not describe it";
+        if (type is null || ClangTypes.Strip(type) is not { } prototype)
+        {
+            return null;
+        }
+
+        if (prototype.Kind != "FunctionProtoType")
+        {
+            problem = "it has no prototype";
+            return null;
+        }
+
+        var types = prototype.InnerTypes.ToList();
+        if (!TryDescribe(types[0], null, out var returns, out problem) && !IsVoid(types[0], out returns))
+        {
+            problem = $"the result is {problem}";
+            return null;
+        }
+
+        var parameters = new List<DescribedParameter>();
+        var names = new HashSet<string>(function.Parameters.Select(static parameter => parameter.Name).OfType<string>(), StringComparer.Ordinal);
+        for (int i = 1; i < types.Count; i++)
+        {
+            var (given, written) = i <= function.Parameters.Count ? function.Parameters[i - 1] : (null, types[i].Type);
+            if (!IsVariableArguments(types[i], out var parameter) && !TryDescribe(types[i], null, out parameter, out problem))
+            {
+                problem = $"parameter {i}{(given is null ? "" : $" '{given}'")} is {problem}";
+                return null;
+            }
+
+            // (two declarations can give one name to two parameters)
+            string name = given is not null && !parameters.Exists(other => other.Name == given) ? given : $"arg{i}";
+            while (name != given && !names.Add(name))
+            {
+                name += "_";
+            }
+
+            // (of a type without a name clang writes where it is, with the path)
+            parameters.Add(new DescribedParameter(name, parameter, written?.Contains(" at ", StringComparison.Ordinal) == true ? null : written));
+        }
+
+        return new DescribedFunction(returns, parameters, prototype.IsVariadic);
+    }
+
+    private static bool IsVoid(AstNode type, out CType described)
+    {
+        described = s_void;
+        return ClangTypes.Strip(type) is { Kind: "BuiltinType", Type: "void" };
+    }
+
+    /// <summary>
+    /// Whether a parameter is a <c>va_list</c>: a structure of 32 bytes, which a function is given a pointer to. Of no other place of
+    /// one is that so.
+    /// </summary>
+    private static bool IsVariableArguments(AstNode type, out CType described)
+    {
+        described = new CType.Pointer(s_void);
+        return ClangTypes.Strip(type) is { Kind: "RecordType", Declaration.Name: VariableArguments };
+    }
+
+    private static readonly CType s_void = new CType.Basic(BasicType.Void);
+
+    /// <summary>Describes the type of a field or a variable, which can be an array.</summary>
+    private bool TryDescribeWithArrays(AstNode? type, Place? place, bool isVariable, out CType described, out string problem)
+    {
+        described = s_void;
+        problem = "clang does not describe it";
+        if (type is null || ClangTypes.Strip(type) is not { } stripped)
+        {
+            return false;
+        }
+
+        if (stripped.Kind is not ("ConstantArrayType" or "IncompleteArrayType"))
+        {
+            return TryDescribe(type, place, out described, out problem);
+        }
+
+        if (stripped.Kind == "IncompleteArrayType" ? !isVariable : stripped.Count is <= 0 or > int.MaxValue)
+        {
+            problem = stripped.Kind == "IncompleteArrayType" ? "an array without a length" : stripped.Count == 0 ? "an array without elements" : "an array that is too large";
+            return false;
+        }
+
+        if (!TryDescribeWithArrays(stripped.InnerTypes.LastOrDefault(), place?.Element, isVariable: false, out var element, out problem))
+        {
+            problem = $"an array of what is {problem}";
+            return false;
+        }
+
+        described = new CType.Array(element, (int)stripped.Count);
+        return true;
+    }
+
+    /// <summary>Describes the type of a value: of a parameter, a result, or a field.</summary>
+    /// <param name="problem">What the type is, if the description has nothing for it.</param>
+    private bool TryDescribe(AstNode type, Place? place, out CType described, out string problem)
+    {
+        described = s_void;
+        problem = "of a type that this clang does not describe";
+        if (ClangTypes.Strip(type) is not { } stripped)
+        {
+            return false;
+        }
+
+        switch (stripped.Kind)
+        {
+            case "BuiltinType" when _numbers.TryGetValue(stripped.Type ?? "", out var number) && number != BasicType.Void:
+                described = new CType.Basic(number);
+                return true;
+            case "PointerType":
+                described = new CType.Pointer(DescribePointedTo(stripped.InnerTypes.LastOrDefault(), place?.Element));
+                return true;
+            case "DecayedType" or "AdjustedType":
+                // (the header has an array or a function, and C a pointer to its first element or to the function)
+                var original = stripped.InnerTypes.FirstOrDefault() is { } first ? ClangTypes.Strip(first) : null;
+                described = new CType.Pointer(
+                    original?.Kind is "ConstantArrayType" or "IncompleteArrayType" or "VariableArrayType"
+                        ? DescribePointedTo(original.InnerTypes.LastOrDefault(), place?.Element)
+                        : DescribePointedTo(original, place?.Element));
+                return true;
+            case "EnumType" or "RecordType":
+                bool isEnumeration = stripped.Kind == "EnumType";
+                string what = isEnumeration ? "an enumeration" : "a structure";
+                if (stripped.Declaration is { Name: VariableArguments })
+                {
+                    problem = "a va_list";
+                    return false;
+                }
+
+                if (Find(stripped, place) is not { } found)
+                {
+                    problem = $"{what} without a name";
+                    return false;
+                }
+
+                described = new CType.Named(found.Name);
+                problem = $"{what} without a definition";
+                return found.Definition is not null;
+            default:
+                problem = stripped.Kind switch
+                {
+                    "BuiltinType" => $"{stripped.Type}",
+                    "VectorType" or "ExtVectorType" => "a vector",
+                    "ComplexType" => "a complex number",
+                    "AtomicType" => "atomic",
+                    "ConstantArrayType" or "IncompleteArrayType" => "an array",
+                    _ => $"{stripped.Type}",
+                };
+                return false;
+        }
+    }
+
+    /// <summary>Describes what a pointer points to. It can be anything: what the description has nothing for is <c>void</c>.</summary>
+    private CType DescribePointedTo(AstNode? type, Place? place)
+    {
+        if (type is null || ClangTypes.Strip(type) is not { } stripped)
+        {
+            return s_void;
+        }
+
+        return stripped.Kind switch
+        {
+            "FunctionProtoType" or "FunctionNoProtoType" => new CType.Basic(BasicType.Func),
+            "RecordType" when stripped.Declaration is { Name: VariableArguments } => s_void,
+            "RecordType" or "EnumType" => Find(stripped, place) is { } found ? new CType.Named(found.Name) : s_void,
+            "ConstantArrayType" => TryDescribeWithArrays(type, place, isVariable: false, out var array, out _) ? array : s_void,
+            _ => TryDescribe(type, place, out var described, out _) ? described : s_void,
+        };
+    }
+
+    // ---- The questions about the types ----
+
+    /// <summary>Asks which of the types without a name in the new run is one that an expression named in an earlier one.</summary>
+    private void AskWhich(Probe probe, int i)
+    {
+        if (_types[i].IsNamedByExpression)
+        {
+            probe.AskType($"type_{i}", _types[i].Expression, _types[i].NamesInExpression);
+        }
+    }
+
+    private void AskAboutType(Probe probe, int i)
+    {
+        var type = _types[i];
+        if (type.Definition is not { } definition)
+        {
+            return;
+        }
+
+        string expression = type.IsNamedByExpression ? $"__typeof__({type.Expression})" : type.Expression;
+        probe.AskNumber($"size_{i}", $"sizeof({expression})", type.NamesInExpression);
+        if (definition.Kind == "EnumDecl")
+        {
+            probe.AskNumber($"sign_{i}", $"({expression})-1 < 0");
+            int member = 0;
+            foreach (string name in NamesOfEnumerators(definition))
+            {
+                // (clang writes no value for one whose declaration has none)
+                probe.AskNumber($"member_{i}_{member++}", name, name);
+            }
+
+            return;
+        }
+
+        probe.AskNumber($"align_{i}", $"_Alignof({expression})");
+        int field = 0;
+        foreach (var (name, isBitField) in ClangDeclarations.FieldsOf(definition))
+        {
+            if (!isBitField)
+            {
+                probe.AskType($"field_{i}_{field}", $"(({expression} *)0)->{name}", [.. type.NamesInExpression, name]);
+                probe.AskNumber($"offset_{i}_{field}", $"__builtin_offsetof({expression}, {name})");
+            }
+
+            field++;
+        }
+    }
+
+    private DescribedType? DescribeType(int i, Probe.Answers answers)
+    {
+        var type = _types[i];
+        if (type.Definition is not { } definition || answers.NumberOf($"size_{i}") is not { } size || size > int.MaxValue)
+        {
+            return null;
+        }
+
+        if (definition.Kind == "EnumDecl")
+        {
+            var members = new OrderedDictionary<string, Int128>(StringComparer.Ordinal);
+            int member = 0;
+            foreach (string name in NamesOfEnumerators(definition))
+            {
+                if (answers.NumberOf($"member_{i}_{member++}") is { } value)
+                {
+                    members[name] = value;
+                }
+            }
+
+            return new DescribedEnum(IntegerOf(size, answers.NumberOf($"sign_{i}") == 1), members) { Tag = type.Tag, Typedef = type.Typedef };
+        }
+
+        // (an alignment that a typedef gives is of the name, and the size need not be a multiple of it)
+        long align = (long)(answers.NumberOf($"align_{i}") ?? 1);
+        while ((long)size % align != 0)
+        {
+            align /= 2;
+        }
+
+        var fields = new List<DescribedField>();
+        var omitted = new OrderedDictionary<string, string>(StringComparer.Ordinal);
+        int field = 0;
+        string expression = type.IsNamedByExpression ? $"__typeof__({type.Expression})" : type.Expression;
+        foreach (var (name, isBitField) in ClangDeclarations.FieldsOf(definition))
+        {
+            int number = field++;
+            string problem = "a bit-field";
+            if (!isBitField &&
+                TryDescribeWithArrays(
+                    answers.TypeOf($"field_{i}_{number}"), new Place($"{type.Name}_{name}", $"(({expression} *)0)->{name}", [.. type.NamesInExpression, name]), isVariable: false, out var described, out problem) &&
+                answers.NumberOf($"offset_{i}_{number}") is { } offset)
+            {
+                fields.Add(new DescribedField(name, (long)offset, described));
+            }
+            else
+            {
+                omitted[name] = problem;
+            }
+        }
+
+        return new DescribedRecord(definition.Tag == "union", (long)size, align, fields, omitted) { Tag = type.Tag, Typedef = type.Typedef };
+    }
+
+    private void AskAboutTarget(Probe probe)
+    {
+        foreach (string type in s_integers)
+        {
+            probe.AskNumber($"size_of_{type.Replace(' ', '_')}", $"sizeof({type})");
+        }
+
+        probe.AskNumber("size_of_pointer", "sizeof(void *)");
+        probe.AskNumber("char_is_signed", "(char)-1 < 0");
+    }
+
+    private static readonly string[] s_integers = ["char", "short", "int", "long", "long long"];
+
+    private DescribedAbi ReadTarget(Probe.Answers answers)
+    {
+        bool charIsSigned = Number("char_is_signed") == 1;
+        foreach (string type in s_integers)
+        {
+            var size = Number($"size_of_{type.Replace(' ', '_')}");
+            _numbers[type] = IntegerOf(size, type != "char" || charIsSigned);
+            if (type != "char")
+            {
+                _numbers[$"unsigned {type}"] = IntegerOf(size, isSigned: false);
+            }
+        }
+
+        return new DescribedAbi((int)Number("size_of_pointer"), (int)Number("size_of_long"), charIsSigned);
+
+        Int128 Number(string question) => answers.NumberOf(question) ?? throw new ToolchainException("clang does not say how large the types of the target are");
+    }
+
+    private static BasicType IntegerOf(Int128 size, bool isSigned) => ((int)size, isSigned) switch
+    {
+        (1, true) => BasicType.I8,
+        (1, false) => BasicType.U8,
+        (2, true) => BasicType.I16,
+        (2, false) => BasicType.U16,
+        (4, true) => BasicType.I32,
+        (4, false) => BasicType.U32,
+        (_, true) => BasicType.I64,
+        (_, false) => BasicType.U64,
+    };
+
+    /// <summary>The constant for a value, of the first type of C that has it.</summary>
+    private static object ConstantOf(Int128 value) =>
+        value >= int.MinValue && value <= int.MaxValue ? (int)value :
+        value >= 0 && value <= uint.MaxValue ? (uint)value :
+        value >= long.MinValue && value <= long.MaxValue ? (long)value :
+        (ulong)value;
+
+    private async Task<List<MacroProbe.Answer>> ValuesOf(List<string> macros)
+    {
+        try
+        {
+            return await MacroProbe.AskAsync(_clang, _includes, macros, _request.LimitOfMacros);
+        }
+        catch (Exception problem) when (problem is ToolchainException or JsonException)
+        {
+            _logger.LogWarning("The macros of the headers do not become constants: {Problem}", problem.Message);
+            return [];
+        }
+    }
+
+    /// <summary>
+    /// The constant for a macro, or null for one that stands for something else. An integer has the type that it has in C, which computes with
+    /// <c>int</c> where a type is smaller. A string or a floating-point number is one only as it is written, and not as the result of an expression.
+    /// </summary>
+    private object? ConstantOf(MacroProbe.Answer macro)
+    {
+        if (macro.Expression is not { } expression || ClangTypes.Strip(expression) is not { } type)
+        {
+            return null;
+        }
+
+        var value = expression.Inner.FirstOrDefault(static inner => !inner.Kind.EndsWith("Type", StringComparison.Ordinal));
+        while (value is { Kind: "ParenExpr", Inner: [var inner, ..] })
+        {
+            value = inner;
+        }
+
+        // (1, 2, 3 is a list to who uses the macro, and only here in parentheses an expression, whose value would be 3)
+        if (value is null or { Kind: "BinaryOperator", Operator: "," })
+        {
+            return null;
+        }
+
+        BasicType? number = type.Kind == "BuiltinType" && _numbers.TryGetValue(type.Type ?? "", out var found) ? found : null;
+        if (ShiftsTooFar(value, number))
+        {
+            return null;
+        }
+
+        return (macro.Number, number) switch
+        {
+            ({ } of, BasicType.Bool or BasicType.I8 or BasicType.U8 or BasicType.I16 or BasicType.U16 or BasicType.I32) => (int)of,
+            ({ } of, BasicType.U32) => (uint)of,
+            ({ } of, BasicType.I64) => (long)of,
+            ({ } of, BasicType.U64) => (ulong)of,
+            ({ } of, _) when type.Kind == "EnumType" => ConstantOf(of),
+            (null, BasicType.F32) => Literals.FloatingPointOf(value) is { } single ? (double)(float)single : null,
+            (null, BasicType.F64) => Literals.FloatingPointOf(value),
+            (null, _) => Literals.TextOf(value),
+            _ => null,
+        };
+    }
+
+    /// <summary>
+    /// Whether a number is shifted by as many bits as it has, or by more (<c>1 &lt;&lt; 64</c>). C does not say what that is, and clang gives it a
+    /// value without a word.
+    /// </summary>
+    /// <param name="type">What the expression has as its type.</param>
+    private bool ShiftsTooFar(AstNode expression, BasicType? type)
+    {
+        var pending = new Stack<AstNode>([expression]);
+        while (pending.TryPop(out var node))
+        {
+            if (node is { Kind: "BinaryOperator", Operator: "<<" or ">>", Inner: [_, var count] } && Literals.IntegerOf(count) is { } bits)
+            {
+                // (inside of the expression, the name of a type can be any)
+                bool isNarrow = (node == expression ? type : _numbers.GetValueOrDefault(node.Type ?? "")) is BasicType.I32 or BasicType.U32;
+                if (bits < 0 || bits >= (isNarrow ? 32 : 64))
+                {
+                    return true;
+                }
+            }
+
+            foreach (var inner in node.Inner)
+            {
+                pending.Push(inner);
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// Leaves out the fields that no type of .NET can have, for which the sizes of all types have to be known: those of an empty structure,
+    /// and those that are too large.
+    /// </summary>
+    private TypeDescription WithoutFieldsThatDoNotFit(TypeDescription description)
+    {
+        return description with { Types = InOrder(_types.OrderBy(static type => type.Order), static type => type.Name, WithoutThose) };
+
+        DescribedType WithoutThose(FoundType type)
+        {
+            if (type.Description is not DescribedRecord record || record.Fields.All(field => ProblemOf(field) is null))
+            {
+                return type.DescriptionOrOpaque;
+            }
+
+            var problems = record.Fields.ToDictionary(static field => field.Name, ProblemOf);
+            return record with
+            {
+                Fields = [.. record.Fields.Where(field => problems[field.Name] is null)],
+                Omitted = InOrder(
+                    ClangDeclarations.FieldsOf(type.Definition!).Select(field => (field.Name, Problem: problems.GetValueOrDefault(field.Name) ?? record.Omitted.GetValueOrDefault(field.Name))).Where(static field => field.Problem is not null),
+                    static field => field.Name,
+                    static field => field.Problem!),
+            };
+        }
+
+        string? ProblemOf(DescribedField field) => description.SizeOf(field.Type) switch
+        {
+            0 => "empty",
+            var size when size > TypeDescription.LargestField - field.Offset => "too large for a field of .NET",
+            _ => null,
+        };
+    }
+
+    /// <summary>
+    /// Leaves out the functions and variables that have a value of a structure whose size no type of .NET can have. The description has it
+    /// as one without a definition, to which there can be pointers.
+    /// </summary>
+    private TypeDescription WithoutValuesThatAreTooLarge(TypeDescription description)
+    {
+        const string Problem = "a structure that is too large";
+        var tooLarge = _types.Where(static type => type is { Definition: not null, Description: null }).Select(static type => type.Name).ToHashSet(StringComparer.Ordinal);
+        if (tooLarge.Count == 0)
+        {
+            return description;
+        }
+
+        var functions = new OrderedDictionary<string, DescribedFunction>(StringComparer.Ordinal);
+        var skipped = new OrderedDictionary<string, string>(description.Skipped, StringComparer.Ordinal);
+        foreach (var (name, function) in description.Functions)
+        {
+            int parameter = function.Parameters.Select(static parameter => parameter.Type).ToList().FindIndex(IsTooLarge);
+            if (IsTooLarge(function.Returns))
+            {
+                skipped.Add(name, $"the result is {Problem}");
+            }
+            else if (parameter >= 0)
+            {
+                skipped.Add(name, $"parameter {parameter + 1} '{function.Parameters[parameter].Name}' is {Problem}");
+            }
+            else
+            {
+                functions.Add(name, function);
+            }
+        }
+
+        return description with
+        {
+            Functions = functions,
+            Skipped = skipped,
+            Variables = InOrder(description.Variables.Where(variable => !IsTooLarge(variable.Value)), static variable => variable.Key, static variable => variable.Value),
+        };
+
+        bool IsTooLarge(CType type) => type switch
+        {
+            CType.Array { Element: var element } => IsTooLarge(element),
+            CType.Named { Name: var name } => tooLarge.Contains(name),
+            _ => false,
+        };
+    }
+
+    private void Tell(TypeDescription description)
+    {
+        if (!_logger.IsEnabled(LogLevel.Information))
+        {
+            return;
+        }
+
+        _logger.LogInformation(
+            "{Headers}: {Functions} functions, {Variables} variables, {Types} types, {Constants} constants",
+            description.Name, description.Functions.Count, description.Variables.Count, description.Types.Count, description.Constants.Count);
+        foreach (var (name, problem) in description.Skipped)
+        {
+            _logger.LogInformation("{Function} keeps the types of the program: {Problem}", name, problem);
+        }
+
+        foreach (var (name, type) in description.Types)
+        {
+            if (type is DescribedRecord { Omitted.Count: > 0 } record)
+            {
+                _logger.LogInformation("{Type} is without {Fields}", name, string.Join(", ", record.Omitted.Select(static field => $"{field.Key} ({field.Value})")));
+            }
+        }
+    }
+}

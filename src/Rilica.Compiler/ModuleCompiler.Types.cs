@@ -2,6 +2,7 @@ using System.Reflection;
 using System.Reflection.Metadata;
 using System.Security.Cryptography;
 using System.Text;
+using Microsoft.Extensions.Logging;
 using Rilica.Compiler.Emit;
 using Rilica.Compiler.Types;
 using Rilica.IR;
@@ -20,6 +21,9 @@ internal sealed partial class ModuleCompiler
 
     /// <summary>The types that stand for arrays in C#, of which a field or a pointer has one.</summary>
     private readonly Dictionary<CType.Array, TypeDef> _arrayTypes = [];
+
+    /// <summary>What the headers say of the program (<see cref="CompilerOptions.Types"/>), without the fields of the types that are to have none.</summary>
+    private TypeDescription? _description;
 
     private void CheckTypes()
     {
@@ -47,6 +51,14 @@ internal sealed partial class ModuleCompiler
         }
 
         types.Check();
+        if (Options.Untyped.FirstOrDefault(name =>
+            !types.Functions.ContainsKey(name) && !types.Variables.ContainsKey(name) && !types.Skipped.ContainsKey(name) &&
+            types.Types.GetValueOrDefault(name) is not (DescribedRecord or DescribedOpaque)) is { } unknown)
+        {
+            throw new CompileException($"{types.Name} has no function, variable, structure or union '{unknown}', which was to be left without types");
+        }
+
+        _description = types.WithoutFieldsOf(Options.Untyped);
     }
 
     // ---- The names ----
@@ -91,7 +103,7 @@ internal sealed partial class ModuleCompiler
     /// </summary>
     private void DefineDescribedTypes()
     {
-        if (Options.Types is not { } types)
+        if (_description is not { } types)
         {
             return;
         }
@@ -124,8 +136,8 @@ internal sealed partial class ModuleCompiler
                 types.Constants.Select(static constant => Literal(constant.Key, SigOfConstant(constant.Value.Value), constant.Value.Value)));
         }
 
-        // What the types are of, for whoever compares two assemblies: only facts, and nothing of where the headers were
-        Writer.AddAssemblyMetadata(_systemRuntime, "Rilica.Types", $"sha256:{Convert.ToHexStringLower(SHA256.HashData(types.ToJson()))}");
+        // What the types are of, for whoever compares two assemblies: only facts, and nothing of where the headers were or how they were read
+        Writer.AddAssemblyMetadata(_systemRuntime, "Rilica.Types", $"sha256:{Convert.ToHexStringLower(SHA256.HashData((types with { Source = null }).ToJson()))}");
     }
 
     private static SigType SigOfConstant(object value) => value switch
@@ -143,17 +155,18 @@ internal sealed partial class ModuleCompiler
     {
         if (type is DescribedEnum enumeration)
         {
+            const string NameOfValue = "value__";
             var defined = Writer.DefineType(
                 _namespace, name, TypeAttributes.Public | TypeAttributes.Sealed, Writer.GetTypeReference(_systemRuntime, "System", "Enum"));
             defined.Fields.Add(new FieldDef
             {
-                Name = "value__",
+                Name = NameOfValue,
                 Attributes = FieldAttributes.Public | FieldAttributes.SpecialName | FieldAttributes.RTSpecialName,
                 Signature = Signature.Field(Sig(enumeration.Type)),
             });
             foreach (var (member, value) in enumeration.Members)
             {
-                defined.Fields.Add(Literal(member, SigType.ValueType(defined.Handle), ValueOf(enumeration.Type, value)));
+                defined.Fields.Add(Literal(member == NameOfValue ? NameOfValue + "_" : member, SigType.ValueType(defined.Handle), ValueOf(enumeration.Type, value)));
             }
 
             return defined;
@@ -219,7 +232,7 @@ internal sealed partial class ModuleCompiler
     /// Whether there can be a type for an array that only a pointer points to: its elements have to have a size, and the runtime loads none
     /// that is larger than its fields can be. (The arrays of fields are looked at by <see cref="TypeDescription.Check"/>.)
     /// </summary>
-    private bool HasType(CType.Array array) => Options.Types!.SizeOf(array) is > 0 and <= TypeDescription.LargestField;
+    private bool HasType(CType.Array array) => _description!.SizeOf(array) is > 0 and <= TypeDescription.LargestField;
 
     /// <summary>A value of an integer as the type that the metadata has for a constant of it.</summary>
     private static object ValueOf(BasicType type, Int128 value) => type switch
@@ -273,14 +286,9 @@ internal sealed partial class ModuleCompiler
     /// </summary>
     private void FindTypedExports()
     {
-        if (Options.Types is not { } types)
+        if (_description is not { } types)
         {
             return;
-        }
-
-        if (Options.Untyped.FirstOrDefault(name => !types.Functions.ContainsKey(name) && !types.Variables.ContainsKey(name) && !types.Skipped.ContainsKey(name)) is { } unknown)
-        {
-            throw new CompileException($"--untyped: {types.Name} has no function or variable '{unknown}'");
         }
 
         var exports = Program.FunctionExports.Where(export => !IsStart(export)).DistinctBy(static export => export.Name).ToList();
@@ -288,7 +296,10 @@ internal sealed partial class ModuleCompiler
         {
             string none = exports.Count == 1 ? $"the exported function '{exports[0].Name}' is not declared" : $"none of the {exports.Count} exported functions is declared";
             throw new CompileException(
-                $"{none} in {types.Name}\n  note: the header may be another library's, or its declarations may need options of the C compiler (-D)");
+                $"{none} in {types.Name}\n  note: the header may be another library's, or its declarations may need options of the C compiler (-D)")
+            {
+                TypesError = TypesError.NothingDeclared,
+            };
         }
 
         var disagreements = new List<string>();
@@ -316,6 +327,7 @@ internal sealed partial class ModuleCompiler
             }
         }
 
+        disagreements.AddRange(DisagreementsOfRecords(types));
         if (disagreements.Count > 0)
         {
             const int Told = 10;
@@ -325,22 +337,85 @@ internal sealed partial class ModuleCompiler
                 text.Append($"\nand about {disagreements.Count - Told} more");
             }
 
-            throw new CompileException(
-                text.Append("\n  note: the header may have been read with other options than the program was compiled with (-D, -I). What --untyped names keeps the types that the program has").ToString());
+            throw new CompileException(text.Append("\n  note: the header may have been read with other options than the program was compiled with (-D, -I)").ToString())
+            {
+                TypesError = TypesError.Disagreement,
+            };
         }
+
+        if (_logger.IsEnabled(LogLevel.Information))
+        {
+            var without = exports.Where(export => !_typedExports.ContainsKey(export.Name))
+                .Select(export => (export.Name, Reason:
+                    Options.Untyped.Contains(export.Name) ? "as was asked for" :
+                    types.Skipped.TryGetValue(export.Name, out string? reason) ? reason :
+                    types.Functions.ContainsKey(export.Name) ? "it takes or returns a structure itself" :
+                    "it is not declared there"))
+                .GroupBy(static export => export.Reason, static export => export.Name).ToList();
+            _logger.LogInformation(
+                "{Typed} of the {All} exported functions have the types of {Description}{Without}", _typedExports.Count, exports.Count, types.Name,
+                string.Concat(without.Select(static group => $"; {string.Join(", ", group)}: {group.Key}")));
+        }
+    }
+
+    /// <summary>Finds the structures and unions of the description that are others in the program, where that has debug information.</summary>
+    private List<string> DisagreementsOfRecords(TypeDescription types)
+    {
+        var records = types.Types.Where(static type => type.Value is DescribedRecord).Select(static type => (Name: type.Key, Record: (DescribedRecord)type.Value)).ToList();
+        if (!Program.Modules.Any(static module => module.Records is not null))
+        {
+            if (records.Count > 0)
+            {
+                _logger.LogInformation("The structures and unions of {Description} are not compared with the program, which has no debug information (-g)", types.Name);
+            }
+
+            return [];
+        }
+
+        var layouts = Program.Modules.SelectMany(static module => module.Records ?? []).ToLookup(static layout => (layout.Name, layout.IsTypedef));
+        int found = 0;
+        var disagreements = new List<string>();
+        foreach (var (name, record) in records)
+        {
+            // (a type without either name can only be compared as a part of the one that has it)
+            List<RecordLayout> named =
+            [
+                .. record.Tag is { } tag ? layouts[(tag, false)] : [],
+                .. record.Typedef is { } typedef ? layouts[(typedef, true)] : [],
+            ];
+            if (named.Count == 0)
+            {
+                continue;
+            }
+
+            found++;
+            if (RecordComparison.DifferenceOf(record, named, types) is { } difference)
+            {
+                string declared = record.Tag is null || record.Tag == name ? "" : $" ({(record.IsUnion ? "union" : "struct")} {record.Tag})";
+                disagreements.Add($"the header and the compiled code disagree about '{name}'{declared}:{difference}");
+            }
+        }
+
+        if (disagreements.Count == 0 && records.Count > 0)
+        {
+            _logger.LogInformation(
+                "The program's debug information has {Found} of the {All} structures and unions of {Description}, with the same sizes and offsets", found, records.Count, types.Name);
+        }
+
+        return disagreements;
     }
 
     /// <summary>Whether a function takes or returns a structure itself, which its method does not have as one yet.</summary>
     private bool HasStructureByValue(DescribedFunction function) =>
         IsStructure(function.Returns) || function.Parameters.Any(parameter => IsStructure(parameter.Type));
 
-    private bool IsStructure(CType type) => type is CType.Named { Name: var name } && Options.Types!.Types[name] is DescribedRecord;
+    private bool IsStructure(CType type) => type is CType.Named { Name: var name } && _description!.Types[name] is DescribedRecord;
 
     /// <summary>Whether a variable of the program has as many bytes as one of its type, which is all that the program says of it.</summary>
     private bool HasSizeOf(AddressExport export, CType type)
     {
-        // (the header need not say how large it is: extern struct hidden instance;)
-        long size = Options.Types!.SizeOf(type);
+        // (the header need not say how large it is: extern struct hidden instance; extern const char version[];)
+        long size = _description!.SizeOf(type);
         return export.Size is not { } compiled || size == 0 || compiled == size ||
 
             // The array without a length at the end of a structure has its elements after the structure
@@ -350,7 +425,7 @@ internal sealed partial class ModuleCompiler
     /// <summary>What the description says of a function that the function of the program is not, or null if they agree.</summary>
     private string? DisagreementOf(DescribedFunction function, FunctionType compiled)
     {
-        string name = Options.Types!.Name;
+        string name = _description!.Name;
         if (function.IsVariadic != compiled.IsVarArg)
         {
             return function.IsVariadic
@@ -389,7 +464,7 @@ internal sealed partial class ModuleCompiler
     private BasicType? IntegerOf(CType type) => type switch
     {
         CType.Basic basic => basic.Type,
-        CType.Named { Name: var name } when Options.Types!.Types[name] is DescribedEnum enumeration => enumeration.Type,
+        CType.Named { Name: var name } when _description!.Types[name] is DescribedEnum enumeration => enumeration.Type,
         _ => null,
     };
 
@@ -413,7 +488,7 @@ internal sealed partial class ModuleCompiler
     /// array is in C.
     /// </summary>
     private SigType PointerToVariable(string name) =>
-        Options.Types is { } types && !Options.Untyped.Contains(name) && types.Variables.TryGetValue(name, out var type)
+        _description is { } types && !Options.Untyped.Contains(name) && types.Variables.TryGetValue(name, out var type)
             ? Sig(new CType.Pointer(type is CType.Array { Element: var element } ? element : type))
             : s_pointer;
 

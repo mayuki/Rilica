@@ -212,6 +212,12 @@ public sealed class LibraryCommandTests : IDisposable
     [InlineData(2, "--debug takes", "-o", "Words.dll", "--debug", "full", "--export", "words_join")]
     [InlineData(2, "--list writes no assembly", "--list", "-o", "Words.dll")]
     [InlineData(2, "--list writes no assembly", "--list", "--export", "words_join")]
+    [InlineData(2, "--list writes no assembly", "--list", "--header", "words.h")]
+    [InlineData(2, "--types names the types that are made of headers", "-o", "Words.dll", "--header", "words.h", "--types", "words.types.json")]
+    [InlineData(2, "--header-flag is for --header", "-o", "Words.dll", "--header-flag=-DX", "--export", "words_join")]
+    [InlineData(2, "--untyped is for --header or --types", "-o", "Words.dll", "--untyped", "words_join", "--export", "words_join")]
+    [InlineData(1, "there is no header words.h", "-o", "Words.dll", "--header", "words.h")]
+    [InlineData(1, "--clang names nowhere/clang, which is no program", "-o", "Words.dll", "--header", "words.h", "--clang", "nowhere/clang")]
     public void SaysWhatIsWrong(int exitCode, string message, params string[] options)
     {
         var refused = _commandLine.Rilica(["library", WordsLibrary(), .. options]);

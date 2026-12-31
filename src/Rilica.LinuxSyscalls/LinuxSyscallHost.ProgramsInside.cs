@@ -496,7 +496,7 @@ public sealed partial class LinuxSyscallHost
             (parent._user, parent._creationMask, parent._maskOfProcess, parent._priority, parent._limitOfCore);
         (_descriptorLimit, _highestDescriptorLimit) = (parent._descriptorLimit, parent._highestDescriptorLimit);
         (_root, _hostRoot, _mounts, _currentDirectory) = (parent._root, parent._hostRoot, parent._mounts, prepared.Directory);
-        (Log, Random, Sleep, _time, _started) = (parent.Log, parent.Random, parent.Sleep, parent._time, parent._started);
+        (Log, Random, _randomLock, Sleep, _time, _started) = (parent.Log, parent.Random, parent._randomLock, parent.Sleep, parent._time, parent._started);
 
         // (the descriptors know each other, and who waits for them)
         SystemDescriptors.StandardInput = parent.SystemDescriptors.StandardInput;

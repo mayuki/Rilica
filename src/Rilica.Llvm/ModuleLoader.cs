@@ -75,7 +75,8 @@ public static class ModuleLoader
     /// <param name="data">The file's content.</param>
     /// <param name="name">The name the module is known by in diagnostics.</param>
     /// <param name="assembly">What is to become of the assembly in the module; null: it stays as it is.</param>
-    public static unsafe Module Load(ReadOnlySpan<byte> data, string name, AssemblyOptions? assembly = null)
+    /// <param name="withRecords">Whether to read the layouts of structures and unions from its debug information (<see cref="Module.Records"/>).</param>
+    public static unsafe Module Load(ReadOnlySpan<byte> data, string name, AssemblyOptions? assembly = null, bool withRecords = false)
     {
         var context = LlvmLibrary.CreateContext();
         using var diagnostics = new Diagnostics(context);
@@ -88,7 +89,7 @@ public static class ModuleLoader
             var module = Parse(context, data, name);
             try
             {
-                var converter = new ModuleConverter(module, name);
+                var converter = new ModuleConverter(module, name) { Records = withRecords ? RecordReader.Read(module) : null };
                 if (AssemblyOutliner.For(module, converter, assembly, diagnostics) is not { } outliner)
                 {
                     return converter.Convert();
@@ -164,11 +165,13 @@ public static class ModuleLoader
     /// <param name="name">The name the one module is known by in diagnostics.</param>
     /// <param name="passes">The passes, as LLVM's <c>opt -passes=</c> takes them; null to link only.</param>
     /// <param name="assembly">What is to become of the assembly in the modules; null: it stays as it is.</param>
+    /// <param name="withRecords">As for <see cref="Load(ReadOnlySpan{byte}, string, AssemblyOptions?, bool)"/>.</param>
     /// <exception cref="ModuleLoadException">
     /// A module cannot be read, LLVM does not link one with those before it (two define the same symbol, or they
     /// were compiled in ways that do not go together), or it does not know the passes.
     /// </exception>
-    public static unsafe Module LoadLinked(IReadOnlyList<ModuleSource> sources, string name, string? passes, AssemblyOptions? assembly = null)
+    public static unsafe Module LoadLinked(
+        IReadOnlyList<ModuleSource> sources, string name, string? passes, AssemblyOptions? assembly = null, bool withRecords = false)
     {
         if (sources.Count == 0)
         {
@@ -212,12 +215,14 @@ public static class ModuleLoader
                     KeepMarks(whole, marks);
                 }
 
+                // (before the passes, which remove functions, and what is known of the types through these alone)
+                var records = withRecords ? RecordReader.Read(whole) : null;
                 if (passes is not null)
                 {
                     RunPasses(whole, passes);
                 }
 
-                var converter = new ModuleConverter(whole, name);
+                var converter = new ModuleConverter(whole, name) { Records = records };
                 if (AssemblyOutliner.For(whole, converter, assembly, diagnostics) is not { } outliner)
                 {
                     return converter.Convert();

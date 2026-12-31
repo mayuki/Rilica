@@ -200,7 +200,7 @@ public sealed class TypedExportTests
               "both": { "kind": "union", "size": 8, "align": 8, "fields": [] },
               "nothing": { "kind": "struct", "size": 0, "align": 1, "fields": [] },
               "unknown": { "kind": "opaque" },
-              "small": { "kind": "enum", "type": "i8", "members": { "MINUS": -1 } }
+              "small": { "kind": "enum", "type": "i8", "members": { "MINUS": -1, "value__": 5 } }
             }
             """);
         Assert.Equal(
@@ -208,6 +208,9 @@ public sealed class TypedExportTests
             Use(
                 program,
                 "packed* three = stackalloc packed[3]; return $\"{sizeof(packed)} {sizeof(aligned)} {sizeof(both)} {sizeof(nothing)} {sizeof(unknown)} {sizeof(small)} {(byte*)(three + 3) - (byte*)three}\";"));
+
+        // (C# has no word for the name of the value itself, which every enumeration has)
+        Assert.Equal(["MINUS", "value___"], program.Type("small").GetEnumNames().Order(StringComparer.Ordinal));
     }
 
     // ---- What does not fit ----
@@ -247,7 +250,7 @@ public sealed class TypedExportTests
     {
         const string Source = "int f(int a) { return a; }";
         const string Items = """ "functions": { "f": { "returns": "i32", "parameters": [{ "name": "a", "type": "i32" }] } }, "skipped": { "g": "long double" } """;
-        Assert.Equal("--untyped: lib.types.json has no function or variable 'F'", ErrorOf(Source, Items, static options => options.Untyped.Add("F")));
+        Assert.Equal("lib.types.json has no function, variable, structure or union 'F', which was to be left without types", ErrorOf(Source, Items, static options => options.Untyped.Add("F")));
         using var program = Build(Source, Items, static options => options.Untyped.Add("g"));
         Assert.Equal("Int32 f(Int32 a)", SignatureOf(program, "f"));
     }

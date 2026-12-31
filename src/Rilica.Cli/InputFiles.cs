@@ -124,8 +124,10 @@ internal static class InputFiles
     /// and not those of the C compiler's (<see cref="LeftOutMember.IsOfTheCompiler"/>).
     /// </param>
     /// <param name="assembly">What is to become of the assembly in modules of IR; null: it stays as it is.</param>
+    /// <param name="withRecords">Whether the modules are to have the structures of their debug information (<see cref="Module.Records"/>).</param>
     public static List<LoadedInput> Load(
-        IReadOnlyList<InputSource> sources, string? linkedPasses = null, MachineCodeMode machineCode = MachineCodeMode.Skip, AssemblyOptions? assembly = null)
+        IReadOnlyList<InputSource> sources, string? linkedPasses = null, MachineCodeMode machineCode = MachineCodeMode.Skip, AssemblyOptions? assembly = null,
+        bool withRecords = false)
     {
         // Each parse has an LLVM context of its own, so all members can be parsed at once
         var members = new List<(int Input, InputMember Member)>();
@@ -179,7 +181,7 @@ internal static class InputFiles
                 }
                 else if (IsIR(data.Span))
                 {
-                    modules[n] = ReadIR(members[n].Member, assembly);
+                    modules[n] = ReadIR(members[n].Member, assembly, withRecords);
                 }
                 else if (machineCode == MachineCodeMode.Skip)
                 {
@@ -220,7 +222,7 @@ internal static class InputFiles
                 parts[i] = new ModuleSource(members[linked[i]].Member.Name, members[linked[i]].Member.Data);
             }
 
-            modules[linked[0]] = ModuleLoader.LoadLinked(parts, LinkedModuleName, linkedPasses, assembly);
+            modules[linked[0]] = ModuleLoader.LoadLinked(parts, LinkedModuleName, linkedPasses, assembly, withRecords);
             MachineCodeObject.ReadAssembly(modules[linked[0]]!);
         }
 
@@ -286,11 +288,11 @@ internal static class InputFiles
         return inputs;
     }
 
-    internal static Module ReadIR(InputMember member, AssemblyOptions? assembly)
+    internal static Module ReadIR(InputMember member, AssemblyOptions? assembly, bool withRecords)
     {
         try
         {
-            var module = ModuleLoader.Load(member.Data.Span, member.Name, assembly);
+            var module = ModuleLoader.Load(member.Data.Span, member.Name, assembly, withRecords);
             MachineCodeObject.ReadAssembly(module);
             return module;
         }
