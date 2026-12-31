@@ -22,7 +22,7 @@ internal static class EnvCommand
                     hasShims = true;
                     continue;
                 case "--help":
-                    output.WriteLine($"Usage: {Usage}\n\nRuns COMMAND with CC and PATH set for a build with rilica, or without COMMAND prints the variables for a shell.");
+                    output.WriteLine($"Usage: {Usage}\n\nRuns COMMAND with CC, CXX, STRIP and PATH set for a build with rilica, or without COMMAND prints the variables for a shell.");
                     return 0;
                 case "--":
                     start++;
@@ -57,38 +57,49 @@ internal static class EnvCommand
     }
 
     /// <summary>The variables that tell a build of the toolchain.</summary>
-    /// <param name="hasShims">Whether <c>gcc</c>, <c>cc</c> and <c>uname</c> are those of the toolchain too.</param>
+    /// <param name="hasShims">Whether <c>gcc</c>, <c>cc</c>, <c>g++</c>, <c>c++</c>, <c>strip</c> and <c>uname</c> are those of the toolchain too.</param>
     public static List<(string Name, string? Value)> VariablesOf(ToolchainDirectory toolchain, bool hasShims, ILogger logger)
     {
         var variables = new List<(string, string?)>
         {
             ("PATH", string.Join(':', [.. hasShims ? [toolchain.Shims] : (string[])[], toolchain.Tools, Environment.GetEnvironmentVariable("PATH") ?? "/usr/bin:/bin"])),
             ("CC", CompilerOf(toolchain, logger)),
+            ("CXX", PathOrNameOf(toolchain, ToolchainDirectory.CxxCompilerName)),
+            ("STRIP", PathOrNameOf(toolchain, ToolchainDirectory.StripName)),
             ("RILICA_TOOLCHAIN", toolchain.Path),
+
+            // (the default of the specification, which a program does not look at any more once there is a value)
+            ("XDG_DATA_DIRS", $"{toolchain.Data}:{(Environment.GetEnvironmentVariable("XDG_DATA_DIRS") is { Length: > 0 } data ? data : "/usr/local/share:/usr/share")}"),
         };
 
         // (the libraries that pkg-config knows are those of the host. The directory need not be there: nothing is found then)
-        const string libraries = "PKG_CONFIG_LIBDIR";
-        if (Environment.GetEnvironmentVariable(libraries) is null)
-        {
-            variables.Add((libraries, Path.Combine(toolchain.Sysroot, "lib", "pkgconfig")));
-        }
-
+        AddIfNotSet("PKG_CONFIG_LIBDIR", Path.Combine(toolchain.Sysroot, "lib", "pkgconfig"));
+        AddIfNotSet("CMAKE_TOOLCHAIN_FILE", toolchain.CMakeFile);
         return variables;
+
+        void AddIfNotSet(string name, string value)
+        {
+            if (Environment.GetEnvironmentVariable(name) is null)
+            {
+                variables.Add((name, value));
+            }
+        }
     }
 
     /// <summary>The compiler as a Makefile can write it, which does not quote it.</summary>
     private static string CompilerOf(ToolchainDirectory toolchain, ILogger logger)
     {
-        string compiler = Path.Combine(toolchain.Tools, ToolchainDirectory.CompilerName);
-        if (Shell.Quote(compiler) == compiler)
+        string compiler = PathOrNameOf(toolchain, ToolchainDirectory.CompilerName);
+        if (compiler == ToolchainDirectory.CompilerName)
         {
-            return compiler;
+            logger.LogWarning(
+                "The path {Path} has characters that Makefiles do not expect. The compiler is given by its name, which works while PATH has it: {Variable} can name another place",
+                toolchain.Path, ToolchainDirectory.Variable);
         }
 
-        logger.LogWarning(
-            "The path {Path} has characters that Makefiles do not expect. The compiler is given by its name, which works while PATH has it: {Variable} can name another place",
-            toolchain.Path, ToolchainDirectory.Variable);
-        return ToolchainDirectory.CompilerName;
+        return compiler;
     }
+
+    private static string PathOrNameOf(ToolchainDirectory toolchain, string tool) =>
+        Path.Combine(toolchain.Tools, tool) is var path && Shell.Quote(path) == path ? path : tool;
 }

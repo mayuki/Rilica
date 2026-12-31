@@ -5,7 +5,8 @@ namespace Rilica.Cli.Toolchain;
 /// <param name="Own">Those that are neither the toolchain's nor of its sysroot.</param>
 /// <param name="HasStartFile">Whether the command line has the start file of a program, or of a library.</param>
 /// <param name="HasCLibrary">Whether it has the C library.</param>
-internal sealed record GnuLdInputs(List<InputSource> Sources, List<InputSource> Own, bool HasStartFile, bool HasCLibrary)
+/// <param name="LacksCxxLibrary">Whether it asks for the library of C++, and there is none.</param>
+internal sealed record GnuLdInputs(List<InputSource> Sources, List<InputSource> Own, bool HasStartFile, bool HasCLibrary, bool LacksCxxLibrary)
 {
     /// <summary>Finds and reads the inputs.</summary>
     /// <remarks>
@@ -66,7 +67,7 @@ internal sealed record GnuLdInputs(List<InputSource> Sources, List<InputSource> 
 
         string ofSysroot = FileSystem.RealPathOf(sysroot.Directory) + Path.DirectorySeparatorChar;
         var own = sources.Where(source => !FileSystem.RealPathOf(source.Path).StartsWith(ofSysroot, StringComparison.Ordinal)).ToList();
-        return new GnuLdInputs(sources, own, hasStartFile, search.HasFoundCLibrary);
+        return new GnuLdInputs(sources, own, hasStartFile, search.HasFoundCLibrary, search.LacksCxxLibrary);
     }
 
     /// <summary>
@@ -133,6 +134,9 @@ internal sealed class LibrarySearch
     /// <summary>Whether the C library was asked for, and found.</summary>
     public bool HasFoundCLibrary { get; private set; }
 
+    /// <summary>Whether the library of C++ was asked for, and is not there.</summary>
+    public bool LacksCxxLibrary { get; private set; }
+
     /// <summary>The archives that take the place of a library: none for one that has nothing for a program here.</summary>
     /// <exception cref="ToolchainException">There is no such library, or none that can be linked.</exception>
     public IEnumerable<string> Find(string name)
@@ -154,6 +158,14 @@ internal sealed class LibrarySearch
 
         if (name is "atomic" or "unwind" or "ssp" or "ssp_nonshared")
         {
+            return [];
+        }
+
+        // clang names it for every program that it links as C++, also for one that needs nothing of it, by which CMake tries the
+        // compiler also for a project in C
+        if (name is "c++" or "c++abi" or "supc++" && shared is null)
+        {
+            LacksCxxLibrary = true;
             return [];
         }
 

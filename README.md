@@ -77,8 +77,11 @@ the [CLI options](docs/usage.md#common-cli-options).
 
 ### 1. Build the musl sysroot
 
-Build the AArch64 musl bitcode sysroot once before compiling Arm64 Linux targets. The repository includes the
-musl 1.2.6 source archive, so this step works offline.
+If you use [the .NET tool](docs/usage.md#installing-rilica-as-a-net-tool), skip this step: it contains the sysroot
+(`MUSL="$(rilica sysroot)"`).
+
+In the repository, build the AArch64 musl bitcode sysroot once before compiling Arm64 Linux targets. The repository
+includes the musl 1.2.6 source archive, so this step works offline.
 
 ```sh
 eng/musl/build.sh
@@ -105,9 +108,9 @@ rilica make -j4
 src/lua -e 'print("Hello from " .. _VERSION)'
 ```
 
-See [Building existing C projects](docs/usage.md#building-existing-c-projects) for Makefiles and `configure` scripts. To
-run the steps yourself, on any system, compile C to LLVM bitcode for `aarch64-unknown-linux-musl`, link with `crt1.o`
-and `libc.a`, and pass `--executable`:
+See [Building existing C projects](docs/usage.md#building-existing-c-projects) for Makefiles, `configure` scripts,
+CMake, and Meson. To run the steps yourself, on any system, compile C to LLVM bitcode for `aarch64-unknown-linux-musl`,
+link with `crt1.o` and `libc.a`, and pass `--executable`:
 
 ```sh
 MUSL=artifacts/musl-sysroot/aarch64
@@ -175,7 +178,7 @@ await using RunningProgram hello = Tools.Hello.Start(new ProgramOptions
 exitCode = await hello.Completion;
 ```
 
-Reference the generated assembly with `Rilica.LinuxSyscalls.dll` (and `Rilica.Runtime.dll` beside it). Multiple
+Reference the generated assembly with `Rilica.LinuxSyscalls.dll`, which is written beside it. Multiple
 instances run concurrently with isolated state and threads, and stop via `StopAsync` or a `CancellationToken`. Setting
 `Network = new ProgramNetwork()` lets a server listen on any port solely inside the application—opening no OS port—and
 accept `Stream` connections via `hello.ConnectAsync(80)`

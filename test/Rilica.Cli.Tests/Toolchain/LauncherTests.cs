@@ -1,3 +1,4 @@
+using System.Text;
 using Rilica.Cli.Toolchain;
 
 namespace Rilica.Cli.Tests.Toolchain;
@@ -126,6 +127,16 @@ public sealed class LauncherTests : IDisposable
         result = Sh($"PATH={_commandLine.At("without")}; ./app");
         Assert.Equal((127, "./app: dotnet is not on PATH and DOTNET_ROOT is not set\n"), (result.ExitCode, result.Error));
         Starts("<./app.dll>", $"PATH={_commandLine.At("without")}; DOTNET_ROOT={_commandLine.At("bin")}; export DOTNET_ROOT; ./app");
+    }
+
+    /// <summary>CMake reads the size of a type out of the file of a program that it has not started, which is the script.</summary>
+    [Fact]
+    public void HasTheMarksOfCMakeInIt()
+    {
+        Program("app", "MZ\0INFO:size[0008]\0INFO:byte_order[LITTLE_ENDIAN]xINFO:size[0008] INFO: a[1] INFO:a[$(b)\nINFO:c[`d`]INFO:e[");
+        Assert.EndsWith("\"$@\"\n# INFO:size[0008]\n# INFO:byte_order[LITTLE_ENDIAN]\n# INFO:c[`d`]\n", File.ReadAllText(_commandLine.At("app")));
+        Starts("<./app.dll><a>", "./app a");
+        Assert.Equal(32, Launcher.MarksIn(Encoding.UTF8.GetBytes(string.Concat(Enumerable.Range(0, 40).Select(static number => $"INFO:n[{number}]")))).Count());
     }
 
     [Fact]

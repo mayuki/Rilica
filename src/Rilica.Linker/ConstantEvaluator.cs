@@ -162,7 +162,7 @@ internal sealed class ConstantEvaluator(LinkedProgram program)
             return UInt128.Zero;
         }
 
-        throw new LinkException($"undefined symbol: {global.Name} (referenced by {global.Parent.Name})") { IsOfMachineCode = global.Parent.MachineCode is not null };
+        throw new LinkException($"undefined symbol: {global.Name} (referenced by {global.Parent.Name})") { IsOfMachineCode = global.Parent.MachineCode is not null, IsOfUndefinedSymbols = true };
     }
 
     private Sum PointerTo(Function function)

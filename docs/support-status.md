@@ -23,7 +23,7 @@ this was found](#how-this-was-found) describes how to repeat that.
 | C | Yes | 128-bit atomics; floating-point rounding modes ([C, C++ and Rust](#c-c-and-rust)) |
 | C++ | Yes, for Linux | Exceptions for WebAssembly |
 | Rust | Yes, for Linux | Backtraces, and processes that need `fork` ([C, C++ and Rust](#c-c-and-rust)) |
-| [Builds of existing C projects](usage.md#building-existing-c-projects) | Partly, on Linux: Makefiles and Autoconf's `configure`, tested with Lua 5.4.8, GNU hello 2.12.1, Expat 2.7.1, and zlib 1.3.1. A shared library becomes a .NET class library | Programs that link against a shared library, and C++. CMake and Meson are not tested |
+| [Builds of existing C projects](usage.md#building-existing-c-projects) | Partly, on Linux: Makefiles (tested with Lua 5.4.8, zlib 1.3.1, and BusyBox 1.37.0), Autoconf (GNU hello 2.12.1, GNU sed 4.9, Expat 2.7.1, and libpng 1.6.50), CMake (libdeflate 1.24), and Meson (pixman 0.44.2). A shared library becomes a .NET class library | Programs that link against a shared library. C++ needs a sysroot with libc++, which the .NET tool does not contain |
 | [Archive indexes](usage.md#archive-indexes) | Regular AArch64 Linux bitcode archives | Thin and mixed archives use the ordinary reader. |
 | Vectors | Yes | Scalable vectors in the IR (SVE), and masked operations |
 | `arm_neon.h` | Yes | Four small extensions and three kinds of ciphers ([AArch64](#aarch64)) |
