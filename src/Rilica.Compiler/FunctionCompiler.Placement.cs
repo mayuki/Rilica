@@ -266,6 +266,7 @@ internal sealed partial class FunctionCompiler
     {
         BranchInst { IsConditional: true } branch => !BranchesOnCondition(branch),
         GetElementPtrInst gep => IsIndexOfNoSize(gep, operand),
+        ICmpInst compare => HoldsForNoElement(compare),
         CallInst { IntrinsicName: { } name } => operand > 0 && BaseName(name) == "expect",
         _ => false,
     };
