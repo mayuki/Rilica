@@ -1037,7 +1037,8 @@ disables splitting):
   maximum stack depth to one fifth. On the Apple M4, QuickJS calls took 1.10–1.13x as long with re-inlining (about 0.06
   of that is layout noise: adding dead stores at the start of `JS_CallInternal` yields 0.94–1.03x regardless of
   splitting). Even so, recursion through a part takes more stack, for a second frame at each level: a function with 400
-  vector helpers reached a depth of 510,000 to 820,000 instead of 980,000.
+  vector helpers reached a depth of 510,000 to 820,000 instead of 980,000, and in `isolated` mode 176,000 instead of
+  930,000.
 
 Dynamic stack frames (VLAs, `alloca`) split normally in linear-memory programs, where parts can update the program's
 stack pointer. In host-addressed mode, the memory of dynamic-size locals belongs to the allocating method and ends with
