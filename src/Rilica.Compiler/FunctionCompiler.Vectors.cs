@@ -1,5 +1,6 @@
 using System.Buffers.Binary;
 using System.Numerics;
+using System.Runtime.InteropServices;
 using ILOpCode = System.Reflection.Metadata.ILOpCode;
 using Rilica.Compiler.Emit;
 using Rilica.IR;
@@ -636,6 +637,41 @@ internal sealed partial class FunctionCompiler
         }
     }
 
+    /// <summary>Whether a comparison asks which of a vector's unsigned numbers are less than 0.</summary>
+    private static bool HoldsForNoElement(ICmpInst compare) => compare.Operands[0].Type is VectorType && compare switch
+    {
+        { Predicate: IntPredicate.Ult } => compare.Operands[1] is ConstantZero,
+        { Predicate: IntPredicate.Ugt } => compare.Operands[0] is ConstantZero,
+        _ => false,
+    };
+
+    /// <summary>
+    /// True for a constant vector of floating-point numbers all of which are NaN, false for one that has no NaN, and null for
+    /// one with both and for everything else.
+    /// </summary>
+    private static bool? IsNaN(Value value)
+    {
+        if (value is ConstantZero)
+        {
+            return false;
+        }
+
+        double[]? elements = value switch
+        {
+            ConstantAggregate aggregate when Array.TrueForAll(aggregate.Elements, static element => element is ConstantFloat) =>
+                [.. aggregate.Elements.Select(static element => ((ConstantFloat)element).Value)],
+            ConstantBytes { Type: VectorType { Element: FloatType { Bits: 32 } } } data =>
+                [.. MemoryMarshal.Cast<byte, float>(data.Data).ToArray().Select(static element => (double)element)],
+            ConstantBytes { Type: VectorType { Element: FloatType { Bits: 64 } } } data =>
+                MemoryMarshal.Cast<byte, double>(data.Data).ToArray(),
+            _ => null,
+        };
+        return elements is null ? null
+            : Array.TrueForAll(elements, double.IsNaN) ? true
+            : Array.Exists(elements, double.IsNaN) ? null
+            : false;
+    }
+
     /// <summary>True for a vector that is known to have its first element in every element.</summary>
     internal static bool IsSplat(Value value) => value switch
     {
@@ -839,6 +875,14 @@ internal sealed partial class FunctionCompiler
             return;
         }
 
+        if (HoldsForNoElement(compare))
+        {
+            // (the JIT sees it too, but see EmitVectorFloatCompare)
+            EmitVectorSplat(type, 0);
+            EmitAsMaskOf(compare, type);
+            return;
+        }
+
         EmitVector(left, type);
         EmitSigned(type, signed);
         EmitVector(right, type);
@@ -884,11 +928,19 @@ internal sealed partial class FunctionCompiler
             VecCall(type, name, 2);
         }
 
+        // What a comparison with NaN gives is written as a constant. Where the JIT finds out by itself that a comparison holds
+        // nowhere, .NET 10's makes `mask` of `mask & none` for processors with AVX-512 (gtFoldExprHWIntrinsic: "Handle `x & 0 == 0`")
+        var predicate = compare.Predicate;
+        if (IsNaN(left) is true || IsNaN(right) is true)
+        {
+            predicate = predicate <= FloatPredicate.Ord ? FloatPredicate.False : FloatPredicate.True;
+        }
+
         bool negate = false;
-        switch (compare.Predicate)
+        switch (predicate)
         {
             case FloatPredicate.False or FloatPredicate.True:
-                EmitVectorSplat(mask, compare.Predicate == FloatPredicate.True ? ulong.MaxValue : 0);
+                EmitVectorSplat(mask, predicate == FloatPredicate.True ? ulong.MaxValue : 0);
                 EmitAsMaskOf(compare, mask);
                 return;
 
@@ -936,12 +988,25 @@ internal sealed partial class FunctionCompiler
                 negate = compare.Predicate == FloatPredicate.Ueq;
                 break;
 
-            // A number equals itself, and what is not a number does not
+            // A number equals itself, and what is not a number does not. Two numbers are less or equal, or greater. (That both equal
+            // themselves is an `and`, which goes wrong as above if one is a NaN that only the JIT sees, as an argument of a call.)
             default:
-                Compare("Equals", left, left);
-                Compare("Equals", right, right);
-                VecCall(type, "BitwiseAnd", 2);
-                negate = compare.Predicate == FloatPredicate.Uno;
+                if (left == right || IsNaN(right) is false)
+                {
+                    Compare("Equals", left, left);
+                }
+                else if (IsNaN(left) is false)
+                {
+                    Compare("Equals", right, right);
+                }
+                else
+                {
+                    Compare("LessThanOrEqual", left, right);
+                    Compare("GreaterThan", left, right);
+                    VecCall(type, "BitwiseOr", 2);
+                }
+
+                negate = predicate == FloatPredicate.Uno;
                 break;
         }
 

@@ -307,24 +307,122 @@ public unsafe class ChoicesWithoutJumpsTests
                 using var program = Build(Loop(choice, number: type) + $"\ndefine i64 @once({type} %a, {type} %b) {{\n{choice}\nret i64 %v\n}}");
                 Assert.Equal(0, Jumps(program));
                 Assert.DoesNotContain(MethodCode.Of(program, "once"), static code => code.FlowControl == FlowControl.Cond_Branch);
-                long[] expected = [.. left.Zip(right, (a, b) => bitsOf(value(IsMet(a, b), a, b)))];
+                long[] expected = [.. left.Zip(right, (a, b) => bitsOf(value(IsMet(predicate, a, b), a, b)))];
                 Assert.Equal(expected, Run(program, left, right));
                 Assert.Equal(expected, left.Zip(right, (a, b) => program.Call<long>("once", a, b)));
             }
         }
+    }
 
-        bool IsMet<T>(T a, T b) where T : IBinaryFloatingPointIeee754<T> => T.IsNaN(a) || T.IsNaN(b)
-            ? predicate[0] == 'u'
-            : predicate switch
+    private static bool IsMet<T>(string predicate, T a, T b) where T : IBinaryFloatingPointIeee754<T> => T.IsNaN(a) || T.IsNaN(b)
+        ? predicate[0] == 'u'
+        : predicate switch
+        {
+            "oeq" or "ueq" => a == b,
+            "ogt" or "ugt" => a > b,
+            "oge" or "uge" => a >= b,
+            "olt" or "ult" => a < b,
+            "ole" or "ule" => a <= b,
+            "one" or "une" => a != b,
+            _ => predicate == "ord",
+        };
+
+    /// <summary>Numbers and vectors of them compared with constants, of which one is not a number: the JIT computes what it can of those.</summary>
+    [Theory]
+    [MemberData(nameof(FloatPredicates))]
+    public void ConstantsAreComparedLikeOtherNumbers(string predicate)
+    {
+        double[] constants = [0, 1.5, double.PositiveInfinity, double.NaN];
+        double[] numbers = [0, 1.5, -2, double.PositiveInfinity, double.NaN];
+        (string Type, string Element, int Count)[] types = [("float", "float", 1), ("double", "double", 1), ("<4 x float>", "float", 4), ("<2 x double>", "double", 2)];
+        foreach (var (type, element, count) in types)
+        {
+            string Text(double value) => $"0x{BitConverter.DoubleToInt64Bits(value):X16}";
+            string Splat(string value) => count == 1 ? value : $"<{string.Join(", ", Enumerable.Repeat($"{element} {value}", count))}>";
+            string Mixed(double value) => $"<{string.Join(", ", Enumerable.Range(0, count).Select(i => $"{element} {Text(i == 0 ? value : 1.5)}"))}>";
+            (string Constant, double First)[] all = [.. constants.Select(value => (Splat(Text(value)), value)), .. count == 1 ? [] : constants.Select(value => (Mixed(value), value))];
+            string code = string.Concat(all.SelectMany((constant, i) => ((string[])["%x", constant.Constant]).Select((_, side) =>
+                $$"""
+
+                define i32 @f{{i}}_{{side}}(double %n) {
+                  {{(element == "float" ? "%e = fptrunc double %n to float" : "%e = fadd double %n, 0.0")}}
+                  {{(count == 1 ? $"%x = select i1 true, {type} %e, {type} %e" : $"%x = insertelement {type} {Splat("1.0")}, {element} %e, i32 0")}}
+                  %c = fcmp {{predicate}} {{type}} {{(side == 0 ? "%x" : constant.Constant)}}, {{(side == 0 ? constant.Constant : "%x")}}
+                  {{(count == 1
+                      ? $"%s = select i1 %c, {type} 3.0, {type} 4.0\n%r = fptosi {type} %s to i32"
+                      : $"%s = select <{count} x i1> %c, {type} {Splat("3.0")}, {type} {Splat("4.0")}\n%f = extractelement {type} %s, i32 0\n%r = fptosi {element} %f to i32")}}
+                  ret i32 %r
+                }
+                """)));
+            using var program = Build(code);
+            foreach (var (constant, i) in all.Select(static (constant, i) => (constant, i)))
             {
-                "oeq" or "ueq" => a == b,
-                "ogt" or "ugt" => a > b,
-                "oge" or "uge" => a >= b,
-                "olt" or "ult" => a < b,
-                "ole" or "ule" => a <= b,
-                "one" or "une" => a != b,
-                _ => predicate == "ord",
-            };
+                foreach (double number in numbers)
+                {
+                    Assert.Equal((IsMet(predicate, number, constant.First) ? 3 : 4, constant, number, type, 0), (program.Call<int>($"f{i}_0", number), constant, number, type, 0));
+                    Assert.Equal((IsMet(predicate, constant.First, number) ? 3 : 4, constant, number, type, 1), (program.Call<int>($"f{i}_1", number), constant, number, type, 1));
+                }
+            }
+        }
+    }
+
+    /// <summary>
+    /// .NET 10's JIT leaves the other mask of an "and" where it knows that a comparison holds nowhere, for processors with AVX-512. (It has to know that as it
+    /// reads the code, which optimized IR rarely lets it.)
+    /// </summary>
+    [Theory]
+    [InlineData("<4 x float>", "fcmp olt {0} %x, %y", "fcmp olt {0} %x, <float 0x7FF8000000000000, float 0x7FF8000000000000, float 0x7FF8000000000000, float 0x7FF8000000000000>")]
+    [InlineData("<2 x double>", "fcmp une {0} %x, %y", "fcmp oeq {0} <double 0x7FF8000000000000, double 0x7FF8000000000000>, %y")]
+    [InlineData("<4 x i32>", "icmp slt {0} %x, %y", "icmp ult {0} %x, zeroinitializer")]
+    [InlineData("<8 x i32>", "icmp ne {0} %x, %y", "icmp ugt {0} zeroinitializer, %x")]
+    public void AComparisonThatNeverHoldsLeavesNothingOfAnother(string type, string comparison, string never)
+    {
+        using var program = Build($$"""
+            define void @both(ptr %px, ptr %py, ptr %to) {
+              %x = load {{type}}, ptr %px, align 4
+              %y = load {{type}}, ptr %py, align 4
+              %a = {{string.Format(comparison, type)}}
+              %b = {{string.Format(never, type)}}
+              %c = and <{{type[1]}} x i1> %a, %b
+              %n = select <{{type[1]}} x i1> %c, {{type}} %x, {{type}} %y
+              store {{type}} %n, ptr %to, align 4
+              ret void
+            }
+            """);
+        int[] x = [0x3F800000, 0x3F800000, 0x3F800000, 0x3F800000, 1, 2, 3, 4], y = [0x40000000, 0x40000000, 0x40000000, 0x40000000, 5, 6, 7, 8];
+        int[] result = [.. y];
+        fixed (int* a = x, b = y, to = result)
+        {
+            program.Call("both", (nint)a, (nint)b, (nint)to);
+        }
+
+        Assert.Equal(y, result);
+    }
+
+    /// <summary>A comparison that is a constant does not take its operand, but the call that gives it is made.</summary>
+    [Theory]
+    [InlineData("icmp ult <4 x i32> %v, zeroinitializer")]
+    [InlineData("icmp ugt <4 x i32> zeroinitializer, %v")]
+    [InlineData("fcmp olt <4 x float> %f, <float 0x7FF8000000000000, float 0x7FF8000000000000, float 0x7FF8000000000000, float 0x7FF8000000000000>")]
+    public void WhatGivesTheOperandOfAConstantComparisonIsComputed(string comparison)
+    {
+        using var program = Build($$"""
+            define internal <4 x i32> @give(ptr %p) noinline {
+              store i32 7, ptr %p, align 4
+              ret <4 x i32> <i32 1, i32 2, i32 3, i32 4>
+            }
+            define i32 @compare(ptr %p) {
+              %v = call <4 x i32> @give(ptr %p)
+              {{(comparison.StartsWith('f') ? "%f = bitcast <4 x i32> %v to <4 x float>" : "")}}
+              %c = {{comparison}}
+              %e = extractelement <4 x i1> %c, i32 1
+              %r = zext i1 %e to i32
+              ret i32 %r
+            }
+            """);
+        int written = 0;
+        Assert.Equal(0, program.Call("compare", (nint)(&written)));
+        Assert.Equal(7, written);
     }
 
     /// <summary>What an integer or a number of another size decides stays a jump: the condition would have to be moved to a register of vectors.</summary>
