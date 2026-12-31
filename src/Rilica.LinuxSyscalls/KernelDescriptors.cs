@@ -23,6 +23,18 @@ internal sealed class KernelDescriptors : HostDescriptors
     public override long CreateEpoll(out HostDescriptor? epoll) =>
         Take(HostKernel.CreateEpoll(out var handle), handle, SystemKind.Epoll, out epoll);
 
+    public override long CreateTimer(bool isOfTheDay, bool nonBlocking, out HostDescriptor? timer)
+    {
+        long result = HostKernel.CreateTimer(isOfTheDay, nonBlocking, out var handle);
+        timer = result < 0 ? null : new KernelDescriptor(handle, SystemKind.Timer, isOfTheDay);
+        return result;
+    }
+
+    public override bool HasFileWatchers => true;
+
+    public override long CreateFileWatcher(bool nonBlocking, out HostDescriptor? watcher) =>
+        Take(HostKernel.CreateFileWatcher(nonBlocking, out var handle), handle, SystemKind.FileWatcher, out watcher);
+
     public override long OpenSocket(int family, int type, int protocol, out HostDescriptor? socket) =>
         Take(HostKernel.OpenSocket(family, type, protocol, out var handle), handle, SystemKind.Socket, out socket);
 
@@ -81,7 +93,7 @@ internal sealed class KernelDescriptors : HostDescriptors
         }
     }
 
-    private sealed unsafe class KernelDescriptor(SafeFileHandle handle, SystemKind kind) : HostDescriptor(kind)
+    private sealed unsafe class KernelDescriptor(SafeFileHandle handle, SystemKind kind, bool isOfTheDay = false) : HostDescriptor(kind)
     {
         // EPOLL_CTL_ADD, EPOLL_CTL_DEL
         private const int Watches = 1, NoLongerWatches = 2;
@@ -147,7 +159,7 @@ internal sealed class KernelDescriptors : HostDescriptors
         public override long Duplicate(out HostDescriptor another)
         {
             long result = HostKernel.Duplicate(Handle, out var made);
-            var descriptor = new KernelDescriptor(made, Kind);
+            var descriptor = new KernelDescriptor(made, Kind, isOfTheDay);
             if (result >= 0)
             {
                 descriptor._count = _count ??= new(1);
@@ -248,5 +260,15 @@ internal sealed class KernelDescriptors : HostDescriptors
         }
 
         public override long WaitForEvents(byte* events, int maximum, int milliseconds) => HostKernel.WaitForEpoll(Handle, events, maximum, milliseconds);
+
+        public override bool IsOfTheDay => isOfTheDay;
+
+        public override long SetTimer(HostTimerSetting setting, out HostTimerSetting before) => HostKernel.SetTimer(Handle, isOfTheDay, setting, out before);
+
+        public override long GetTimer(out HostTimerSetting setting) => HostKernel.GetTimer(Handle, out setting);
+
+        public override long WatchFile(string path, uint events) => HostKernel.WatchFile(Handle, path, events);
+
+        public override long NoLongerWatchFile(int watch) => HostKernel.NoLongerWatchFile(Handle, watch);
     }
 }
