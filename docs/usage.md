@@ -489,8 +489,9 @@ dotnet Tools.App.dll arg1 arg2
 ```
 
 - **The class has the name of the assembly:** `Tools.App` for `Tools.App.dll`, and `app` (without a namespace) for
-  `app.dll`. Characters that C# does not allow become `_` (`lua5.4` → `lua5_4`). `--namespace Tools` puts the class of
-  `app.dll` in a namespace (`Tools.app`), and `--hosted Tools.App` sets its whole name.
+  `app.dll`. If C# does not allow the name, each character that it does not allow becomes `_`, and so does each dot
+  (`lua5.4` → `lua5_4`, `Tools.App-2` → `Tools_App_2`). `--namespace Tools` puts the class of `app.dll` in a namespace
+  (`Tools.app`), and `--hosted Tools.App` sets its whole name.
 - **Names to avoid:** C# writes the class of `true.dll` as `@true`, because `true` is a keyword. The class of
   `System.dll` or `Console.dll` hides .NET's `System` or `Console` in the application. Choose another name with
   `--hosted`.
@@ -509,10 +510,13 @@ dotnet Tools.App.dll arg1 arg2
   are left out. The program itself [can be published](#publishing-with-the-net-sdk) too.
 
 `--static-link` leaves the class out. The assembly then contains the used parts of `Rilica.LinuxSyscalls` instead of the
-compressed copies, and exposes only `Exports`. With `dotnet`, it starts about 9 ms sooner, and a few programs run faster
-(QuickJS by 6%). With Native AOT, there is no difference. Options that the class does not support have the same effect:
-`--main`, `--address-model isolated`, `--state static`, `--callback-slots`, `--public-type`, `--export`, and an
-`--import` for the module `env`. WebAssembly programs never have the class.
+compressed copies, and exposes only `Exports`. With `dotnet`, it starts sooner (by about 9 ms on Linux and 25 ms on
+Windows), and a few programs run faster (QuickJS by 6%). With the two DLLs beside the default form, the difference in
+start time is 1 to 3 ms. With Native AOT, there is no difference.
+
+Options that the class does not support have the same effect as `--static-link`: `--main`, `--address-model isolated`,
+`--state static`, `--callback-slots`, `--public-type`, `--export`, and an `--import` for the module `env`. WebAssembly
+programs never have the class.
 
 A program linked by a build has the class. To leave it out, link the program again: with `RILICA_VERBOSE=1`, the
 build prints the `rilica compile` command that does the same, and you add `--static-link` to it. The command needs the

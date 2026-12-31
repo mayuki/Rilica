@@ -344,6 +344,10 @@ API, and examples.
 
   Across 35 benchmark cases of seven libraries, the instance state costs 0.4% under the JIT; QuickJS, the most affected,
   is 6% slower. Native AOT shows no difference.
+
+  On Windows 11 (.NET 11), the start takes 104 ms with `--static-link` and 128 ms without it. Most of the difference is
+  loading the two assemblies from memory (17.5 ms, but 0.7 ms from files), probably because they are scanned for
+  malware. Decompressing them takes 4.8 ms. With the host assemblies beside the program, the difference is about 3 ms.
 - **Compression** uses Brotli quality 5, which takes 22 ms. Quality 9 would save 2 KB and take 66 ms, and the maximum of
   11 would save 27 KB and take 1.5 seconds, in every compilation. A compilation takes no longer than with
   `--static-link`.
