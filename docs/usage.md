@@ -11,7 +11,29 @@ internals, see [design.md](design.md); for supported features and limitations, s
 
 ## Prerequisites
 
-Build the AArch64 musl bitcode sysroot once (and add LLVM `libc++` / `libc++abi` if compiling C++):
+### Installing `rilica` as a .NET tool
+
+The tool contains the musl sysroot (without libc++), so it works without the repository. It is not on nuget.org:
+`eng/package/pack.sh` writes its packages to `artifacts/packages`.
+
+- **Systems:** x64 Linux with glibc 2.38 or later, such as Ubuntu 24.04 and Debian 13. Ubuntu 22.04, Debian 12, and
+  Alpine cannot run it.
+- **Required software:** clang 18 to 22, the .NET 10 SDK or later (the runtime is enough to run the compiled programs),
+  and one of these for LLVM:
+  - Ubuntu 24.04 and Debian 13: `apt-get install libz3-4 libxml2 libedit2`.
+  - Systems with `libxml2.so.16` instead of `libxml2.so.2`, such as Ubuntu 26.04: `apt-get install libllvm22`. The tool
+    uses the system's LLVM 22 whenever it is installed.
+
+```sh
+eng/package/pack.sh
+dotnet tool install Rilica --version 0.1.0 --source artifacts/packages --tool-path "$HOME/rilica"
+export PATH="$HOME/rilica:$PATH"
+```
+
+### Building the sysroot in the repository
+
+If you use `rilica` from the repository instead, build the AArch64 musl bitcode sysroot once (and add LLVM `libc++` /
+`libc++abi` if compiling C++):
 
 ```sh
 eng/musl/build.sh
@@ -21,10 +43,12 @@ eng/musl/build.sh
 eng/libcxx/build.sh
 ```
 
+### Compiling to bitcode
+
 Compile source files to LLVM bitcode for `aarch64-unknown-linux-musl`:
 
 ```sh
-MUSL=artifacts/musl-sysroot/aarch64
+MUSL=artifacts/musl-sysroot/aarch64    # with the .NET tool: MUSL="$(rilica sysroot)"
 
 # C
 clang --target=aarch64-unknown-linux-musl -nostdinc -isystem "$MUSL/include" \
@@ -45,25 +69,6 @@ For C++ programs, link `"$MUSL/lib/libc++.a"` and `"$MUSL/lib/libc++abi.a"` befo
 rilica compile app.bc "$MUSL/lib/crt1.o" "$MUSL/lib/libc++.a" "$MUSL/lib/libc++abi.a" "$MUSL/lib/libc.a" \
     --executable -o app.dll
 ```
-
-### Installing `rilica` as a .NET tool
-
-`eng/package/pack.sh` writes the packages of a .NET tool to `artifacts/packages`. They are not on nuget.org. The tool
-contains the musl sysroot (without libc++), so it works without the repository:
-
-```sh
-eng/package/pack.sh
-dotnet tool install Rilica --version 0.1.0 --source artifacts/packages --tool-path "$HOME/rilica"
-export PATH="$HOME/rilica:$PATH"
-MUSL="$(rilica sysroot)"
-```
-
-- **Systems:** x64 Linux with glibc 2.38 or later, such as Ubuntu 24.04 and Debian 13. Ubuntu 22.04, Debian 12, and Alpine
-  cannot run it.
-- **Required software:** clang 18 to 22, .NET 10 or later to run the compiled programs, and one of these for LLVM:
-  - Ubuntu 24.04 and Debian 13: `apt-get install libz3-4 libxml2 libedit2`.
-  - Systems with `libxml2.so.16` instead of `libxml2.so.2`, such as Ubuntu 26.04: `apt-get install libllvm22`. The tool
-    uses the system's LLVM 22 whenever it is installed.
 
 ## Building existing C projects
 

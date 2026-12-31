@@ -130,8 +130,9 @@ dotnet test
   [runtime bug](design/compiler-memory-and-calls.md#addresses-of-the-host).
 - **clang:** the tests compile C with the host's clang (`clang` on `PATH`, or `RILICA_CLANG`) for the targets
   `wasm64-unknown-unknown`, `wasm32-unknown-unknown`, and `aarch64-unknown-linux-musl`.
-- **Linux:** NuGet's libLLVM needs `libz3.so.4` (`apt-get install libz3-4`) and `libxml2.so.2`. A system with only a later
-  libxml2, such as Ubuntu 26.04, needs its own LLVM instead (`apt-get install libllvm22`), which is used when installed.
+- **Linux:** NuGet's libLLVM needs other libraries (`apt-get install libz3-4 libxml2 libedit2`). Ubuntu 26.04 has only a
+  later libxml2 than the `libxml2.so.2` that it needs: install the system's LLVM instead (`apt-get install libllvm22`),
+  which is used whenever it is installed.
 - **macOS:** NuGet's libLLVM does not load, and Apple's clang has no WebAssembly target. Homebrew's LLVM provides both
   (`brew install llvm@22`, the major version that `Directory.Packages.props` pins). It is not on `PATH`, so set
   `RILICA_CLANG=/opt/homebrew/opt/llvm@22/bin/clang`. Xcode or its command line tools are also required, for the headers
@@ -208,5 +209,6 @@ artifact of the run.
   found when the job is stopped after 20 minutes.
 - **Toolchain:** clang is the one in GitHub's Windows image (20.1.8 in December 2026). For the Windows tests, musl and
   libc++ are built once, on Linux, by the same version. The Linux tests also use clang 20 and build their own musl.
+  The packages are made and tried on Ubuntu 24.04 with clang 18.
 - **Speed:** the machines are shared, have four processors of varying models, and do not all support the same vector
   instructions. Do not use them for benchmarks.
