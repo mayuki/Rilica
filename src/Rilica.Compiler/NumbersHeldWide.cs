@@ -59,6 +59,9 @@ internal sealed class NumbersHeldWide
 
     private IEnumerable<Instruction> Instructions => _function.Blocks.SelectMany(static block => block.Instructions);
 
+    /// <summary>What took a value when the pass began. Without LLVM's optimizer there are phis that nothing takes.</summary>
+    private List<Instruction> UsersOf(Value value) => _users.TryGetValue(value, out var users) ? users : [];
+
     public static void Run(FunctionControlFlow flow)
     {
         // (few functions have any)
@@ -88,7 +91,7 @@ internal sealed class NumbersHeldWide
             var phis = new List<PhiInst> { first };
             for (int i = 0; i < phis.Count; i++)
             {
-                phis.AddRange(phis[i].Operands.OfType<PhiInst>().Concat(_users[phis[i]].OfType<PhiInst>()).Where(seen.Add));
+                phis.AddRange(phis[i].Operands.OfType<PhiInst>().Concat(UsersOf(phis[i]).OfType<PhiInst>()).Where(seen.Add));
             }
 
             if (IsWorthIt(phis))
@@ -126,7 +129,7 @@ internal sealed class NumbersHeldWide
         }
 
         double needed = taken.Where(static value => value is Argument or Instruction and not LoadInst).Sum(FrequencyOf);
-        return phis.Concat(taken).Where(_users.ContainsKey).SelectMany(value => _users[value]).Distinct().Where(IsWidening).Sum(FrequencyOf) > needed * LeastGain;
+        return phis.Concat(taken).SelectMany(UsersOf).Distinct().Where(IsWidening).Sum(FrequencyOf) > needed * LeastGain;
     }
 
     private static bool CanBeWidened(Value value) =>
@@ -190,7 +193,7 @@ internal sealed class NumbersHeldWide
     private void ReplaceUses(Value number, Instruction wide)
     {
         Instruction? lower = null;
-        foreach (var user in _users[number].Distinct())
+        foreach (var user in UsersOf(number).Distinct())
         {
             if (_dropped.Contains(user) || _compared.Contains(user))
             {
@@ -199,7 +202,7 @@ internal sealed class NumbersHeldWide
 
             if (IsWidening(user))
             {
-                foreach (var next in _users.GetValueOrDefault(user) ?? [])
+                foreach (var next in UsersOf(user))
                 {
                     next.Operands = Array.ConvertAll(next.Operands, operand => operand == user ? wide : operand);
                 }

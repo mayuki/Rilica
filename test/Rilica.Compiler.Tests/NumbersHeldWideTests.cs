@@ -243,6 +243,37 @@ public class NumbersHeldWideTests
         }
     }
 
+    /// <summary>Without LLVM's optimizer there are phis that nothing takes, and phis that only take each other's numbers.</summary>
+    [Fact]
+    public void PhisThatNothingTakesDoNoHarm()
+    {
+        using var program = Build("""
+            define i64 @run(i16 signext %first, i64 %steps) {
+            entry:
+              br label %loop
+            loop:
+              %x = phi i16 [ %first, %entry ], [ %n, %loop ]
+              %unused = phi i16 [ 3, %entry ], [ %x, %loop ]
+              %step = phi i64 [ 0, %entry ], [ %counted, %loop ]
+              %i = sext i16 %x to i64
+              %lower = and i64 %i, 15
+              %place = getelementptr inbounds i16, ptr @next, i64 %lower
+              %n = load i16, ptr %place
+              %counted = add i64 %step, 1
+              %ends = icmp eq i64 %counted, %steps
+              br i1 %ends, label %done, label %loop
+            done:
+              %dead = phi i16 [ %x, %loop ]
+              %deader = phi i16 [ %n, %loop ]
+              ret i64 %i
+            }
+            """);
+        Assert.Equal(0, WidenedAfterwards(program));
+        Assert.Equal(-9L, program.Call<long>("run", -9, 1L));
+        Assert.Equal(s_next[7], program.Call<long>("run", -9, 2L));
+        Assert.Equal(s_next[s_next[7] & 15], program.Call<long>("run", -9, 3L));
+    }
+
     /// <summary>The result of a call that may leave by an exception is there on one of its ways only, and a landing pad stands before all but phis.</summary>
     [Fact]
     public void WhatACallThatMayUnwindGivesStaysAsItIs()
