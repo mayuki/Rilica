@@ -187,6 +187,184 @@ public sealed unsafe class HostStackTests
         });
     }
 
+    /// <summary>Arrays of numbers that cannot hold a pointer: the first is in the method's frame if it is small, and others are the thread's.</summary>
+    private const string Numbers =
+        """
+        __attribute__((noinline)) static void fill(int *p, long count, int seed) { for (long i = 0; i < count; i++) p[i] = seed + i; }
+        __attribute__((noinline)) static long wrong(const int *p, long count, int seed) { long n = 0; for (long i = 0; i < count; i++) n += p[i] != seed + i; return n; }
+
+        // Several arrays, one of them in a loop, and the function itself in between
+        long nested(int depth, long size)
+        {
+            int first[size];
+            fill(first, size, depth);
+            long errors = 0;
+            for (int i = 1; i <= 5; i++)
+            {
+                int grows[size * i / 2 + 1];
+                fill(grows, size * i / 2 + 1, i);
+                if (depth > 0) errors += nested(depth - 1, (size * 7 + i) % 1501 + 1);
+                errors += wrong(grows, size * i / 2 + 1, i);
+            }
+            int last[size + depth];
+            fill(last, size + depth, -depth);
+            return errors + wrong(first, size, depth) + wrong(last, size + depth, -depth);
+        }
+
+        __attribute__((noinline)) static long place(int *p, long size) { p[0] = p[size - 1] = 1; return (long)p; }
+        long where(long size) { int room[size]; long at = place(room, size); return at + (room[0] - 1); }
+        long aligned(long size) { struct { _Alignas(64) int first; int more[31]; } room[size]; return place(&room[0].first, 32 * size) % 64; }
+
+        long callback(long value);
+        long through(long value, long size)
+        {
+            int room[size], more[2 * size];
+            fill(room, size, 3);
+            fill(more, 2 * size, 4);
+            return callback(value) + wrong(room, size, 3) + wrong(more, 2 * size, 4);
+        }
+        """;
+
+    private static CompiledProgram BuildNumbers(string level = "-O2") => Build(
+        Numbers,
+        static options => options.ImportBindings["env"] = new ImportBinding(typeof(StartTestCallbacks).Assembly.GetName().Name!, typeof(StartTestCallbacks).FullName!),
+        level);
+
+    [Theory]
+    [InlineData("-O0")]
+    [InlineData("-O2")]
+    public void ArraysOfNumbersOfAnySizeAreApart(string level)
+    {
+        using var program = BuildNumbers(level);
+        var nested = Function<Func<int, long, long>>(program, "nested");
+        OnThreads(4, i =>
+        {
+            foreach (long size in (ReadOnlySpan<long>)[1, 7, 100, 127, 128, 1000, 30_000])
+            {
+                Assert.Equal(0, nested(4, size + i));
+            }
+
+            Assert.Equal(0, Function<Func<long, long>>(program, "aligned")(1) + Function<Func<long, long>>(program, "aligned")(100));
+        });
+    }
+
+    [Fact]
+    public void OnlyArraysThatMayHoldPointersNeedLocalloc()
+    {
+        using var program = Build(
+            """
+            void use(volatile void *);
+            struct numbers { int a; float b; short c[2]; };
+            struct pointers { int a; void *p; };
+            union both { double d; void *p; };
+            long of_int(long n) { volatile int a[n]; use(a); return a[0]; }
+            long of_short(long n) { volatile short a[n]; use(a); return a[0]; }
+            long of_float(long n) { volatile float a[n]; use(a); return a[0]; }
+            long of_numbers(long n) { volatile struct numbers a[n]; use(a); return a[0].a; }
+            long of_rows(long n) { volatile int a[n][3]; use(a); return a[0][0]; }
+            long of_bytes(long n) { volatile char a[n]; use(a); return a[0]; }
+            long of_long(long n) { volatile long a[n]; use(a); return a[0]; }
+            long of_pointers(long n) { volatile struct pointers a[n]; use(a); return a[0].a; }
+            long of_both(long n) { volatile union both a[n]; use(a); return a[0].d; }
+            long of_alloca(long n) { volatile int *a = __builtin_alloca(n * 4); use(a); return a[0]; }
+            long of_two(long n) { volatile int a[n]; volatile char b[n]; use(a); use(b); return a[0] + b[0]; }
+            void use(volatile void *p) { *(volatile char *)p = 0; }
+            """,
+            level: "-O0");
+        foreach (string function in (ReadOnlySpan<string>)["of_int", "of_short", "of_float", "of_numbers", "of_rows"])
+        {
+            Assert.DoesNotContain(OpCodes.Localloc, MethodCode.Of(program, function));
+            Assert.Equal(MethodImplAttributes.NoInlining, program.Type("F0").GetMethod(function)!.MethodImplementationFlags & MethodImplAttributes.NoInlining);
+        }
+
+        foreach (string function in (ReadOnlySpan<string>)["of_bytes", "of_long", "of_pointers", "of_both", "of_alloca", "of_two"])
+        {
+            Assert.Contains(OpCodes.Localloc, MethodCode.Of(program, function));
+        }
+    }
+
+    [Fact]
+    public void AnArrayOfNumbersIsGivenBack()
+    {
+        using var program = BuildNumbers();
+        var where = Function<Func<long, long>>(program, "where");
+        var through = Function<Func<long, long, long>>(program, "through");
+        OnThreads(1, _ =>
+        {
+            byte here;
+            Assert.InRange((long)&here - where(10), 0, 100_000);
+
+            // By a return, and by an exception once the next function asks
+            StartTestCallbacks.OnCall = static value => value == 1 ? throw new InvalidOperationException("thrown") : value;
+            long first = where(5000);
+            for (int i = 0; i < 1000; i++)
+            {
+                Assert.Equal(first, where(5000));
+                Assert.Throws<InvalidOperationException>(() => through(1, 5000));
+                Assert.Equal(first, where(5000));
+                Assert.Equal(7, through(7, 5000));
+            }
+        });
+    }
+
+    [Fact]
+    public void AJumpAndATailCallGiveArraysOfNumbersBack()
+    {
+        using var program = Build(
+            """
+            typedef __INTPTR_TYPE__ word;
+            int setjmp(word *) __attribute__((returns_twice));
+            void longjmp(word *, int) __attribute__((noreturn));
+            static word buffer[32];
+            __attribute__((noinline)) static long place(int *p, long size) { p[0] = p[size - 1] = 1; return (long)p; }
+            long where(long size) { int room[size]; long at = place(room, size); return at + (room[0] - 1); }
+            __attribute__((noinline)) static void deep(int depth, long size)
+            {
+                int room[size];
+                place(room, size);
+                if (depth == 0) longjmp(buffer, 5);
+                deep(depth - 1, size);
+                place(room, size);
+            }
+            long jumps(long size)
+            {
+                int kept[size];
+                kept[size / 2] = 1234;
+                volatile long times = 0;
+                if (setjmp(buffer) == 0 || ++times < 20)
+                {
+                    int more[size * 2];
+                    place(more, size * 2);
+                    deep(3, size);
+                }
+                return times * 10000 + kept[size / 2];
+            }
+            long next(long size, long at);
+            long tail(long size, long at) { int room[size]; long here = place(room, size); __attribute__((musttail)) return next(size, at ? at - here + 1 : 0); }
+            __attribute__((noinline)) long next(long size, long at) { int room[size]; long here = place(room, size); return at ? at : here; }
+            """,
+            level: "-O2");
+        OnThreads(1, _ =>
+        {
+            var where = Function<Func<long, long>>(program, "where");
+            foreach (long size in (ReadOnlySpan<long>)[10, 5000])
+            {
+                long first = where(5000);
+                for (int i = 0; i < 100; i++)
+                {
+                    Assert.Equal(201_234, program.Call<long>("jumps", size));
+                    Assert.Equal(first, where(5000));
+                }
+            }
+
+            // The function's own memory is not in use any more when the one runs that it ends with
+            var tail = Function<Func<long, long, long>>(program, "tail");
+            long at = where(5000);
+            Assert.Equal(at, tail(5000, 0));
+            Assert.Equal(1, tail(5000, at));
+        });
+    }
+
     [Fact]
     public void AnExceptionGivesTheStackBack()
     {

@@ -522,10 +522,22 @@ pointer. Each frame is a single method local of a size-only value type (`Frame48
   alignment only when an argument needs it.
 - **Split functions** ([A function as several methods](compiler-codegen.md#a-function-as-several-methods)) allocate the
   frame in the entry method and pass its address to each helper method.
-- **Dynamic-size locals** allocate downward from a `localloc` region. `llvm.stacksave` records the current offset and
+- **Dynamic-size locals** allocate downward from a region. `llvm.stacksave` records the current offset and
   `llvm.stackrestore` rewinds to it, so a VLA in a loop reuses the same bytes on every iteration instead of exhausting
-  the stack with repeated `localloc` calls. When a region fills up, a new region at least twice as large is allocated;
-  restoring to an earlier region implicitly reclaims any newer ones.
+  the stack. When a region fills up, a new region at least twice as large is allocated; restoring to an earlier region
+  implicitly reclaims any newer ones.
+  - If a function's dynamic-size locals consist only of 16- and 32-bit numbers, the first region is a 512-byte struct
+    local, and larger ones come from memory kept per thread (`Rilica.Runtime.VariableStack`), which the function gives
+    back when it returns. What an exception or `longjmp` skips is reclaimed by a later request: each piece is tagged with
+    the address of its function's frame, and frames at or below the requester's have ended. Such functions are never
+    inlined, because the tag would not order them.
+  - Otherwise regions come from `localloc`. Bytes (`alloca`) and anything of 8 bytes or more may hold pointers, which
+    must stay on the thread's stack for programs whose garbage collector scans it.
+  - **Why not `localloc` for all.** One `localloc` makes the whole method slower. The JIT adds a buffer-overrun check to
+    every return and, on Arm64, places the frame pointer above the locals (`lvaAssignVirtualFrameOffsetsToLocals` in
+    `lclvars.cpp`), where a single instruction reaches 256 bytes instead of 16 KiB or more, so spilled values farther
+    away take two instructions each. Opus (150 VLAs) runs 0.973 (speech) to 0.991 (music) of the Arm64 instructions
+    without it.
 - **Inlining.** Inlining merges the callee's frame into the caller's for the caller's entire execution — and multiplies
   it on recursion. Functions with frames over 1 KiB (`InliningOptions.Frame`) are not inlined, and callers whose
   combined frame would exceed that limit are left to the JIT.
