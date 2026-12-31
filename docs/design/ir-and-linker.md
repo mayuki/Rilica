@@ -63,8 +63,8 @@ across twelve measured paths, reducing every path ([Counted](../kernel.md#counte
   resolved against libLLVM's registered targets. Without it, LLVM assumes an unknown target and may emit vector ops
   for scalar targets; modules with missing or unknown triples are still optimized under that fallback.
 - **Debug information from clang 18 and older.** For a local variable that the optimizer has removed from memory, these
-  versions write an address that crashes LLVM when it links the module into another one. For modules that can contain
-  such an address, `ModuleLoader` therefore reads the
+  versions write an address that crashes LLVM when it links the module or inlines the function. For modules that can
+  contain such an address, `ModuleLoader` therefore reads the
   [layouts of structures](typed-exports.md#structures-in-the-debug-information) first and then removes all debug
   information except the lines. With `--debug`, code that is included in the middle of a function
   (`#include "table.h"`) then has the name of the function's file.

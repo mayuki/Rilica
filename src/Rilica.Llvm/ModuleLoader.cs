@@ -199,17 +199,17 @@ public static partial class ModuleLoader
                 foreach (var source in sources)
                 {
                     var module = Parse(context, source.Data.Span, source.Name);
-                    if (whole.Handle == 0)
-                    {
-                        whole = module;
-                        continue;
-                    }
-
-                    if (HasVariablesThatDoNotLink(module))
+                    if (HasVariablesThatCrashLlvm(module))
                     {
                         // (the types go with the variables)
                         records.AddRange(withRecords ? RecordReader.Read(module) ?? [] : []);
                         RunPasses(module, "strip-nonlinetable-debuginfo");
+                    }
+
+                    if (whole.Handle == 0)
+                    {
+                        whole = module;
+                        continue;
                     }
 
                     var marks = MarksOf(context, module);
@@ -262,15 +262,15 @@ public static partial class ModuleLoader
     }
 
     /// <summary>
-    /// Whether the debug information of a module can have local variables that crash LLVM when it links the module: where the optimizer has
-    /// removed a variable from memory, clang up to version 18 writes an empty node as its address, and later versions poison. LLVM reads both
-    /// and expects an address when it links.
+    /// Whether the debug information of a module can have local variables that crash LLVM when it links the module, or inlines a function of
+    /// it: where the optimizer has removed a variable from memory, clang up to version 18 writes an empty node as its address, and later
+    /// versions poison. LLVM reads both, and expects an address when it copies the variable.
     /// </summary>
     /// <remarks>
     /// The C API neither shows nor changes this address, so all variables of such a module have to go. The toolkit uses none, only the lines
     /// and the types. (The pass also removes blocks, and with them the file of what is included in the middle of a function.)
     /// </remarks>
-    private static unsafe bool HasVariablesThatDoNotLink(LLVMModuleRef module)
+    private static unsafe bool HasVariablesThatCrashLlvm(LLVMModuleRef module)
     {
         // (which says that the module has variables with an address of this kind)
         using var flag = new MarshaledString("debug-info-assignment-tracking");
