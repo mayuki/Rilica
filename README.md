@@ -250,12 +250,11 @@ rilica env ./configure
 rilica env make libz.so.1.3.1
 ```
 
-`rilica library` turns a static library into one DLL with the functions you name:
+`rilica library` turns a static library or object files into one DLL with the functions you name:
 
 ```sh
 clang --target=aarch64-unknown-linux-musl --sysroot="$(rilica sysroot)" -flto=full -O2 -c library.c
-llvm-ar rcs liblibrary.a library.o
-rilica library liblibrary.a --export compress -o Library.dll
+rilica library library.o --export compress -o Library.dll
 ```
 
 It is a short form of the following `rilica compile` command, which you need for other options. The command links
@@ -271,6 +270,9 @@ rilica compile library.bc "$MUSL/lib/crt1-reactor.o" "$MUSL/lib/libc.a" \
     --reference Rilica.LinuxSyscalls.dll --static-link -o Library.dll
 ```
 
+The C# project needs a reference to the DLL and `AllowUnsafeBlocks`
+([project settings](docs/usage.md#calling-libraries-from-c)):
+
 ```csharp
 static unsafe long Compress(ReadOnlySpan<byte> input, Span<byte> output)
 {
@@ -281,9 +283,10 @@ static unsafe long Compress(ReadOnlySpan<byte> input, Span<byte> output)
 }
 ```
 
-If you name a header instead of functions, all functions that it declares become public and have the types of C. Its
+If you name a header instead of functions, the functions that it declares become public and have the types of C. Its
 structures, enumerations, and constants are in the DLL too ([Types from C
-headers](docs/usage.md#types-from-c-headers)). For zlib again:
+headers](docs/usage.md#types-from-c-headers)). For zlib again, in its source directory on Linux (on Windows and macOS,
+the [sample](samples/ZlibFromCSharp) builds zlib without its Makefile):
 
 ```sh
 rilica env ./configure --static
@@ -308,6 +311,7 @@ static unsafe int Compress(ReadOnlySpan<byte> input, Span<byte> output)
         int error = deflateInit_(&stream, Z_BEST_COMPRESSION, zlibVersion(), sizeof(z_stream));
         if (error == Z_OK) error = deflate(&stream, Z_FINISH);
         deflateEnd(&stream);
+        if (error == Z_OK) throw new ArgumentException("the output is too small");
         return error == Z_STREAM_END ? (int)stream.total_out : throw new InvalidDataException($"zlib gave {error}");
     }
 }
@@ -441,7 +445,7 @@ Rulidot's `wasm64` Linux kernel (`rilica ld`, `rilica compile --host rulidot`, `
 | `Rilica.Runtime` | Linear memory, function table, soft-float/vector/cipher helpers, and runtime support |
 | `Rilica.Wasm` | Reads WebAssembly objects (kernel assembly and non-bitcode archive members) into the IR model |
 | `Rilica.Wasi` | WASI preview 1 host for `wasm32-wasip1` programs linked with `wasi-libc` |
-| `Rilica.Cli` | The `rilica` CLI (`cc`, `c++`, `make`, `env`, `strip`, `compile`, `library`, `sysroot`, `index`, `inspect`, `ld`, `ld.lld`, `nm`, `map`, `section`, `modules`) |
+| `Rilica.Cli` | The `rilica` CLI (`cc`, `c++`, `make`, `env`, `strip`, `compile`, `library`, `types`, `sysroot`, `index`, `inspect`, `ld`, `ld.lld`, `nm`, `map`, `section`, `modules`) |
 
 ## Building
 

@@ -10,8 +10,8 @@
 #
 # RILICA_CLANG names the clang to use, and RILICA_MUSL_SYSROOT another sysroot that eng/musl/build.sh built.
 #
-# zlib's own configure and Makefile are not run, so that this works on any system: `rilica env` has them build the same
-# on Linux (docs/usage.md, "Shared libraries"). Of what configure finds out these files need the three -D below.
+# zlib's own configure and Makefile are not run, so that this works on any system. On Linux, `rilica env` has them build
+# the library (docs/usage.md, "Types from C headers"). Of what configure finds out these files need the three -D below.
 set -eu
 
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -36,7 +36,9 @@ if [ ! -d "$source" ]; then
     rm -rf "$output/fetched"
     mkdir -p "$output/fetched/source"
     curl --fail --location --silent --show-error --retry 3 --output "$output/fetched/archive" "$release"
-    echo "$sha256  $output/fetched/archive" | sha256sum -c - > /dev/null || {
+    # (macOS has shasum, Linux and Git Bash have sha256sum)
+    if command -v sha256sum > /dev/null; then digest=sha256sum; else digest="shasum -a 256"; fi
+    echo "$sha256  $output/fetched/archive" | $digest -c - > /dev/null || {
         echo "The archive is not the one this script was written for (SHA-256 $sha256)" >&2
         exit 1
     }
@@ -80,4 +82,4 @@ dotnet "$output/tools/rilica.dll" library "$bitcode"/*.bc --header "$source/zlib
     --clang "$clang" --sysroot "$sysroot" -o "$output/ZLib.dll"
 
 echo "The assembly is $output/ZLib.dll. Run the program that uses it:"
-echo "  dotnet run --project $here"
+echo "  dotnet run --project \"$here\""
