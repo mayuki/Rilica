@@ -11,6 +11,8 @@ namespace Rilica.LinuxSyscalls.Tests;
 /// </summary>
 public sealed partial class NamedPipeTests : IDisposable
 {
+    private static readonly TimeSpan s_patience = TimeSpan.FromSeconds(30);
+
     private readonly string _directory = Directory.CreateTempSubdirectory("rilica-named-pipe-").FullName;
 
     public void Dispose() => Directory.Delete(_directory, recursive: true);
@@ -215,7 +217,7 @@ public sealed partial class NamedPipeTests : IDisposable
         Exception? error = null;
         var thread = new Thread(() => error = Record.Exception(() => code = program.Run()), 8 << 20) { IsBackground = true };
         thread.Start();
-        Assert.True(thread.Join(TimeSpan.FromSeconds(30)), $"The program does not end. It said: {program.Output}");
+        Assert.True(thread.Join(s_patience), $"The program does not end. It said: {program.Output}");
         Assert.Null(error);
         Assert.Equal((output, "", 0), (program.Output, program.Error, code));
         Assert.Empty(program.Logged);
@@ -261,16 +263,19 @@ public sealed partial class NamedPipeTests : IDisposable
         signalled.Start();
         other.Start();
         SpinWait.SpinUntil(() => Volatile.Read(ref thread) != 0);
+        int error = 0;
         long begun = Stopwatch.GetTimestamp();
-        while (!Volatile.Read(ref isOver) && Stopwatch.GetElapsedTime(begun) < TimeSpan.FromSeconds(30))
+        while (error == 0 && !Volatile.Read(ref isOver) && Stopwatch.GetElapsedTime(begun) < s_patience)
         {
-            _ = pthread_kill(thread, OperatingSystem.IsMacOS() ? 30 : 34);
+            error = pthread_kill(thread, OperatingSystem.IsMacOS() ? 30 : 34);
             Thread.SpinWait(200);
         }
 
-        Assert.True(Volatile.Read(ref isOver), $"Round {Volatile.Read(ref opened)} does not end.");
+        bool ends = Volatile.Read(ref isOver);
         Volatile.Write(ref isReleased, true);
-        other.Join();
+        Assert.Equal(0, error);
+        Assert.True(ends, $"Round {Volatile.Read(ref opened)} does not end.");
+        Assert.True(other.Join(s_patience), "The thread at the other end does not end.");
         Assert.Equal(Rounds, right);
 
         void Go(FileAccess end)

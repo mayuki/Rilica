@@ -84,9 +84,9 @@ internal static unsafe partial class HostKernel
 
         /// <remarks>
         /// Where <c>open</c> waits for the other end of a pipe that has a name, a signal ends the wait although somebody may have come meanwhile, who has the
-        /// pipe open then without anybody at this end (<c>fifo_open</c> in XNU; Linux looks again). .NET's own signals, by which it stops threads for its
-        /// garbage collector, are no reason for that, whatever they have for <c>SA_RESTART</c>: they wait until the call is done, for which the collector
-        /// need not. What ends a wait for the program still comes (<see cref="TryInterrupt"/>).
+        /// pipe open then without anybody at this end (<c>fifo_open</c> in XNU; Linux looks again). It answers <c>EINTR</c> even with <c>SA_RESTART</c>, and
+        /// whoever calls it again waits for another. .NET's own signals, by which it stops threads for its garbage collector, are no reason for that: they
+        /// wait until the call is done, for which the collector need not. What ends a wait for the program still comes (<see cref="TryInterrupt"/>).
         /// </remarks>
         public static int Open(string path, int flags, int permissions)
         {
@@ -98,9 +98,14 @@ internal static unsafe partial class HostKernel
 
             uint before, blocked = ~SignalsThatInterrupt;
             _ = pthread_sigmask(Block, &blocked, &before);
-            int result = open(path, flags, 0, 0, 0, 0, 0, 0, permissions);
-            _ = pthread_sigmask(Set, &before, null);
-            return result;
+            try
+            {
+                return open(path, flags, 0, 0, 0, 0, 0, 0, permissions);
+            }
+            finally
+            {
+                _ = pthread_sigmask(Set, &before, null);
+            }
         }
 
         // Those from SIGILL (4) to SIGSYS (12) but for SIGKILL: they are of faults, and SIGEMT (7) is what the host itself interrupts by
