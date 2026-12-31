@@ -119,7 +119,7 @@ internal sealed partial class ModuleCompiler
 
         if (types.Constants.Count > 0)
         {
-            // (not in Exports: whoever reads one does not start the library)
+            // (not in Exports: `using static` of this class brings the constants alone)
             Writer.DefineType(_namespace, "Constants", StaticClass, ObjectType).Fields.AddRange(
                 types.Constants.Select(static constant => Literal(constant.Key, SigOfConstant(constant.Value.Value), constant.Value.Value)));
         }
@@ -268,8 +268,8 @@ internal sealed partial class ModuleCompiler
 
     /// <summary>
     /// Finds the exports that the description has, and looks at whether it says the same of each as the program. What the two
-    /// can disagree about is the number of the arguments, the width of integers, and what is a pointer, an integer or a floating-point
-    /// number: the IR has no more of a type than that.
+    /// can disagree about is the number of the arguments, the width of integers, what is a pointer, an integer or a floating-point
+    /// number, and the size of a variable: the IR has no more of a type than that.
     /// </summary>
     private void FindTypedExports()
     {
@@ -302,17 +302,26 @@ internal sealed partial class ModuleCompiler
             _typedExports.Add(export.Name, function);
         }
 
+        foreach (var export in Program.AddressExports)
+        {
+            if (!Options.Untyped.Contains(export.Name) && types.Variables.TryGetValue(export.Name, out var type) && !HasSizeOf(export, type))
+            {
+                disagreements.Add(
+                    $"the header and the compiled code disagree about '{export.Name}':\n  it is {type} ({types.SizeOf(type)} bytes) in {types.Name}, and has {export.Size} bytes in the program");
+            }
+        }
+
         if (disagreements.Count > 0)
         {
             const int Told = 10;
             var text = new StringBuilder().AppendJoin('\n', disagreements.Take(Told));
             if (disagreements.Count > Told)
             {
-                text.Append($"\nand about {disagreements.Count - Told} more functions");
+                text.Append($"\nand about {disagreements.Count - Told} more");
             }
 
             throw new CompileException(
-                text.Append("\n  note: the header may have been read with other options than the program was compiled with (-D, -I). A function named by --untyped keeps the types that the program has").ToString());
+                text.Append("\n  note: the header may have been read with other options than the program was compiled with (-D, -I). What --untyped names keeps the types that the program has").ToString());
         }
     }
 
@@ -321,6 +330,17 @@ internal sealed partial class ModuleCompiler
         IsStructure(function.Returns) || function.Parameters.Any(parameter => IsStructure(parameter.Type));
 
     private bool IsStructure(CType type) => type is CType.Named { Name: var name } && Options.Types!.Types[name] is DescribedRecord;
+
+    /// <summary>Whether a variable of the program has as many bytes as one of its type, which is all that the program says of it.</summary>
+    private bool HasSizeOf(AddressExport export, CType type)
+    {
+        // (the header need not say how large it is: extern struct hidden instance;)
+        long size = Options.Types!.SizeOf(type);
+        return export.Size is not { } compiled || size == 0 || compiled == size ||
+
+            // The array without a length at the end of a structure has its elements after the structure
+            (compiled > size && type is CType.Named);
+    }
 
     /// <summary>What the description says of a function that the function of the program is not, or null if they agree.</summary>
     private string? DisagreementOf(DescribedFunction function, FunctionType compiled)

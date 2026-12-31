@@ -3,6 +3,7 @@ using System.Runtime.CompilerServices;
 using Rilica.Compiler.Types;
 using Rilica.Linker;
 using Rilica.Runtime;
+using Rilica.TestSupport;
 using static Rilica.Compiler.Tests.TypedLibrary;
 
 namespace Rilica.Compiler.Tests;
@@ -225,6 +226,34 @@ public sealed class DescribedTypeTests
         Assert.Equal(
             "b 6 10 4",
             Use(program, "*Exports.verbose() = 4; return $\"{(char)*Exports.names()[1]} {Exports.pairs()[1][0].b} {Exports.one()->b} {Exports.f()}\";"));
+    }
+
+    [Theory]
+    [InlineData("long v = 1;", "i32", "it is i32 (4 bytes) in lib.types.json, and has 8 bytes in the program")]
+    [InlineData("int v[3] = { 1 };", "i32[4]", "it is i32[4] (16 bytes) in lib.types.json, and has 12 bytes in the program")]
+    [InlineData("short v = 1;", "s", "it is s (4 bytes) in lib.types.json, and has 2 bytes in the program")]
+    [InlineData("struct { int count; int data[]; } v = { 2, { 3, 4 } };", "s", null)]
+    [InlineData("int v[3] = { 1 };", "o", null)]
+    public void AVariableOfAnotherSizeStopsTheCompilation(string source, string type, string? message)
+    {
+        string items =
+            $$"""
+            "variables": { "v": "{{type}}" },
+            "types": { "s": { "kind": "struct", "size": 4, "align": 4, "fields": [{ "name": "count", "offset": 0, "type": "i32" }] }, "o": { "kind": "opaque" } }
+            """;
+        if (message is null)
+        {
+            using var program = Export();
+            Assert.EndsWith("* v()", SignatureOf(program, "v"));
+        }
+        else
+        {
+            Assert.StartsWith($"the header and the compiled code disagree about 'v':\n  {message}\n  note: ", Assert.Throws<CompileException>(() => Export()).Message);
+            using var program = Export(static options => options.Untyped.Add("v"));
+            Assert.Equal("Void* v()", SignatureOf(program, "v"));
+        }
+
+        CompiledProgram Export(Action<CompilerOptions>? compile = null) => Build(source, items, compile, link: static options => options.Exports.Add("v"));
     }
 
     [Fact]
