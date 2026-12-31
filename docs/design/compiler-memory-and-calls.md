@@ -53,6 +53,10 @@ accesses of more than one byte therefore have the prefix `unaligned. 1`, with wh
 barrier (`dmb`). On x64, the prefix changes nothing. Floating-point accesses need it too: without it, optimized code has
 `ldr` and `str`, but tier-0 code has `ldapr` or `stlr`.
 
+Accesses of other sizes, such as those of `__int128` and `long double`, are calls of helpers that access one part after
+the other. A read barrier follows such a load and a write barrier precedes such a store. Without them, the JIT inlines
+the helper and moves the load out of a loop that waits for the value to change.
+
 On an Apple M4, the second instruction makes no measurable difference: with the prefix on every volatile access, Lua
 took 1.003 of its previous time and Mbed TLS 1.005, and the position of the code in memory changes as much. Other Arm64
 processors have not been measured. Checking the address at run time and choosing between the two was slower: LZO
