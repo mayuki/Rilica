@@ -567,6 +567,9 @@ current thread, and `LinuxSyscallHost.Run` returning the exit code.
 
   (`readlink` on a Windows-style path returns the Linux-style path as if it were a symlink, because `realpath` walks
   from `/` to `/` and would otherwise treat the entire string as a single component.)
+- **`HOME` on Windows** defaults to the value of `USERPROFILE`, because Windows does not set it and Linux programs look
+  for their settings there. This applies to standalone executables, self-starting libraries, and, by default, hosted
+  programs.
 - **Invalid Windows filenames** are rejected regardless of caller: alternate data streams (`file.txt:stream`),
   drive-relative paths (`C:file.txt`), drives outside the root, names containing `<>"|?*` or control characters, and
   names consisting only of dots and spaces.
