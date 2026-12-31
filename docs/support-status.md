@@ -33,7 +33,7 @@ this was found](#how-this-was-found) describes how to repeat that.
 | Starting programs (`posix_spawn`, `execve`) | Partly | Windows |
 | `fork` | Not planned | |
 | `dlopen` | No | |
-| Terminal settings (`tcgetattr`) | Partly | Windows and Intel macOS: programs cannot read raw keypresses |
+| Terminal settings (`tcgetattr`) | Partly | Intel macOS: programs cannot read raw keypresses |
 | Targets | | Only `wasm32-*`, `wasm64-*`, and `aarch64-*-linux-*`; any other target is an immediate error |
 
 ## How one finds out
@@ -196,7 +196,7 @@ other 152 return `ENOSYS`; each one was called to check.
 
 | Group | Calls | Limits |
 |---|---|---|
-| Files | `openat`, `close`, `read`, `write`, `readv`, `writev`, `pread64`, `pwrite64`, `preadv`, `pwritev`, `preadv2`, `pwritev2`, `lseek`, `sendfile`, `copy_file_range`, `ftruncate`, `truncate`, `fallocate`, `fsync`, `fdatasync`, `sync_file_range`, `sync`, `syncfs`, `fadvise64`, `readahead`, `memfd_create`, `dup`, `dup3`, `fcntl`, `flock`, `ioctl` | `ioctl` supports what [terminals](design/linux-syscalls.md#terminals) (on Linux and Arm64 macOS; on Windows only the window size) and sockets need. `preadv2` and `pwritev2` accept no flags (`EOPNOTSUPP`) |
+| Files | `openat`, `close`, `read`, `write`, `readv`, `writev`, `pread64`, `pwrite64`, `preadv`, `pwritev`, `preadv2`, `pwritev2`, `lseek`, `sendfile`, `copy_file_range`, `ftruncate`, `truncate`, `fallocate`, `fsync`, `fdatasync`, `sync_file_range`, `sync`, `syncfs`, `fadvise64`, `readahead`, `memfd_create`, `dup`, `dup3`, `fcntl`, `flock`, `ioctl` | `ioctl` supports what [terminals](design/linux-syscalls.md#terminals) (not on Intel macOS) and sockets need. `preadv2` and `pwritev2` accept no flags (`EOPNOTSUPP`) |
 | Paths | `newfstatat`, `fstat`, `faccessat`, `mkdirat`, `unlinkat`, `renameat`, `renameat2`, `linkat`, `symlinkat`, `readlinkat`, `mknodat`, `getdents64`, `getcwd`, `chdir`, `fchdir`, `statfs`, `fstatfs`, `fchmod`, `fchmodat`, `fchmodat2`, `fchown`, `fchownat`, `umask`, `utimensat` | `mknodat` creates pipes (`mkfifo`) and empty files; devices and sockets return `EPERM`. Files whose names are [not valid UTF-8](design/compiler-packaging.md#a-program-that-starts-by-itself) cannot be opened |
 | Extended attributes | `getxattr` and the 11 others | Always `ENOTSUP`, as on a file system without them |
 | Memory | `mmap`, `munmap`, `mprotect`, `madvise`, `msync`, `brk`, `mremap`, `shmget`, `shmat`, `shmctl`, `shmdt` | `MAP_FIXED` is refused (`ENOTSUP`), and so is every `mremap` (`ENOMEM`); C libraries copy instead. `mprotect` only affects mapped files and shared pages |
@@ -204,7 +204,7 @@ other 152 return `ENOSYS`; each one was called to check.
 | Watching files | `inotify_init1`, `inotify_add_watch`, `inotify_rm_watch` | Only on Linux |
 | Pipes and sockets | `pipe2`, `socket`, `socketpair`, `bind`, `listen`, `accept`, `accept4`, `connect`, `getsockname`, `getpeername`, `sendto`, `recvfrom`, `sendmsg`, `recvmsg`, `recvmmsg`, `setsockopt`, `getsockopt`, `shutdown` | Descriptors cannot be sent through a socket (`SCM_RIGHTS`). Unknown options are refused |
 | Signals | `rt_sigaction`, `rt_sigprocmask`, `rt_sigpending`, `rt_sigsuspend`, `rt_sigtimedwait`, `rt_sigqueueinfo`, `sigaltstack`, `kill`, `tkill`, `tgkill`, `setitimer`, `getitimer` | [Signals that the program sends itself](design/linux-syscalls.md#signals) and, in standalone executables, [signals from other processes](design/linux-syscalls.md#signals-of-other-processes), which depend on the [OS](#by-system). The only timer is `ITIMER_REAL` |
-| Processes | `execve`, `execveat`, `wait4`, `waitid`, `getpid`, `getppid`, `getpgid`, `getsid`, `exit`, `exit_group`; `posix_spawn` through a call number of the host's own | [Not on Windows](design/linux-syscalls.md#other-programs). `execveat` only with `AT_EMPTY_PATH` |
+| Processes | `execve`, `execveat`, `wait4`, `waitid`, `getpid`, `getppid`, `getpgid`, `getsid`, `exit`, `exit_group`; `posix_spawn` through a call number of the host's own | [Starting and waiting for programs](design/linux-syscalls.md#other-programs) does not work on Windows, and `getpgid` and `getsid` know only the program itself there. `execveat` only with `AT_EMPTY_PATH` |
 | Users | `getuid`, `geteuid`, `getgid`, `getegid`, `getresuid`, `getresgid`, `getgroups` | |
 | Limits and usage | `prlimit64`, `getrusage`, `times`, `sysinfo` | Only the number of descriptors and the size of core files can be changed. Other limits accept their current value, otherwise `EPERM` |
 | Scheduling | `getpriority`, `setpriority`, `sched_getscheduler`, `sched_setscheduler`, `sched_getparam`, `sched_setparam`, `sched_get_priority_max`, `sched_get_priority_min`, `sched_rr_get_interval`, `sched_getaffinity`, `getcpu`, `sched_yield`, `membarrier` | [What the OS supports](#by-system). musl uses `sched_setscheduler` and related calls for threads (`pthread_setschedparam`); its functions of those names always fail, on Linux too |
@@ -248,8 +248,8 @@ one of each family.
 | Feature | Linux x64, Arm64 | macOS Arm64 | macOS x64 | Windows |
 |---|---|---|---|---|
 | Starting other programs | Yes | Yes | No | No: `ENOSYS` |
-| [Signals from other processes](design/linux-syscalls.md#signals-of-other-processes), in standalone executables | Yes | Yes, except `SIGUSR1` | No | Console events only: Ctrl+C (`SIGINT`), Ctrl+Break (`SIGQUIT`), closing the window (`SIGHUP`), shutdown (`SIGTERM`) |
-| [Terminal settings](design/linux-syscalls.md#terminals) (`tcgetattr`, `tcsetattr`), `/dev/tty` | Yes | Yes | No | No; only the window size |
+| [Signals from other processes](design/linux-syscalls.md#signals-of-other-processes), in standalone executables | Yes | Yes, except `SIGUSR1` | No | Console events only: Ctrl+C (`SIGINT`), Ctrl+Break (`SIGQUIT`), closing the window (`SIGHUP`), shutdown (`SIGTERM`), and [window resizes](design/linux-syscalls.md#the-windows-console) (`SIGWINCH`) |
+| [Terminal settings](design/linux-syscalls.md#terminals) (`tcgetattr`, `tcsetattr`), `/dev/tty` | Yes | Yes | No | [Yes](design/linux-syscalls.md#the-windows-console), without job control |
 | Creating pseudo-terminals (`openpty`) | Yes | No: `ENOTTY` | No | No |
 | [File-backed mappings](design/linux-syscalls.md#memory) (`mmap` of a descriptor), and file locks between processes | Yes | Yes | No: mapping a file fails (`ENODEV`), and with it SQLite's `PRAGMA journal_mode=WAL` fails with an I/O error. Every requested lock is granted, which is safe only while no other process has the file open | Yes; file-backed mappings only in host-addressed programs |
 | [Named semaphores and shared memory](design/linux-syscalls.md#memory) (`sem_open`, `shm_open`) | Yes; semaphores only within the process | The same | No: `ENOENT` | The same as Linux, but only in host-addressed programs |
@@ -288,7 +288,6 @@ Nothing reports these differences, neither at compile time nor at run time.
 | `mprotect` of memory without a file | Returns 0 without changing the memory. Guard pages do not guard | On purpose ([why](design/linux-syscalls.md#memory)) |
 | A handler for `SIGSEGV` | Accepted but never called: an access near null ends the program with a .NET exception | |
 | A handler for `SIGILL`, `SIGTRAP`, `SIGABRT`, `SIGBUS`, `SIGFPE`, `SIGSEGV`, `SIGPIPE`, `SIGSTKFLT`, real-time signals, or (on macOS) `SIGUSR1`, when another process sends the signal | Accepted but never called: .NET or the host needs the signal | Handlers do run for these signals when the program sends them to itself. [Signals of other processes](design/linux-syscalls.md#signals-of-other-processes) lists the other differences |
-| A handler for `SIGWINCH` on Windows | Accepted but never called: Windows does not report console resizes | |
 | A handler for any signal from another process on Intel macOS | Accepted but never called: `kill` and Ctrl+C terminate the process | |
 | `__builtin_return_address(0)` | Returns 0 | |
 | A program that generates machine code (`mmap` with `PROT_EXEC`) | The pages exist, but the first call into them traps | Disable the program's JIT, for example PCRE2's |
@@ -371,8 +370,8 @@ Nothing here is decided. The order follows the counts above and the estimated ef
    measurable time in realistic programs, and up to 9% (JIT) or 35% (Native AOT) in small loops around a call that may
    throw.
 2. **Terminal settings** (`tcgetattr`, `tcsetattr`), which programs need to read keys as they are pressed. They work now
-   on Linux and Arm64 macOS ([how](design/linux-syscalls.md#terminals)). Windows, whose console exposes them differently,
-   and Intel macOS are still missing.
+   on Linux, Arm64 macOS ([how](design/linux-syscalls.md#terminals)), and Windows
+   ([how](design/linux-syscalls.md#the-windows-console)). Intel macOS is still missing.
 3. **`dlopen` of modules that were compiled with the program**: a module in the same assembly, found by its name. This
    is enough for PostgreSQL's and Valkey's modules. Separately compiled modules are a larger question: their functions,
    their memory, and the symbols that they share with the program.

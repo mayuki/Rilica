@@ -26,6 +26,39 @@ public sealed class WatchedInputTests
         Assert.True(ConsoleInput.IsEnough([Key('\0'), Key('q')], givesLines: false));
     }
 
+    /// <summary>A key types what it does on a terminal.</summary>
+    [Theory]
+    [InlineData(0x41, 'a', 0, "61")]
+    [InlineData(0x43, '\x3', 8, "3")]
+    [InlineData(0x10, '\0', 0x10, null)]       // Shift
+    [InlineData(0x26, '\0', 0, null)]          // an arrow, by which a console that was not told to type sequences types nothing
+    [InlineData(8, '\b', 0, "7f")]             // Backspace
+    [InlineData(8, '\x7f', 8, "8")]            // and with Ctrl
+    [InlineData(0x48, '\b', 8, "8")]           // Ctrl+H
+    [InlineData(0x20, '\0', 8, "0")]           // Ctrl+Space
+    [InlineData(0x32, '\0', 8, "0")]           // Ctrl+2
+    [InlineData(0x32, '\0', 9, null)]          // AltGr+2, where that has no character
+    [InlineData(0, '\x1b', 0, "1b")]           // one of a sequence
+    public void AKeyTypesWhatItDoesOnATerminal(int key, char character, int state, string? typed)
+    {
+        var down = Key(character) with { VirtualKey = (ushort)key, State = (uint)state };
+        Assert.Equal(typed, ConsoleInput.CharacterOf(down, out int count) is { } one ? $"{(int)one:x}" : null);
+        Assert.Equal(1, count);
+        Assert.Null(ConsoleInput.CharacterOf(down with { IsDown = 0 }, out _));
+
+        ConsoleInput.CharacterOf(down with { Count = 3 }, out count);
+        Assert.Equal(3, count);
+    }
+
+    [Fact]
+    public void ACharacterThatNoKeyHasIsThereOnceAltGoesUp()
+    {
+        const ushort Alt = 0x12;
+        Assert.Null(ConsoleInput.CharacterOf(Key('\0') with { VirtualKey = Alt }, out _));
+        Assert.Equal('\ud83d', ConsoleInput.CharacterOf(Key('\ud83d', isDown: false) with { VirtualKey = Alt }, out _));
+        Assert.Null(ConsoleInput.CharacterOf(new() { Kind = 16, IsDown = 1, Character = 'x' }, out _));
+    }
+
     [Fact]
     public void AnEventIsAsWindowsHasIt()
     {

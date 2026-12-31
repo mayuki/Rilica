@@ -42,7 +42,7 @@ internal static unsafe partial class StandardStreams
             nint handle = HandleOf(number);
             if (IsConsole(handle))
             {
-                return OpenConsoleOutput(handle, HostProcess.IsTheProgram ? ProgramConsoles.Escapes : null);
+                return OpenConsoleOutput(handle);
             }
 
             // (a file is never closed at the other end, and .NET's stream is as good for it, or for nothing at all)
@@ -55,6 +55,9 @@ internal static unsafe partial class StandardStreams
         return number == 1 ? Console.OpenStandardOutput() : Console.OpenStandardError();
     }
 
+    /// <summary>What a program writes to a console, which understands escape sequences where the program is all of the process.</summary>
+    public static ConsoleStream OpenConsoleOutput(nint handle) => OpenConsoleOutput(handle, HostProcess.IsTheProgram ? ProgramConsoles.Escapes : null);
+
     /// <param name="escapes">What has the console understand escape sequences, or null to leave it as it is.</param>
     internal static ConsoleStream OpenConsoleOutput(nint handle, ConsoleEscapes? escapes) => new(null, characters =>
     {
@@ -66,16 +69,29 @@ internal static unsafe partial class StandardStreams
         static console => GetConsoleMode(console, out uint mode) ? mode : null,
         static (console, mode) => SetConsoleMode(console, mode));
 
+    /// <summary>
+    /// Has the consoles be put back when a program ends that is all of its process. This is said before the program runs: a later word
+    /// would come before what the program itself does about Ctrl+C.
+    /// </summary>
+    public static void WatchEnd() => _ = ProgramConsoles.Escapes;
+
+    /// <summary>Has something else be put back at that end.</summary>
+    public static void PutBackAtEnd(Action putBack) => ProgramConsoles.PutBack += putBack;
+
     /// <summary>The consoles of a program that is all of its process, which are put back whichever way that ends but by force.</summary>
     private static class ProgramConsoles
     {
         public static readonly ConsoleEscapes Escapes = Begin();
 
+        /// <summary>What is done at the end besides.</summary>
+        public static event Action? PutBack;
+
         private static ConsoleEscapes Begin()
         {
             var escapes = MakeEscapes();
-            AppDomain.CurrentDomain.ProcessExit += (_, _) => escapes.PutBack();
-            AppDomain.CurrentDomain.UnhandledException += (_, _) => escapes.PutBack();
+            PutBack += escapes.PutBack;
+            AppDomain.CurrentDomain.ProcessExit += static (_, _) => PutBack?.Invoke();
+            AppDomain.CurrentDomain.UnhandledException += static (_, _) => PutBack?.Invoke();
 
             // Ctrl+C ends a process without a word to .NET. The handler that was registered last is called first, and the
             // next one only where that did nothing. This one is there before the program runs: when it is called, no other
@@ -88,7 +104,7 @@ internal static unsafe partial class StandardStreams
         [UnmanagedCallersOnly]
         private static int EndByControl(uint kind)
         {
-            Escapes.PutBack();
+            PutBack?.Invoke();
             return 0;
         }
     }
@@ -161,7 +177,7 @@ internal static unsafe partial class StandardStreams
         }
     }
 
-    private static IOException LastError()
+    internal static IOException LastError()
     {
         // (to ask for the message takes the last error away)
         int error = Marshal.GetHRForLastWin32Error();

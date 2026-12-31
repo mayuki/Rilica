@@ -11,7 +11,29 @@ internals, see [design.md](design.md); for supported features and limitations, s
 
 ## Prerequisites
 
-Build the AArch64 musl bitcode sysroot once (and add LLVM `libc++` / `libc++abi` if compiling C++):
+### Installing `rilica` as a .NET tool
+
+The tool contains the musl sysroot (without libc++), so it works without the repository. It is not on nuget.org:
+`eng/package/pack.sh` writes its packages to `artifacts/packages`.
+
+- **Systems:** x64 Linux with glibc 2.38 or later, such as Ubuntu 24.04 and Debian 13. Ubuntu 22.04, Debian 12, and
+  Alpine cannot run it.
+- **Required software:** clang 18 to 22, the .NET 10 SDK or later (the runtime is enough to run the compiled programs),
+  and one of these for LLVM:
+  - Ubuntu 24.04 and Debian 13: `apt-get install libz3-4 libxml2 libedit2`.
+  - Systems with `libxml2.so.16` instead of `libxml2.so.2`, such as Ubuntu 26.04: `apt-get install libllvm22`. The tool
+    uses the system's LLVM 22 whenever it is installed.
+
+```sh
+eng/package/pack.sh
+dotnet tool install Rilica --version 0.1.0 --source artifacts/packages --tool-path "$HOME/rilica"
+export PATH="$HOME/rilica:$PATH"
+```
+
+### Building the sysroot in the repository
+
+If you use `rilica` from the repository instead, build the AArch64 musl bitcode sysroot once (and add LLVM `libc++` /
+`libc++abi` if compiling C++):
 
 ```sh
 eng/musl/build.sh
@@ -21,10 +43,12 @@ eng/musl/build.sh
 eng/libcxx/build.sh
 ```
 
+### Compiling to bitcode
+
 Compile source files to LLVM bitcode for `aarch64-unknown-linux-musl`:
 
 ```sh
-MUSL=artifacts/musl-sysroot/aarch64
+MUSL=artifacts/musl-sysroot/aarch64    # with the .NET tool: MUSL="$(rilica sysroot)"
 
 # C
 clang --target=aarch64-unknown-linux-musl -nostdinc -isystem "$MUSL/include" \
@@ -321,7 +345,19 @@ constraints.
 
 ## Calling libraries from C#
 
-Compile a C/C++/Rust library without `main` against `crt1-reactor.o` and `libc.a`:
+`rilica library` turns a C library (`.a` archives or objects) into one DLL and makes the functions you name public:
+
+```sh
+clang --target=aarch64-unknown-linux-musl --sysroot="$(rilica sysroot)" -flto=full -O2 -c compress.c
+llvm-ar rcs libcompress.a compress.o
+
+rilica library libcompress.a --list                          # the functions that can be made public
+rilica library libcompress.a --export compress -o Library.dll
+```
+
+It links `crt1-reactor.o` and `libc.a` from the [sysroot](#where-the-sysroot-is-found) and sets the options for a
+library that C# calls. `-flto=full` makes clang write LLVM bitcode; `--list` does not show functions of machine code. See
+[`rilica library`](#rilica-library) for all options. Pass `-v` to see the equivalent `rilica compile` command, which you need for other languages and options:
 
 ```sh
 rilica compile lib.bc "$MUSL/lib/crt1-reactor.o" "$MUSL/lib/libc.a" \
@@ -346,11 +382,11 @@ static unsafe long Compress(ReadOnlySpan<byte> input, Span<byte> output)
 - **Initialization:** `--start` makes the first call run `_initialize` automatically.
 - **Freestanding libraries** (no libc): `rilica compile sum.bc --export sum --address-model host -o Sum.dll`.
 - **Static link vs. shared host:** `--static-link` puts the used parts of `Rilica.Runtime` and `Rilica.LinuxSyscalls`
-  into one self-contained DLL (Native AOT compatible). Omit it to share one copy of both across multiple libraries
-  ([One assembly with all that it uses](design/compiler-packaging.md#one-assembly-with-all-that-it-uses)).
+  into one self-contained DLL (Native AOT compatible). With `rilica compile`, omit it to share one copy of both across
+  multiple libraries ([One assembly with all that it uses](design/compiler-packaging.md#one-assembly-with-all-that-it-uses)).
 - **Customizing the default host:** Set `LinuxSyscallHost.Default` before the first export call to change I/O or the
   files that the library sees. Under `--static-link`, keep the type accessible with
-  `--public-type Rilica.LinuxSyscalls.LinuxSyscallHost` (and any exception types you want to catch, e.g.
+  `rilica compile --public-type Rilica.LinuxSyscalls.LinuxSyscallHost` (and any exception types you want to catch, e.g.
   `Rilica.Runtime.TrapException`).
 
 [samples/ZlibFromCSharp](../samples/ZlibFromCSharp) is a complete example: zlib 1.3.1 behind safe `Span` APIs.
@@ -382,7 +418,8 @@ fixed (int* p = values)
   them with `NativeMemory.Free`, and the library can `free` blocks from `NativeMemory.Alloc`.
 - **Aligned blocks are different** (`aligned_alloc`, `memalign`, and `posix_memalign` for more than 16 bytes). Return
   them to the library's own `free` (`--export free`), and never pass it a block from `NativeMemory.AlignedAlloc`.
-- Link `"$MUSL/lib/malloc-musl.o"` to use musl's allocator instead of .NET's.
+- To use musl's allocator instead of .NET's, pass `--malloc musl` to `rilica library`, or link
+  `"$MUSL/lib/malloc-musl.o"` with `rilica compile`.
 
 See [A `malloc` that is .NET's](design/linux-syscalls.md#a-malloc-that-is-nets) for details and measurements.
 
@@ -530,15 +567,64 @@ wasi_snapshot_preview1=Rilica.Wasi.WasiSnapshotPreview1,Rilica.Wasi` instead of 
 | | `--debug none\|portable\|embedded` | Show C source files and lines in .NET stack traces: write a `.pdb` file or embed it (compile with `clang -g`; `--debug-inlined caller\|callee`). |
 | | `-v, --verbose` | Print compilation progress logs. |
 
+### `rilica library`
+
+`rilica library INPUT... -o NAME.dll` makes a class library from archives and objects of LLVM bitcode or AArch64 machine
+code. Name at least one function, or use `--list`.
+
+| Option | Summary |
+|---|---|
+| `--export FUNCTION` | Make a function public as `<namespace>.Exports.FUNCTION` (repeatable). |
+| `--export-file FILE` | Read function names from a file, one per line (repeatable). `#` begins a comment. |
+| `--export-pattern GLOB` | Make every function public that `--list` prints and that matches (`*`, `?`, `[a-z]`; repeatable). |
+| `--list` | Print the functions that the inputs define for other files, and write nothing. `-v` adds the file of each function. |
+| `--namespace NAME` | Namespace of the generated types. |
+| `--sysroot DIR` | The C library to link ([default](#where-the-sysroot-is-found)). |
+| `--whole-archive` | Link every member of the archives, not only those that the public functions need. |
+| `--malloc host\|musl` | Back `malloc` with .NET's `NativeMemory` (default) or use musl's allocator. |
+| `--lto`, `--debug none\|portable\|embedded` | As for `rilica compile`. |
+| `-v, --verbose` | Print progress logs and the equivalent `rilica compile` command. |
+
+- **Listed functions:** `--list` omits functions that are `static`, hidden (`-fvisibility=hidden`), inline, or machine
+  code, and names that C# cannot write (`foo.bar`). `--export` accepts hidden functions, and machine code that the
+  library's C code declares and uses. For a variable, it makes a method that returns the variable's address.
+- **Functions defined twice:** as in other linkers, the first archive that defines a function supplies it. If it is hidden
+  there, `--list` omits it.
+- **Namespace:** the default is the file name without `.dll` (`My.Lib.dll` → `My.Lib`). If that is not a valid
+  C# namespace, each character that a C# name cannot contain, including `.`, becomes `_`, and a name that starts with a
+  digit gets a `_` in front (`lua5.4.dll` → `lua5_4`, `7z.dll` → `_7z`).
+- **The command that `-v` prints** makes the same assembly, unless it contains `--whole-archive`: `rilica compile` links
+  these archives before all other files, which can select another definition of a weak function.
+
+### Where the sysroot is found
+
+`rilica library` and `rilica sysroot` use the first of these:
+
+1. `--sysroot DIR`
+2. The environment variable `RILICA_MUSL_SYSROOT`
+3. The sysroot in the [.NET tool](#installing-rilica-as-a-net-tool)
+4. `artifacts/musl-sysroot/aarch64` of the repository that `rilica` was built in (written by `eng/musl/build.sh`)
+
+`rilica sysroot` prints the directory, so that clang can use it: `clang --sysroot="$(rilica sysroot)"`. With `-v` it also
+prints, on standard error, which musl and clang the sysroot was built from.
+
+If a GCC for AArch64 Linux is installed (`gcc-aarch64-linux-gnu`), some versions of clang, such as 18, take its headers
+before those of the sysroot. `--gcc-toolchain="$(rilica sysroot)"` prevents that.
+
+Both commands reject a sysroot in two cases:
+
+- Its interface version differs from that of `rilica`: run the `eng/musl/build.sh` of the same version of Rilica.
+- Its clang is newer than Rilica's LLVM: set `RILICA_CLANG` to an older clang and run the script again.
+
 ### Archive indexes
 
 When building many programs against the same library, run `rilica index path/to/lib.a` once. For musl,
 `eng/musl/build.sh --index` runs this step after creating `libc.a`. Set `RILICA` to the path of the CLI executable
 if it is outside your `PATH`. The ordinary sysroot build still works without the CLI.
 
-Keep the generated `lib.a.rilica-index` next to the archive. Use the same `rilica compile` command as before.
-The compiler reads the archive bytes, checks the index against them, and parses only selected bitcode members.
-Use `-v` to see the member count. Compilation never creates or refreshes indexes. Regenerate them when you
+Keep the generated `lib.a.rilica-index` next to the archive. Use the same `rilica compile` or `rilica library`
+command as before. The compiler reads the archive bytes, checks the index against them, and parses only selected bitcode
+members. Use `-v` to see the member count. Compilation never creates or refreshes indexes. Regenerate them when you
 replace an archive or change tool versions.
 
 Treat the index as a build input with the same trust requirements as the archive. Checksums detect stale or
@@ -550,6 +636,7 @@ Indexing supports regular archives containing only AArch64 Linux bitcode. Thin a
 
 ### Other subcommands
 
+- `rilica sysroot` — Print [the directory of the sysroot](#where-the-sysroot-is-found).
 - `rilica index <archive>` — Write an [archive index](#archive-indexes) next to an AArch64 Linux bitcode archive.
 - `rilica inspect <inputs...>` — Summarize IR instruction and feature counts in bitcode/archives.
 - `rilica ld ...` — `wasm-ld`-compatible linker entry point (used by Kbuild for kernel builds; see [kernel.md](kernel.md)).
