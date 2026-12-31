@@ -14,7 +14,7 @@ public sealed partial class LinuxSyscallHost
 {
     private const int CurrentDirectoryDescriptor = -100;
     private const long OpenAccessMode = 3, OpenWriteOnly = 1, OpenReadWrite = 2, OpenCreate = 0x40, OpenExclusive = 0x80,
-        OpenTruncate = 0x200, OpenAppend = 0x400, OpenDirectory = 0x4000, OpenNoFollow = 0x8000, OpenCloseOnExecute = 0x80000;
+        OpenNoTerminal = 0x100, OpenTruncate = 0x200, OpenAppend = 0x400, OpenDirectory = 0x4000, OpenNoFollow = 0x8000, OpenCloseOnExecute = 0x80000;
 
     private const int ModeFifo = 0x1000, ModeCharacterDevice = 0x2000, ModeDirectory = 0x4000, ModeRegularFile = 0x8000,
         ModeSymbolicLink = 0xa000, ModeKind = 0xf000;
@@ -77,26 +77,60 @@ public sealed partial class LinuxSyscallHost
         /// <summary>By what the program reads and writes the stream of an application that it runs in, or null for the stream itself.</summary>
         public StreamChannel? Channel { get; init; }
 
-        /// <summary>The system's descriptor, where that is read and not the stream: a signal ends a wait for it.</summary>
+        /// <summary>
+        /// The system's descriptor, where that is used and not the stream: a signal ends a wait for it. A terminal has it whichever
+        /// stream it is, and is most often open for both ways: a program that shows page by page reads the keys from its standard error.
+        /// </summary>
         public SafeFileHandle? Handle { get; init; }
 
-        /// <summary>Whether the program would not wait for something to read. (The process's own is not changed, which other code reads too.)</summary>
+        /// <summary>Whether it is of the console of Windows that the process is in, which is open for both ways like any terminal.</summary>
+        public bool IsConsole { get; init; }
+
+        public bool CanRead => IsConsole || (IsTerminal && Handle is not null ? Access != FileAccess.Write : Stream.CanRead);
+        public bool CanWrite => IsConsole || (IsTerminal && Handle is not null ? Access != FileAccess.Read : Stream.CanWrite);
+
+        /// <summary>What the process may do with a terminal of its own.</summary>
+        private FileAccess Access => _access ??= HostKernel.GetAccess(Handle!);
+
+        private FileAccess? _access;
+
+        /// <summary>
+        /// Whether the program would not wait for something to read. (The process's own is not changed, which other code and other
+        /// processes read too.)
+        /// </summary>
         public bool IsNonBlocking
         {
             get => Channel?.IsNonBlocking ?? field;
             set
             {
+                if (value && IsTerminal && Handle is not null)
+                {
+                    _impatient ??= HostKernel.OpenImpatiently(Handle);
+                }
+
                 field = value;
                 Channel?.IsNonBlocking = value;
             }
         }
+
+        /// <summary>
+        /// The terminal by a descriptor of its own that does not wait, for as long as the program would not, or null: only the system knows
+        /// what a terminal has for who does not wait, and whether it stands still.
+        /// </summary>
+        public SafeFileHandle? Impatient => IsNonBlocking ? _impatient : null;
+
+        private SafeFileHandle? _impatient;
 
         /// <summary>Whether the program has closed it. With the lock of the channel, which alone asks for it.</summary>
         public bool IsClosed { get; set; }
 
         public override bool StaysOpen => true;
 
-        public override void Dispose() => Channel?.Close(this);
+        public override void Dispose()
+        {
+            Channel?.Close(this);
+            _impatient?.Dispose();
+        }
     }
 
     /// <summary>A file. Its place, and whether it is written behind its end, are the system's to keep, for all that have it open.</summary>
@@ -261,7 +295,21 @@ public sealed partial class LinuxSyscallHost
     /// <summary>Whether the program has the files of Windows as they are, and not those under a directory.</summary>
     private bool HasDrives => _root == WindowsPaths.Root;
 
+    /// <summary>
+    /// Whether <c>/dev/shm</c>, by which C libraries have memory with a name, is a directory of the host's own
+    /// (<see cref="HostKernel.MakeDirectoryOfNamedMemory"/>) where the program has all files: macOS has none. Windows has none either,
+    /// and there it always is.
+    /// </summary>
+    internal bool HasOwnNamedMemory { get; set; } = OperatingSystem.IsMacOS() && HostKernel.HasStatus;
+
+    private bool IsOfNamedMemory(string[] parts) =>
+        parts is [WindowsPaths.Devices, WindowsPaths.NamedMemory, ..] && (HasDrives || (HasOwnNamedMemory && _root == FileSystemRoot));
+
+    /// <summary>Whether a directory is not the program's to remove or to rename: its root, and what Linux has mounted.</summary>
+    private bool IsMounted(string[] parts) => parts.Length == 0 || (parts.Length == 2 && IsOfNamedMemory(parts));
+
     private string HostPathOf(string[] parts) =>
+        IsOfNamedMemory(parts) && HostKernel.MakeDirectoryOfNamedMemory() is { } directory ? Path.Join([directory, .. parts[2..]]) :
         HasDrives ? WindowsPaths.HostPathOf(parts, HostKernel.TemporaryDirectory) :
         parts.Length == 0 ? _hostRoot :
         FindDescriptor(parts, out int number, out string[] rest) ? HostPathOf(number, rest) :
@@ -824,9 +872,11 @@ public sealed partial class LinuxSyscallHost
     /// <param name="FollowsLink">Whether it may be a link by then, and is what that leads to.</param>
     /// <param name="Permissions">Those that the file has if it is made.</param>
     /// <param name="IsCompleted">Whether the file is given all of these once it is made, some of which the process's own mask may take.</param>
+    /// <param name="TakesTerminal">Whether it becomes the terminal of the process where it is one and the process has none.</param>
     /// <param name="Source">The system's descriptor that the path is of, whose number is not to be another's before the file is opened, or null.</param>
     private readonly record struct FileToOpen(
-        string Path, FileMode Mode, FileAccess Access, bool Appends, bool IsNonBlocking, bool FollowsLink, int Permissions, bool IsCompleted, SafeHandle? Source = null);
+        string Path, FileMode Mode, FileAccess Access, bool Appends, bool IsNonBlocking, bool FollowsLink, int Permissions, bool IsCompleted,
+        bool TakesTerminal = false, SafeHandle? Source = null);
 
     /// <summary>
     /// Finds what the program is to have opened: 0 with a directory, which is open with that, or with null and the file
@@ -884,6 +934,11 @@ public sealed partial class LinuxSyscallHost
                 return OpenAnother(number, read, write, out opened);
             }
 
+            if (HasDrives && WindowsPaths.IsTerminal(hostPath))
+            {
+                return OpenConsole((int)(flags & OpenAccessMode), (flags & OpenNonBlocking) != 0, out opened);
+            }
+
             // (it is neither made nor emptied)
             file = new(
                 hostPath, FileMode.Open, read && write ? FileAccess.ReadWrite : write ? FileAccess.Write : FileAccess.Read,
@@ -932,7 +987,7 @@ public sealed partial class LinuxSyscallHost
         file = new(
             hostPath, mode, read && write ? FileAccess.ReadWrite : write ? FileAccess.Write : FileAccess.Read,
             Appends: (flags & OpenAppend) != 0, IsNonBlocking: (flags & OpenNonBlocking) != 0, followsLink,
-            modeOfNew, IsCompleted: create && !exists && hasMask,
+            modeOfNew, IsCompleted: create && !exists && hasMask, TakesTerminal: IsTheProcess && (flags & OpenNoTerminal) == 0,
             Source: FindDescriptor(parts, out int source, out _) && Find(source) is { } open ? HandleOfTheSystem(open) : null);
         return 0;
     }
@@ -982,15 +1037,15 @@ public sealed partial class LinuxSyscallHost
     private long Open(in FileToOpen asked, out Descriptor? opened)
     {
         opened = null;
-        var (hostPath, mode, access, append, nonBlocking, followsLink, modeOfNew, makes, _) = asked;
+        var (hostPath, mode, access, append, nonBlocking, followsLink, modeOfNew, makes, takesTerminal, _) = asked;
         SafeFileHandle handle;
         if (HostKernel.OpensFiles)
         {
             // Whether it is this call that makes the file has to be known where the file may lack some of its mode
-            long result = HostKernel.Open(hostPath, makes ? FileMode.CreateNew : mode, access, append, nonBlocking, followsLink, modeOfNew, out handle);
+            long result = HostKernel.Open(hostPath, makes ? FileMode.CreateNew : mode, access, append, nonBlocking, followsLink, modeOfNew, out handle, takesTerminal);
             if (makes && mode != FileMode.CreateNew && result == Error(LinuxErrno.Exists))
             {
-                (makes, result) = (false, HostKernel.Open(hostPath, mode, access, append, nonBlocking, followsLink, modeOfNew, out handle));
+                (makes, result) = (false, HostKernel.Open(hostPath, mode, access, append, nonBlocking, followsLink, modeOfNew, out handle, takesTerminal));
             }
 
             if (result < 0)
@@ -1001,6 +1056,12 @@ public sealed partial class LinuxSyscallHost
             if (makes)
             {
                 HostKernel.CompleteMode(handle, modeOfNew);
+            }
+            else if (HostKernel.IsTerminal(handle))
+            {
+                // (there is something to wait for of one, and nothing in it has a place)
+                opened = new SystemDescriptor(SystemDescriptors.TakeTerminal(handle));
+                return 0;
             }
         }
         else if (!HostKernel.TryOpenByRuntime(hostPath, mode, access, out handle))
@@ -1098,7 +1159,7 @@ public sealed partial class LinuxSyscallHost
 
         var (canRead, canWrite) = open switch
         {
-            StreamDescriptor standard => (standard.Stream.CanRead, standard.Stream.CanWrite),
+            StreamDescriptor standard => (standard.CanRead, standard.CanWrite),
             FileDescriptor file => (file.CanRead, file.CanWrite),
             DirectoryDescriptor => (true, false),
             _ => (true, true),
@@ -1229,7 +1290,7 @@ public sealed partial class LinuxSyscallHost
             case StreamDescriptor standard:
                 return write ? Write(standard, buffers) : Read(standard, buffers);
             case SystemDescriptor system:
-                return Transfer(system.Underlying, buffers, write);
+                return Transfer(system, buffers, write);
             default:
                 return Error(write ? LinuxErrno.BadDescriptor : LinuxErrno.IsDirectory);
         }
@@ -1317,16 +1378,27 @@ public sealed partial class LinuxSyscallHost
     }
 
     /// <summary>Writes to a standard stream, of which other threads write no other at the same time.</summary>
-    private static unsafe long Write(StreamDescriptor standard, ReadOnlySpan<HostKernel.Buffer> buffers)
+    private unsafe long Write(StreamDescriptor standard, ReadOnlySpan<HostKernel.Buffer> buffers)
     {
-        if (!standard.Stream.CanWrite)
+        if (!standard.CanWrite)
         {
             return Error(LinuxErrno.BadDescriptor);
+        }
+
+        if (standard is { IsTerminal: true, Handle: not null })
+        {
+            return WriteToTerminal(standard, buffers);
         }
 
         if (standard.Channel is { } channel)
         {
             return channel.Write(buffers);
+        }
+
+        if (!standard.Stream.CanWrite)
+        {
+            // (a program that writes to the console by its standard input)
+            return SystemDescriptors.FindConsole(standard.Number).Write(buffers);
         }
 
         long total = 0;
@@ -1353,7 +1425,7 @@ public sealed partial class LinuxSyscallHost
     {
         var (source, target) = (Find(from), Find(to));
         if (source is null or FileDescriptor { CanRead: false } ||
-            target is null or DirectoryDescriptor or FileDescriptor { CanWrite: false } or StreamDescriptor { Stream.CanWrite: false })
+            target is null or DirectoryDescriptor or FileDescriptor { CanWrite: false } or StreamDescriptor { CanWrite: false })
         {
             return Error(LinuxErrno.BadDescriptor);
         }
@@ -1520,7 +1592,7 @@ public sealed partial class LinuxSyscallHost
                 return HostKernel.Allocate(handle, mode, offset, length);
             case not null when mode != 0:
                 return Error(LinuxErrno.NotSupported);
-            case DirectoryDescriptor or FileDescriptor { CanWrite: false } or StreamDescriptor { Stream.CanWrite: false }:
+            case DirectoryDescriptor or FileDescriptor { CanWrite: false } or StreamDescriptor { CanWrite: false }:
             case SystemDescriptor { Underlying: var system } when (system.GetFlags() & OpenAccessMode) == 0:
                 return Error(LinuxErrno.BadDescriptor);
             case StreamDescriptor { IsTerminal: false } or SystemDescriptor { Kind: SystemKind.Pipe }:
@@ -1590,8 +1662,8 @@ public sealed partial class LinuxSyscallHost
     // ---- What a descriptor is ----
 
     /// <summary>
-    /// What is asked of a descriptor whatever it is of; and the one question a C library asks of a device: whether it is
-    /// a terminal, by its window's size.
+    /// What is asked of a descriptor whatever it is of; and of a terminal of a system that is not known the one question that a C library
+    /// asks of a device: whether it is a terminal, by its window's size. Other terminals have answered before (<see cref="ControlTerminal"/>).
     /// </summary>
     private long Control(long descriptor, long request, long argument)
     {
@@ -1608,12 +1680,8 @@ public sealed partial class LinuxSyscallHost
             case StreamDescriptor standard when (uint)request == NonBlocking:
                 standard.IsNonBlocking = _memory.ReadInt32(argument) != 0;
                 return 0;
-            case StreamDescriptor { IsTerminal: true } terminal when (uint)request == GetWindowSize:
-                var (rows, columns) = HostKernel.GetWindowSize(terminal.Number);
-                var size = _memory.GetWritableSpan(argument, 8);
-                size.Clear();
-                BinaryPrimitives.WriteUInt16LittleEndian(size, rows);
-                BinaryPrimitives.WriteUInt16LittleEndian(size[2..], columns);
+            case StreamDescriptor { IsTerminal: true } when (uint)request == GetWindowSize:
+                _memory.GetWritableSpan(argument, 8).Clear();
                 return 0;
             default:
                 return Error(LinuxErrno.NotTerminal);
@@ -1649,7 +1717,7 @@ public sealed partial class LinuxSyscallHost
             case GetStatusFlags:
                 var (read, write) = open switch
                 {
-                    StreamDescriptor standard => (standard.Stream.CanRead, standard.Stream.CanWrite),
+                    StreamDescriptor standard => (standard.CanRead, standard.CanWrite),
                     FileDescriptor file => (file.CanRead, file.CanWrite),
                     _ => (true, false),
                 };
@@ -1835,7 +1903,7 @@ public sealed partial class LinuxSyscallHost
 
         if (IsDevice(hostPath))
         {
-            return DescriptorAt(hostPath) is not { } number ? StatNull(buffer)
+            return DescriptorAt(hostPath) is not { } number ? HasDrives && WindowsPaths.IsTerminal(hostPath) ? StatDevice(buffer, "/dev/tty", 5, 0) : StatNull(buffer)
                 : Find(number) is null ? Error(LinuxErrno.NoEntry)
                 : StatDescriptor(number, buffer);
         }
@@ -1874,10 +1942,12 @@ public sealed partial class LinuxSyscallHost
     }
 
     /// <summary>What <c>/dev/null</c> is on Linux: a device that anybody may read and write.</summary>
-    private long StatNull(long buffer)
+    private long StatNull(long buffer) => StatDevice(buffer, "/dev/null", 1, 3);
+
+    private long StatDevice(long buffer, string path, uint major, uint minor)
     {
-        var status = StatusOf(FileNumber("/dev/null"), ModeCharacterDevice | 0x1b6, 0, DateTime.UnixEpoch, DateTime.UnixEpoch);
-        (status.SpecialMajor, status.SpecialMinor) = (1, 3);
+        var status = StatusOf(FileNumber(path), ModeCharacterDevice | 0x1b6, 0, DateTime.UnixEpoch, DateTime.UnixEpoch);
+        (status.SpecialMajor, status.SpecialMinor) = (major, minor);
         WriteStat(buffer, in status);
         return 0;
     }
@@ -1887,7 +1957,7 @@ public sealed partial class LinuxSyscallHost
         switch (Find(descriptor))
         {
             // (what Windows tells of a console or a pipe is no more than a file has)
-            case StreamDescriptor { IsOfTheSystem: true } standard when HostKernel.HasStatus && !OperatingSystem.IsWindows():
+            case StreamDescriptor { IsOfTheSystem: true, IsConsole: false } standard when HostKernel.HasStatus && !OperatingSystem.IsWindows():
                 long told = HostKernel.GetStatus(new SafeFileHandle(standard.Number, ownsHandle: false), out var stream);
                 if (told == 0)
                 {
@@ -2281,8 +2351,7 @@ public sealed partial class LinuxSyscallHost
             return Error(LinuxErrno.NotDirectory);
         }
 
-        // (the root is not the program's to remove)
-        if (parts.Length == 0 || IsOfTheProgramAlone(hostPath))
+        if (IsMounted(parts) || IsOfTheProgramAlone(hostPath))
         {
             return Error(LinuxErrno.Busy);
         }
@@ -2315,7 +2384,7 @@ public sealed partial class LinuxSyscallHost
             return Error(errno);
         }
 
-        if (fromParts.Length == 0 || toParts.Length == 0 || fromEnd == PathEnd.Dot || toEnd == PathEnd.Dot || IsOfTheProgramAlone(from) || IsOfTheProgramAlone(to))
+        if (IsMounted(fromParts) || IsMounted(toParts) || fromEnd == PathEnd.Dot || toEnd == PathEnd.Dot || IsOfTheProgramAlone(from) || IsOfTheProgramAlone(to))
         {
             return Error(LinuxErrno.Busy);
         }
