@@ -309,6 +309,14 @@ both or neither.
 - **Compile-time constant operands** (constraints `i`, `n`, `S`, and immediate-range constraints) are baked into the
   outlined function because LLVM does not accept runtime arguments for them. The call omits those arguments, and the same
   template with a different constant becomes a separate function.
+- **Short outlined functions** are compiled as part of the function that calls them (`AssemblyInPlace`, before code
+  generation), which keeps their results in registers. As a call, a function that returns several values does so through
+  memory, even when the JIT inlines it: Mbed TLS's bignum multiplication uses one block per word, each returning a carry
+  and two pointers, so every word waited for three stores and loads. Blocks that branch, call another function, or have
+  more than 200 instructions stay functions, as do further blocks once the caller exceeds 3,000 instructions. So does a
+  block that only loads, unless all its loads are volatile (which they are only in blocks with few loads, see
+  [spin-wait loops](#other-threads-and-the-system-in-machine-code)): the JIT could hoist them out of a loop that waits for
+  another thread.
 - **`asm goto`** can branch to C labels. Its outlined function returns a target index, and the caller dispatches via a
   `switch`.
 - **`naked` functions** (whose body is pure assembly) are compiled as-is, preserving their own returns.
