@@ -58,6 +58,27 @@ public sealed partial class LinuxSyscallHost
         Log("Rilica.LinuxSyscalls: " + message);
     }
 
+    /// <summary>Logs where nothing is below this on the thread that would have an exception of the log's: it would end the application.</summary>
+    private void LogUnasked(string message)
+    {
+        try
+        {
+            Log("Rilica.LinuxSyscalls: " + message);
+        }
+        catch (Exception)
+        {
+        }
+    }
+
+    /// <summary>Logs what the program is told of by <c>EIO</c> alone, if it comes from a file system of the application's.</summary>
+    internal void LogFailure()
+    {
+        if (CustomFileSystem.TakeFailure() is { } failure)
+        {
+            Log($"Rilica.LinuxSyscalls: a file system of the application failed, which is an error to the program (EIO): {failure}");
+        }
+    }
+
     // ---- Starting ----
 
     /// <summary>What the C library asks for (<c>struct program</c> of <c>eng/musl/src/process/posix_spawn.c</c>).</summary>
@@ -169,7 +190,7 @@ public sealed partial class LinuxSyscallHost
         {
             foreach (var one in used)
             {
-                one.Dispose();
+                CloseUnasked(one.Dispose);
             }
         }
     }
@@ -244,7 +265,7 @@ public sealed partial class LinuxSyscallHost
             {
                 foreach (var one in used)
                 {
-                    one.Dispose();
+                    CloseUnasked(one.Dispose);
                 }
             }
         }
@@ -586,6 +607,12 @@ public sealed partial class LinuxSyscallHost
             case FileDescriptor file:
                 result = file.GetHandleForOthers(out var own);
                 handle = own;
+                if (result == Error(LinuxErrno.NoDevice))
+                {
+                    LogOnce($"the descriptor {number} writes to a file of a {nameof(CustomFileSystem)}, which another program cannot have: it is closed there");
+                    (handle, result) = (null, 0);
+                }
+
                 return result;
 
             case StreamDescriptor { IsOfTheSystem: true } standard:

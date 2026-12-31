@@ -34,6 +34,10 @@ public static class SyscallImports
             {
                 result = host.AnswerClosedPipe(n, c, d);
             }
+            else if (result == -(long)LinuxErrno.IO)
+            {
+                host.LogFailure();
+            }
 
             return host.HasSignals ? host.AnswerWithSignals(n, result, a, b, c, d) : result;
         }

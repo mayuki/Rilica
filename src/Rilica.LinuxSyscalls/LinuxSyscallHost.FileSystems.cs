@@ -264,7 +264,13 @@ public sealed partial class LinuxSyscallHost
     private long CopyHere(FileDescriptor source, ref long? from, FileDescriptor target, ref long? to, long count)
     {
         long begin = from ?? source.Seek(0, HostKernel.FromHere), other = to ?? target.Seek(0, HostKernel.FromHere);
-        count = Math.Clamp(source.GetLength() - begin, 0, count);
+        long length = source.GetLength();
+        if (length < 0)
+        {
+            return length;
+        }
+
+        count = Math.Clamp(length - begin, 0, count);
         if (begin < other + count && other < begin + count && source.IsOfSameFile(target))
         {
             return Error(LinuxErrno.Invalid);
