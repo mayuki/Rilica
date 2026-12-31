@@ -152,7 +152,7 @@ public sealed class BuildCommandsTests : IDisposable
         File.CreateSymbolicLink(At("alias.o"), "hello.o");
         _commandLine.Rilica("strip", "-o", "hello.o", "alias.o").Succeeded();
         Assert.Equal(before[2], File.ReadAllBytes(At("hello.o")));
-        Assert.Empty(Directory.GetFiles(_commandLine.Directory, "hello.o.*"));
+        Assert.DoesNotContain(_commandLine.Files, static name => name.StartsWith("hello.o.", StringComparison.Ordinal));
 
         // An object of an assembly file is not of the processor that the host's strip is for
         File.WriteAllText(At("add.S"), ".globl add\nadd: add w0, w0, w1\n ret\n");
