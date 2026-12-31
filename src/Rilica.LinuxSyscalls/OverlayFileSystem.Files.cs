@@ -42,8 +42,11 @@ public sealed partial class OverlayFileSystem
     /// <summary>By their keys. It is at once the lock for what is kept, which is taken after that for the names.</summary>
     private readonly Dictionary<FileKey, FileState> _files = [];
 
-    /// <summary>The devices that the layers' files are on, by which files of one number are told apart.</summary>
-    private readonly List<(uint Major, uint Minor)> _devices = [];
+    /// <summary>
+    /// The devices that the layers' files are on, by which files of one number are told apart, with the highest bits of the numbers: a layer
+    /// that is an overlay itself tells its own devices apart by these.
+    /// </summary>
+    private readonly List<(uint Major, uint Minor, long HighestBits)> _devices = [];
 
     private static FileKey KeyOf(in Found found, string[] names) => KeyOf(found.Status, found.Layer, names);
 
@@ -97,14 +100,15 @@ public sealed partial class OverlayFileSystem
             }
             else
             {
-                int device = _devices.IndexOf((key.Major, key.Minor));
+                long highest = status.Number >>> BitsOfNumber;
+                int device = _devices.IndexOf((key.Major, key.Minor, highest));
                 if (device < 0)
                 {
                     device = _devices.Count;
-                    _devices.Add((key.Major, key.Minor));
+                    _devices.Add((key.Major, key.Minor, highest));
                 }
 
-                status.Number ^= (long)device << BitsOfNumber;
+                status.Number ^= (device ^ highest) << BitsOfNumber;
             }
         }
 

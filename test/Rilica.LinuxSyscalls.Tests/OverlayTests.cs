@@ -292,6 +292,110 @@ public sealed class OverlayTests(OverlayTests.CallsProgram calls) : IClassFixtur
         Assert.Throws<IOException>(() => overlay.Delete("/gone"));
         Assert.Equal(["/Name", "/gone", "/name"], overlay.EnumerateFiles());
         Assert.Equal(["/Name", "/gone", "/name"], new OverlayFileSystem(new DirectoryFileSystem(directory.FullName), lower).EnumerateFiles());
+
+        // (nor does one that gets a name take the place of another than the one that has the name)
+        overlay.WriteAllBytes("/source", "third"u8);
+        overlay.CreateDirectory("/one");
+        overlay.WriteAllBytes("/one/NAME", "fourth"u8);
+        Assert.Equal(-(long)LinuxErrno.Exists, overlay.Rename(["source"], ["name"], replaces: true));
+        Assert.Equal(-(long)LinuxErrno.Exists, overlay.Rename(["one", "NAME"], ["name"], replaces: true));
+        Assert.Equal(-(long)LinuxErrno.Exists, overlay.Rename(["one", "NAME"], ["NAME"], replaces: true));
+        Assert.Equal(["/Name", "/gone", "/name", "/one/NAME", "/source"], overlay.EnumerateFiles(recursive: true));
+        Assert.Equal("above", TextOf(overlay, "/Name"));
+
+        // (it is no other where only its letters are changed)
+        Assert.Equal(0, overlay.Rename(["Name"], ["name"], replaces: true));
+        Assert.Equal(["/gone", "/name", "/source"], overlay.EnumerateFiles());
+        Assert.Equal("above", TextOf(overlay, "/name"));
+    }
+
+    [Fact]
+    public void HasADirectoryStillThatAnotherFailsToReplace()
+    {
+        Assert.SkipWhen(OperatingSystem.IsWindows() || Environment.IsPrivilegedProcess, "Nothing here is refused to the user.");
+        using var directory = new TemporaryDirectory();
+        var (upper, lower) = (new DirectoryFileSystem(directory.FullName), new MemoryFileSystem());
+        lower.CreateDirectory("/parent/there");
+        var overlay = new OverlayFileSystem(upper, lower);
+        overlay.CreateDirectory("/source");
+        Assert.Equal(0, overlay.SetMode(["source"], 0x16d));
+        Assert.Equal(-(long)LinuxErrno.Access, overlay.Rename(["source"], ["parent", "there"], replaces: true));
+        Assert.True(overlay.DirectoryExists("/parent/there"));
+        Assert.True(new OverlayFileSystem(upper, lower).DirectoryExists("/parent/there"));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ChangesFilesInDirectoriesThatNobodyMayAddTo(bool onDirectories)
+    {
+        Assert.SkipWhen(OperatingSystem.IsWindows(), "Directories have no rights here.");
+        using var directory = new TemporaryDirectory();
+        ProgramFileSystem upper = onDirectories ? new DirectoryFileSystem(directory.FullName) : new MemoryFileSystem();
+        var lower = new MemoryFileSystem();
+        lower.CreateDirectory("/shut/open");
+        lower.WriteAllBytes("/shut/file", "a"u8);
+        lower.WriteAllBytes("/shut/open/file", "b"u8);
+        foreach (string[] names in (string[][])[["shut"], ["shut", "file"], ["shut", "open"], ["shut", "open", "file"]])
+        {
+            Assert.Equal(0, lower.SetOwner(names, HostKernel.GetUser().User, HostKernel.GetUser().Group));
+        }
+
+        Assert.Equal(0, lower.SetMode(["shut"], 0x16d));
+        var overlay = new OverlayFileSystem(upper, lower);
+        overlay.WriteAllBytes("/shut/file", "changed"u8);
+        overlay.WriteAllBytes("/shut/open/new", "c"u8);
+        Assert.Equal("changed", TextOf(overlay, "/shut/file"));
+        Assert.Equal(["/shut/file", "/shut/open/file", "/shut/open/new"], overlay.EnumerateFiles(recursive: true));
+        foreach (var files in (ProgramFileSystem[])[overlay, upper])
+        {
+            Assert.Equal(0, files.GetStatus(["shut"], out var status));
+            Assert.Equal(0x16du, status.Mode & 0xfffu);
+        }
+
+        // (so that the directory can be removed)
+        Assert.Equal(0, upper.SetMode(["shut"], 0x1ed));
+    }
+
+    [Fact]
+    public void TellsTheFilesOfOverlaysInItApart()
+    {
+        var layers = Enumerable.Range(0, 5).Select(static _ => new MemoryFileSystem()).ToArray();
+        for (int i = 0; i < layers.Length; i++)
+        {
+            layers[i].WriteAllBytes($"/{i}", "a"u8);
+        }
+
+        var inner = new OverlayFileSystem(layers[1], layers[2], layers[3]);
+        var overlay = new OverlayFileSystem(layers[0], new OverlayFileSystem(new MemoryFileSystem(), layers[4]), inner);
+        var numbers = overlay.EnumerateFiles().Select(path =>
+        {
+            Assert.Equal(0, overlay.GetStatus([path[1..]], out var status));
+            return status.Number;
+        });
+        Assert.Equal(layers.Length, numbers.Distinct().Count());
+    }
+
+    [Fact]
+    public void AFileThatIsOpenedAgainIsNoOther()
+    {
+        using var directory = new TemporaryDirectory();
+        var files = new DirectoryFileSystem(directory.FullName);
+        files.WriteAllBytes("/file", "first"u8);
+        Assert.Equal(0, files.Open(["file"], FileMode.Open, FileAccess.Read, 0, out var file));
+        using (file)
+        {
+            Assert.Equal(0, file!.OpenAgain(FileAccess.ReadWrite, out var same));
+            same!.Dispose();
+            Assert.Equal(0, files.Rename(["file"], ["moved"], replaces: true));
+            files.WriteAllBytes("/file", "second"u8);
+            long result = file.OpenAgain(FileAccess.ReadWrite, out var again);
+            using (again)
+            {
+                Assert.Equal(OperatingSystem.IsLinux() ? 0 : -(long)LinuxErrno.NoEntry, result);
+                Assert.Equal(OperatingSystem.IsLinux() ? 5 : null, again?.GetLength());
+            }
+        }
     }
 
     [Fact]
