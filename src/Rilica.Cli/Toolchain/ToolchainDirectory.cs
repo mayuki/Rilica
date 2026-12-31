@@ -38,7 +38,10 @@ internal sealed record ToolchainDirectory(string Path, string Clang, string Sysr
     /// <summary>What the linker of the directory is called by a build that calls it itself.</summary>
     private const string LinkerTool = $"bin/{Toolchain.Sysroot.Target}-ld";
 
-    /// <summary>The directory of the tools, whose names no tool of the host has.</summary>
+    /// <summary>
+    /// The directory of the tools, whose names no tool of the host has. The exception is <c>strip</c>, which gives the files of the host
+    /// to the host's: builds call it without a variable, and the host's fails for what this toolchain makes.
+    /// </summary>
     public string Tools => System.IO.Path.Combine(Path, "bin");
 
     /// <summary>The name of the compiler in it.</summary>
@@ -80,6 +83,13 @@ internal sealed record ToolchainDirectory(string Path, string Clang, string Sysr
 
     /// <summary>The directories of the programs of the host.</summary>
     public static string? SearchPath => Environment.GetEnvironmentVariable("PATH");
+
+    /// <summary>The directories of a search path that are of no toolchain.</summary>
+    public static string? WithoutToolchains(string? searchPath)
+    {
+        string[] directories = [.. searchPath?.Split(System.IO.Path.PathSeparator).Where(static directory => !File.Exists(System.IO.Path.Combine(directory, "..", DescriptionFile))) ?? []];
+        return directories is [] ? null : string.Join(System.IO.Path.PathSeparator, directories); // (an empty path names the current directory)
+    }
 
     /// <inheritdoc cref="Find(Toolchain.Sysroot, ILogger)"/>
     /// <param name="command">How this tool is started.</param>
@@ -158,13 +168,13 @@ internal sealed record ToolchainDirectory(string Path, string Clang, string Sysr
             ($"bin/{CxxCompilerName}", cxxCompiler),
             ($"bin/{Toolchain.Sysroot.Target}-c++", cxxCompiler),
             ($"bin/{StripName}", Script(StripCommand.Name)),
+            ($"bin/{StripCommand.Name}", Script(StripCommand.Name)),
             (LinkerTool, Script($"{linker} --sysroot={Quote(sysroot)}")),
             (LinkerFile, Script(linker)),
             ("shims/gcc", compiler),
             ("shims/cc", compiler),
             ("shims/g++", cxxCompiler),
             ("shims/c++", cxxCompiler),
-            ("shims/strip", Script(StripCommand.Name)),
             ("shims/uname", MachineName),
         ];
 

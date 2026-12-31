@@ -44,19 +44,24 @@ public static class Archive
         while (position + HeaderSize <= data.Length)
         {
             var header = data.Slice(position, HeaderSize);
-            if (header[58] != (byte)'`' || header[59] != (byte)'\n')
+            if (header[58] != (byte)'`' || header[59] != (byte)'\n' ||
+                !long.TryParse(Encoding.ASCII.GetString(header.Slice(48, 10)).Trim(' '), NumberStyles.None, CultureInfo.InvariantCulture, out long size))
             {
                 throw new LinkException($"{path}: a member's header is damaged at offset {position}");
             }
 
             string name = Encoding.ASCII.GetString(header[..16]).TrimEnd(' ');
-            long size = long.Parse(Encoding.ASCII.GetString(header.Slice(48, 10)).TrimEnd(' '));
             int start = position;
             position += HeaderSize;
 
             // The symbol table and the table of long names are stored in a thin archive too
             bool isSpecial = name is "/" or "//" or "/SYM64/" || IsBsdSymbolTable(name);
             bool hasData = !thin || isSpecial;
+            if (hasData && size > data.Length - position)
+            {
+                throw new LinkException($"{path}: the archive ends within the member at offset {start}");
+            }
+
             ReadOnlyMemory<byte> content = hasData ? archive.Slice(position, checked((int)size)) : default;
 
             bool isBsdName = !thin && name.StartsWith(BsdNamePrefix, StringComparison.Ordinal);
@@ -117,8 +122,7 @@ public static class Archive
         // "/123": the name is at that offset of the table of long names, ended by "/\n"
         if (name.Length > 1 && name[0] == '/' && char.IsAsciiDigit(name[1]))
         {
-            int offset = int.Parse(name.AsSpan(1));
-            if (offset >= longNames.Length)
+            if (!int.TryParse(name.AsSpan(1), NumberStyles.None, CultureInfo.InvariantCulture, out int offset) || offset >= longNames.Length)
             {
                 throw new LinkException($"{path}: a member's name is outside the table of names");
             }
