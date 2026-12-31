@@ -31,6 +31,8 @@ public sealed class TypesCommandTests : IDisposable
 
     private void WriteHeaders()
     {
+        Assert.SkipWhen(Clang.Path is null, "clang was not found (PATH, or RILICA_CLANG).");
+        Assert.SkipWhen(MuslSysroot.Path is null, CommandLine.NoSysroot);
         Directory.CreateDirectory(_commandLine.At("include/parts"));
         File.WriteAllText(_commandLine.At("include/shapes.h"), Header);
         File.WriteAllText(_commandLine.At("include/parts/shape.h"), Shape);
