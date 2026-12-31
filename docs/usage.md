@@ -202,7 +202,7 @@ Defaults match `System.Diagnostics.Process` unless noted:
 |---|---|---|---|
 | `Arguments` | `IReadOnlyList<string>` | `[]` | Command-line arguments (excluding `argv[0]`). |
 | `ProgramName` | `string?` | `null` | Custom `argv[0]`; `null` uses `HostedProgram.Name`. |
-| `EnvironmentVariables` | `IDictionary<string, string>` | Host process copy | Per-run environment variables; mutating it affects only this run. |
+| `EnvironmentVariables` | `IDictionary<string, string>` | Host process copy (on Windows, `HOME` defaults to `USERPROFILE`) | Per-run environment variables; mutating it affects only this run. |
 | `WorkingDirectory` | `string?` | `null` | Initial working directory; `null` inherits the host process's current directory. Throws `DirectoryNotFoundException` if missing. |
 | `StandardInput` | `Stream` | `Stream.Null` | Async-read input stream; never closed by Rilica. |
 | `StandardOutput` | `Stream?` | `null` | Async-written stdout stream; `null` uses the host process's stdout. Never closed by Rilica. |

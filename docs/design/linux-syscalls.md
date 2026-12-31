@@ -502,9 +502,8 @@ current thread, and `LinuxSyscallHost.Run` returning the exit code.
   self-starting libraries) use `LinuxSyscallHost.FileSystemRoot`. `/` lists drives, and `C:\Users\x` appears as
   `/C:/Users/x` (as returned by `getcwd`, `realpath`, and `readlink`). `/UNC/server/share` addresses network shares,
   `/tmp` (expected by C libraries) maps to the temporary directory (`TMP`, snapshotted on first lookup), and `/dev`
-  provides standard device entries; nothing else exists at `/` (`/etc/passwd` is not found). `HOME`, which Windows does
-  not set, gets the value of `USERPROFILE`, so that programs find their settings. Case sensitivity follows the
-  filesystem. None of these virtual paths exist under a custom `RootDirectory`.
+  provides standard device entries; nothing else exists at `/` (`/etc/passwd` is not found). Case sensitivity follows
+  the filesystem. None of these virtual paths exist under a custom `RootDirectory`.
 - **`/dev` on Windows** provides `null` (discarding writes) and `stdin`, `stdout`, and `stderr` (also as `fd/0`–`fd/2`).
   Opening any of the three duplicates (`dup`) the existing descriptor, as on macOS: `access_log /dev/stdout` writes
   after existing output, and open flags (`O_TRUNC`, `O_APPEND`, `O_NONBLOCK`) do not alter the existing descriptor.
@@ -556,6 +555,9 @@ current thread, and `LinuxSyscallHost.Run` returning the exit code.
 
   (`readlink` on a Windows-style path returns the Linux-style path as if it were a symlink, because `realpath` walks
   from `/` to `/` and would otherwise treat the entire string as a single component.)
+- **`HOME` on Windows** defaults to the value of `USERPROFILE`, because Windows does not set it and Linux programs look
+  for their settings there. This applies to standalone executables, self-starting libraries, and, by default, hosted
+  programs.
 - **Invalid Windows filenames** are rejected regardless of caller: alternate data streams (`file.txt:stream`),
   drive-relative paths (`C:file.txt`), drives outside the root, names containing `<>"|?*` or control characters, and
   names consisting only of dots and spaces.
