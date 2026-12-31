@@ -70,7 +70,7 @@
       <_MissingFile Include="@(_HostFile)" Condition="!Exists('%(FullPath)')" />
       <Reference Include="@(_HostFile)" />
     </ItemGroup>
-    <Error Condition="'@(_MissingFile)' != ''" Text="$(_ProgramAssembly) was compiled with --hosted, and to trim it or compile it ahead of time takes the assemblies that it refers to beside it: there is no @(_MissingFile, ', ')" />
+    <Error Condition="'@(_MissingFile)' != ''" Text="$(_ProgramAssembly) was compiled with --hosted, and to trim it or compile it ahead of time takes the assemblies that it refers to beside it: there is no @(_MissingFile->'%(FullPath)', ', ')" />
   </Target>
 
   <!-- In place of the compiler of C#. What the SDK makes of the assembly it makes again only where the assembly is newer,
