@@ -29,7 +29,8 @@ public sealed class GnuLdCommandTests : IDisposable
 
     public void Dispose() => _commandLine.Dispose();
 
-    private string At(string name) => _commandLine.At(name);
+    /// <summary>The path of a file as the lines have it, and so the messages, on every system.</summary>
+    private string At(string name) => $"{_commandLine.Directory}/{name}";
 
     /// <summary>
     /// Runs the linker in this process. The words are those of a line that clang wrote, in which <c>&lt;sysroot></c> and

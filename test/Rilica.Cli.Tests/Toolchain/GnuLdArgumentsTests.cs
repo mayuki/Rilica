@@ -122,8 +122,9 @@ public sealed class GnuLdArgumentsTests : IDisposable
     public void ReadsResponseFilesInTheirPlace()
     {
         File.WriteAllText(_commandLine.At("inner"), "b.o");
-        File.WriteAllText(_commandLine.At("outer"), $"-o app\n@{_commandLine.At("inner")}");
-        File.WriteAllText(_commandLine.At("endless"), $"@{_commandLine.At("endless")}");
+        // (a backslash is none of a path there)
+        File.WriteAllText(_commandLine.At("outer"), $"-o app\n@{_commandLine.At("inner").Replace('\\', '/')}");
+        File.WriteAllText(_commandLine.At("endless"), $"@{_commandLine.At("endless").Replace('\\', '/')}");
 
         var arguments = Parse("a.o", $"@{_commandLine.At("outer")}", "c.o", "@none");
 
