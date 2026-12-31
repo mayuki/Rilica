@@ -10,7 +10,7 @@ namespace Rilica.Runtime;
 
 /// <summary>
 /// What a program has its host by where no assembly of the host is beside it: compressed files that are resources of the
-/// program's assembly. It is for the code that <c>rilica compile --executable --hosted</c> makes, and nothing for others to use.
+/// program's assembly. It is for the code that <c>rilica compile --executable</c> makes, and nothing for others to use.
 /// </summary>
 [EditorBrowsable(EditorBrowsableState.Never)]
 public static class CarriedAssemblies

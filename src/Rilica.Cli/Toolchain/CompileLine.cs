@@ -34,7 +34,7 @@ internal static class CompileLine
         .. request.Exports.SelectMany(static name => (string[])["--export", name]),
         .. kind,
         .. options.AssemblyName != Path.GetFileNameWithoutExtension(output) ? ["--assembly-name", options.AssemblyName] : (string[])[],
-        .. options.Namespace != options.AssemblyName ? ["--namespace", options.Namespace!] : (string[])[],
+        .. options.Namespace is { } name && name != options.AssemblyName ? ["--namespace", name] : (string[])[],
         .. request.LinkedPasses is not null ? ["--lto"] : (string[])[],
         .. options.DebugInformation != DebugInformation.None ? ["--debug", options.DebugInformation == DebugInformation.Portable ? "portable" : "embedded"] : (string[])[],
         "-o", output,

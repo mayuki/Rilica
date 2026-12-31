@@ -278,15 +278,17 @@ public sealed partial class ExecutableTests
         Assert.Contains("program.c:line 2", Start(At("out/" + NameOf("program")), "").Error);
     }
 
-    /// <summary>A program that an application can run as well has its host in it compressed: what is made ahead is made of the files beside it.</summary>
+    /// <summary>A program has its host in it compressed, unless that is linked into it: what is made ahead takes it out of there.</summary>
     [Theory]
-    [InlineData(AheadOfTime)]
-    [InlineData(SingleFile, "-p:PublishTrimmed=true", "-p:PublishReadyToRun=true")]
-    [InlineData("-p:PublishReadyToRun=true", "--self-contained=false", "--use-current-runtime")]
-    public void IsPublishedWithTheHostBesideIt(params string[] options)
+    [InlineData(false, AheadOfTime)]
+    [InlineData(false, SingleFile, "-p:PublishTrimmed=true", "-p:PublishReadyToRun=true")]
+    [InlineData(false, "-p:PublishReadyToRun=true", "--self-contained=false", "--use-current-runtime")]
+    [InlineData(true, AheadOfTime)]
+    [InlineData(true, "-p:PublishReadyToRun=true", "--self-contained=false", "--use-current-runtime")]
+    public void IsPublishedWithTheHostThatItHas(bool isLinked, params string[] options)
     {
         File.WriteAllText(At("a file.txt"), "read");
-        Assert.Equal(0, Compile(Library.Musl, Surroundings, "--executable", "--hosted", "Tool"));
+        Assert.Equal(0, Compile(Library.Musl, Surroundings, ["--executable", .. isLinked ? (string[])["--static-link"] : []]));
         PublishProgram(options);
         string program = At("out/" + NameOf("program"));
         var (exitCode, output, error) = Start(program, "typed", "a file.txt", "ない");
@@ -295,24 +297,16 @@ public sealed partial class ExecutableTests
 
         // (which has no use for the compressed one: a program that is not trimmed would start with that too, but it is not compiled ahead)
         Assert.Equal(-1, File.ReadAllBytes(program).AsSpan().IndexOf("Rilica.LinuxSyscalls.dll.br"u8));
-        Assert.Equal(File.Exists(At("out/program.dll")), File.Exists(At("out/Rilica.LinuxSyscalls.dll")));
+        Assert.Equal(!isLinked && File.Exists(At("out/program.dll")), File.Exists(At("out/Rilica.LinuxSyscalls.dll")));
     }
 
+    /// <summary>What applications of the program are to use beside it is not what it was compiled with, and is left alone.</summary>
     [Fact]
-    public void TellsThatItsHostIsNotBesideIt()
+    public void IsNotPublishedWithAnotherHostBesideIt()
     {
-        Assert.Equal(0, Compile(Library.Musl, "int main(void) { return 3; }", "--executable", "--hosted", "Tool"));
-        File.Delete(At("Rilica.LinuxSyscalls.dll"));
-        foreach (string option in (string[])[AheadOfTime, "-p:PublishTrimmed=true", "-p:PublishReadyToRun=true"])
-        {
-            var (exitCode, output, _) = Publish("program.dll", option);
-            Assert.NotEqual(0, exitCode);
-            Assert.Contains(At("Rilica.LinuxSyscalls.dll"), output);
-            Assert.DoesNotContain(At("Rilica.Runtime.dll"), output);
-        }
-
-        // (as it is, it has all that it needs)
-        PublishProgram(SingleFile);
+        Assert.Equal(0, Compile(Library.Musl, "int main(void) { return 3; }", "--executable"));
+        File.WriteAllText(At("Rilica.LinuxSyscalls.dll"), "no assembly");
+        PublishProgram("-p:PublishReadyToRun=true", "--self-contained=false", "--use-current-runtime");
         Assert.Equal((3, "", ""), Start(At("out/" + NameOf("program")), ""));
     }
 

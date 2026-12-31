@@ -10,7 +10,8 @@ namespace Rilica.Cli;
 /// <param name="host">The type that runs the program (<c>--main</c>), or null for that of Rilica's own host.</param>
 /// <param name="addressModel">What a pointer of the program is (<c>--address-model</c>), or null for the default.</param>
 /// <param name="machineCpu">What is added to the processor that the program finds, or taken from it (<c>--machine-cpu</c>), or null.</param>
-internal sealed class ExecutableRequest(ImportBinding? host, AddressModel? addressModel, string? machineCpu = null)
+/// <param name="isForItselfAlone">Whether no application is to run it as well, although it is a program that one could run.</param>
+internal sealed class ExecutableRequest(ImportBinding? host, AddressModel? addressModel, string? machineCpu = null, bool isForItselfAlone = false)
 {
     /// <summary>The setting of a process that <c>Rilica.Runtime.MachineCpu</c> reads.</summary>
     private const string MachineCpuSetting = "Rilica.MachineCpu";
@@ -53,6 +54,15 @@ internal sealed class ExecutableRequest(ImportBinding? host, AddressModel? addre
     /// <summary>Fills in what the command line does not say.</summary>
     public void Complete(ProgramTarget target, LinkRequest request, CompilerOptions options)
     {
+        // (first what a class for applications differs in, unless the command line has completed one already)
+        if (options.Hosted is null && target == ProgramTarget.AArch64Linux && !isForItselfAlone && host is null && addressModel != AddressModel.Isolated &&
+            HostedRequest.DefaultClassOf(options) is { } hosted)
+        {
+            // (the namespace is that of the class now, and not of what nobody sees)
+            options.Namespace = null;
+            new HostedRequest(hosted).Complete(target, request, options);
+        }
+
         var (assembly, module, imports) = HostOf(target);
         options.Main = host ?? new ImportBinding(assembly, $"{assembly}.ProgramStart");
         options.ImportBindings.TryAdd(module, new ImportBinding(assembly, $"{assembly}.{imports}"));
