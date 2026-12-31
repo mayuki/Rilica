@@ -621,28 +621,29 @@ current thread, and `LinuxSyscallHost.Run` returning the exit code.
   appears as a terminal when the process's stream is a terminal (enabling line buffering in musl), and has that
   [terminal's settings](#terminals). Writing to a broken pipe returns `EPIPE`, or terminates a program that [starts by
   itself](compiler-packaging.md#a-program-that-starts-by-itself). Standard input is read directly as requested without
-  .NET's `Console` buffering full lines and hiding unread bytes from `poll`. `FIONREAD` on a stdin that is not a
-  terminal returns `ENOTTY`. CPU time (`CLOCK_PROCESS_CPUTIME_ID` backing `clock`, thread CPU time, `getrusage`,
-  `times`) and `getrusage` memory/resource stats report OS process totals, including .NET and other code in the process.
-  Windows reports only peak memory and page faults (using process totals for threads too) and nothing for children. On
-  macOS, all thread CPU time is reported as user time. When a `TimeProvider` is set, CPU time comes from it and the
-  remaining metrics are 0 for deterministic runs.
+  .NET's `Console` buffering full lines and hiding unread bytes from `poll`. `FIONREAD` on stdin returns `ENOTTY` unless
+  it is a terminal on Linux or Arm64 macOS. CPU time (`CLOCK_PROCESS_CPUTIME_ID` backing `clock`, thread CPU time,
+  `getrusage`, `times`) and `getrusage` memory/resource stats report OS process totals, including .NET and other code in
+  the process. Windows reports only peak memory and page faults (using process totals for threads too) and nothing for
+  children. On macOS, all thread CPU time is reported as user time. When a `TimeProvider` is set, CPU time comes from it
+  and the remaining metrics are 0 for deterministic runs.
 
 ### Terminals
 
-Editors, pagers, and shells change the settings of their terminal (`termios`), so that they receive each key as it is
-pressed. On Linux and Arm64 macOS, the host passes these requests (`ioctl`) to the operating system
-(`LinuxSyscallHost.Terminals.cs`, `HostKernel.Terminals.cs`). `less`, nano, vim, and busybox's `vi` show the same screens
-as their native builds, including after a resize and after Ctrl+Z and `fg`. On Windows and Intel macOS, a program can
-only tell whether a stream is a terminal and, on Windows, ask for the window size.
+Editors, pagers, and shells change their terminal settings (`termios`) to receive each key as it is pressed. On Linux and
+Arm64 macOS, the host passes these requests (`ioctl`) to the operating system (`LinuxSyscallHost.Terminals.cs`,
+`HostKernel.Terminals.cs`). On Linux, `less`, nano, vim, and busybox's `vi` show the same screens as their native builds,
+including after a resize and after Ctrl+Z and `fg`. On Windows and Intel macOS, a program can only tell whether a stream
+is a terminal and, on Windows, ask for the window size.
 
 - **Which descriptors are terminals.** The process's standard streams, `/dev/tty`, and any terminal opened by path. On
-  Linux programs can also create pseudo-terminals (`openpty`, `posix_openpt`). macOS has no `/dev/pts`, which musl's
-  functions rely on, so they fail there. Streams supplied by a caller (`StandardInput`, etc.) are never terminals.
-- **Settings belong to the terminal, not to the program.** As natively, they stay as the program left them when it ends,
-  and other programs using the same terminal see them. The host restores nothing. For
+  Linux programs can also create pseudo-terminals (`openpty`, `posix_openpt`). On macOS, `openpty`, `unlockpt`, and
+  `ptsname` fail (`ENOTTY`), because musl's versions rely on Linux's `/dev/pts`. Streams supplied by a caller
+  (`StandardInput`, etc.) are never terminals.
+- **Settings belong to the terminal, not to the program.** As in a native program, they stay as the program left them
+  when it ends, and other programs using the same terminal see them. The host restores nothing. For
   [hosted programs](#a-program-inside-of-an-application) and libraries, the terminal is that of the application, which
-  decides whether to give the program its standard streams.
+  decides whether the program gets its standard streams or can open `/dev/tty` (through `RootDirectory`).
 - **The host bypasses .NET's `Console`** for terminals: `Console` changes the settings itself when it is first used for
   input, and restores its own idea of them when the process continues after Ctrl+Z.
 - **Direct `read` and `write`.** On a terminal, `stdin`, `stdout`, and `stderr` are usually one open file. Programs rely
@@ -653,15 +654,18 @@ only tell whether a stream is a terminal and, on Windows, ask for the window siz
   the interrupted call has returned. The host therefore
   - blocks the signal natively for the duration of the call if the program blocks or ignores it, so the call succeeds (or
     a read fails with `EIO`), as on Linux;
-  - otherwise installs .NET's handler without `SA_RESTART` for these two signals, and waits until the signal has been
-    reported before it repeats the call or returns `EINTR`.
+  - if the program has a handler, installs .NET's handler without `SA_RESTART` for these two signals, and waits (up to one
+    second) until the signal has been reported before it repeats the call or returns `EINTR`.
+
+  A program that does none of these is stopped by the OS, as on Linux.
 - **Requests that affect the whole process** (`TIOCSCTTY`, `TIOCNOTTY`, and `TIOCSPGRP`, used by `tcsetpgrp`) work in
   standalone executables. In other programs they return `EPERM`, because the terminal and its foreground job are the
   application's.
 - **macOS differences.** `struct termios` has a different layout and different bit values, and speeds are plain numbers.
   `MacOSTerminals.cs` translates in both directions; settings that only macOS has keep their value. `poll` cannot watch
-  `/dev/tty` on macOS (it reports `POLLNVAL`), so the host reopens the terminal by its own name (`/dev/ttys003`), which
-  `poll` can watch.
+  `/dev/tty` on macOS (it reports `POLLNVAL`), so the host reopens the terminal by its device path (such as
+  `/dev/ttys003`), which `poll` can watch. If a standard stream is `/dev/tty`, or the terminal cannot be reopened, the
+  host checks it every 10 ms instead.
 - **Not supported:** simulating typed input (`TIOCSTI`, which many Linux distributions disable), virtual console
   requests (`TIOCLINUX`, `TIOCCONS`), the interface that preceded POSIX (`TCGETA`), and `TIOCGPTPEER`. `TCGETS2` for
   arbitrary speeds works on Linux only. `forkpty` cannot work because it needs [`fork`](#other-programs).

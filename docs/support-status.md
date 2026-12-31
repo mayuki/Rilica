@@ -33,7 +33,7 @@ this was found](#how-this-was-found) describes how to repeat that.
 | Starting programs (`posix_spawn`, `execve`) | Partly | Windows |
 | `fork` | Not planned | |
 | `dlopen` | No | |
-| Terminal settings (`tcgetattr`) | Partly | Windows: programs cannot read raw keypresses there |
+| Terminal settings (`tcgetattr`) | Partly | Windows and Intel macOS: programs cannot read raw keypresses |
 | Targets | | Only `wasm32-*`, `wasm64-*`, and `aarch64-*-linux-*`; any other target is an immediate error |
 
 ## How one finds out
@@ -217,7 +217,7 @@ one of each family.
 
 | Group | Calls | Compiler warning |
 |---|---|---|
-| **Copying the process** (not planned) | `clone`, `clone3` | `fork`, `vfork`, `daemon` |
+| **Copying the process** (not planned) | `clone`, `clone3` | `fork`, `vfork`, `daemon`, `forkpty` |
 | **Files** | `splice`, `tee`, `vmsplice`, `name_to_handle_at`, `open_by_handle_at` | Yes |
 | | `openat2`, `close_range` | musl has no functions for them |
 | | `statx`, `faccessat2`, `sendmmsg` | Not needed: musl falls back to other calls |
@@ -352,7 +352,8 @@ Two surveys show what programs need:
 
 - **Nothing missing:** 482 of the 876 projects (55%) refer to none of these. The number was 394 before `statfs`,
   `mkfifo`, `getpriority`, `fchdir`, `sysinfo`, and related calls were added, 412 before C++ exceptions, which 98
-  projects (11%) use, and 459 before terminal settings, which 128 projects (15%) use.
+  projects (11%) use, and 459 before terminal settings, which 128 projects (15%) use. For 23 of them, terminal
+  settings were the only thing missing.
 - **One thing missing:** 39 projects need only `dlopen`, and 29 only some of the small system calls (from `setrlimit` on,
   and those for system administration).
 - **Signal handlers:** 384 of the 876 projects (44%) install them. They are supported, so the table does not list them.
@@ -368,8 +369,8 @@ Nothing here is decided. The order follows the counts above and the estimated ef
    measurable time in realistic programs, and up to 9% (JIT) or 35% (Native AOT) in small loops around a call that may
    throw.
 2. **Terminal settings** (`tcgetattr`, `tcsetattr`), which programs need to read keys as they are pressed. They work now
-   on Linux and macOS ([how](design/linux-syscalls.md#terminals)). The Windows console exposes them differently and is
-   still missing.
+   on Linux and Arm64 macOS ([how](design/linux-syscalls.md#terminals)). Windows, whose console exposes them differently,
+   and Intel macOS are still missing.
 3. **`dlopen` of modules that were compiled with the program**: a module in the same assembly, found by its name. This
    is enough for PostgreSQL's and Valkey's modules. Separately compiled modules are a larger question: their functions,
    their memory, and the symbols that they share with the program.
