@@ -75,6 +75,90 @@ public sealed class TypeDescriptionTests
         Assert.Equal("long double", description.Skipped["wide_add"]);
     }
 
+    /// <summary>The file as it is written: what this reads is the format that people see, so that it is here as it is.</summary>
+    [Fact]
+    public void WritesWhatItReads()
+    {
+        const string Written =
+            """
+            {
+              "schema": 1,
+              "target": "aarch64-unknown-linux-musl",
+              "abi": { "pointer": 8, "long": 8, "charIsSigned": false },
+              "functions": {
+                "compress2": {
+                  "returns": "i32",
+                  "parameters": [
+                    { "name": "dest", "type": "u8*", "c": "Bytef *" },
+                    { "name": "level", "type": "i32" }
+                  ]
+                },
+                "gzprintf": {
+                  "returns": "void",
+                  "parameters": [],
+                  "variadic": true
+                }
+              },
+              "variables": {
+                "names": "u8*[10]"
+              },
+              "types": {
+                "z_stream": {
+                  "kind": "struct",
+                  "tag": "z_stream_s",
+                  "typedef": "z_stream",
+                  "size": 16,
+                  "align": 8,
+                  "fields": [
+                    { "name": "next_in", "offset": 0, "type": "u8*" },
+                    { "name": "state", "offset": 8, "type": "internal_state*" }
+                  ],
+                  "omitted": {
+                    "bits": "a bit-field"
+                  }
+                },
+                "number": {
+                  "kind": "union",
+                  "size": 8,
+                  "align": 8,
+                  "fields": []
+                },
+                "internal_state": {
+                  "kind": "opaque",
+                  "tag": "internal_state"
+                },
+                "kind": {
+                  "kind": "enum",
+                  "type": "i64",
+                  "members": {
+                    "LEAST": -9223372036854775808,
+                    "MOST": 9223372036854775807
+                  }
+                }
+              },
+              "constants": {
+                "Z_DATA_ERROR": { "type": "i32", "value": -3 },
+                "ONES": { "type": "u32", "value": 4294967295 },
+                "LONG": { "type": "i64", "value": -1 },
+                "ALL": { "type": "u64", "value": 18446744073709551615 },
+                "HALF": { "type": "f64", "value": 0.1 },
+                "TWO": { "type": "f64", "value": 2 },
+                "HUGE": { "type": "f64", "value": 1.7976931348623157E+308 },
+                "TEXT": { "type": "string", "value": "1.3.1 \"é\" <\\>\u0001\n" }
+              },
+              "skipped": {
+                "wide_add": "long double"
+              }
+            }
+
+            """;
+        var description = Read(Written);
+        description.Check();
+        Assert.Equal(Written.ReplaceLineEndings("\n"), Encoding.UTF8.GetString(description.ToJson()));
+        Assert.Equal("1.3.1 \"é\" <\\>\u0001\n", description.Constants["TEXT"].Value);
+        Assert.Equal(2.0, description.Constants["TWO"].Value);
+    }
+
     [Theory]
     [InlineData("void")]
     [InlineData("u8**")]

@@ -1097,8 +1097,8 @@ wasi_snapshot_preview1=Rilica.Wasi.WasiSnapshotPreview1,Rilica.Wasi` instead of 
 | | `--public-type NAMESPACE.TYPE` | Keep a merged type public under `--static-link`. |
 | | `--start TYPE,ASSEMBLY` | Lazy initializer for `--address-model host` libraries. |
 | | `--assembly-name NAME` / `--namespace NAME` | Override output assembly name or generated namespace. |
-| **C types** | `--types FILE` | Give the exported functions the types of their C headers, as [a type description](design/typed-exports.md#the-type-description) lists them, and define its structures and enumerations. Only for host-addressed Arm64 Linux libraries. |
-| | `--untyped NAME` | With `--types`: leave the types of an exported function as they are without a description (repeatable). |
+| **C types** | `--types FILE` | Give the exported functions the types of their C headers, as [a type description](design/typed-exports.md#the-type-description) lists them, and define its structures, enumerations, and constants. Only for host-addressed Arm64 Linux libraries. |
+| | `--untyped NAME` | With `--types`: leave the types of an exported function or variable as they are without a description (repeatable). |
 | **Memory & runtime** | `--address-model isolated\|host` | Pointer model (`host` is default for Arm64 `--executable` and required for `--hosted`). |
 | | `--state static\|instance` | Store program state in static fields or an explicit state object. |
 | | `--atomics` | Emit real atomic operations for multi-threaded execution. |

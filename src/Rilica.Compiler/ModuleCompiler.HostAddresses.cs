@@ -56,7 +56,7 @@ internal sealed partial class ModuleCompiler
         {
             Name = export.Name,
             Attributes = MethodAttributes.Public | MethodAttributes.Static | MethodAttributes.HideBySig,
-            Signature = Signature.Method(s_pointer, HasStateArgument ? [StateSig] : []),
+            Signature = Signature.Method(PointerToVariable(export.Name), HasStateArgument ? [StateSig] : []),
         };
         _addressExports.Add((export, method));
         return method;

@@ -6,9 +6,10 @@
 
 LLVM IR does not contain the types that a C header declares: every pointer is `ptr`, integers have no sign, and
 parameters have no names. The exports of a library are therefore `int compress2(void*, void*, void*, long, int)`
-unless the compiler is told more. A *type description* tells it: with `CompilerOptions.Types` (`rilica compile
---types`), the same export is `int compress2(byte* dest, ulong* destLen, byte* source, ulong sourceLen, int level)`,
-and the structures and enumerations of the header are types of the assembly.
+unless the compiler is told more. A *type description* tells it: with `CompilerOptions.Types`
+(`rilica compile --types`), the same export is
+`int compress2(byte* dest, ulong* destLen, byte* source, ulong sourceLen, int level)`, and the structures and
+enumerations of the header are types of the assembly.
 
 - **The compiler does not know C.** It reads only the description, which contains facts: names, types, sizes, and
   offsets. How they were obtained does not matter to it, so its tests need no headers, and a description can be
@@ -88,12 +89,22 @@ Structures, unions, and enumerations are defined directly in the library's names
 | Function pointers | `void*` |
 | A type without definition | An empty structure, so that C# distinguishes pointers to different types |
 | Enumerations | An `enum` with the same members and the integer type that clang chose |
+| Arrays in structures, `T[N]` | `InlineArray<N>_<element>`, a structure with `[InlineArray(N)]` |
+| Constants | `const` fields of the class `Constants` |
 
-- **Fields, constants, and the types of variables** are read and checked, but they are not in the assembly yet: a
-  structure has its size and no fields.
 - **Structures have an explicit layout** with the size that clang computed. The runtime does not compute any layout,
   because nothing guarantees that it follows C's rules for `packed`, `aligned`, and bit-fields. The packing size is
   the alignment in C: with the default, the runtime would round a packed structure of 9 bytes up to 16.
+- **Fields that cannot be described are missing:** bit-fields, arrays without a fixed size at the end of a structure,
+  and fields of types such as `long double`. The size of the structure and the other offsets are still those of C. A
+  structure that C# creates passes zeros in their place.
+- **Arrays are `InlineArray` structures** because C# reads their elements without unsafe code (`image.message[0]`,
+  `Span<byte> text = image.message`), and the elements can be structures, enumerations, and other arrays. A `fixed`
+  buffer can contain only numbers. C# allows no index on an array of pointers (error CS0306); a cast gives access:
+  `((void**)&handle.reserved)[0]`. The attribute does not allow an explicit size or layout for the type itself.
+- **Alignments above 8 are not guaranteed** for local variables and arrays of C#. The size and offsets are correct,
+  but memory for such a type has to come from `NativeMemory.AlignedAlloc`.
+- **`Constants` is a class of its own**, so reading a constant does not initialize the library.
 - **A name that the compiler uses gets a `_` at the end** (`Exports_`). The compiler's own names are listed in
   `ModuleCompiler.IsNameOfCompiler`. `F0` and `Frame64` are known only by their form, because these types are created
   while functions are compiled.
@@ -104,10 +115,18 @@ A described export has only the typed method. An additional untyped overload wou
 ambiguous. Exports that the description does not contain, or that `CompilerOptions.Untyped` names, keep the types of
 the IR, and so do functions that take or return a structure by value.
 
-- **Parameters have the names of the header.** The area of variable arguments is the last parameter, `void*
-  arguments`.
+- **Parameters have the names of the header.** The area of variable arguments is the last parameter,
+  `void* arguments`.
 - **`bool` arguments are normalized:** any non-zero byte is `true` in .NET, but only 1 is in C.
+- **An exported variable** is a method that returns a pointer to its type: `int* verbose()`. For an array, it points
+  to the first element, as the name of the array does in C: `byte** names()` for `const char *names[10]`.
 - **Results are converted to their size.** The IR leaves the upper bits of a `char` or `short` result undefined.
+
+## The hash of the description
+
+The assembly has the attribute `AssemblyMetadata("Rilica.Types", "sha256:…")`. The hash covers the description as
+`TypeDescription.ToJson` writes it, without `source`. It shows whether two assemblies have the same types, and it does
+not reveal paths or options of the build.
 
 ## The comparison with the program
 

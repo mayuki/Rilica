@@ -86,15 +86,20 @@ public sealed partial record TypeDescription
             }
 
             CheckValueOrArray(field.Type, whereItIs);
-            long size = SizeOf(field.Type, whereItIs);
+            long size = SizeOf(field.Type);
             if (size == 0)
             {
                 throw Wrong(whereItIs, $"'{field.Type}' has no size, which a field of .NET always has: leave the field out");
             }
 
-            if (field.Offset + size > record.Size)
+            if (size > record.Size - field.Offset)
             {
                 throw Wrong(whereItIs, $"{size} bytes at {field.Offset} are not within the {record.Size} bytes of the type");
+            }
+
+            if (field.Offset + size > LargestField)
+            {
+                throw Wrong(whereItIs, $"{size} bytes at {field.Offset} are more than a field of .NET can have, or farther away: leave the field out");
             }
         }
     }
@@ -207,26 +212,25 @@ public sealed partial record TypeDescription
         }
     }
 
-    /// <summary>The bytes that a value of a type has.</summary>
-    internal long SizeOf(CType type) => SizeOf(type, "types");
+    /// <summary>Where a field can end at most: the runtime loads no type with a field whose offset or size has more than 27 bits, and keeps some of the numbers.</summary>
+    internal const long LargestField = (1 << 27) - 8;
 
-    private long SizeOf(CType type, string where)
+    /// <summary>The bytes that a value of a type has, or 0 for what has none.</summary>
+    internal long SizeOf(CType type) => type switch
     {
-        long size = type switch
+        CType.Pointer => Abi.Pointer,
+
+        // (as large as can be if the number has no place for it, which is too large for everything)
+        CType.Array array => (long)Int128.Min((Int128)SizeOf(array.Element) * array.Count, long.MaxValue),
+        CType.Basic { Type: var basic } => SizeOf(basic),
+        CType.Named { Name: var name } => Types[name] switch
         {
-            CType.Pointer => Abi.Pointer,
-            CType.Array array => SizeOf(array.Element, where) * array.Count,
-            CType.Basic { Type: var basic } => SizeOf(basic),
-            CType.Named { Name: var name } => Types[name] switch
-            {
-                DescribedRecord record => record.Size,
-                DescribedEnum enumeration => SizeOf(enumeration.Type),
-                _ => 0,
-            },
+            DescribedRecord record => record.Size,
+            DescribedEnum enumeration => SizeOf(enumeration.Type),
             _ => 0,
-        };
-        return size <= int.MaxValue ? size : throw Wrong(where, $"'{type}' is larger than a type of .NET can be");
-    }
+        },
+        _ => 0,
+    };
 
     private static int SizeOf(BasicType type) => type switch
     {
