@@ -239,7 +239,8 @@ the guide does not give:
 A described export has only the typed method. With an additional untyped overload, C# would reject calls such as
 `compress2(to, &length, from, 3, 5)` as ambiguous: the pointers fit the typed method better, and the constant `3` fits
 `long` better than `ulong`. Exports that the description does not contain, or that `CompilerOptions.Untyped` names,
-keep the types of the IR. Functions that are described but not exported are ignored.
+or that take or return [a structure in another form](#structures-by-value), keep the types of the IR. Functions that
+are described but not exported are ignored.
 
 - **Parameters have the names of the header.** The area of variable arguments is the last parameter,
   `void* arguments`.
@@ -251,23 +252,29 @@ keep the types of the IR. Functions that are described but not exported are igno
 ### Structures by value
 
 The IR contains no structure where C passes one by value. clang has already replaced it by what the calling convention
-of AArch64 uses, and the exported method converts between the two:
+of AArch64 uses ([Aggregates, and the calling convention of
+AArch64](compiler-memory-and-calls.md#aggregates-and-the-calling-convention-of-aarch64)), and the exported method
+converts between the two. The first row that applies gives the form:
 
 | Structure | Parameter in the IR | Result in the IR |
 |---|---|---|
-| One to four `float` or `double` of the same type, of any size | `[N x float]`, `[N x double]` | A structure of its members |
+| One to four `float` or `double` of the same type, also above 16 bytes | `[N x float]`, `[N x double]` | A structure of its members |
+| Only pointers, up to 16 bytes | `ptr`, `[2 x ptr]` from clang 21 on, before that as below | As below |
 | Up to 8 bytes | `i64` | An integer of its size (`i24` for 3 bytes) |
 | 9 to 16 bytes | `[2 x i64]` | `[2 x i64]` |
-| Only pointers, up to 16 bytes | `ptr`, `[2 x ptr]` from clang 21 on, before that as above | As above |
 | Larger | `ptr`, the address of a copy | `void`, and an additional first parameter with the attribute `sret` |
 
 - **The IR and the size decide** (`FormOfArgument`, `FormOfResult`), not the members. The compiler therefore does not
   repeat clang's classification, whose rules for unions, arrays, and `packed` are extensive. A form that belongs to
   another size is a [difference from the program](#the-comparison-with-the-program).
-- **A form that is not in the table leaves the function untyped,** and `-v` says why. These are `i128` (a member or a
-  structure that is aligned to 16 bytes), members such as `long double` or vectors, and transparent unions, which are
-  passed like their first member. The same goes for structures without members: the IR has no parameter for them.
-- **An argument is read in parts of 8, 4, 2, and 1 bytes**, because a structure of 12 bytes has only 12 in C#'s memory.
+- **A form that is not in the table leaves the function untyped,** and `-v` says why:
+  - `i128`: a structure of 16 bytes that is aligned to 16 bytes, for example because of an `__int128`.
+  - Arrays of other types: a structure of only one to four `long double`, `_Float16`, or vectors of the same type. If it
+    has more of them or other members too, it is passed as in the table, and only the field is missing.
+  - A transparent union, which is passed like its first member.
+  - A structure without members, for which the IR has no parameter.
+- **An argument is read in parts of 8, 4, 2, and 1 bytes**, because reading 16 bytes of a structure of 12 bytes would
+  read past its end.
 - **A large argument is not copied again:** the parameter of the exported method already is the copy that C requires.
 - **Bit-fields are preserved** when C# passes on a structure that it received, although it cannot name them: the .NET
   type has the size of C, and its whole content is copied.
@@ -288,7 +295,7 @@ the header and the compiled code disagree about 'compress2':
 | Number of parameters, and whether there are variable arguments | What a pointer points to |
 | Width of integers and floating-point numbers | Sign of integers |
 | Pointer, integer, or floating point | Values of enumerators and constants |
-| Structures by value: whether one of this size has [this form](#structures-by-value) | Their fields, and the size of those above 16 bytes |
+| Structures by value: whether one of this size has [this form](#structures-by-value) | Their fields and their exact size |
 | Size of variables | Everything else about variables |
 | With `-g`: size of structures and unions, offsets and sizes of their fields | Types of fields |
 

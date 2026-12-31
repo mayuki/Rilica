@@ -39,6 +39,12 @@ public sealed class StructureByValueTests
         ("mixed", "float a; int b;", 8, 4),
         ("numbers", "double a; float b, c;", 16, 8),
         ("large", "long a[40];", 320, 8),
+
+        // (with a field that no type of .NET has: only one to four of these alone are passed as such)
+        ("extended", "long double a; int b[4];", 32, 16),
+        ("extended5", "long double a[5];", 80, 16),
+        ("half", "__fp16 a, b; int c;", 8, 4),
+        ("vector", "__attribute__((vector_size(16))) int a; int b[4];", 32, 16),
     ];
 
     private static string TypesOf(IEnumerable<(string Name, string Fields, int Size, int Align)> structures) => string.Join(
@@ -226,6 +232,8 @@ public sealed class StructureByValueTests
     [InlineData("struct s { __int128 a; }; int f(struct s a) { return a.a; }", 16, "i32", "s", "its parameter 'a' is a structure as i128")]
     [InlineData("struct s { __int128 a; }; struct s f(int a) { struct s s = { a }; return s; }", 16, "s", "i32", "its result is a structure as i128")]
     [InlineData("struct s { long double a, b; }; int f(struct s a) { return a.b; }", 32, "i32", "s", "its parameter 'a' is a structure as [2 x fp128]")]
+    [InlineData("typedef __attribute__((vector_size(16))) int v; struct s { v a, b; }; int f(struct s a) { return a.b[0]; }", 32, "i32", "s", "its parameter 'a' is a structure as [2 x <4 x i32>]")]
+    [InlineData("struct s { _Alignas(16) int a; }; int f(struct s a) { return a.a; }", 16, "i32", "s", "its parameter 'a' is a structure as i128")]
     [InlineData("struct s { __fp16 a, b; }; struct s f(int a) { struct s s = { a }; return s; }", 4, "s", "i32", "its result is a structure as %struct.s")]
     [InlineData("typedef union { int a; float b; } s __attribute__((transparent_union)); int f(s a) { return a.a; }", 4, "i32", "s", "its parameter 'a' is a structure as i32")]
     [InlineData("struct s { }; int f(struct s a, int b) { return b; }", 0, "i32", "s", "it takes or returns 's', which has no bytes")]
