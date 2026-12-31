@@ -213,7 +213,7 @@ internal static class GnuLdCommand
             // (that an import is one of a type of the host's is nothing to a program of C)
             string message = e is CompileException { UndefinedFunctions: var functions } ? $"undefined symbols:\n  {string.Join("\n  ", functions)}" : e.Message;
             throw new ToolchainException(
-                inputs.LacksCxxLibrary ? $"{message}\nnote: this toolchain is for C, and its sysroot has no standard library of C++" :
+                inputs.LacksCxxLibrary ? $"{message}\nnote: the sysroot has no standard library of C++, which eng/libcxx/build.sh adds" :
                 !inputs.HasCLibrary ? $"{message}\nnote: the command line has no -lc (-nodefaultlibs or -nolibc)" :
                 executable is null ? $"{message}\nnote: a library for .NET takes no symbols from the program that loads it: all that it uses has to be linked into it" :
                 message);

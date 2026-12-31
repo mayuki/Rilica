@@ -40,6 +40,9 @@ jobs:
           persist-credentials: false
           sparse-checkout: eng/package
 
+          # (push.sh looks whether the commit is in main)
+          fetch-depth: 0
+
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           dotnet-version: 10.0.x

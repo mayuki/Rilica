@@ -257,7 +257,7 @@ internal sealed record ToolchainDirectory(string Path, string Clang, string Sysr
     /// <summary>(An error alone does not stop clang, which would go on with all that the program has of the header.)</summary>
     private const string MissingCxxHeader =
         """
-        #error "rilica: this toolchain is for C and has no standard library of C++. To compile C++ for this machine instead, name its compiler: CXX=/usr/bin/g++"
+        #error "rilica: the sysroot has no standard library of C++, which eng/libcxx/build.sh adds. To compile C++ for this machine instead, name its compiler: CXX=/usr/bin/g++"
         #include <the standard library of C++>
 
         """;
