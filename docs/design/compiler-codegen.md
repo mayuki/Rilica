@@ -831,13 +831,8 @@ depend on instruction contents, such as value liveness and block frequencies, st
 - **Branchless selects in loops.** The JIT emits conditional select instructions (`csel`, `cmov`) only outside loops
   ([Conditional selects](#values)), skipping every block that can reach itself. Every in-loop `select` thus remained a
   branch, costing up to ~50 instructions on data-dependent mispredictions. In host-addressed mode, `ChoicesWithoutJumps`
-  computes `b + ((a - b) & mask)` instead. The mask is a sign bit spread by an arithmetic shift: of the operand for sign
-  tests, of the operand shifted left for single-bit tests, of the 64-bit difference for ordered comparisons of up to 32
-  bits, and of `zext(a ^ b) - 1` for equality. It is not made from the comparison's value because x64's `setcc` writes
-  only 8 bits of a register and the JIT zero-extends in place, which makes each iteration wait for the previous one (a
-  loop that applies signs took 0.75 ns per element instead of 0.32 ns); other conditions, such as 64-bit comparisons,
-  still use it. Because all this adds two or three instructions over a well-predicted branch, it applies only to cheap,
-  data-dependent cases:
+  computes `b + ((a - b) & mask)` instead. Because this adds two or three instructions over a well-predicted branch, it
+  applies only to cheap, data-dependent cases:
   - absolute value (`llvm.abs`), value-or-zero, and two constants;
   - a number or its negation, computed as `(x ^ mask) - mask` for `-x` beside `x`, and as
     `(x ^ mask) + (mask & (C + 1))` for `C - x` (`~x` is `-1 - x`);
@@ -846,6 +841,12 @@ depend on instruction contents, such as value liveness and block frequencies, st
   - two pointers where one is loop-invariant (e.g., compressors searching either half of a window). The difference is
     hoisted before loops invariant in both operands; when only an offset into the chosen pointer is accessed, that
     offset is applied to the base and the masked delta added.
+
+  The mask is a sign bit spread by an arithmetic shift: of the operand for sign tests, of the operand shifted left for
+  single-bit tests, of the 64-bit difference for ordered comparisons of up to 32 bits, and of `zext(a ^ b) - 1` for
+  equality. It is not made from the comparison's value because x64's `setcc` writes only 8 bits of a register and the
+  JIT zero-extends in place, which makes each iteration wait for the previous one (a loop that applies signs took 0.75
+  ns per element instead of 0.32 ns); other conditions, such as 64-bit comparisons, still use it.
 
   A minimum or maximum alone stays a branch (making them branchless with 65535 slowed LZ4's best compression by 1.7%),
   as do two loop-varying pointers (0.8% slower there).
