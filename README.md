@@ -80,8 +80,12 @@ Full support matrix and limitations: [docs/support-status.md](docs/support-statu
 The sections below show what Rilica can do. [docs/usage.md](docs/usage.md) describes each use in more detail and lists
 the [CLI options](docs/usage.md#common-cli-options).
 
-The commands below need `rilica`: install [the .NET tool](docs/usage.md#installing-rilica-as-a-net-tool), or
-[build it in the repository](#building).
+The commands below need `rilica`. Install [the .NET tool](docs/usage.md#installing-rilica-as-a-net-tool) on x64 Linux or
+Windows, or [build it in the repository](#building):
+
+```sh
+dotnet tool install --global Rilica --prerelease
+```
 
 ### 1. Build the musl sysroot
 

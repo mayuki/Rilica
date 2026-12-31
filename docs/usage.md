@@ -13,8 +13,7 @@ internals, see [design.md](design.md); for supported features and limitations, s
 
 ### Installing `rilica` as a .NET tool
 
-The tool contains the sysroot with musl and LLVM's libc++, so it works without the repository. It is not on nuget.org:
-`eng/package/pack.sh` writes its packages to `artifacts/packages`. The first time, it downloads LLVM's sources (150 MB).
+The tool contains the sysroot with musl and LLVM's libc++, so it works without the repository.
 
 - **Systems:**
   - x64 Linux with glibc 2.38 or later, such as Ubuntu 24.04 and Debian 13. Ubuntu 22.04, Debian 12, and Alpine cannot
@@ -26,6 +25,15 @@ The tool contains the sysroot with musl and LLVM's libc++, so it works without t
   - Ubuntu 24.04 and Debian 13: `apt-get install libz3-4 libxml2 libedit2`.
   - Systems with `libxml2.so.16` instead of `libxml2.so.2`, such as Ubuntu 26.04: `apt-get install libllvm22`. The tool
     uses the system's LLVM 22 whenever it is installed.
+
+```sh
+dotnet tool install --global Rilica --prerelease
+```
+
+#### Packing the tool from the repository
+
+To use a version that is not on nuget.org, pack it. `eng/package/pack.sh` writes the packages to `artifacts/packages`.
+The first time, it downloads LLVM's sources (150 MB).
 
 ```sh
 eng/package/pack.sh
