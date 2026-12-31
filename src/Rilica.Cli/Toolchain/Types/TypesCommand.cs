@@ -37,18 +37,19 @@ internal static class TypesCommand
     /// <summary>The option that several commands have.</summary>
     public static Option<string?> ClangOption() => new(ClangOptionName) { Description = $"The clang that reads the headers, version {ClangLocator.OldestVersion} to {Llvm.ModuleLoader.LlvmMajorVersion} (default: {ClangLocator.Variable}, or the one on the path)" };
 
-    private const string ClangOptionName = "--clang";
+    public const string ClangOptionName = "--clang";
 
     private static int Run(string[] headers, string[] flags, string? output, string? sysroot, string? clang, MessageLogger logger, TextWriter error)
     {
         try
         {
-            var compiler = FindClang(clang);
+            var compiler = ClangLocator.Find(clang, ClangOptionName);
             var description = HeaderReader.Read(
                 new HeaderRequest
                 {
                     Headers = headers,
                     Flags = flags,
+                    WayOfFlags = "`-- -DNAME`",
                     Directory = Directory.GetCurrentDirectory(),
                     Clang = compiler.Path,
                     ClangVersion = compiler.Version,
@@ -74,10 +75,4 @@ internal static class TypesCommand
             return 1;
         }
     }
-
-    /// <summary>The clang that a command line names, or that every command takes.</summary>
-    private static (string Path, string Version) FindClang(string? given) => ClangLocator.Find(
-        given is not null
-            ? ClangLocator.Candidates(given, ToolchainDirectory.SearchPath, ClangOptionName)
-            : ClangLocator.Candidates(Environment.GetEnvironmentVariable(ClangLocator.Variable), ToolchainDirectory.SearchPath));
 }

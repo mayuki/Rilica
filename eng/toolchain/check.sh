@@ -4,7 +4,8 @@
 # - Lua by `rilica make`: its Makefile names gcc as its compiler, makes an archive with the host's ar, and links two programs
 #   with it.
 # - zlib by `rilica env ./configure`, which tries whether there can be shared libraries: its shared library with its version
-#   script, called from C#, and its static one with the programs that test it. Then the shared library again with a rilica.json.
+#   script, called from C#, and its static one with the programs that test it. Then the shared library again with a rilica.json,
+#   which has its functions take the types of zlib.h, and once more with the header named in LDFLAGS.
 #
 #   eng/toolchain/check.sh
 #
@@ -132,7 +133,8 @@ cat > rilica.json << 'END'
   "targets": {
     "libz.so.1.3.1": {
       "assemblyName": "ZLib",
-      "exports": ["compress2", "compressBound", "crc32", "uncompress", "zlibVersion"],
+      "exports": ["compress2", "compressBound", "crc32", "deflate", "deflateEnd", "deflateInit_", "uncompress", "zlibVersion"],
+      "headers": ["zlib.h"],
       "copyTo": "dist/ZLib.dll"
     }
   }
@@ -141,5 +143,47 @@ END
 rm libz.so.1.3.1
 "$rilica" env make libz.so.1.3.1 > settings.log 2>&1 || fail "zlib with a rilica.json gave: $(cat settings.log)"
 cmp ZLib.dll dist/ZLib.dll || fail "ZLib.dll and dist/ZLib.dll are not the same"
-expect 0 "compress2 compressBound crc32 uncompress zlibVersion" dotnet run --project caller --no-build -- "$PWD/dist/ZLib.dll"
-echo "zlib 1.3.1 with a rilica.json has the 5 functions that it names"
+cmp ZLib.types.json dist/ZLib.types.json || fail "ZLib.types.json and dist/ZLib.types.json are not the same"
+expect 0 "compress2 compressBound crc32 deflate deflateEnd deflateInit_ uncompress zlibVersion" \
+    dotnet run --project caller --no-build -- "$PWD/dist/ZLib.dll"
+
+mkdir typed
+sed 's|\.\./libz\.dll|../dist/ZLib.dll|' caller/caller.csproj > typed/typed.csproj
+cat > typed/Program.cs << 'END'
+using ZLib;
+using static ZLib.Exports;
+
+unsafe
+{
+    byte[] text = [.. Enumerable.Range(0, 100_000).Select(static i => (byte)(i * i >> 8))], packed = new byte[200_000], unpacked = new byte[text.Length];
+    fixed (byte* a = text, b = packed, c = unpacked)
+    {
+        z_stream stream = new() { next_in = a, avail_in = (uint)text.Length, next_out = b, avail_out = (uint)packed.Length };
+        int first = deflateInit_(&stream, 9, zlibVersion(), sizeof(z_stream)), last = deflate(&stream, flush: 4), end = deflateEnd(&stream);
+        ulong unpackedLength = (ulong)unpacked.Length;
+        int back = uncompress(c, &unpackedLength, b, stream.total_out);
+        Console.WriteLine($"{first} {last} {end} {back} {stream.total_in} {stream.adler == adler(text)} {text.AsSpan().SequenceEqual(unpacked)}");
+    }
+}
+
+static ulong adler(byte[] text)
+{
+    var (low, high) = (1u, 0u);
+    foreach (byte value in text)
+    {
+        low = (low + value) % 65521;
+        high = (high + low) % 65521;
+    }
+
+    return high << 16 | low;
+}
+END
+expect 0 "0 1 0 0 100000 True True" dotnet run --project typed
+echo "zlib 1.3.1 with a rilica.json has the 8 functions that it names, with the types of zlib.h"
+
+# (the programs of the build are linked with the LDFLAGS too, and have no types for others)
+rm rilica.json libz.so.1.3.1 example
+"$rilica" env make libz.so.1.3.1 example LDFLAGS=-Wl,--rilica-header=zlib.h > flags.log 2>&1 || fail "zlib with a header in LDFLAGS gave: $(cat flags.log)"
+grep -q '"inflateInit2_"' libz.types.json || fail "libz.types.json has no inflateInit2_"
+./example > example.log || fail "zlib's example gave $?: $(cat example.log)"
+echo "zlib 1.3.1 with a header in LDFLAGS has its types"

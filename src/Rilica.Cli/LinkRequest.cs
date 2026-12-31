@@ -1,5 +1,6 @@
 using Microsoft.Extensions.Logging;
 using Rilica.AArch64;
+using Rilica.Cli.Toolchain.Types;
 using Rilica.Compiler;
 using Rilica.Linker;
 using Rilica.Linker.Script;
@@ -69,13 +70,17 @@ internal sealed class LinkRequest
         return value is "trap" or "error";
     }
 
-    /// <summary>What there is to do about an error that is of machine code alone, or null for any other.</summary>
+    /// <summary>From where the functions that are exported have types of C, or null.</summary>
+    public LibraryTypes? Types { get; set; }
+
+    /// <summary>What there is to do about an error of which there is something to say that is of the command line, or null.</summary>
     public string? AdviceFor(Exception error) => error switch
     {
         LinkException { IsOfMachineCode: true } when MachineCode == MachineCodeMode.Lift =>
             "--machine-code skip links the program without its objects of machine code and without the assembly between the functions of its C",
         CompileException { Problems: { Count: > 0 } problems } when problems.All(static problem => problem.Place is not null) =>
             "--machine-code-missing trap makes such machine code no error: the program ends if it comes to it",
+        CompileException { TypesError: not TypesError.None and var types } => Types?.AdviceFor(types),
         _ => null,
     };
 

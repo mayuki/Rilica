@@ -250,7 +250,7 @@ public sealed class TypedExportTests
     {
         const string Source = "int f(int a) { return a; }";
         const string Items = """ "functions": { "f": { "returns": "i32", "parameters": [{ "name": "a", "type": "i32" }] } }, "skipped": { "g": "long double" } """;
-        Assert.Equal("--untyped: lib.types.json has no function or variable 'F'", ErrorOf(Source, Items, static options => options.Untyped.Add("F")));
+        Assert.Equal("lib.types.json has no function or variable 'F', which is to have no types of it", ErrorOf(Source, Items, static options => options.Untyped.Add("F")));
         using var program = Build(Source, Items, static options => options.Untyped.Add("g"));
         Assert.Equal("Int32 f(Int32 a)", SignatureOf(program, "f"));
     }

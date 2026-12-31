@@ -1,6 +1,8 @@
 using System.CommandLine;
 using Microsoft.Extensions.Logging;
+using Rilica.Cli.Toolchain.Types;
 using Rilica.Compiler;
+using Rilica.Compiler.Types;
 using Rilica.Linker;
 using Rilica.Llvm;
 
@@ -21,6 +23,11 @@ internal static class LibraryCommand
         var exports = new Option<string[]>("--export") { Description = "A function to make public" };
         var exportFiles = new Option<string[]>("--export-file") { Description = "A file with the name of a function in each line (# begins a comment)" };
         var exportPatterns = new Option<string[]>("--export-pattern") { Description = "Make every function public that --list prints and that matches the pattern (*, ?, [a-z])" };
+        var headers = new Option<string[]>("--header") { Description = "A header of the library: its functions get the types that they have there, which are also written to NAME.types.json. Without --export, --export-file and --export-pattern, all functions that the headers declare and the inputs define are public" };
+        var headerFlags = new Option<string[]>("--header-flag") { Description = "An option for the clang that reads the headers (--header-flag=-DNAME)" };
+        var types = new Option<string?>("--types") { Description = "In place of --header, a type description (`rilica types`)" };
+        var untyped = new Option<string[]>("--untyped") { Description = "With --header or --types: a function that keeps the types it has without them" };
+        var clang = TypesCommand.ClangOption();
         var list = new Option<bool>("--list") { Description = "Print the functions that the library defines for others, and write nothing: all but those that are static, hidden, inline, or machine code" };
         var @namespace = new Option<string?>("--namespace") { Description = "The namespace of the types (default: NAME, with _ for what a name of C# cannot have)" };
         var sysroot = SysrootCommand.SysrootOption();
@@ -31,7 +38,7 @@ internal static class LibraryCommand
         var verbose = new Option<bool>("--verbose", "-v") { Description = "Say what is done, and how `rilica compile` is told the same; with --list, print the file of each function" };
         var command = new Command("library", "Make a class library of C# of a library of C: `rilica library libfoo.a --export foo_run -o Foo.dll` makes Foo.Exports.foo_run. The C library is linked too, and the assembly needs no other file")
         {
-            inputs, output, exports, exportFiles, exportPatterns, list, @namespace, sysroot, wholeArchive, malloc, lto, debug, verbose,
+            inputs, output, exports, exportFiles, exportPatterns, headers, headerFlags, types, untyped, list, @namespace, sysroot, clang, wholeArchive, malloc, lto, debug, verbose,
         };
         command.SetAction(result => Run(
             new Arguments
@@ -41,6 +48,11 @@ internal static class LibraryCommand
                 Exports = result.GetValue(exports) ?? [],
                 ExportFiles = result.GetValue(exportFiles) ?? [],
                 ExportPatterns = result.GetValue(exportPatterns) ?? [],
+                Headers = result.GetValue(headers) ?? [],
+                HeaderFlags = result.GetValue(headerFlags) ?? [],
+                Types = result.GetValue(types),
+                Untyped = result.GetValue(untyped) ?? [],
+                Clang = result.GetValue(clang),
                 IsList = result.GetValue(list),
                 Namespace = result.GetValue(@namespace),
                 Sysroot = result.GetValue(sysroot),
@@ -63,6 +75,11 @@ internal static class LibraryCommand
         public required string[] Exports { get; init; }
         public required string[] ExportFiles { get; init; }
         public required string[] ExportPatterns { get; init; }
+        public required string[] Headers { get; init; }
+        public required string[] HeaderFlags { get; init; }
+        public string? Types { get; init; }
+        public required string[] Untyped { get; init; }
+        public string? Clang { get; init; }
         public bool IsList { get; init; }
         public string? Namespace { get; init; }
         public string? Sysroot { get; init; }
@@ -73,6 +90,7 @@ internal static class LibraryCommand
         public bool IsVerbose { get; init; }
 
         public bool NamesExports => Exports.Length + ExportFiles.Length + ExportPatterns.Length > 0;
+        public bool HasTypes => Headers.Length > 0 || Types is not null;
     }
 
     private static int Run(Arguments arguments, TextWriter output, TextWriter error)
@@ -96,7 +114,7 @@ internal static class LibraryCommand
                 return 0;
             }
 
-            if (!arguments.NamesExports)
+            if (!arguments.NamesExports && !arguments.HasTypes)
             {
                 error.WriteLine($"rilica: error: {MessageForNoExports(ExportCandidates.Of(sources))}");
                 return 2;
@@ -104,7 +122,7 @@ internal static class LibraryCommand
 
             return Compile(arguments, sources, new MessageLogger("rilica", error, arguments.IsVerbose));
         }
-        catch (Exception e) when (e is ToolchainException or LinkException or ModuleLoadException or IOException or UnauthorizedAccessException)
+        catch (Exception e) when (e is ToolchainException or LinkException or CompileException or ModuleLoadException or IOException or UnauthorizedAccessException)
         {
             error.WriteLine($"rilica: error: {e.Message}");
             return 1;
@@ -116,7 +134,7 @@ internal static class LibraryCommand
     {
         if (arguments.IsList)
         {
-            return arguments.Output is not null || arguments.NamesExports ? "--list writes no assembly: it goes with neither -o nor --export" : null;
+            return arguments.Output is not null || arguments.NamesExports || arguments.HasTypes ? "--list writes no assembly: it goes with neither -o nor --export nor --header" : null;
         }
 
         return
@@ -124,14 +142,20 @@ internal static class LibraryCommand
             Path.GetExtension(arguments.Output) != ".dll" || Path.GetFileNameWithoutExtension(arguments.Output).Length == 0
                 ? $"a class library is a file named NAME.dll, and not '{arguments.Output}'" :
             arguments.Namespace is { } name && AssemblyNames.ReadNamespace(name) is null ? $"--namespace takes names of C# with dots between them, not '{name}'" :
+            arguments is { Headers.Length: > 0, Types: not null } ? "--types names the types that are made of headers, and --header the headers: only one of them can be" :
+            arguments is { Headers.Length: 0, HeaderFlags.Length: > 0 } ? "--header-flag is for --header: there is no header to read" :
+            arguments is { HasTypes: false, Untyped.Length: > 0 } ? "--untyped is for --header or --types: without them, every function has the types of the program" :
             arguments.Malloc is not (null or "host" or "musl") ? "--malloc takes host or musl" :
             !CompileCommand.TryParseDebug(arguments.Debug, out _) ? CompileCommand.DebugValues :
             null;
     }
 
-    private static string MessageForNoExports(ExportCandidates candidates)
+    /// <param name="types">What has types for functions, none of which is there, or null.</param>
+    private static string MessageForNoExports(ExportCandidates candidates, TypeDescription? types = null)
     {
-        const string how = "no function to make public: name some by --export, --export-file or --export-pattern";
+        string how = types is null
+            ? "no function to make public: name some by --export, --export-file or --export-pattern"
+            : $"no function to make public: {types.Name} declares none that the inputs define for others";
         if (candidates.Names.Count == 0)
         {
             string reasons = string.Join(", ", candidates.LeftOut.Select(static reason => $"{reason.Value} {reason.Key}"));
@@ -162,7 +186,6 @@ internal static class LibraryCommand
         }
 
         request.Inputs.Add(NamedInput.Read(sysroot.PathOf("libc.a"), wholeArchive: false));
-        request.Exports.AddRange(ExportsOf(arguments, sources));
 
         var options = new CompilerOptions
         {
@@ -171,13 +194,59 @@ internal static class LibraryCommand
             DebugInformation = debug,
         };
         LibraryRequest.Complete(request, options, isStarted: true);
-        CompileLine.Tell(request, options, LibraryRequest.OptionsOf(options), output, logger);
-        return CompileCommand.Run(request, options, executable: null, output, logger);
+        var types = arguments.HasTypes ? TypesOf(arguments) : null;
+        string placeOfTypes = DescriptionFile.PathOf(output, assemblyName);
+        if (types is { Headers.Count: > 0 })
+        {
+            DescriptionFile.CheckRoom(placeOfTypes, assemblyName);
+        }
+
+        if (types is not null)
+        {
+            var description = types.Read(arguments.Clang, TypesCommand.ClangOptionName, sysroot.Directory, logger);
+            LibraryRequest.GiveTypes(request, options, types, description, arguments.Untyped);
+            if (types.ProblemOfNamespace(description, options.Namespace!) is { } problem)
+            {
+                logger.LogWarning("{Problem}", problem);
+            }
+        }
+
+        request.Exports.AddRange(ExportsOf(arguments, sources, options.Types));
+        CompileLine.Tell(request, options, LibraryRequest.OptionsOf(options, types is { Headers.Count: > 0 } ? placeOfTypes : types?.FullPath), output, logger);
+        int exitCode = CompileCommand.Run(request, options, executable: null, output, logger);
+        if (exitCode == 0)
+        {
+            DescriptionFile.Remove(placeOfTypes, assemblyName, given: types?.FullPath);
+            if (types is { Headers.Count: > 0 })
+            {
+                DescriptionFile.Write(placeOfTypes, assemblyName, options.Types!);
+                logger.LogInformation("Wrote {Types}, the types of the headers", placeOfTypes);
+            }
+        }
+
+        return exitCode;
     }
 
-    /// <summary>The functions that the command line names or has a pattern for, each once.</summary>
-    private static IEnumerable<string> ExportsOf(Arguments arguments, List<InputSource> sources)
+    private static LibraryTypes TypesOf(Arguments arguments) => new()
     {
+        Headers = arguments.Headers,
+        HeaderFlags = arguments.HeaderFlags,
+        File = arguments.Types,
+        Directory = Directory.GetCurrentDirectory(),
+        Ways = new("--header-flag=-DNAME", "--untyped NAME", "--namespace NAME"),
+    };
+
+    /// <summary>The functions that the command line names or has a pattern for, each once, or else those that the headers declare.</summary>
+    private static IEnumerable<string> ExportsOf(Arguments arguments, List<InputSource> sources, TypeDescription? types)
+    {
+        if (!arguments.NamesExports)
+        {
+            // (what the headers declare and nobody defines can be of another system, or of another build of the library)
+            var candidatesOfTypes = ExportCandidates.Of(sources);
+            string[] declared = [.. candidatesOfTypes.Names.Select(static candidate => candidate.Name).Where(name => types!.Functions.ContainsKey(name) || types.Skipped.ContainsKey(name))];
+            return declared.Length > 0 ? declared : throw new ToolchainException(MessageForNoExports(candidatesOfTypes, types));
+        }
+
         var names = arguments.Exports.Concat(arguments.ExportFiles.SelectMany(ExportNames.ReadFile)).ToList();
         if (arguments.ExportPatterns.Length > 0)
         {

@@ -1,3 +1,4 @@
+using Rilica.Cli.Toolchain.Types;
 using Rilica.Compiler;
 
 namespace Rilica.Cli.Toolchain;
@@ -47,6 +48,20 @@ internal sealed class GnuLdArguments
 
     /// <summary>The names of the archives whose functions a library does not make public, or <c>ALL</c>.</summary>
     public List<string> ExcludedLibraries { get; } = [];
+
+    /// <summary>The headers from which the public functions of a library have types of C, and what clang is given to read them.</summary>
+    public List<string> Headers { get; } = [];
+    public List<string> HeaderFlags { get; } = [];
+
+    /// <summary>The path of a description of such types that is there already.</summary>
+    public string? Types { get; private set; }
+
+    /// <summary>The functions that have no types of C.</summary>
+    public List<string> Untyped { get; } = [];
+
+    /// <summary>The clang that reads headers, which is the one that the build has.</summary>
+    public string? Clang { get; private set; }
+
     public bool LinkTimeOptimization { get; private set; }
     public DebugInformation? Debug { get; private set; }
 
@@ -88,6 +103,15 @@ internal sealed class GnuLdArguments
         void Value(Action<GnuLdArguments, string?>? apply, params ReadOnlySpan<string> names) => Add(new Option(Operand.Required, apply), names);
         void Optional(Action<GnuLdArguments, string?>? apply, params ReadOnlySpan<string> names) => Add(new Option(Operand.Optional, apply), names);
         void Letter(Action<GnuLdArguments, string?>? apply, params ReadOnlySpan<string> names) => Add(new Option(Operand.Required, apply, IsLetter: true), names);
+
+        // LDFLAGS are of all links of a build: what only a library has is no error for a program
+        void OfLibraries(Action<GnuLdArguments, string> apply, string name) => Value(
+            (arguments, value) =>
+            {
+                apply(arguments, value!);
+                arguments._ofLibraries.Add(arguments._written);
+            },
+            name);
         void Add(Option option, ReadOnlySpan<string> names)
         {
             foreach (string name in names)
@@ -115,20 +139,8 @@ internal sealed class GnuLdArguments
         Flag(static (arguments, _) => arguments.Version = (true, arguments.Version.IsAll), "v", "V");
         Flag(static (arguments, _) => arguments.Version = (true, true), "version");
         Flag(static (arguments, _) => arguments.AsksForHelp = true, "help");
-        Value(
-            static (arguments, value) =>
-            {
-                arguments.VersionScripts.Add(value!);
-                arguments._ofLibraries.Add(arguments._written);
-            },
-            "version-script");
-        Value(
-            static (arguments, value) =>
-            {
-                arguments.ExcludedLibraries.AddRange(value!.Split([',', ':'], StringSplitOptions.RemoveEmptyEntries));
-                arguments._ofLibraries.Add(arguments._written);
-            },
-            "exclude-libs");
+        OfLibraries(static (arguments, value) => arguments.VersionScripts.Add(value), "version-script");
+        OfLibraries(static (arguments, value) => arguments.ExcludedLibraries.AddRange(value.Split([',', ':'], StringSplitOptions.RemoveEmptyEntries)), "exclude-libs");
         Value(static (arguments, value) => arguments.AssemblyName = AssemblyNames.IsNameOfFile(value!)
             ? value
             : throw new ToolchainException($"--rilica-assembly-name takes a name, not '{value}'"), "rilica-assembly-name");
@@ -136,6 +148,11 @@ internal sealed class GnuLdArguments
         Value(static (arguments, value) => arguments.ExportFiles.Add(value!), "rilica-export-file");
         Value(static (arguments, value) => arguments.Namespace = AssemblyNames.ReadNamespace(value!)
             ?? throw new ToolchainException($"--rilica-namespace takes names of C# with dots between them, not '{value}'"), "rilica-namespace");
+        OfLibraries(static (arguments, value) => arguments.Headers.Add(value), "rilica-header");
+        OfLibraries(static (arguments, value) => arguments.HeaderFlags.Add(value), "rilica-header-flag");
+        OfLibraries(static (arguments, value) => arguments.Types = value, "rilica-types");
+        OfLibraries(static (arguments, value) => arguments.Untyped.Add(value), "rilica-untyped");
+        Value(static (arguments, value) => arguments.Clang = value, "rilica-clang");
         Flag(static (arguments, _) => arguments.LinkTimeOptimization = true, "rilica-lto");
         Optional(
             static (arguments, value) =>
@@ -221,7 +238,7 @@ internal sealed class GnuLdArguments
     /// <summary>The argument that is being read, for messages.</summary>
     private string _written = "";
 
-    /// <summary>The arguments that say which functions are public, of which a program has none.</summary>
+    /// <summary>The arguments that say which functions are public and what types they have, of which a program has none.</summary>
     private readonly List<string> _ofLibraries = [];
 
     /// <summary>Reads a command line.</summary>
@@ -283,6 +300,49 @@ internal sealed class GnuLdArguments
         {
             Exports.AddRange(settings.Exports);
         }
+
+        if (Headers.Count == 0 && Types is null)
+        {
+            if (settings.Headers.Count > 0 && HeaderFlags.Count > 0)
+            {
+                throw new ToolchainException($"--rilica-header-flag is for --rilica-header: for the headers of {settings.File} there is headerFlags");
+            }
+
+            // (all paths are from the file that has them, also those within the flags)
+            _directoryOfHeaders = Path.GetDirectoryName(settings.File);
+            Headers.AddRange(settings.Headers);
+            HeaderFlags.AddRange(settings.HeaderFlags);
+            Types = settings.Types;
+        }
+
+        Untyped.AddRange(settings.Untyped);
+    }
+
+    private string? _directoryOfHeaders;
+
+    /// <summary>From where the public functions of a library have types of C, or null if they have those of the program.</summary>
+    /// <exception cref="ToolchainException">The arguments contradict each other.</exception>
+    public LibraryTypes? TypesOfLibrary()
+    {
+        const string header = "--rilica-header", flag = "--rilica-header-flag", types = "--rilica-types", untyped = "--rilica-untyped";
+        string? problem =
+            Headers.Count > 0 && Types is not null ? $"{types} names the types that are made of headers, and {header} the headers: only one of them can be" :
+            Headers.Count == 0 && HeaderFlags.Count > 0 ? $"{flag} is for {header}: there is no header to read" :
+            Headers.Count == 0 && Types is null && Untyped.Count > 0 ? $"{untyped} is for {header} or {types}: without them, every function has the types of the program" :
+            null;
+        return
+            problem is not null ? throw new ToolchainException(problem) :
+            Headers.Count == 0 && Types is null ? null :
+            new LibraryTypes
+            {
+                Headers = Headers,
+                HeaderFlags = HeaderFlags,
+                File = Types,
+                Directory = _directoryOfHeaders ?? Directory.GetCurrentDirectory(),
+                Ways = new(
+                    "headerFlags in rilica.json (or -Wl,--rilica-header-flag=-DNAME)", "untyped in rilica.json (or -Wl,--rilica-untyped=NAME)",
+                    "namespace in rilica.json (or -Wl,--rilica-namespace=NAME)"),
+            };
     }
 
     /// <summary>The option that a word is, with the value that is in it.</summary>

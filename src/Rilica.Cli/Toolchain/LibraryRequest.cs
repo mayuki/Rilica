@@ -1,4 +1,6 @@
+using Rilica.Cli.Toolchain.Types;
 using Rilica.Compiler;
+using Rilica.Compiler.Types;
 using Rilica.Linker;
 
 namespace Rilica.Cli.Toolchain;
@@ -34,8 +36,20 @@ internal static class LibraryRequest
         ExecutableRequest.AddReferences(options, [Host, options.RuntimeAssemblyName]);
     }
 
+    /// <summary>Gives the functions of the library the types of C.</summary>
+    /// <param name="types">From where they are.</param>
+    /// <param name="description">What was read there.</param>
+    /// <param name="untyped">The functions that have none.</param>
+    public static void GiveTypes(LinkRequest request, CompilerOptions options, LibraryTypes types, TypeDescription description, IEnumerable<string> untyped)
+    {
+        request.Types = types;
+        options.Types = description;
+        options.Untyped.UnionWith(untyped);
+    }
+
     /// <summary>The options of <c>rilica compile</c> that say the same.</summary>
-    public static IEnumerable<string> OptionsOf(CompilerOptions options)
+    /// <param name="pathOfTypes">The path of the description of the types, or null if the functions have none of C.</param>
+    public static IEnumerable<string> OptionsOf(CompilerOptions options, string? pathOfTypes)
     {
         yield return "--address-model";
         yield return "host";
@@ -54,5 +68,16 @@ internal static class LibraryRequest
         }
 
         yield return "--static-link";
+        if (pathOfTypes is not null)
+        {
+            yield return "--types";
+            yield return pathOfTypes;
+        }
+
+        foreach (string name in options.Untyped)
+        {
+            yield return "--untyped";
+            yield return name;
+        }
     }
 }

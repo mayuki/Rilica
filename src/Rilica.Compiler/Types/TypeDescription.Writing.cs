@@ -23,6 +23,11 @@ public sealed partial record TypeDescription
             {
                 text.Object("source", () =>
                 {
+                    if (source.Library is not null)
+                    {
+                        text.Item("library", Quoted(source.Library));
+                    }
+
                     text.Item("headers", List(source.Headers));
                     text.Item("flags", List(source.Flags));
                     if (source.Clang is not null)

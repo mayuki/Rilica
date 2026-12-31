@@ -1,4 +1,6 @@
 using Microsoft.Extensions.Logging;
+using Rilica.Cli.Toolchain.Types;
+using Rilica.Compiler.Types;
 
 namespace Rilica.Cli.Toolchain;
 
@@ -39,9 +41,22 @@ internal sealed class LibraryOutput : LinkOutput
 
     public override string Symbols => Path.Combine(Path.GetDirectoryName(Requested) ?? "", Name + ".pdb");
 
+    /// <summary>From where the functions have types of C, or null.</summary>
+    public LibraryTypes? Types { get; init; }
+
+    /// <summary>The types that were read from the headers, which are written beside the assembly.</summary>
+    public TypeDescription? Description { get; set; }
+
+    /// <summary>The path of the description of the types, whether this link writes it or was given it, or null if there are none.</summary>
+    public string? PathOfTypes => WrittenTypes ?? Types?.FullPath;
+
     protected override string? RuntimeConfiguration => null;
 
-    protected override IEnumerable<string> Files => [Requested, .. _copy is null ? (string[])[] : [_copy], Symbols];
+    protected override string? WrittenTypes => Types is { Headers.Count: > 0 } ? PlaceOfTypes : null;
+
+    private string PlaceOfTypes => DescriptionFile.PathOf(Requested, Name);
+
+    protected override IEnumerable<string> Files => [Requested, .. _copy is null ? (string[])[] : [_copy], Symbols, PlaceOfTypes];
 
     /// <summary>Whether a program of the library's name is there, whose assembly and symbols stay.</summary>
     public bool IsBesideItsProgram => _copy is not null && EarlierAt(_copy) == Earlier.Program;
@@ -69,6 +84,10 @@ internal sealed class LibraryOutput : LinkOutput
     {
         base.Check(inputs, logger);
         _ = IsBesideItsProgram;
+        if (WrittenTypes is { } types)
+        {
+            DescriptionFile.CheckRoom(types, Name);
+        }
 
         // .NET looks for the assembly that a program refers to by its name
         if (CopyTo is not null && Path.GetFileNameWithoutExtension(CopyTo) != Name)
@@ -81,19 +100,34 @@ internal sealed class LibraryOutput : LinkOutput
     {
         // The copy may be of another version of the library (libfoo.so.2 beside libfoo.so.1), which stays if this link fails
         string assembly = _copy ?? Requested;
-        if (File.Exists(assembly) && KindOf(assembly) == Earlier.Library && (_copy is null || IsCopyOfRequested(_copy)))
+        bool isLibrary = File.Exists(assembly) && KindOf(assembly) == Earlier.Library;
+        if (!isLibrary || _copy is null || IsCopyOfRequested(_copy))
         {
-            RemoveSymbolsOf(assembly);
-            File.Delete(assembly);
+            RemoveTypes(PlaceOfTypes);
+            if (isLibrary)
+            {
+                RemoveSymbolsOf(assembly);
+                File.Delete(assembly);
+            }
         }
 
         File.Delete(Requested);
     }
 
+    protected override void RemoveTypes(string path) => DescriptionFile.Remove(path, Name, given: Types?.FullPath);
+
     private bool IsCopyOfRequested(string copy) => File.Exists(Requested) && File.ReadAllBytes(Requested).AsSpan().SequenceEqual(File.ReadAllBytes(copy));
 
     public override void Finish(ILogger logger)
     {
+        // (what is there can be of another version of the library, whose assembly this one replaces)
+        RemoveTypes(PlaceOfTypes);
+        if (WrittenTypes is { } types)
+        {
+            DescriptionFile.Write(types, Name, Description!);
+            logger.LogInformation("Wrote {Types}, the types of the headers", types);
+        }
+
         if (_copy is null)
         {
             return;

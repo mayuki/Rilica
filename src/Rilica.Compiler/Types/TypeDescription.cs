@@ -48,7 +48,11 @@ public sealed record DescribedAbi(int Pointer, int Long, bool CharIsSigned);
 /// <param name="Clang">The version of the C compiler.</param>
 /// <param name="Files">The files of the library that were read, by paths that say nothing of where they were.</param>
 public sealed record DescribedSource(
-    IReadOnlyList<string> Headers, IReadOnlyList<string> Flags, string? Clang, IReadOnlyList<DescribedSourceFile> Files);
+    IReadOnlyList<string> Headers, IReadOnlyList<string> Flags, string? Clang, IReadOnlyList<DescribedSourceFile> Files)
+{
+    /// <summary>The library whose link has written the file, and writes it again, or null for a file that is somebody's own.</summary>
+    public string? Library { get; init; }
+}
 
 /// <param name="Hash">The SHA-256 of the content, or null for a file that is not there: <c>#line</c> can name any.</param>
 public sealed record DescribedSourceFile(string Path, string? Hash);
