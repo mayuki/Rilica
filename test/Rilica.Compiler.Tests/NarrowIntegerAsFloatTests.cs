@@ -25,7 +25,7 @@ public class NarrowIntegerAsFloatTests
 
     private static CompiledProgram Build(string source, string optimization) => CompiledProgram.Build([source], new CompiledProgram.Options
     {
-        ClangOptions = [optimization],
+        ClangOptions = [optimization, "-fno-strict-aliasing"],
         Triple = Clang.TripleAArch64,
         Link = static options => options.AddressModel = AddressModel.Host,
         Initialize = false,
