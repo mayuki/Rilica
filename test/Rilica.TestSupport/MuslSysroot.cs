@@ -1,3 +1,6 @@
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
 using Rilica.IR;
 using Rilica.Linker;
 using Rilica.Llvm;
@@ -15,6 +18,10 @@ public static class MuslSysroot
     private static readonly Lazy<string> s_clangHeaders = new(FindClangHeaders);
 
     /// <summary>The sysroot's directory (<c>RILICA_MUSL_SYSROOT</c>, or what the script built), or null.</summary>
+    /// <exception cref="InvalidOperationException">
+    /// It was built from other files than those that are in the repository now, or there is none where one is required
+    /// (<see cref="Toolchain.IsRequired"/>).
+    /// </exception>
     public static string? Path => s_path.Value;
 
     /// <summary>Whether the sysroot has the library of C++ too.</summary>
@@ -22,12 +29,76 @@ public static class MuslSysroot
 
     private static string? Find()
     {
+        string? sysroot = FindDirectory();
+        if (sysroot is null)
+        {
+            return Toolchain.IsRequired ? throw new InvalidOperationException("The sysroot of musl is not there: eng/musl/build.sh builds it") : null;
+        }
+
+        // A test that fails since the library is an old one looks like one that a change of Rilica's has broken
+        return SourcesInRepository() is not { } sources || IsBuiltFrom(sysroot, sources)
+            ? sysroot
+            : throw new InvalidOperationException($"the musl sysroot at {sysroot} was built from another eng/musl: run eng/musl/build.sh");
+    }
+
+    /// <summary>
+    /// Whether a sysroot says that it was built from the sources with a number (<see cref="SourcesIn"/>), or from musl's
+    /// sources of somebody's own (<c>RILICA_MUSL_SOURCE</c>), who knows what they are.
+    /// </summary>
+    public static bool IsBuiltFrom(string sysroot, string sources)
+    {
+        string path = System.IO.Path.Combine(sysroot, "sysroot.json");
+        if (!File.Exists(path))
+        {
+            return false;
+        }
+
+        using var description = JsonDocument.Parse(File.ReadAllBytes(path));
+        return description.RootElement.GetProperty("libc").GetString()!.EndsWith("(RILICA_MUSL_SOURCE)", StringComparison.Ordinal) ||
+            description.RootElement.GetProperty("sources").GetString() == sources;
+    }
+
+    /// <summary>The number of what is in <c>eng/musl</c>, or null where the tests run without the repository.</summary>
+    private static string? SourcesInRepository()
+    {
+        for (var directory = new DirectoryInfo(AppContext.BaseDirectory); directory is not null; directory = directory.Parent)
+        {
+            string sources = System.IO.Path.Combine(directory.FullName, "eng", "musl");
+            if (File.Exists(System.IO.Path.Combine(sources, "build.sh")))
+            {
+                return SourcesIn(sources);
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>The number that <c>eng/musl/build.sh</c> makes of the files of its directory, which it writes into the sysroot.</summary>
+    public static string SourcesIn(string directory)
+    {
+        // (what `find . -type f ! -name '.*' | LC_ALL=C sort | xargs sha256sum` prints)
+        var lines = new StringBuilder();
+        foreach (string name in Directory.EnumerateFiles(directory, "*", SearchOption.AllDirectories)
+            .Select(file => "./" + System.IO.Path.GetRelativePath(directory, file).Replace('\\', '/'))
+            .Where(static name => !name[(name.LastIndexOf('/') + 1)..].StartsWith('.'))
+            .Order(StringComparer.Ordinal))
+        {
+            using var file = File.OpenRead(System.IO.Path.Combine(directory, name));
+            lines.Append(Convert.ToHexStringLower(SHA256.HashData(file))).Append("  ").Append(name).Append('\n');
+        }
+
+        return Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(lines.ToString())));
+    }
+
+    private static string? FindDirectory()
+    {
         static bool IsSysroot(string directory) => File.Exists(System.IO.Path.Combine(directory, "lib", "libc.a"));
 
         string? fromEnvironment = Environment.GetEnvironmentVariable("RILICA_MUSL_SYSROOT");
         if (!string.IsNullOrEmpty(fromEnvironment))
         {
-            return IsSysroot(fromEnvironment) ? fromEnvironment : throw new InvalidOperationException(
+            // (tests start programs in other directories)
+            return IsSysroot(fromEnvironment) ? System.IO.Path.GetFullPath(fromEnvironment) : throw new InvalidOperationException(
                 $"RILICA_MUSL_SYSROOT ({fromEnvironment}) has no lib/libc.a: a sysroot that eng/musl/build.sh made is expected");
         }
 

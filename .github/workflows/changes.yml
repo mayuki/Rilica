@@ -1,0 +1,59 @@
+# Whether the tests of a workflow are to be run, which other workflows ask first (docs/Guidelines.md, "Tests on GitHub's
+# machines"): the newest commits of a pull request may change nothing but documentation.
+name: Changes
+
+on:
+  workflow_call:
+    inputs:
+      workflow:
+        description: The file of the workflow that asks, among whose earlier runs is looked for one that passed
+        type: string
+        required: true
+    outputs:
+      tests:
+        description: "true, or false where the result of an earlier run stands"
+        value: ${{ jobs.changes.outputs.tests }}
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  changes:
+    name: Look
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    outputs:
+      tests: ${{ steps.changes.outputs.tests }}
+    steps:
+      - name: Look for changes to test
+        id: changes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ACTION: ${{ github.event.action }}
+          BEFORE: ${{ github.event.before }}
+          AFTER: ${{ github.event.after }}
+          WORKFLOW: ${{ inputs.workflow }}
+        run: |
+          # Whatever cannot be found out here has the tests run
+          tests=true
+          if [ "$ACTION" = synchronize ]; then
+            # (only of commits that were added: what a push took away is not among the files. No more than 300 are told)
+            files=$(gh api "repos/$GITHUB_REPOSITORY/compare/$BEFORE...$AFTER" --jq '
+              select(.status == "ahead" and (.files | length) < 300) | .files[] | .filename, (.previous_filename // empty)') || files=
+            echo "Changed since $BEFORE:"
+            echo "$files"
+
+            # (the same as paths-ignore)
+            if [ -n "$files" ] && ! grep -qvE '^docs/|\.md$' <<< "$files"; then
+              # (the newest run of that commit: an older one may have passed where this one failed)
+              passed=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/$WORKFLOW/runs?event=pull_request&head_sha=$BEFORE" \
+                --jq '.workflow_runs[0] | select(.conclusion == "success") | .html_url') || passed=
+              if [ -n "$passed" ]; then
+                tests=false
+                echo "Only documentation has changed since $BEFORE, which passed: $passed" | tee -a "$GITHUB_STEP_SUMMARY"
+              fi
+            fi
+          fi
+
+          echo "tests=$tests" | tee -a "$GITHUB_OUTPUT"

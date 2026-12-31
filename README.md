@@ -169,8 +169,17 @@ pointers are host addresses, memory errors in the compiled program can still aff
 
 ### 4. Call a C library from C#
 
-Libraries without `main` link with `crt1-reactor.o`, use `--address-model host` to pass caller buffers without copying,
-and initialize lazily on first call via `--start`. `--static-link` embeds the used parts of `Rilica.Runtime` and
+`rilica library` turns a static library into one DLL with the functions you name:
+
+```sh
+clang --target=aarch64-unknown-linux-musl --sysroot="$(rilica sysroot)" -flto=full -O2 -c library.c
+llvm-ar rcs liblibrary.a library.o
+rilica library liblibrary.a --export compress -o Library.dll
+```
+
+It is a short form of the following `rilica compile` command, which you need for other options. The command links
+`crt1-reactor.o` (for libraries without `main`), uses `--address-model host` to pass caller buffers without copying, and
+initializes the library on the first call via `--start`. `--static-link` embeds the used parts of `Rilica.Runtime` and
 `Rilica.LinuxSyscalls` so consumers reference only one DLL (Native AOT compatible):
 
 ```sh
@@ -318,7 +327,7 @@ Rulidot's `wasm64` Linux kernel (`rilica ld`, `rilica compile --host rulidot`, `
 | `Rilica.Runtime` | Linear memory, function table, soft-float/vector/cipher helpers, and runtime support |
 | `Rilica.Wasm` | Reads WebAssembly objects (kernel assembly and non-bitcode archive members) into the IR model |
 | `Rilica.Wasi` | WASI preview 1 host for `wasm32-wasip1` programs linked with `wasi-libc` |
-| `Rilica.Cli` | The `rilica` CLI (`compile`, `inspect`, `ld`, `nm`, `map`, `section`, `modules`) |
+| `Rilica.Cli` | The `rilica` CLI (`compile`, `library`, `sysroot`, `index`, `inspect`, `ld`, `nm`, `map`, `section`, `modules`) |
 
 ## Building
 
