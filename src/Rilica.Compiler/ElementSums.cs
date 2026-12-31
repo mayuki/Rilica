@@ -19,7 +19,7 @@ namespace Rilica.Compiler;
 /// <para>For a processor with <c>udot</c> clang (22 or later) says in the loop itself that it is no matter, by
 /// <c>llvm.vector.partial.reduce.add</c>. That is compiled in the same way, and whatever else it adds one part after the other.</para>
 /// </remarks>
-internal sealed class ElementSums : FunctionRewriting
+internal sealed partial class ElementSums : FunctionRewriting
 {
     /// <summary>
     /// What sums there are of 128 bits, by the names that <see cref="FusedOperations.MethodOf"/> knows: of bytes, of how far bytes are
@@ -64,7 +64,7 @@ internal sealed class ElementSums : FunctionRewriting
     public static void Run(Function function)
     {
         // (few functions have any)
-        if (function.Blocks.Any(static block => block.Instructions.Any(static instruction => IsSumOfAll(instruction) || IsPartialSum(instruction))))
+        if (function.Blocks.Any(static block => block.Instructions.Any(static instruction => IsSumOfAll(instruction) || IsSumOfFour(instruction) || IsPartialSum(instruction))))
         {
             new ElementSums(function).Run();
         }
@@ -90,7 +90,8 @@ internal sealed class ElementSums : FunctionRewriting
             _results[sum] = SumOf(sum.Operands[0], sum.Operands[1], code);
         }
 
-        foreach (var sum in Instructions.Where(IsSumOfAll).Cast<CallInst>().ToArray())
+        AddUpRows();
+        foreach (var sum in Instructions.Where(IsSumOfAll).Cast<CallInst>().Where(sum => !_results.ContainsKey(sum)).ToArray())
         {
             Replace(sum);
         }
@@ -218,6 +219,14 @@ internal sealed class ElementSums : FunctionRewriting
                 return addend;
 
             case CallInst { IntrinsicName: { } name, Operands: [var difference, _] } when bits == 32 && FunctionCompiler.BaseName(name) == "abs" && DifferenceOf(difference) is { } far:
+                return new(Differences, far, IsSigned: false);
+
+            // (or computed in 16 bits, which hold any of them)
+            case
+            {
+                Op: Opcode.ZExt or Opcode.SExt,
+                Operands: [CallInst { Type: VectorType { Element: IntType { Bits: 16 } }, IntrinsicName: { } name, Operands: [var difference, _] }],
+            } when FunctionCompiler.BaseName(name) == "abs" && DifferenceOf(difference) is { } far:
                 return new(Differences, far, IsSigned: false);
 
             case { Op: Opcode.Mul, Operands: [var left, var right] } when bits == 32:

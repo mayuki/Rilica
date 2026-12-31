@@ -1,5 +1,6 @@
 using System.Reflection;
 using System.Text;
+using System.Text.RegularExpressions;
 using Rilica.Linker;
 using Rilica.Llvm;
 using Rilica.TestSupport;
@@ -53,7 +54,7 @@ public abstract unsafe class ElementSumTests(int widest)
             target triple = "aarch64-unknown-linux-musl"
 
             {{string.Join("\n", from size in (int[])[2, 4, 8, 16, 32] from sum in (int[])[16, 32, 64] select $"declare i{sum} @llvm.vector.reduce.add.v{size}i{sum}(<{size} x i{sum}>)")}}
-            {{string.Join("\n", from size in (int[])[8, 16, 32] select $"declare <{size} x i32> @llvm.abs.v{size}i32(<{size} x i32>, i1)")}}
+            {{string.Join("\n", from size in (int[])[4, 8, 16, 32] from element in (int[])[16, 32] select $"declare <{size} x i{element}> @llvm.abs.v{size}i{element}(<{size} x i{element}>, i1)")}}
 
             {{function}}
             """), "sums.ll")],
@@ -274,6 +275,123 @@ public abstract unsafe class ElementSumTests(int widest)
             return $"declare {sum} @llvm.vector.partial.reduce.add.{to}.v{count}i{bits}({sum}, {vector})\n" +
                 Loop(code, elementBits, sums, bits, count).Replace($"%t = add {sum} %s, %v", $"%t = call {sum} @llvm.vector.partial.reduce.add.{to}.v{count}i{bits}({sum} %s, {vector} %v)");
         }
+    }
+
+    /// <summary>
+    /// A block of rows of so many elements, each of which has a sum <c>%r</c> of vectors that code makes of <c>%a</c> and <c>%b</c>. The sums
+    /// are added to each other as numbers, and to the number that is given after some of them.
+    /// </summary>
+    private static string Rows(string code, int elementBits, int count, bool isOfWider = false, string? last = null)
+    {
+        var text = new StringBuilder("define i32 @run(ptr %first, ptr %second, i32 %start) {\n");
+        string sum = "0";
+        for (int row = 0; row < Count / count; row++)
+        {
+            string body = $"%x = getelementptr inbounds i{elementBits}, ptr %first, i64 {row * count}\n%y = getelementptr inbounds i{elementBits}, ptr %second, i64 {row * count}\n";
+            foreach (var (vector, from) in (ReadOnlySpan<(string, string)>)[("%a", "%x"), ("%b", "%y")])
+            {
+                // (the rest of a wider vector is still in the register then)
+                body += isOfWider
+                    ? $"%w{vector[1..]} = load <16 x i8>, ptr {from}, align 1\n{vector} = shufflevector <16 x i8> %w{vector[1..]}, <16 x i8> poison, <{count} x i32> <{string.Join(", ", Enumerable.Range(0, count).Select(static i => $"i32 {i}"))}>\n"
+                    : $"{vector} = load <{count} x i{elementBits}>, ptr {from}, align 1\n";
+            }
+
+            body += $"{code}\n%r = call i32 @llvm.vector.reduce.add.v{count}i32(<{count} x i32> %v)\n%s = add i32 {sum}, %r\n";
+            if (row == 2)
+            {
+                body += "%n = add i32 %start, %s\n";
+                sum = "%n";
+            }
+            else
+            {
+                sum = "%s";
+            }
+
+            text.Append(Regex.Replace(body, "%(?!first|second|start)([a-z]+)", match => match.Index > 0 && body.LastIndexOf($"add i32 {match.Value}, %r", StringComparison.Ordinal) == match.Index - 8
+                ? $"{match.Value}{row - 1}"
+                : $"{match.Value}{row}"));
+        }
+
+        return text.Append(last ?? $"ret i32 {sum}{(Count / count) - 1}\n").Append('}').ToString();
+    }
+
+    private static string Differences(int count) =>
+        $"{Widened(count, to: 16)}%d = sub nsw <{count} x i16> %p, %q\n%f = call <{count} x i16> @llvm.abs.v{count}i16(<{count} x i16> %d, i1 false)\n%v = zext <{count} x i16> %f to <{count} x i32>";
+
+    /// <summary>The rows of a block of pixels: added up in one vector for no more rows than its sums of 16 bits can take.</summary>
+    [Theory]
+    [InlineData(4, "Of4", 4)]
+    [InlineData(8, "Of8", 2)]
+    [InlineData(16, "", 1)]
+    [InlineData(32, "", 1)]
+    public void RowsOfDifferences(int count, string of, int vectors)
+    {
+        foreach (bool isOfWider in (bool[])[false, true])
+        {
+            if (isOfWider && count > 8)
+            {
+                continue;
+            }
+
+            var methods = Run(Rows(Differences(count), 8, count, isOfWider), 8, static (a, b) => Math.Abs(a - b)).Select(static method => method.Name).ToArray();
+            Assert.Equal(vectors, methods.Count(name => name == $"VectorSumOfDifferences{of}To16"));
+            Assert.Equal(vectors, methods.Count(name => name == $"VectorSumOfAll{of}"));
+            Assert.Contains($"VectorSumOfDifferences{of}To16AndAdd", methods);
+            Assert.DoesNotContain("Sum", methods);
+        }
+    }
+
+    /// <summary>One row by itself in each turn of a loop.</summary>
+    [Theory]
+    [InlineData(4, "VectorSumOfAllDifferencesOf4")]
+    [InlineData(8, "VectorSumOfAllDifferencesOf8")]
+    [InlineData(16, "VectorSumOfAllDifferences")]
+    [InlineData(32, "VectorSumOfDifferencesTo16AndAdd")]
+    public void ARowInALoop(int count, string method)
+    {
+        var methods = Run($$"""
+            define i32 @run(ptr %first, ptr %second, i32 %start) {
+            entry:
+              br label %loop
+            loop:
+              %i = phi i64 [ 0, %entry ], [ %next, %loop ]
+              %s = phi i32 [ %start, %entry ], [ %t, %loop ]
+              %x = getelementptr inbounds i8, ptr %first, i64 %i
+              %y = getelementptr inbounds i8, ptr %second, i64 %i
+              %a = load <{{count}} x i8>, ptr %x, align 1
+              %b = load <{{count}} x i8>, ptr %y, align 1
+              {{Differences(count)}}
+              %r = call i32 @llvm.vector.reduce.add.v{{count}}i32(<{{count}} x i32> %v)
+              %t = add i32 %s, %r
+              %next = add nuw i64 %i, {{count}}
+              %more = icmp ult i64 %next, {{Count}}
+              br i1 %more, label %loop, label %done
+            done:
+              ret i32 %t
+            }
+            """, 8, static (a, b) => Math.Abs(a - b)).Select(static method => method.Name).ToArray();
+        Assert.Contains(method, methods);
+        Assert.DoesNotContain("Sum", methods);
+    }
+
+    /// <summary>Rows of other numbers, which are added up in sums of 32 bits.</summary>
+    [Fact]
+    public void RowsOfOthers()
+    {
+        Assert.Single(Run(Rows($"{Widened(16, "sext", 16)}%v = mul <16 x i32> %p, %q", 16, 16), 16, static (a, b) => (short)a * (short)b), static method => method.Name == "Sum");
+        Assert.Single(Run(Rows($"{Widened(8, "sext", 16)}%v = mul <8 x i32> %p, %q", 16, 8), 16, static (a, b) => (short)a * (short)b), static method => method.Name == "Sum");
+        Assert.Single(Run(Rows("%v = zext <16 x i8> %a to <16 x i32>", 8, 16), 8, static (a, _) => a), static method => method.Name == "Sum");
+    }
+
+    /// <summary>A row whose sum something else takes too, or that is taken from another, is added up by itself, and the others together.</summary>
+    [Fact]
+    public void RowsThatAreTakenTwice()
+    {
+        const int Last = (Count / 16) - 1;
+        string twice = $"%m = xor i32 %r1, %r{Last - 1}\n%o = xor i32 %m, %r{Last - 1}\n%u = sub i32 %s{Last}, %o\n%z = add i32 %u, %r1\nret i32 %z\n";
+        var methods = Run(Rows(Differences(16), 8, 16, last: twice), 8, static (a, b) => Math.Abs(a - b)).Select(static method => method.Name).ToArray();
+        Assert.Equal(2, methods.Count(static name => name == "VectorSumOfAllDifferences"));
+        Assert.Single(methods, "VectorSumOfAll");
     }
 
     /// <summary>What the sums cannot give, or what something else takes.</summary>

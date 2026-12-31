@@ -372,6 +372,13 @@ settings request them.
   Only these inputs may feed the accumulator, and no intermediate lane sum may be observed. 64-bit accumulators apply
   when four terms cannot overflow 32 bits. LLVM backends do the same (`X86PartialReduction`), and from clang 22 onward,
   targets with `udot` emit `llvm.vector.partial.reduce.add` directly, compiled the same way.
+- **Sums of rows of pixels** (`ElementSums.Rows.cs`). For the sum of absolute differences between two blocks of pixels,
+  as in motion search, LLVM turns each row of 4, 8, or 16 bytes into one vector, unrolls the loop over the rows, and
+  reduces each row to a scalar (`vector.reduce.add`) that it adds to the total. When at least two such scalars are added
+  in one block, their rows accumulate in one vector, which is reduced once at the end. Absolute differences accumulate
+  in 16-bit lanes with `uabal` (and `uabal2` for 16 bytes) or with `psadbw` and `paddw`, for at most 32 rows of up to 16
+  bytes, since one lane can receive all eight differences of a `psadbw` (2,040). A row that is reduced alone uses `uabd`
+  or `uabdl` with `uaddlv`, or `psadbw`. Other inputs that the previous item lists accumulate in 32-bit lanes.
 
 ### Other operations
 

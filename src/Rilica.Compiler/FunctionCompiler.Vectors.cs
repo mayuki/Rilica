@@ -2689,6 +2689,20 @@ internal sealed partial class FunctionCompiler
     {
         var arguments = call.Operands;
         CilType type = TypeOf(call), from = CilTypes.Of(arguments[0].Type);
+        if (!CilTypes.IsVector(type))
+        {
+            // (one number of all elements)
+            var parameters = new List<SigType>();
+            foreach (var argument in arguments)
+            {
+                Push(argument, false);
+                parameters.Add(VSig(CilTypes.WidthOf(CilTypes.Of(argument.Type)), Elem(CilTypes.LaneOf(CilTypes.Of(argument.Type)))));
+            }
+
+            Helper(FusedOperations.MethodOf(name)!.Value.Name, SigType.UInt32, [.. parameters]);
+            return;
+        }
+
         int width = CilTypes.WidthOf(type), sourceWidth = CilTypes.WidthOf(from);
         Lane lane = CilTypes.LaneOf(type), source = CilTypes.LaneOf(from);
         if (FusedOperations.MethodOf(name) is { } oneStep)

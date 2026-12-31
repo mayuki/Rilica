@@ -129,6 +129,13 @@ internal sealed partial class FusedOperations : FunctionRewriting
         AddSum(ElementSums.Bytes + ElementSums.To64, "VectorSumOfBytesTo64");
         AddSum(ElementSums.Differences, "VectorSumOfDifferences");
         AddSum(ElementSums.Differences + ElementSums.To64, "VectorSumOfDifferencesTo64");
+        foreach (var (part, of) in (ReadOnlySpan<(string, string)>)[("", ""), (ElementSums.Of8, "Of8"), (ElementSums.Of4, "Of4")])
+        {
+            AddSum(ElementSums.Differences + part + ElementSums.To16, $"VectorSumOfDifferences{of}To16");
+            s_methods[ElementSums.Differences + part + ElementSums.All] = new("VectorSumOfAllDifferences" + of);
+            s_methods[ElementSums.AllOfSums + part] = new("VectorSumOfAll" + of);
+        }
+
         AddSum(ElementSums.ByteProducts, "VectorSumOfByteProducts");
         AddSum(ElementSums.SignedByteProducts, "VectorSumOfByteProducts", isSigned: true);
         AddSum(ElementSums.Products, "VectorSumOfProductPairs", isSigned: true);

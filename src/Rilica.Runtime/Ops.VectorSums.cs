@@ -65,6 +65,73 @@ public static unsafe partial class Ops
         Sse2.IsSupported ? sum + VectorSumOfDifferencesTo64(left, right)
         : VectorSumOfBytesTo64AndAdd(sum, VectorAbsoluteDifference(left, right));
 
+    // The same in eight sums of 16 bits, and all of those as one number: of 16 bytes, of the lower 8, or of the lower 4, where it does not matter
+    // what the vectors have above them. x64 has one sum for 8 bytes, which is in the lowest of four elements
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static Vector128<ushort> VectorSumOfDifferencesTo16(Vector128<byte> left, Vector128<byte> right) =>
+        Sse2.IsSupported ? Sse2.SumAbsoluteDifferences(left, right)
+        : AdvSimd.IsSupported ? AdvSimd.AbsoluteDifferenceWideningUpperAndAdd(VectorSumOfDifferencesOf8To16(left, right), left, right)
+        : VectorAddPairsWidened(VectorAbsoluteDifference(left, right));
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static Vector128<ushort> VectorSumOfDifferencesTo16AndAdd(Vector128<ushort> sum, Vector128<byte> left, Vector128<byte> right) =>
+        AdvSimd.IsSupported ? AdvSimd.AbsoluteDifferenceWideningUpperAndAdd(VectorSumOfDifferencesOf8To16AndAdd(sum, left, right), left, right)
+        : sum + VectorSumOfDifferencesTo16(left, right);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static Vector128<ushort> VectorSumOfDifferencesOf8To16(Vector128<byte> left, Vector128<byte> right) =>
+        Sse2.IsSupported ? Sse2.SumAbsoluteDifferences(left, right)
+        : AdvSimd.IsSupported ? AdvSimd.AbsoluteDifferenceWideningLower(left.GetLower(), right.GetLower())
+        : Vector128.WidenLower(VectorAbsoluteDifference(left, right));
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static Vector128<ushort> VectorSumOfDifferencesOf8To16AndAdd(Vector128<ushort> sum, Vector128<byte> left, Vector128<byte> right) =>
+        AdvSimd.IsSupported ? AdvSimd.AbsoluteDifferenceWideningLowerAndAdd(sum, left.GetLower(), right.GetLower())
+        : sum + VectorSumOfDifferencesOf8To16(left, right);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static Vector128<ushort> VectorSumOfDifferencesOf4To16(Vector128<byte> left, Vector128<byte> right) =>
+        Sse2.IsSupported ? Sse2.SumAbsoluteDifferences(FourAndFour(left, left), FourAndFour(right, left))
+        : VectorSumOfDifferencesOf8To16(left, right);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static Vector128<ushort> VectorSumOfDifferencesOf4To16AndAdd(Vector128<ushort> sum, Vector128<byte> left, Vector128<byte> right) =>
+        Sse2.IsSupported ? sum + VectorSumOfDifferencesOf4To16(left, right)
+        : VectorSumOfDifferencesOf8To16AndAdd(sum, left, right);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static uint VectorSumOfAll(Vector128<ushort> sums) =>
+        Sse2.IsSupported ? Sse2.ConvertToUInt32(sums.AsUInt32() + Sse2.UnpackHigh(sums.AsUInt64(), sums.AsUInt64()).AsUInt32())
+        : AdvSimd.Arm64.IsSupported ? AdvSimd.Arm64.AddAcrossWidening(sums).ToScalar()
+        : Vector128.Sum(Vector128.WidenLower(sums) + Vector128.WidenUpper(sums));
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static uint VectorSumOfAllOf8(Vector128<ushort> sums) =>
+        Sse2.IsSupported ? Sse2.ConvertToUInt32(sums.AsUInt32()) : VectorSumOfAll(sums);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static uint VectorSumOfAllOf4(Vector128<ushort> sums) =>
+        Sse2.IsSupported ? Sse2.ConvertToUInt32(sums.AsUInt32())
+        : AdvSimd.Arm64.IsSupported ? AdvSimd.Arm64.AddAcrossWidening(sums.GetLower()).ToScalar()
+        : Vector128.Sum(Vector128.WidenLower(sums));
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static uint VectorSumOfAllDifferences(Vector128<byte> left, Vector128<byte> right) =>
+        AdvSimd.Arm64.IsSupported ? AdvSimd.Arm64.AddAcrossWidening(AdvSimd.AbsoluteDifference(left, right)).ToScalar()
+        : VectorSumOfAll(VectorSumOfDifferencesTo16(left, right));
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static uint VectorSumOfAllDifferencesOf8(Vector128<byte> left, Vector128<byte> right) => VectorSumOfAllOf8(VectorSumOfDifferencesOf8To16(left, right));
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static uint VectorSumOfAllDifferencesOf4(Vector128<byte> left, Vector128<byte> right) => VectorSumOfAllOf4(VectorSumOfDifferencesOf4To16(left, right));
+
+    /// <summary>The lower four bytes of two vectors after each other.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static Vector128<byte> FourAndFour(Vector128<byte> first, Vector128<byte> second) =>
+        Sse2.UnpackLow(first.AsUInt32(), second.AsUInt32()).AsByte();
+
     // ---- Products of bytes ----
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
