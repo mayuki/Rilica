@@ -789,16 +789,19 @@ byte-for-byte identical.
   phis, and `select` instructions expand per leaf; `insertvalue` and `extractvalue` emit no code. This applies to
   WebAssembly as well, where aggregates were previously unsupported.
 - **Multi-leaf aggregate returns** are stored by the callee at an address in the caller's frame passed as an extra first
-  argument. Single-leaf aggregates return directly.
-- **Two integers or pointers in registers** (`ResultsInRegisters`, with host addresses). AArch64 returns them in `x0` and
-  `x1`: a `JSValue` of QuickJS, a slice of Rust, the result of `ldiv`. .NET returns a struct of 16 bytes in two registers
-  as well, on Arm64 and on x64 except on Windows, so a function whose result has exactly two such leaves returns a
-  `UInt128` with a leaf in each half. Its body writes the halves through the address of a local, and its caller reads
-  them that way: the JIT treats them as the two fields of the struct and generates no memory access, and unlike
-  `UInt128`'s constructor and operators no method needs inlining. This changes the function's signature, so it is limited
-  to functions that only this program calls, and only by name. Exported functions, functions with an address in the
-  table, functions called from machine code, and both sides of a `musttail` call keep the result in memory. On an Apple
-  M4, QuickJS runs loops and sorts in 0.96 of the previous time, and objects, arrays, and strings in 0.99.
+  argument, except for most pairs of integers or pointers (next item). Single-leaf aggregates return directly.
+- **Pairs of integers or pointers** are returned in registers, as AArch64 does in `x0` and `x1`: a `JSValue` of QuickJS,
+  a slice of Rust, the result of `ldiv`. In host-addressed mode, such a function returns a `UInt128` with one leaf in
+  each half (`ResultsInRegisters`), because .NET returns a 16-byte struct in two registers on Arm64, and on x64 except
+  on Windows.
+  - **No memory access:** the callee writes the halves through the address of a local, and the caller reads them in the
+    same way. The JIT treats them as the two fields of the struct. `UInt128`'s constructor and operators would have to
+    be inlined, which the JIT does not do in functions with many locals.
+  - **Still in memory:** this changes the function's signature, so it applies only to functions that the program itself
+    calls by name. Functions that are exported, have their address taken, or are called from machine code keep the
+    result in memory, as do both sides of a `musttail` call. So do pairs with a floating-point value.
+  - **Effect:** on an Apple M4, QuickJS runs loops and sorts in 0.96 of its previous time, objects, arrays, and strings
+    in 0.99, and calls in 1.01.
 - **Variadic arguments** are laid out on the stack by the caller per AAPCS64: 8-byte slots, 16-byte-aligned values at
   16-byte boundaries, and structs as in memory. The address of the first slot is passed as an extra final argument.
   `va_start` initializes the 32-byte AArch64 `va_list` with no remaining register slots (`__gr_offs` and `__vr_offs` set
