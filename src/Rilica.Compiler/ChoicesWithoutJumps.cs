@@ -3,8 +3,8 @@ using Rilica.IR;
 namespace Rilica.Compiler;
 
 /// <summary>
-/// Computes one of two values in a loop without a jump, before a function is compiled: what the one has more than the other is
-/// kept or cleared by the bits of the condition.
+/// Computes one of two values without a jump, before a function is compiled: what the one has more than the other is kept or cleared by
+/// the bits of the condition, in a loop, and one of two floating-point numbers is taken by a comparison and a choice of vectors.
 /// </summary>
 /// <remarks>
 /// <para>Processors have an instruction for a choice (<c>csel</c>, <c>cmov</c>), and machine code has it where data decides:
@@ -17,6 +17,8 @@ namespace Rilica.Compiler;
 /// one (the two halves of a compressor's window, by whether a match is in the first). What the pointers are apart is computed
 /// before the loop, or in it if the other one changes there. LZ4's best compression, which predicts choices between two that
 /// both change, ran longer with those.</para>
+/// <para>Of floating-point numbers the JIT makes a jump outside of loops too ("SELECT of type float"), where LLVM's back ends have
+/// <c>fcsel</c>. Those lie in the registers of vectors, for which it has a comparison and a choice, and that is no more instructions than native code has.</para>
 /// </remarks>
 internal sealed class ChoicesWithoutJumps : FunctionRewriting
 {

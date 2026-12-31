@@ -55,6 +55,15 @@ funnel shifts (`llvm.fshl`, `fshr` with two values) compile to two shifts and an
 branchless: the 32-bit difference is masked by its sign (`d = a - b; min = b + (d & (d >> 31))`). These operate on image
 pixels and audio samples whose ordering is unpredictable; a 9-point sorting filter runs in 0.35 of its previous time.
 
+**Floating-point selects.** The JIT never emits a conditional select of floating-point values (`optIfConversion`,
+"SELECT of type float"), neither in loops nor outside them, while LLVM's backends use `fcsel`. In host-addressed mode,
+`ChoicesWithoutJumps` therefore turns a `select` between two `float` or two `double` values into a vector `select` if
+its condition is an `fcmp` of the same type. The operands become the first lanes of vectors, where scalars are kept
+anyway, so on Arm64 the result is `fcmgt` and `bsl`, two instructions like native code's `fcmp` and `fcsel`. If one of
+the values is +0.0, the mask alone gives the result (`and` or `bic`), as it does for every vector `select` with zeros.
+On an Apple M4, Vorbis encodes in 0.88x the time and LAME in 0.95x. A `select` whose condition compares integers or the
+other type remains a branch, because its mask would have to be moved into a vector register.
+
 The target local is the value's own local (`FunctionCompiler.TryEmitChoice`), and selected values are never evaluated
 inline at their use ([Where values are held](#where-values-are-held)). The JIT spills non-empty evaluation stacks across
 branches (`impImportBlock`, "If the stack is non-empty, we might have to spill its contents"), and sharing one select
