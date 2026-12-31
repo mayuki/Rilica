@@ -394,6 +394,24 @@ public abstract unsafe class ElementSumTests(int widest)
         Assert.Single(methods, "VectorSumOfAll");
     }
 
+    /// <summary>Where nothing leads to, a number can be added to itself.</summary>
+    [Fact]
+    public void RowsThatAreNeverAddedUp()
+    {
+        string row = $"%x = getelementptr inbounds i8, ptr %first, i64 0\n%a = load <16 x i8>, ptr %first, align 1\n%b = load <16 x i8>, ptr %second, align 1\n{Differences(16)}\n";
+        Run(
+            Rows(Differences(16), 8, 16, last: $$"""
+                ret i32 %s{{(Count / 16) - 1}}
+                lost:
+                {{row}}
+                %r = call i32 @llvm.vector.reduce.add.v16i32(<16 x i32> %v)
+                %t = add i32 %u, %r
+                %u = add i32 %t, 1
+                br label %lost
+                """),
+            8, static (a, b) => Math.Abs(a - b));
+    }
+
     /// <summary>What the sums cannot give, or what something else takes.</summary>
     [Fact]
     public void WhatIsLeftAlone()

@@ -51,15 +51,13 @@ internal sealed partial class ElementSums
 
         // The rows that are added to each other, by the last addition
         var rowsOf = new Dictionary<Instruction, List<CallInst>>(ReferenceEqualityComparer.Instance);
+        var lastOf = new Dictionary<Instruction, Instruction?>(ReferenceEqualityComparer.Instance);
         foreach (var row in rows)
         {
-            Instruction last = row;
-            while (IsPart(last))
+            if (LastOf(row) is { } last)
             {
-                last = takers[last]!;
+                (rowsOf.TryGetValue(last, out var others) ? others : rowsOf[last] = []).Add(row);
             }
-
-            (rowsOf.TryGetValue(last, out var others) ? others : rowsOf[last] = []).Add(row);
         }
 
         foreach (var (last, parts) in rowsOf)
@@ -93,6 +91,28 @@ internal sealed partial class ElementSums
 
         // Whether a number is only there to be added to others in its block
         bool IsPart(Instruction number) => takers.GetValueOrDefault(number) is { Op: Opcode.Add } taker && taker.Parent == number.Parent;
+
+        // The last of the additions that a number is a part of; null where there is none, as they go round (where nothing leads to)
+        Instruction? LastOf(Instruction number)
+        {
+            var way = new List<Instruction>();
+            Instruction? last = number, known;
+            while (!lastOf.TryGetValue(last, out known))
+            {
+                way.Add(last);
+                lastOf[last] = null;
+                if (!IsPart(last))
+                {
+                    known = last;
+                    break;
+                }
+
+                last = takers[last]!;
+            }
+
+            way.ForEach(each => lastOf[each] = known);
+            return known;
+        }
 
         // Adds whatever else is added to the totals of the rows, in the place of the last addition
         void Finish(Instruction last, HashSet<Value> together, List<Value> numbers, List<Instruction> code)
