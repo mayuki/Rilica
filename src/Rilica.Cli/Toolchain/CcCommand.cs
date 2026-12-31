@@ -4,12 +4,15 @@ using Microsoft.Extensions.Logging;
 namespace Rilica.Cli.Toolchain;
 
 /// <summary>
-/// <c>rilica cc</c>: clang as a cross compiler whose programs are assemblies. It takes the command line of clang, and becomes
-/// clang with the target, the sysroot, the form of the objects and the linker set.
+/// <c>rilica cc</c> and <c>rilica c++</c>: clang as a cross compiler whose programs are assemblies. They take the command line
+/// of clang, and become clang with the target, the sysroot, the form of the objects and the linker set.
 /// </summary>
 internal static class CcCommand
 {
     public const string Name = "cc";
+
+    /// <summary>The name for C++, as which clang links its standard library too.</summary>
+    public const string CxxName = "c++";
 
     /// <summary>What the scripts of a <see cref="ToolchainDirectory"/> say, so that nothing is looked for.</summary>
     public const string ClangOption = "--rilica-clang=", SysrootOption = "--rilica-sysroot=", LinkerOption = "--rilica-ld=";
@@ -21,9 +24,10 @@ internal static class CcCommand
     private static readonly string[] s_variablesOfHost =
         ["CPATH", "C_INCLUDE_PATH", "CPLUS_INCLUDE_PATH", "OBJC_INCLUDE_PATH", "OBJCPLUS_INCLUDE_PATH", "LIBRARY_PATH", "CCC_OVERRIDE_OPTIONS"];
 
-    public static int Run(IReadOnlyList<string> commandLine) => BuildCommand.Run(Name, (output, logger) => Run(commandLine, output, logger));
+    /// <param name="name">Which of the two it is.</param>
+    public static int Run(string name, IReadOnlyList<string> commandLine) => BuildCommand.Run(name, (output, logger) => Run(name, commandLine, output, logger));
 
-    private static int Run(IReadOnlyList<string> commandLine, StreamWriter output, MessageLogger logger)
+    private static int Run(string name, IReadOnlyList<string> commandLine, StreamWriter output, MessageLogger logger)
     {
         if (Environment.GetEnvironmentVariable(ClangLocator.Mark) is not null)
         {
@@ -84,6 +88,7 @@ internal static class CcCommand
         [
             // A file beside clang may have arguments for programs of the host
             "--no-default-config",
+            .. name == CxxName ? ["--driver-mode=g++"] : (string[])[],
             $"--target={Sysroot.Target}",
             .. arguments.Sysroot is null ? [$"--sysroot={sysroot}"] : (string[])[],
 
@@ -95,6 +100,8 @@ internal static class CcCommand
             "--start-no-unused-arguments",
             .. arguments.MakesObjects ? ["-flto=full"] : (string[])[],
             $"--ld-path={linker}",
+            "-stdlib=libc++",
+            "-stdlib++-isystem", HeadersOfCxx(arguments.Sysroot ?? sysroot, linker),
             "--end-no-unused-arguments",
             .. arguments.Arguments,
         ];
@@ -105,5 +112,13 @@ internal static class CcCommand
         }
 
         return BuildCommand.Become(clang, words, [(ClangLocator.Mark, "1"), .. variables.Select(static name => (name, (string?)null))], logger);
+    }
+
+    /// <summary>The headers of the standard library of C++: those of the sysroot, or else ones that say that there is none.</summary>
+    /// <remarks>Without such ones clang says of a header that it is not found, as if a file of the project were missing.</remarks>
+    private static string HeadersOfCxx(string sysroot, string linker)
+    {
+        string headers = Path.Combine(sysroot, "include", "c++", "v1");
+        return Directory.Exists(headers) ? headers : ToolchainDirectory.MissingCxxHeadersOf(linker);
     }
 }

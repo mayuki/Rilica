@@ -1313,6 +1313,12 @@ internal sealed partial class ModuleCompiler
             {
                 il.Emit(ILOpCode.Conv_u);
             }
+            else if (Lowered(export.Target.Type).Return is IntType { Bits: 1 })
+            {
+                // (of a bool, only this bit has a value inside of the program. Compilers for the target clear the others too)
+                il.LoadConstant(1);
+                il.Emit(ILOpCode.And);
+            }
 
             if (guard is { } begun)
             {

@@ -411,9 +411,11 @@ rilica: error: 3 functions have what is not supported (3 kinds):
 
 A program can call functions that exist and link cleanly yet cannot work in the target environment: `fork` in a .NET
 process compiles, links, and returns `ENOSYS`. To report this at build time, headers can annotate declarations with
-Clang's `warning("...")` and `error("...")` attributes, which appear in IR as `dontcall-warn` and `dontcall-error`.
-Clang defers reporting these to its code generator (which sees only calls surviving optimization) and does not run it
-under `-emit-llvm`; Rilica therefore reports them before compiling functions (`ModuleCompiler.CheckCalls`):
+Clang's `warning("...")` and `error("...")` attributes, which appear in IR as `dontcall-warn` and `dontcall-error`. The
+musl sysroot's headers use a section name with the same text, which `ModuleLoader.MarkOfSection` converts
+([why](linux-syscalls.md#musl-for-linux-on-aarch64-engmusl)). Clang defers reporting these to its code generator (which
+sees only calls surviving optimization) and does not run it under `-emit-llvm`; Rilica therefore reports them before
+compiling functions (`ModuleCompiler.CheckCalls`):
 
 ```text
 warn: rilica[0] start (program.c:8) calls fork: it cannot work, since the process is that of .NET and cannot be copied; posix_spawn, system and popen start another program

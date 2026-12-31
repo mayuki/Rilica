@@ -32,8 +32,8 @@ export PATH="$HOME/rilica:$PATH"
 
 ### Building the sysroot in the repository
 
-If you use `rilica` from the repository instead, build the AArch64 musl bitcode sysroot once (and add LLVM `libc++` /
-`libc++abi` if compiling C++):
+If you use [`rilica` from the repository](../README.md#building) instead, build the AArch64 musl bitcode sysroot once
+(and add LLVM `libc++` / `libc++abi` if compiling C++):
 
 ```sh
 eng/musl/build.sh
@@ -72,6 +72,18 @@ rilica compile app.bc "$MUSL/lib/crt1.o" "$MUSL/lib/libc++.a" "$MUSL/lib/libc++a
 
 ## Building existing C projects
 
+| Build system | Commands |
+|---|---|
+| Makefile | `rilica make -j4` |
+| Autoconf | `rilica env ./configure --host=aarch64-unknown-linux-musl`, then `rilica env make -j4` |
+| CMake | `rilica env cmake -S . -B build`, then `cmake --build build` |
+| Meson | `rilica env meson setup build --cross-file rilica`, then `ninja -C build` |
+
+They build programs that `dotnet` runs, and [shared libraries that C# calls](#shared-libraries). No wrapper scripts or
+configuration files are needed.
+
+### The compiler
+
 `rilica cc` is a C compiler for builds on Linux. It runs clang for `aarch64-unknown-linux-musl` with the musl sysroot,
 and links with [`rilica ld.lld`](#rilica-ldlld):
 
@@ -89,7 +101,7 @@ rilica cc main.o util.o -o app
 | `app.runtimeconfig.json` | What `dotnet` needs to start it. |
 | `app` | A shell script that starts `app.dll`, so that a build can run what it has linked. |
 
-- **`-o app.dll` and `-o app.exe`** write no script, only the assembly and `app.runtimeconfig.json`.
+- **`-o app.dll`** writes no script, only the assembly and `app.runtimeconfig.json`.
 - **`-Wl,--rilica-debug=portable`** adds `app.pdb`.
 
 ### Makefiles and `configure`
@@ -100,8 +112,8 @@ rilica cc main.o util.o -o app
 rilica make -j4
 ```
 
-It passes `CC` on the command line of `make`, which overrides a `CC = gcc` in the Makefile. An environment variable
-would not.
+It passes `CC`, `CXX`, and `STRIP` on the command line of `make`, which overrides a `CC = gcc` in the Makefile. An
+environment variable would not.
 
 `rilica env` runs any command with this compiler in `CC` and `PATH`, such as a `configure` script made by Autoconf:
 
@@ -119,11 +131,13 @@ rilica env make -j4
   `app.runtimeconfig.json`. Copy them to the same directory yourself, or collect the assemblies with
   [`copyTo`](#settings-for-an-output-rilicajson).
 
-With `rilica env --shims`, the names `gcc`, `cc`, and `uname` in `PATH` are Rilica's too. Use it if a build:
+With `rilica env --shims`, the names `gcc`, `cc`, `g++`, `c++`, `strip`, and `uname` in `PATH` are Rilica's too. Use it
+if a build:
 
 - needs the options in `CC = gcc -std=gnu99`, which `rilica make` replaces together with the name, or calls `gcc`
   itself: `rilica env --shims make -j4`.
-- chooses sources or options by `uname -m`, which is `aarch64` then. If the project has an option for this, such as
+- chooses sources or options by `uname -m`, which is `aarch64` then. Many `configure` scripts without a `--host` option
+  do this, such as nginx's: `rilica env --shims ./configure`. If the project has an option for this, such as
   `make ARCH=aarch64`, you do not need `--shims`.
 
 Tools that a build compiles for the host then need the host's compiler by its path: `HOSTCC=/usr/bin/gcc`.
@@ -132,21 +146,92 @@ Both commands set these variables:
 
 | Variable | Value |
 |---|---|
-| `CC` | The path of the compiler |
-| `PATH` | Starts with the directory of the compiler, and with `--shims` with that of `gcc`, `cc`, and `uname` |
+| `CC`, `CXX` | The paths of the compilers for C and [C++](#c-projects) |
+| `STRIP` | The path of a `strip` that leaves Rilica's files unchanged, because they have no symbols to remove, and runs the system's `strip` for other files |
+| `PATH` | Starts with the directory of the compiler, and with `--shims` with that of `gcc` and the other names |
 | `PKG_CONFIG_LIBDIR` | The sysroot's `lib/pkgconfig`, so that `pkg-config` does not find the host's libraries. Not changed if set, and neither is `PKG_CONFIG_PATH` |
+| `CMAKE_TOOLCHAIN_FILE` | The [toolchain file](#cmake-and-meson) for CMake. Not changed if set |
+| `XDG_DATA_DIRS` | Starts with the directory in which Meson finds the cross file `rilica` |
 | `RILICA_TOOLCHAIN` | The toolchain directory |
 
 The compiler is a script in a [toolchain directory](design/toolchain.md#the-directory-of-a-toolchain), which `rilica`
 creates:
 
 - **Location:** `~/.local/share/rilica/toolchains/`, or `$RILICA_HOME/toolchains/`. `XDG_DATA_HOME` replaces
-  `~/.local/share`. If the path contains spaces or quotes, `CC` is only the compiler's name, with a warning, because
-  Makefiles do not quote it. Such a build works only through `rilica make` and `rilica env`.
+  `~/.local/share`. If the path contains spaces or quotes, `CC`, `CXX`, and `STRIP` are only names, with a warning,
+  because Makefiles do not quote them. Such a build works only through `rilica make` and `rilica env`.
 - **It stays when clang is updated**, so a configured build keeps its compiler. After an update of `rilica` that
   removes the old version, as `dotnet tool update` does, configure the build again.
 - **LLVM's `ar`, `ranlib`, and `nm`** are also in it if they are installed and not older than clang (package `llvm` on
   Ubuntu and Debian). The host's `ar` works too.
+
+### CMake and Meson
+
+`rilica env` gives CMake a toolchain file and Meson a cross file. They name the compilers and describe the target:
+
+```sh
+rilica env cmake -S . -B build
+cmake --build build
+
+rilica env meson setup build --cross-file rilica
+ninja -C build
+```
+
+- **Versions:** CMake 3.23 or later. Older versions would find the host's libraries.
+- **Only configuring needs `rilica env`.** The build directory then contains the paths of the compilers.
+- **Test programs run**, both those of the configuration (`check_c_source_runs`, `cc.run`) and those of `ctest` and
+  `meson test`.
+- **Libraries come from the sysroot, not from the host.** CMake also searches `CMAKE_PREFIX_PATH` for libraries that you
+  have built with Rilica, and Meson uses `PKG_CONFIG_PATH`.
+- **Build static libraries** (CMake: `-DBUILD_SHARED_LIBS=OFF`, Meson: `-Ddefault_library=static`) if programs of the
+  project use them, and [shared libraries](#shared-libraries) for C#.
+
+### Libraries that use other libraries
+
+Install each library in the same directory, and name this directory when you configure the next one. This builds
+libarchive 3.8.1 with zlib 1.3.1 as one DLL for C#:
+
+```sh
+P="$PWD/prefix"
+(cd zlib-1.3.1 && rilica env ./configure --static --prefix="$P" && rilica env make install)
+
+rilica env cmake -S libarchive-3.8.1 -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$P" -DENABLE_TEST=OFF
+cmake --build build --target archive_static
+
+rilica library build/libarchive/libarchive.a "$P/lib/libz.a" --export-pattern 'archive_*' --export setlocale \
+    -o LibArchive.dll
+```
+
+- **Autoconf** needs the directory in two variables: `CPPFLAGS="-I$P/include" LDFLAGS="-L$P/lib"`.
+- **Projects that use `pkg-config`**, such as those with Meson, need `PKG_CONFIG_PATH="$P/lib/pkgconfig"`.
+- **`rilica library`** links several archives into one DLL ([Calling libraries from C#](#calling-libraries-from-c)).
+  libarchive needs `setlocale` for [file names that are not ASCII](#text-that-is-not-ascii).
+
+### Common changes to a build
+
+- **Linux kernel headers** (`linux/*.h`, `asm/*.h`) are not in the sysroot. On Ubuntu and Debian, install the package
+  `linux-libc-dev-arm64-cross` and add `-idirafter /usr/aarch64-linux-gnu/include` to `CFLAGS`, which searches that
+  directory after the sysroot.
+
+  ```sh
+  rilica env ./configure --host=aarch64-unknown-linux-musl CFLAGS="-O2 -idirafter /usr/aarch64-linux-gnu/include"
+  ```
+
+- **Servers that `fork`:** `fork` is not supported and returns an error (`ENOSYS`). Run a server in the foreground and
+  in one process. For nginx, that is `-g 'daemon off; master_process off;'`.
+- **Other calls to `fork` and `vfork`** fail too, such as those of `find -exec` in BusyBox. The linker warns about each
+  one, but some builds hide its output: BusyBox's build writes it to `busybox_unstripped.out`.
+- **Programs that choose their command by the name of a link**, like BusyBox, need the command as an argument
+  (`./busybox ls`), because `argv[0]` is the path of the `.dll`.
+
+### C++ projects
+
+`rilica c++` compiles C++ like `rilica cc` compiles C. The C++ standard library (libc++) must be in the sysroot:
+
+- **In the repository,** `eng/libcxx/build.sh` builds it into the sysroot.
+- **The .NET tool does not contain it.** To use libc++ with the tool, build the sysroot in the repository and name it
+  with `RILICA_MUSL_SYSROOT`. Otherwise, only code without its headers compiles. `#include <string>` ends in an error
+  that says so, and `configure` scripts and CMake projects that look for a C++ compiler still find one.
 
 ### Shared libraries
 
@@ -166,10 +251,13 @@ reference. The `.dll` needs no other files of Rilica. C# calls its functions as 
   (`-fvisibility=hidden`), or `local` in the version script (`--version-script`). Functions of an archive (`.a`) are
   public only if it is linked with `--whole-archive`. Functions in assembly files (`.S`) and names that C# cannot write
   are left out. To choose them yourself, use [`--rilica-export`](#rilica-ldlld).
+- **Projects that use Autoconf need `--host`**, unlike zlib, whose `configure` is its own:
+  `rilica env ./configure --host=aarch64-unknown-linux-musl`. Without it, `configure` takes the host's processor for the
+  target. Libtool writes the `.dll` to `.libs` in the directory of the library.
 - **Programs cannot link against it.** They need the static library (`libz.a`), so build only the library, as above, or
-  configure the project without shared libraries. For projects that use libtool:
-  - For the library, build only its directory (`rilica env make -C lib`). The `.dll` is in `lib/.libs`.
-  - For the programs, use `rilica env ./configure --host=aarch64-unknown-linux-musl --disable-shared`.
+  configure the project without shared libraries. With libtool:
+  - For the library, build only its directory (`rilica env make -C lib`).
+  - For the programs, pass `--disable-shared` to `configure`.
 - **All functions that it uses must be linked into it**, except those of the C library, which is included. An undefined
   function is an error, so a plugin cannot call functions of the program that loads it.
 - **`make install` does not copy the `.dll`.** Copy it yourself, or with
@@ -236,8 +324,8 @@ All options go to clang unchanged, except these:
 
 - **Host directories are kept out.** clang sees neither its configuration files nor variables such as `CPATH`,
   `C_INCLUDE_PATH`, and `LIBRARY_PATH`. Name directories for the target with `-I` and `-L`.
-- **Objects compiled from C are not ELF files.** GNU `nm`, `objdump`, and `strip` cannot read them. Use LLVM's tools.
-- **Not supported:** C++, programs that link against a `.so`, and hosts other than Linux.
+- **Objects compiled from C are not ELF files.** GNU `nm` and `objdump` cannot read them. Use LLVM's tools.
+- **Not supported:** programs that link against a `.so`, and hosts other than Linux.
 
 ### Environment variables
 
@@ -367,7 +455,19 @@ threads.
 rilica compile app.bc "$MUSL/lib/crt1.o" "$MUSL/lib/libc.a" --hosted Tools.App -o Tools.App.dll
 ```
 
-Reference `Tools.App.dll` and `Rilica.LinuxSyscalls.dll` (with `Rilica.Runtime.dll` beside it) from your .NET project.
+This also copies `Rilica.LinuxSyscalls.dll` and `Rilica.Runtime.dll` to the directory of `Tools.App.dll`. Reference
+`Tools.App.dll` and `Rilica.LinuxSyscalls.dll` from your .NET project.
+
+**For a program with a Makefile or `configure`,** [build it](#building-existing-c-projects) first. Then link its objects
+and its own archives again with `--hosted`: they are the files on the link command that `make` prints (with `V=1` if it
+prints only `CCLD`). For GNU sed:
+
+```sh
+rilica env ./configure --host=aarch64-unknown-linux-musl
+rilica env make -j4
+MUSL="$(rilica sysroot)"
+rilica compile sed/*.o lib/libsed.a "$MUSL/lib/crt1.o" "$MUSL/lib/libc.a" --hosted Tools.Sed -o Tools.Sed.dll
+```
 
 > **Safety:** Hosted programs always use `--address-model host`. A memory fault or unbounded recursion in the compiled
 > program affects the host process just as in native code.
@@ -430,7 +530,7 @@ Defaults match `System.Diagnostics.Process` unless noted:
 |---|---|---|---|
 | `Arguments` | `IReadOnlyList<string>` | `[]` | Command-line arguments (excluding `argv[0]`). |
 | `ProgramName` | `string?` | `null` | Custom `argv[0]`; `null` uses `HostedProgram.Name`. |
-| `EnvironmentVariables` | `IDictionary<string, string>` | Host process copy (on Windows, `HOME` defaults to `USERPROFILE`) | Per-run environment variables; mutating it affects only this run. |
+| `EnvironmentVariables` | `IDictionary<string, string>` | Host process copy (on Windows, `HOME` defaults to `USERPROFILE`) | Per-run environment variables; mutating it affects only this run. If the host may run with `LC_ALL=C`, set `LC_ALL` to `C.UTF-8` for programs that process UTF-8 text. |
 | `WorkingDirectory` | `string?` | `null` | Initial working directory; `null` inherits the host process's current directory, or is `/` if `Mounts` has an entry for `/`. Throws `DirectoryNotFoundException` if missing. With `Mounts`, a path that starts with `/` is one of the program's. |
 | `Mounts` | `IDictionary<string, ProgramFileSystem>` | Empty | File systems by the path at which the program finds them (see [File systems](#file-systems-mounts)). |
 | `StandardInput` | `Stream` | `Stream.Null` | Async-read input stream; never closed by Rilica. |
@@ -642,8 +742,9 @@ rilica library libcompress.a --export compress -o Library.dll
 ```
 
 It links `crt1-reactor.o` and `libc.a` from the [sysroot](#where-the-sysroot-is-found) and sets the options for a
-library that C# calls. `-flto=full` makes clang write LLVM bitcode; `--list` does not show functions of machine code. See
-[`rilica library`](#rilica-library) for all options. Pass `-v` to see the equivalent `rilica compile` command, which you need for other languages and options:
+library that C# calls. `-flto=full` makes clang write LLVM bitcode; `--list` does not show functions of machine code.
+See [`rilica library`](#rilica-library) for all options. Pass `-v` to see the equivalent `rilica compile` command, which
+you need for other languages and options:
 
 ```sh
 rilica compile lib.bc "$MUSL/lib/crt1-reactor.o" "$MUSL/lib/libc.a" \
@@ -665,6 +766,8 @@ static unsafe long Compress(ReadOnlySpan<byte> input, Span<byte> output)
 }
 ```
 
+- **Types:** see [the types of exported functions](#types-of-exported-functions).
+- **Text:** a library that converts UTF-8 needs [`setlocale`](#text-that-is-not-ascii).
 - **Initialization:** `--start` makes the first call run `_initialize` automatically.
 - **Freestanding libraries** (no libc): `rilica compile sum.bc --export sum --address-model host -o Sum.dll`.
 - **Static link vs. shared host:** `--static-link` puts the used parts of `Rilica.Runtime` and `Rilica.LinuxSyscalls`
@@ -680,6 +783,32 @@ If the library has a Makefile that builds a shared library, the Makefile can als
 
 [samples/ZlibFromCSharp](../samples/ZlibFromCSharp) is a complete example: zlib 1.3.1 behind safe `Span` APIs.
 
+### Types of exported functions
+
+The assembly contains only functions. Write the constants, enumerations, and structures of the C header in C# yourself.
+The parameters and results of the functions have these types:
+
+| C | C# |
+|---|---|
+| Pointers, arrays, and function pointers | `void*` |
+| `long`, `size_t`, `int64_t`, `uint64_t` | `long` |
+| `int`, `unsigned`, `enum` | `int` |
+| `bool` | `int`, which is 0 or 1 in a result |
+| `char`, `short` | `int`. The upper bits of a result have no defined value: cast it to the type of the same size, such as `(byte)` or `(short)` |
+| `float`, `double` | `float`, `double` |
+| A structure by value | One to four `float` or `double` members of the same type: one parameter for each. Otherwise one or two `long` that contain its bytes, or `void*` to a copy if it is larger than 16 bytes. If a result does not fit in one value, the method returns `void` and has an additional first parameter `void*` for it |
+| `...` (variable arguments) | One `void*` |
+
+**Variable arguments** are passed as the address of an area with 8 bytes per argument (16 bytes at a multiple of 16 for
+`long double` and `__int128`). It must have at least 64 bytes, and be larger for more than eight arguments:
+
+```csharp
+// curl_easy_setopt(handle, CURLOPT_URL, url)
+long* arguments = stackalloc long[8];
+arguments[0] = (long)url;                        // integers and pointers. For a double: *(double*)&arguments[0] = 1.5
+int code = libcurl.Exports.curl_easy_setopt(handle, 10002, arguments);
+```
+
 ### Callbacks and function pointers
 
 `Library.Callbacks.Create` turns a `static` C# method into a C function pointer:
@@ -694,12 +823,27 @@ fixed (int* p = values)
 }
 ```
 
+- **Error CS0121 (ambiguous call):** the library has callbacks whose types differ only in the size of integers. Name the
+  type: `Library.Callbacks.Create((delegate*<void*, void*, int>)&Compare)`.
 - There are 256 slots by default (`--callback-slots`). `Library.Callbacks.Free(pointer)` releases one.
 - `Library.FunctionPointers.<name>()` returns the C pointer to an exported function, for example
   `Library.FunctionPointers.sqlite3_free()` as an argument of `sqlite3_bind_text`.
 - [Callbacks](design/compiler-memory-and-calls.md#callbacks) describes state, small integer parameters, and exceptions.
   [Pointers to exported functions](design/compiler-memory-and-calls.md#pointers-to-exported-functions) describes which
   functions are available.
+
+### Text that is not ASCII
+
+A C library starts in the `C` locale, in which functions such as `mbstowcs` do not understand UTF-8. For example,
+libarchive then writes `*` instead of the Japanese characters of a file name. If the library converts text, also make
+`setlocale` public (`--export setlocale`) and call it first:
+
+```csharp
+fixed (byte* locale = "C.UTF-8\0"u8)
+{
+    Library.Exports.setlocale(6, locale); // LC_ALL
+}
+```
 
 ### Memory that a library allocates
 
@@ -913,10 +1057,10 @@ With `-shared` only. They are an error for a program, so do not pass them to `co
 
 - **For builds that you cannot change,** [`rilica.json`](#settings-for-an-output-rilicajson) sets these options for
   single outputs, and can also copy the assembly.
-- **Not supported:** a `.so` as an input, linker scripts, and `-r`.
+- **`-r`** joins objects into one file, which only a later link of Rilica can read.
+- **Not supported:** a `.so` as an input, and linker scripts.
 - **An undefined function is an error** even if only unused functions call it. `--gc-sections` does not change that.
-- **`argv[0]` is the path of the `.dll`**, so a program that chooses its command by the name of a link (like BusyBox)
-  does not work.
+- **`argv[0]` is the path of the `.dll`** ([Common changes to a build](#common-changes-to-a-build)).
 - **Diagnostics:** see [Environment variables](#environment-variables). The equivalent `rilica compile` command is
   among what `RILICA_VERBOSE=1` prints (with the same exception as for [`rilica library`](#rilica-library)).
 
@@ -931,8 +1075,8 @@ The commands that use a sysroot take the first of these:
 3. The sysroot in the [.NET tool](#installing-rilica-as-a-net-tool)
 4. `artifacts/musl-sysroot/aarch64` of the repository that `rilica` was built in (written by `eng/musl/build.sh`)
 
-`rilica sysroot` prints the directory, so that clang can use it: `clang --sysroot="$(rilica sysroot)"`. With `-v` it also
-prints, on standard error, which musl and clang the sysroot was built from.
+`rilica sysroot` prints the directory, so that clang can use it: `clang --sysroot="$(rilica sysroot)"`. With `-v` it
+also prints, on standard error, which musl and clang the sysroot was built from.
 
 If a GCC for AArch64 Linux is installed (`gcc-aarch64-linux-gnu`), some versions of clang, such as 18, take its headers
 before those of the sysroot. `--gcc-toolchain="$(rilica sysroot)"` prevents that.
@@ -962,8 +1106,9 @@ Indexing supports regular archives containing only AArch64 Linux bitcode. Thin a
 
 ### Other subcommands
 
-- `rilica cc`, `rilica make`, `rilica env` — A C compiler for existing builds, and commands that run a build with it
-  (see [Building existing C projects](#building-existing-c-projects)).
+- `rilica cc`, `rilica c++`, `rilica make`, `rilica env`, `rilica strip` — Compilers for existing builds, commands that
+  run a build with them, and a `strip` that knows their files (see
+  [Building existing C projects](#building-existing-c-projects)).
 - `rilica sysroot` — Print [the directory of the sysroot](#where-the-sysroot-is-found).
 - `rilica index <archive>` — Write an [archive index](#archive-indexes) next to an AArch64 Linux bitcode archive.
 - `rilica inspect <inputs...>` — Summarize IR instruction and feature counts in bitcode/archives.
