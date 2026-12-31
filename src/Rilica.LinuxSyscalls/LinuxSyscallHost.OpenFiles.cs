@@ -327,7 +327,8 @@ public sealed partial class LinuxSyscallHost
                 }
 
                 long start = from switch { HostKernel.FromStart => 0, HostKernel.FromHere => _place, _ => file.GetLength() };
-                return offset < -start ? Error(LinuxErrno.Invalid)
+                return start < 0 ? start
+                    : offset < -start ? Error(LinuxErrno.Invalid)
                     : offset > long.MaxValue - start ? Error(LinuxErrno.Overflow)
                     : _place = start + offset;
             }
@@ -384,17 +385,30 @@ public sealed partial class LinuxSyscallHost
                 return OpenForSystem(out var handle, out bool isOwn) is < 0 and var error ? error : MapFile(handle, isOwn);
             }
 
+            long whole = file.GetLength();
+            if (whole < 0)
+            {
+                return whole;
+            }
+
             if (memory.MapCopy(length) is not { } start)
             {
                 return Error(LinuxErrno.NoMemory);
             }
 
-            long count = Math.Clamp(file.GetLength() - offset, 0, length);
+            long count = Math.Clamp(whole - offset, 0, length);
             for (long read = 0; read < count;)
             {
                 int size = (int)Math.Min(count - read, MaximumTransfer);
                 long result = file.Read([new HostKernel.Buffer(memory.PointerTo(start + read, size, writes: true), (nuint)size)], offset + read);
-                if (result <= 0)
+                if (result < 0)
+                {
+                    // (Linux tells of it only as the page is used, by a signal)
+                    memory.Unmap(start, start + length);
+                    return result == Error(LinuxErrno.NotSeekable) ? Error(LinuxErrno.NoDevice) : result;
+                }
+
+                if (result == 0)
                 {
                     break;
                 }

@@ -293,6 +293,8 @@ public sealed partial class LinuxSyscallHost
         {
             switch (number)
             {
+                case 24: // dup3
+                    return DuplicateTo(a, b, c);
                 case 27: // inotify_add_watch
                     return WatchFile(a, b, c);
                 case 33: // mknodat
@@ -379,8 +381,6 @@ public sealed partial class LinuxSyscallHost
                 return GetCurrentDirectory(a, b);
             case 23: // dup
                 return Duplicate(a, 0, closeOnExecute: false);
-            case 24: // dup3
-                return DuplicateTo(a, b, c);
             case 25: // fcntl
                 return ControlDescriptor(a, b, c);
             case 29: // ioctl

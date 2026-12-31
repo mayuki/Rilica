@@ -157,6 +157,10 @@ int main(int argc, char **argv)
     umask(022);
     for (int i = 0; i < 7; i++)
     {
+        // (the parts that are named as well are left out)
+        int left_out = 0;
+        for (int k = 2; k < argc; k++) left_out |= !strcmp(argv[k], all[i].name);
+        if (left_out) continue;
         printf("-- %s\n", all[i].name);
         if (mkdir(all[i].name, 0755) || chdir(all[i].name)) return 8;
         all[i].run();
