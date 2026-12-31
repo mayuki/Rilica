@@ -6,6 +6,7 @@ namespace Rilica.Compiler;
 /// <remarks>
 /// In such a block a value may be computed from itself (<c>%n = add i32 %n, 1</c>), as every way that leads there has computed it before. A pass
 /// that goes from a value to what it is computed from, or to what takes it, went round without end. Clang leaves none after it has optimized.
+/// (Where a jump that is not compiled goes is not known, so such a function keeps all of its blocks: everything that it lacks is said at once.)
 /// </remarks>
 internal static class UnreachedBlocks
 {
@@ -25,7 +26,7 @@ internal static class UnreachedBlocks
             }
         }
 
-        if (reached.Count == blocks.Count)
+        if (reached.Count == blocks.Count || blocks.Exists(static block => block.Terminator is UnsupportedInst))
         {
             return;
         }
