@@ -12,10 +12,12 @@
     <RuntimeIdentifiers>$(ToolPackageRuntimeIdentifiers)</RuntimeIdentifiers>
     <Description>Compiles LLVM IR to .NET assemblies: programs and libraries of C and other languages of LLVM, built by clang, run on .NET without native code.</Description>
     <Authors>Mayuki Sawatari</Authors>
+    <Copyright>Copyright (c) 2026 Mayuki Sawatari</Copyright>
+    <PackageTags>llvm;llvm-ir;cil;msil;compiler;clang;c;musl;arm64;linux</PackageTags>
     <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <PackageProjectUrl>https://github.com/mayuki/Rilica</PackageProjectUrl>
     <RepositoryUrl>https://github.com/mayuki/Rilica</RepositoryUrl>
-    <!-- What is beside the tool is published with it, and would be packed a second time as content for projects -->
-    <IncludeContentInPack>false</IncludeContentInPack>
     <CopyOutputSymbolsToPublishDirectory>false</CopyOutputSymbolsToPublishDirectory>
     <!-- (nor what a debugger reads of the projects that the tool is compiled from) -->
     <AllowedReferenceRelatedFileExtensions>none</AllowedReferenceRelatedFileExtensions>
@@ -70,6 +72,14 @@
     </ItemGroup>
   </Target>
 
+  <!-- What is beside the tool is published with it, and would be packed a second time as content for projects. (The property
+       IncludeContentInPack would leave out the README too) -->
+  <ItemDefinitionGroup Condition="'$(RilicaTool)' == 'true'">
+    <Content>
+      <Pack>false</Pack>
+    </Content>
+  </ItemDefinitionGroup>
+
   <!-- The tool from NuGet has the sysroot with it -->
   <PropertyGroup Condition="'$(RilicaTool)' == 'true'">
     <SysrootToPack>$(MSBuildThisFileDirectory)../../artifacts/package/sysroot/aarch64/</SysrootToPack>
@@ -78,6 +88,8 @@
     <Content Include="$(SysrootToPack)**/*" Link="sysroot/aarch64-linux-musl/%(RecursiveDir)%(Filename)%(Extension)" CopyToPublishDirectory="PreserveNewest" />
     <Content Include="../../LICENSE" Link="LICENSE" CopyToPublishDirectory="PreserveNewest" />
     <Content Include="../../THIRD-PARTY-NOTICES.md" Link="THIRD-PARTY-NOTICES.md" CopyToPublishDirectory="PreserveNewest" />
+    <!-- (the page of the packages on nuget.org) -->
+    <None Include="../../eng/package/README.md" Pack="true" PackagePath="/" />
   </ItemGroup>
   <!-- The licenses of what is compiled into the tool or lies beside it (THIRD-PARTY-NOTICES.md), from the packages that it comes from -->
   <Target Name="AddLicenses" BeforeTargets="ComputeResolvedFilesToPublishList" Condition="'$(RilicaTool)' == 'true' and '$(RuntimeIdentifier)' != ''">

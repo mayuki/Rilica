@@ -26,7 +26,7 @@ The tool contains the musl sysroot (without libc++), so it works without the rep
 
 ```sh
 eng/package/pack.sh
-dotnet tool install Rilica --version 0.1.0 --source artifacts/packages --tool-path "$HOME/rilica"
+dotnet tool install Rilica --source artifacts/packages --tool-path "$HOME/rilica"
 export PATH="$HOME/rilica:$PATH"
 ```
 

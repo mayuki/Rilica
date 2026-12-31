@@ -24,7 +24,8 @@ The projects are in `src` and `test` under the repository root.
 		- libcxx: the script that builds LLVM's libc++ as bitcode into the musl sysroot
 		- musl: the musl source archive, the script that builds it as bitcode for AArch64 Linux, the files that replace
     its assembly, and the list of unsupported functions that its headers warn about
-		- package: the scripts that make the NuGet packages of the `rilica` tool (`pack.sh`) and try them (`check.sh`)
+		- package: the scripts that make the NuGet packages of the `rilica` tool (`pack.sh`), try them (`check.sh`), and
+    publish them (`push.sh`), and the README of their pages on nuget.org
 		- rust: the linker wrapper script for rustc, which calls `rilica compile`
 		- toolchain: the script that builds real C projects with `rilica make` and `rilica env` (`check.sh`)
 		- wasi: the script that fetches wasi-sdk's sysroot
@@ -189,8 +190,9 @@ change that could affect a C library.
 `.github/workflows/windows-tests.yml` runs all tests on Windows, in three configurations: Debug and Release on .NET 11,
 and Release on .NET 10. `.github/workflows/linux-toolchain.yml` runs the tests of `src/Rilica.Cli/Toolchain`
 (`test/Rilica.Cli.Tests/Toolchain`) on Linux, and those that read C headers with each version of clang from 18 to 22;
-the other tests do not run on Linux there. It also makes the NuGet packages of the tool, installs them, compiles a
-library and a program with the installed tool, and keeps the packages as an artifact of the run.
+the other tests do not run on Linux there. It also calls `package.yml`, which makes the NuGet packages of the tool,
+installs them, compiles a library and a program with the installed tool, and keeps the packages as an artifact of the
+run.
 
 - **When:** for every pull request and for `main` after a merge, unless only documentation changed.
 - **What:** the pull request merged into `main`, not its newest commit alone. A pull request that conflicts with `main`
@@ -215,3 +217,34 @@ library and a program with the installed tool, and keeps the packages as an arti
   (`eng/toolchain/check.sh`).
 - **Speed:** the machines are shared, have four processors of varying models, and do not all support the same vector
   instructions. Do not use them for benchmarks.
+
+### Publishing the tool
+
+`.github/workflows/publish.yml` publishes the NuGet packages of the tool to nuget.org when a version tag is pushed. It
+makes and tries them with the same `package.yml` as a pull request.
+
+**Setup, needed once, in this order.** The workflow has no stored API key: nuget.org gives it one for an hour
+([Trusted Publishing](https://learn.microsoft.com/nuget/nuget-org/trusted-publishing)). It gives one to each run that
+names the environment `nuget` in a file `publish.yml`, on any branch. Thus the rules of the environment decide who can
+publish, and GitHub creates an environment without rules when a run names one that does not exist.
+
+| Where | Setting |
+|---|---|
+| 1. GitHub, "Settings", "Environments" | An environment `nuget` with required reviewers, and with "Selected branches and tags" set to the tags `v*` and no branch. Its variable `NUGET_USER` is the user name on nuget.org, not the email address |
+| 2. nuget.org, "Trusted Publishing" in the menu of the user name | A policy, owned by the account that will own the packages. Repository owner: `mayuki`. Repository: `Rilica`. Workflow file: `publish.yml`. Environment: `nuget`. If it asks for scopes, allow new packages as well as new versions, for `Rilica*` only |
+
+**For each version:**
+
+1. Set `VersionPrefix` in `Directory.Build.props` to the version, merge that to `main`, and wait for the tests of
+   `main`. The workflow does not look at them.
+2. Tag that commit of `main` and push the tag: `v0.1.0` for a release, or `v0.1.0-preview.1` for a prerelease. A
+   tag with another number than `VersionPrefix` fails.
+3. Approve the job "nuget.org". The packages it will publish are an artifact of the run.
+
+- **A published version is final.** nuget.org can hide it, but not delete or replace it.
+- **After a failure,** run the failed job alone again, within the 14 days that the run keeps its packages.
+  `eng/package/push.sh` skips packages that are already published, and stops if they were made from another commit: use
+  a new version then. It publishes `Rilica` last, when the packages it refers to can be downloaded, because it cannot be
+  installed before that.
+- **Rehearsal:** start the workflow by hand (`workflow_dispatch`). It makes and tries the packages and publishes
+  nothing.

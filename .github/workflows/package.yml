@@ -1,0 +1,74 @@
+# Makes the NuGet packages of the tool, installs them, and builds C with what was installed. Other workflows call it: the
+# tests for every pull request, and publish.yml for a tag, so that what is published has been made and tried in the same way.
+name: Package
+
+on:
+  workflow_call:
+    outputs:
+      artifact:
+        description: The name of the artifact with the packages
+        value: ${{ jobs.package.outputs.artifact }}
+
+permissions:
+  contents: read
+
+env:
+  DOTNET_NOLOGO: 'true'
+  DOTNET_CLI_TELEMETRY_OPTOUT: 'true'
+
+# Named, bash has `-o pipefail`: a script that fails before a `| tee` fails the step
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  # On an older system than the tests: Native AOT writes a program for systems as old as the one that it is made on, and
+  # libLLVM is content with glibc 2.38
+  package:
+    name: linux-x64
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    outputs:
+      artifact: ${{ steps.name.outputs.artifact }}
+    env:
+      # (the oldest clang that Rilica is used with)
+      RILICA_CLANG: clang-18
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Install what libLLVM needs
+        run: sudo apt-get update -qq && sudo apt-get install -qq -y libz3-4
+
+      # A tag names the version. All others are of a pull request or of main
+      - name: Pack
+        run: |
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            eng/package/pack.sh --tag "$GITHUB_REF_NAME"
+          else
+            eng/package/pack.sh --version-suffix "ci.$GITHUB_RUN_NUMBER"
+          fi
+
+      - name: Install and use it
+        run: eng/package/check.sh "$RUNNER_TEMP/tool" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Build C projects with it
+        run: RILICA="$RUNNER_TEMP/tool/bin/rilica" eng/toolchain/check.sh | tee -a "$GITHUB_STEP_SUMMARY"
+
+      # (publish.yml may be run again from its last job on: the packages are those of the earlier attempt then)
+      - name: Name the artifact
+        id: name
+        run: echo "artifact=packages-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ steps.name.outputs.artifact }}
+          path: artifacts/packages
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 14
