@@ -4,7 +4,7 @@
 # - Lua by `rilica make`: its Makefile names gcc as its compiler, makes an archive with the host's ar, and links two programs
 #   with it.
 # - zlib by `rilica env ./configure`, which tries whether there can be shared libraries: its shared library with its version
-#   script, called from C#, and its static one with the programs that test it.
+#   script, called from C#, and its static one with the programs that test it. Then the shared library again with a rilica.json.
 #
 #   eng/toolchain/check.sh
 #
@@ -101,6 +101,12 @@ cat > caller/Program.cs << 'END'
 using System.Reflection;
 using static libz.Exports;
 
+if (args is [var other])
+{
+    Console.WriteLine(FunctionsOf(Assembly.LoadFrom(other).GetType("ZLib.Exports")!));
+    return;
+}
+
 unsafe
 {
     byte[] text = [.. Enumerable.Range(0, 100_000).Select(static i => (byte)(i * i >> 8))], packed = new byte[200_000], unpacked = new byte[text.Length];
@@ -111,9 +117,29 @@ unsafe
         Console.WriteLine($"{first} {second} {packedLength < text.Length} {text.AsSpan().SequenceEqual(unpacked)}");
     }
 
-    Console.WriteLine(typeof(libz.Exports).GetMethods(BindingFlags.Public | BindingFlags.Static | BindingFlags.DeclaredOnly).Length);
+    Console.WriteLine(FunctionsOf(typeof(libz.Exports)).Split(' ').Length);
 }
+
+static string FunctionsOf(Type exports) =>
+    string.Join(' ', exports.GetMethods(BindingFlags.Public | BindingFlags.Static | BindingFlags.DeclaredOnly).Select(static method => method.Name).Order(StringComparer.Ordinal));
 END
 expect 0 "0 0 True True
 88" dotnet run --project caller
 echo "zlib 1.3.1 is configured and built, and C# calls its 88 functions: $seconds s"
+
+cat > rilica.json << 'END'
+{
+  "targets": {
+    "libz.so.1.3.1": {
+      "assemblyName": "ZLib",
+      "exports": ["compress2", "compressBound", "crc32", "uncompress", "zlibVersion"],
+      "copyTo": "dist/ZLib.dll"
+    }
+  }
+}
+END
+rm libz.so.1.3.1
+"$rilica" env make libz.so.1.3.1 > settings.log 2>&1 || fail "zlib with a rilica.json gave: $(cat settings.log)"
+cmp ZLib.dll dist/ZLib.dll || fail "ZLib.dll and dist/ZLib.dll are not the same"
+expect 0 "compress2 compressBound crc32 uncompress zlibVersion" dotnet run --project caller --no-build -- "$PWD/dist/ZLib.dll"
+echo "zlib 1.3.1 with a rilica.json has the 5 functions that it names"

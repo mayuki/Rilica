@@ -45,7 +45,7 @@ internal sealed class GnuLdArguments
     /// <summary>The names of the archives whose functions a library does not make public, or <c>ALL</c>.</summary>
     public List<string> ExcludedLibraries { get; } = [];
     public bool LinkTimeOptimization { get; private set; }
-    public DebugInformation Debug { get; private set; }
+    public DebugInformation? Debug { get; private set; }
 
     /// <summary>Whether the linker is to say what it is, and whether that is all it is to do.</summary>
     public (bool IsAsked, bool IsAll) Version { get; private set; }
@@ -125,7 +125,7 @@ internal sealed class GnuLdArguments
                 arguments._ofLibraries.Add(arguments._written);
             },
             "exclude-libs");
-        Value(static (arguments, value) => arguments.AssemblyName = value!.Length > 0 && value.AsSpan().IndexOfAny('/', '\\') < 0
+        Value(static (arguments, value) => arguments.AssemblyName = AssemblyNames.IsNameOfFile(value!)
             ? value
             : throw new ToolchainException($"--rilica-assembly-name takes a name, not '{value}'"), "rilica-assembly-name");
         Value(static (arguments, value) => arguments.Exports.Add(value!), "rilica-export");
@@ -266,6 +266,19 @@ internal sealed class GnuLdArguments
         }
 
         return result;
+    }
+
+    /// <summary>Has what the settings of the output say, where the command line does not.</summary>
+    public void Take(TargetSettings settings)
+    {
+        AssemblyName ??= settings.AssemblyName;
+        Namespace ??= settings.Namespace;
+        LinkTimeOptimization |= settings.LinkTimeOptimization ?? false;
+        Debug ??= settings.Debug;
+        if (Exports.Count + ExportFiles.Count == 0)
+        {
+            Exports.AddRange(settings.Exports);
+        }
     }
 
     /// <summary>The option that a word is, with the value that is in it.</summary>

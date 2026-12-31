@@ -34,13 +34,16 @@ internal abstract class LinkOutput : IDisposable
     /// <summary>The name of the assembly.</summary>
     public abstract string Name { get; }
 
+    /// <summary>The path of a copy of the assembly that is not for the build, or null (<see cref="TargetSettings.CopyTo"/>).</summary>
+    public string? CopyTo { get; init; }
+
     /// <summary>The path of the file with the lines of the source, where it is one of its own.</summary>
     public abstract string Symbols { get; }
 
     /// <summary>The path of what the runtime reads to start the assembly, or null if it is a library.</summary>
     protected abstract string? RuntimeConfiguration { get; }
 
-    /// <summary>All files that a link can write.</summary>
+    /// <summary>All files that a link can write beside what the build asks for, and that itself.</summary>
     protected abstract IEnumerable<string> Files { get; }
 
     /// <summary>Fails if the files cannot be written, or would take the place of others that no such link has made.</summary>
@@ -62,6 +65,20 @@ internal abstract class LinkOutput : IDisposable
         if (inputs.FirstOrDefault(input => files.Contains(Path.GetFullPath(input))) is { } same)
         {
             throw new ToolchainException($"{same} is an input, and the output would take its place");
+        }
+
+        if (Directory.Exists(CopyTo))
+        {
+            throw new ToolchainException($"cannot copy the assembly to {CopyTo}: Is a directory");
+        }
+
+        if (CopyTo is not null)
+        {
+            var copies = FilesToCopy(hasSymbols: true).Select(static file => FileSystem.PathWithoutLinks(file.To)).ToHashSet(StringComparer.Ordinal);
+            if (inputs.FirstOrDefault(input => copies.Contains(FileSystem.PathWithoutLinks(input))) is { } replaced)
+            {
+                throw new ToolchainException($"cannot copy the assembly to {CopyTo}: {replaced} is an input, and the copy would take its place");
+            }
         }
     }
 
@@ -88,6 +105,65 @@ internal abstract class LinkOutput : IDisposable
 
     /// <summary>Writes the other files, once the assembly is there.</summary>
     public abstract void Finish(ILogger logger);
+
+    /// <summary>Copies the assembly, with the files that go with it, to where the settings of the build want it.</summary>
+    /// <param name="hasSymbols">Whether the link has written <see cref="Symbols"/>.</param>
+    public void Copy(bool hasSymbols, ILogger logger)
+    {
+        if (CopyTo is null)
+        {
+            return;
+        }
+
+        // (of the program itself one or the other file can be the same, by its own name or by way of a link)
+        var copies = FilesToCopy(hasSymbols)
+            .Where(static file => FileSystem.PathWithoutLinks(file.From) != FileSystem.PathWithoutLinks(file.To))
+            .Select(static file => (file.From, file.To, Temporary: $"{file.To}.{Guid.NewGuid():N}"))
+            .ToList();
+        Directory.CreateDirectory(Path.GetDirectoryName(CopyTo)!);
+        try
+        {
+            foreach (var (from, _, temporary) in copies)
+            {
+                File.Copy(from, temporary);
+            }
+
+            // Files of their own: a process that runs the earlier assembly has that mapped into its memory
+            foreach (var (_, to, temporary) in copies)
+            {
+                File.Move(temporary, to, overwrite: true);
+            }
+        }
+        catch
+        {
+            foreach (var (_, _, temporary) in copies)
+            {
+                File.Delete(temporary);
+            }
+
+            throw;
+        }
+
+        if (copies.Count > 0)
+        {
+            logger.LogInformation("Copied the assembly to {Path}", CopyTo);
+        }
+    }
+
+    private IEnumerable<(string From, string To)> FilesToCopy(bool hasSymbols)
+    {
+        yield return (Assembly, CopyTo!);
+        if (RuntimeConfiguration is { } configuration)
+        {
+            yield return (configuration, Path.ChangeExtension(CopyTo!, ".runtimeconfig.json"));
+        }
+
+        // (the assembly names the file of its symbols, which so keeps its name)
+        if (hasSymbols)
+        {
+            yield return (Symbols, Path.Combine(Path.GetDirectoryName(CopyTo!)!, Path.GetFileName(Symbols)));
+        }
+    }
 
     public void Dispose() => _temporary?.Delete(recursive: true);
 
