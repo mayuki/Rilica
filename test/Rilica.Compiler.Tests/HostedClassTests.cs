@@ -295,6 +295,7 @@ public sealed class HostedClassTests
         Assert.Contains("linked statically", ErrorOf(Source, static options => options.StaticLink = true));
         Assert.Contains("callbacks", ErrorOf(Source, static options => options.CallbackSlots = 4));
         Assert.Contains("Test.Host", ErrorOf(Source, static options => options.Main = new ImportBinding("Test.Host", "Test.Host.Starts")));
+        Assert.Contains("Test.Ends", ErrorOf(Source, static options => (options.Main, options.ImportBindings["env"]) = (s_starts, new ImportBinding("Test.Ends", "Test.Ends"))));
         Assert.Contains("not started by a type", ErrorOf(Source, static options => options.Start = new ImportBinding("Test.Runner", "Test.Runner.Starts")));
         Assert.Contains("Rilica.Runtime", ErrorOf(Source, static options => options.References.Remove(s_runtime)));
         Assert.Contains("HostedProgram", ErrorOf(Source, static options =>

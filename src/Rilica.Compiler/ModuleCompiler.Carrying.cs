@@ -3,6 +3,7 @@ using System.IO.Compression;
 using System.Reflection.Metadata;
 using System.Reflection.PortableExecutable;
 using System.Text;
+using System.Xml.Linq;
 using Microsoft.Extensions.Logging;
 using TypeReferenceHandle = System.Reflection.Metadata.TypeReferenceHandle;
 
@@ -21,22 +22,23 @@ internal sealed partial class ModuleCompiler
 
     private TypeReferenceHandle CarriedAssembliesType => Writer.GetTypeReference(_runtime, "Rilica.Runtime", "CarriedAssemblies");
 
+    /// <summary>What the program refers to: the host and what else its imports are bound to.</summary>
+    private IEnumerable<string> NamesToCarry => Options.Hosted is { } hosted && Options.Main is not null
+        ? Options.ImportBindings.Values.Select(static binding => binding.AssemblyName).Prepend(hosted.HostAssembly).Distinct(StringComparer.OrdinalIgnoreCase)
+        : [];
+
     /// <summary>
-    /// The host and what else the program's imports are bound to, with those of the references that these need themselves. (The
-    /// runtime is one of them, beside the parts of it that are the program's.)
+    /// These with those of the references that they need themselves. (The runtime is one of them, beside the parts of it that are the
+    /// program's.)
     /// </summary>
     private List<ReferenceAssembly> CarriedAssemblies
     {
         get
         {
             var carried = new List<ReferenceAssembly>();
-            if (Options.Hosted is { } hosted && Options.Main is not null)
+            foreach (string name in NamesToCarry)
             {
-                Add(hosted.HostAssembly);
-                foreach (var binding in Options.ImportBindings.Values)
-                {
-                    Add(binding.AssemblyName);
-                }
+                Add(name);
             }
 
             return carried;
@@ -59,9 +61,9 @@ internal sealed partial class ModuleCompiler
 
     private void CheckCarriedAssemblies()
     {
-        if (Options.Hosted is { } hosted && Options.Main is not null && CarriedAssemblies.Count == 0)
+        if (NamesToCarry.FirstOrDefault(name => !Options.References.Exists(reference => reference.Name.Equals(name, StringComparison.OrdinalIgnoreCase))) is { } missing)
         {
-            throw new CompileException($"the assembly {hosted.HostAssembly} is not given to the compiler, and a program that is a process by itself is to have it with it");
+            throw new CompileException($"the assembly {missing} is not given to the compiler, and a program that is a process by itself is to have it with it");
         }
     }
 
@@ -74,8 +76,8 @@ internal sealed partial class ModuleCompiler
             _logger.LogInformation("Put {Resources} into the assembly ({Bytes} bytes)", string.Join(", ", resources.Select(static resource => resource.Name)), resources.Sum(static resource => resource.Content.Length));
 
             // What is trimmed or compiled ahead has the host in it already, and finds no assembly while it runs
-            string removals = string.Concat(resources.Select(static resource => $"<resource name=\"{resource.Name}\" action=\"remove\"/>"));
-            string name = new System.Xml.Linq.XAttribute("fullname", Options.AssemblyName).ToString();
+            string removals = string.Concat(resources.Select(static resource => $"<resource {new XAttribute("name", resource.Name)} action=\"remove\"/>"));
+            var name = new XAttribute("fullname", Options.AssemblyName);
             resources.Add(("ILLink.Substitutions.xml", Encoding.UTF8.GetBytes($"<linker><assembly {name}>{removals}</assembly></linker>")));
         }
 
