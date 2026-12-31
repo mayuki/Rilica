@@ -26,6 +26,8 @@ The tool contains the sysroot with musl and LLVM's libc++, so it works without t
   - Systems with `libxml2.so.16` instead of `libxml2.so.2`, such as Ubuntu 26.04: `apt-get install libllvm22`. The tool
     uses the system's LLVM 22 whenever it is installed.
 
+Install the latest version, including prereleases, from nuget.org. In Git Bash on Windows, the command is `rilica.cmd`:
+
 ```sh
 dotnet tool install --global Rilica --prerelease
 ```
@@ -42,7 +44,7 @@ export PATH="$HOME/rilica:$PATH"
 ```
 
 On Windows, `pack.sh` runs in Git Bash and needs Visual Studio's C++ tools for Native AOT. The rest is for PowerShell,
-with `$env:PATH = "$HOME\rilica;$env:PATH"` as the last line. In Git Bash the command is `rilica.cmd`.
+with `$env:PATH = "$HOME\rilica;$env:PATH"` as the last line.
 
 ### Building the sysroot in the repository
 

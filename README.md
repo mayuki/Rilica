@@ -80,8 +80,8 @@ Full support matrix and limitations: [docs/support-status.md](docs/support-statu
 The sections below show what Rilica can do. [docs/usage.md](docs/usage.md) describes each use in more detail and lists
 the [CLI options](docs/usage.md#common-cli-options).
 
-The commands below need `rilica`. Install [the .NET tool](docs/usage.md#installing-rilica-as-a-net-tool) on x64 Linux or
-Windows, or [build it in the repository](#building):
+The commands below need `rilica`. [Build it in the repository](#building), or install
+[the .NET tool](docs/usage.md#installing-rilica-as-a-net-tool) on x64 Linux or Windows:
 
 ```sh
 dotnet tool install --global Rilica --prerelease
@@ -479,7 +479,7 @@ dotnet publish src/Rilica.Cli -c Release -r linux-x64 -p:PublishAot=true
 export PATH="$PWD/src/Rilica.Cli/bin/Release/net10.0/linux-x64/publish:$PATH"
 ```
 
-Package it as a [.NET tool](docs/usage.md#installing-rilica-as-a-net-tool) for x64 Linux or Windows, with musl and
+Package it as a [.NET tool](docs/usage.md#packing-the-tool-from-the-repository) for x64 Linux or Windows, with musl and
 libc++ inside:
 
 ```sh
