@@ -16,8 +16,8 @@ Use it to:
 
 - **Build .NET executables** (`--executable`) that run via `dotnet` or publish as self-contained Native AOT binaries on
   Linux, Windows, and macOS.
-- **Host programs in-process** (`--hosted`) with managed `Stream` I/O, cancellation, concurrent instances, and optional
-  in-process networking (`ProgramNetwork`), without spawning subprocesses.
+- **Host programs in-process** (`--hosted`) with managed `Stream` I/O, cancellation, concurrent instances, in-memory
+  files (`MemoryFileSystem`), and optional in-process networking (`ProgramNetwork`), without spawning subprocesses.
 - **Compile C/C++/Rust libraries for C#** (`--address-model host`, `--static-link`) with zero-copy buffers, callbacks,
   threads, and no P/Invoke or native binaries.
 
@@ -52,7 +52,8 @@ Full support matrix and limitations: [docs/support-status.md](docs/support-statu
   *(Experimental; CLI/API may change.)*
 - **In-process hosted execution.** `rilica compile --hosted` emits a .NET class (`RunAsync` / `Start`) accepting any
   `Stream` for stdin/stdout/stderr, with cancellation and concurrent instances in one process. Servers such as nginx can
-  run on an application-private `ProgramNetwork` without opening an OS port. *(Experimental; CLI/API may change.)*
+  run on an application-private `ProgramNetwork` without opening an OS port, and programs can read and write files that
+  exist only in memory. *(Experimental; CLI/API may change.)*
 - **C#-callable libraries.** With `--address-model host`, `--start`, and `--static-link`, a C library shares the process
   address space and .NET's `NativeMemory` heap
   ([docs/design/linux-syscalls.md](docs/design/linux-syscalls.md#a-malloc-that-is-nets)), supports multi-threaded calls
@@ -178,6 +179,23 @@ await using RunningProgram hello = Tools.Hello.Start(new ProgramOptions
     WorkingDirectory = "/srv/data",
 });
 exitCode = await hello.Completion;
+```
+
+`Mounts` gives a program files in memory, or a directory under another path:
+
+```csharp
+var files = new MemoryFileSystem();
+files.WriteAllBytes("/in.wav", wave);
+await Tools.Ffmpeg.RunAsync(new ProgramOptions
+{
+    Arguments = ["-i", "/work/in.wav", "/work/out.mp3"],
+    Mounts =
+    {
+        ["/work"] = files,
+        ["/presets"] = new DirectoryFileSystem("/srv/presets", isReadOnly: true),
+    },
+});
+byte[] mp3 = files.ReadAllBytes("/out.mp3");
 ```
 
 Reference the generated assembly with `Rilica.LinuxSyscalls.dll`. `rilica` writes it and `Rilica.Runtime.dll`, which it
@@ -334,7 +352,7 @@ Rulidot's `wasm64` Linux kernel (`rilica ld`, `rilica compile --host rulidot`, `
 
 | Document | Topic |
 |---|---|
-| [docs/usage.md](docs/usage.md) | Usage guide: CLI options, `--executable`, Rust, `--hosted` (`ProgramOptions`, `RunningProgram`, `ProgramNetwork`), C libraries called from C#, assembly, performance options, and WASI |
+| [docs/usage.md](docs/usage.md) | Usage guide: CLI options, `--executable`, Rust, `--hosted` (`ProgramOptions`, `RunningProgram`, `Mounts`, `ProgramNetwork`), C libraries called from C#, assembly, performance options, and WASI |
 | [docs/support-status.md](docs/support-status.md) | Supported and unsupported IR, C/C++/Rust features, AArch64 NEON/assembly, prebuilt `.a` libraries, and system calls |
 | [docs/design.md](docs/design.md) | Architecture and internals of the IR model, AArch64 lifter, linker, CIL compiler, runtime, and syscall hosts |
 | [docs/programs-benchmark.md](docs/programs-benchmark.md) | Benchmarks across 11 C programs (AArch64 musl, WASI, JIT, ReadyToRun, Native AOT, x64, and Arm64) |

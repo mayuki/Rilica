@@ -259,6 +259,7 @@ one of each family.
 | Watching files (`inotify`) | The system's | No: `ENOSYS`, without a compiler warning | The same | The same |
 | Network interfaces, `AF_NETLINK`, `AF_PACKET`, `cmsg` | Yes, except in a program with a `ProgramNetwork` | No | No | No |
 | [In-process network](design/linux-syscalls.md#a-network-inside-of-an-application) | TCP; UDP uses the system's network | The same | The same, but only for connections inside the process | The same |
+| [File systems of the application](design/linux-syscalls.md#file-systems-that-an-application-provides) (`ProgramOptions.Mounts`): files in memory, directories at other paths. In memory: no named pipes, devices, sockets, or `inotify`. Child processes do not see mounts | Yes | Yes | Yes, except `MAP_SHARED` of files in memory and any `mmap` of files in directories | Yes |
 | File modes and owners | Yes | Yes | Yes | Only whether a file is writable |
 | Named pipes (`mkfifo`) | Yes | Yes | Yes | No: `EPERM` |
 | File system space (`statfs`) | Yes | Yes | No: `ENOSYS` | Yes, except the number of files |
@@ -291,7 +292,7 @@ Nothing reports these differences, neither at compile time nor at run time.
 | A handler for any signal from another process on Intel macOS | Accepted but never called: `kill` and Ctrl+C terminate the process | |
 | `__builtin_return_address(0)` | Returns 0 | |
 | A program that generates machine code (`mmap` with `PROT_EXEC`) | The pages exist, but the first call into them traps | Disable the program's JIT, for example PCRE2's |
-| A garbage collector that scans the stack | In linear-memory programs it misses pointers that are held only in CIL locals; MicroPython loses objects this way. In host-addressed programs it finds them | |
+| A garbage collector that scans the stack | In linear-memory programs it misses pointers that are held only in CIL locals; MicroPython loses objects this way. In host-addressed programs it finds them, except pointers copied (`memcpy`) into an array of variable size with 16- or 32-bit elements (`int a[n]`) | [Why](design/compiler-memory-and-calls.md#the-stack) |
 | Thread-local variables shared by threads, and `pthread_key_create` destructors that do not run | See [C, C++ and Rust](#c-c-and-rust) | |
 | A signaling NaN constant (`__builtin_nansf("5")`) of type `float` or `half` | Becomes a quiet NaN (0x7fc00005 instead of 0x7f800005), in code and in the program's data. `double` constants are unchanged | A bug: constants pass through the compiler as `double` |
 | `a * b + c` | Rounded twice, where native AArch64 code uses `fmadd`. `-ffp-contract=off` makes native code do the same | On purpose |
@@ -309,8 +310,11 @@ The project's owner decided against these. Do not start them without being asked
 The owner chose these as stages, so the rest is not decided against.
 [Programs inside an application](design/linux-syscalls.md#a-program-inside-of-an-application) can be run and stopped,
 and have their own streams (first stage, 2026-12-27).
-[An in-process network](design/linux-syscalls.md#a-network-inside-of-an-application) was the second (2026-12-28). A
-private file system and a memory limit are later stages that wait for a request.
+[An in-process network](design/linux-syscalls.md#a-network-inside-of-an-application) was the second (2026-12-28).
+[File systems of the application](design/linux-syscalls.md#file-systems-that-an-application-provides) are the third
+(requested 2026-12-31): in-memory files and mounted directories exist; overlays, programs registered as executable files,
+and file systems that an application implements itself are being added. A memory limit is a later stage that waits for a
+request.
 
 The following were chosen during implementation. The owner was not asked, or not about this alone, so each can change:
 

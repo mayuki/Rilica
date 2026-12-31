@@ -96,11 +96,14 @@ public static class MethodCode
         return [.. calls.Select(call => back.Where(jump => jump.Target <= call && call < jump.Jump).DistinctBy(static jump => jump.Target).Count())];
     }
 
-    /// <summary>The numbers of the locals that a function writes (<c>stloc</c>) or takes the address of (<c>ldloca</c>), by each instruction that does.</summary>
-    public static (int[] Written, int[] Addressed) LocalsOf(CompiledProgram program, string function)
+    /// <summary>
+    /// The numbers of the locals that a function writes (<c>stloc</c>), reads (<c>ldloc</c>) or takes the address of (<c>ldloca</c>), by each
+    /// instruction that does.
+    /// </summary>
+    public static (int[] Written, int[] Read, int[] Addressed) LocalsOf(CompiledProgram program, string function)
     {
         byte[] code = program.Type("F0").GetMethod(function)!.GetMethodBody()!.GetILAsByteArray()!;
-        List<int> written = [], addressed = [];
+        List<int> written = [], read = [], addressed = [];
         for (int at = 0; at < code.Length;)
         {
             ushort number = code[at] == 0xFE ? (ushort)(0xFE00 | code[at + 1]) : code[at];
@@ -110,19 +113,23 @@ public static class MethodCode
             {
                 written.Add(value - OpCodes.Stloc_0.Value);
             }
-            else if (op == OpCodes.Stloc_S || op == OpCodes.Ldloca_S)
+            else if (value >= OpCodes.Ldloc_0.Value && value <= OpCodes.Ldloc_3.Value)
             {
-                (op == OpCodes.Stloc_S ? written : addressed).Add(code[at]);
+                read.Add(value - OpCodes.Ldloc_0.Value);
             }
-            else if (op == OpCodes.Stloc || op == OpCodes.Ldloca)
+            else if (op == OpCodes.Stloc_S || op == OpCodes.Ldloc_S || op == OpCodes.Ldloca_S)
             {
-                (op == OpCodes.Stloc ? written : addressed).Add(BitConverter.ToUInt16(code, at));
+                (op == OpCodes.Stloc_S ? written : op == OpCodes.Ldloc_S ? read : addressed).Add(code[at]);
+            }
+            else if (op == OpCodes.Stloc || op == OpCodes.Ldloc || op == OpCodes.Ldloca)
+            {
+                (op == OpCodes.Stloc ? written : op == OpCodes.Ldloc ? read : addressed).Add(BitConverter.ToUInt16(code, at));
             }
 
             at += OperandSize(op, code, at);
         }
 
-        return ([.. written], [.. addressed]);
+        return ([.. written], [.. read], [.. addressed]);
     }
 
     private static int OperandSize(OpCode op, byte[] code, int at) => op.OperandType switch

@@ -64,6 +64,9 @@ internal sealed partial class FunctionCompiler
         _il.Branch(ILOpCode.Leave, caught);
         _il.EndHandler();
 
+        // Where the exception came out of the call, what follows the call has put no value at rest into its common local
+        _restsHeld = 0;
+
         // The exception is where the pad reads it, and the functions that it has left have given nothing of the stack back
         _il.MarkLabel(caught);
         var kept = landed.Operands[0];
