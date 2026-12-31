@@ -182,4 +182,30 @@ public unsafe class ExtremesOfVectorsTests
             Assert.Equal(-7, to[0]);
         }
     }
+
+    /// <summary>In a block that nothing leads to a vector may be put together from itself, so that it has no first element.</summary>
+    [Theory]
+    [InlineData("%a = insertelement <4 x i32> %a, i32 %n, i64 0")]
+    [InlineData("%a = insertelement <4 x i32> %b, i32 %n, i64 0\n%b = insertelement <4 x i32> %a, i32 %n, i64 1")]
+    public void AVectorPutTogetherFromItself(string vectors)
+    {
+        using var program = CompiledProgram.Build(
+            [ModuleLoader.Load(Encoding.UTF8.GetBytes($$"""
+                target datalayout = "e-m:e-i8:8:32-i16:16:32-i64:64-i128:128-n32:64-S128"
+                target triple = "aarch64-unknown-linux-musl"
+
+                declare i32 @llvm.umin.i32(i32, i32)
+                define i32 @run(i32 %n) {
+                  ret i32 %n
+                lost:
+                  {{vectors}}
+                  %x = call i32 @llvm.umin.i32(i32 %n, i32 1)
+                  %y = call i32 @llvm.umin.i32(i32 %x, i32 2)
+                  %z = call i32 @llvm.umin.i32(i32 %y, i32 3)
+                  ret i32 %z
+                }
+                """), "itself.ll")],
+            new CompiledProgram.Options { Link = static options => (options.ExportAllFunctions, options.AddressModel) = (true, AddressModel.Host) });
+        Assert.Equal(5, program.Call("run", 5));
+    }
 }

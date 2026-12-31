@@ -70,9 +70,9 @@ internal sealed class ExtremesOfVectors : FunctionRewriting
             _held.Clear();
         }
 
-        if (IsOfNumbers(instruction) && NumbersOf(instruction) is { } held)
+        if (IsOfNumbers(instruction) && NumbersOf(instruction) is { } together)
         {
-            _held.Add((instruction, held));
+            _held.Add((instruction, together));
             return null;
         }
 
@@ -86,10 +86,13 @@ internal sealed class ExtremesOfVectors : FunctionRewriting
         var left = new HashSet<Value>(numbers, ReferenceEqualityComparer.Instance);
         var vectors = _held.FindAll(each => each.Numbers.IsSubsetOf(left));
         var taken = new List<Instruction>();
-        while (vectors.Count > 0 && vectors.MaxBy(each => each.Numbers.Count(left.Contains)) is var most && most.Numbers.Overlaps(left))
+        for (int most = 4; most > 0; most--)
         {
-            taken.Add(most.Vector);
-            left.ExceptWith(most.Numbers);
+            foreach (var (vector, held) in vectors.Where(each => each.Numbers.Count(left.Contains) == most))
+            {
+                taken.Add(vector);
+                left.ExceptWith(held);
+            }
         }
 
         if (numbers.Count - left.Count < LeastHeld)
@@ -159,16 +162,14 @@ internal sealed class ExtremesOfVectors : FunctionRewriting
         int places = 0, all = (1 << ((VectorType)instruction.Type).Count) - 1;
         for (Value vector = instruction; places != all; vector = ((Instruction)vector).Operands[0])
         {
-            if (vector is not Instruction { Op: Opcode.InsertElement, Operands: [_, var number, ConstantInt { ZExtValue: < 4 and var place }] })
+            // (a place that is set twice is only seen where a vector is put together from itself, in a block that nothing leads to)
+            if (vector is not Instruction { Op: Opcode.InsertElement, Operands: [_, var number, ConstantInt { ZExtValue: < 4 and var place }] } || (places & (1 << (int)place)) != 0)
             {
                 return null;
             }
 
-            if ((places & (1 << (int)place)) == 0)
-            {
-                numbers.Add(number);
-                places |= 1 << (int)place;
-            }
+            numbers.Add(number);
+            places |= 1 << (int)place;
         }
 
         return numbers;

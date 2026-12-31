@@ -385,7 +385,7 @@ settings request them.
   block, in a loop or not, the pass takes the vectors of two or four 32-bit lanes that the block has already built and
   that contain only operands of the chain. If they hold at least four operands together, it combines them and reduces
   the result once. Any other operand is compared with that result. The pass never builds a vector for this, since
-  inserting a value costs as much as comparing it.
+  inserting a value costs as much as a comparison whose branch is predicted.
 - **Whole-vector tests** (`Ops.VectorTests.cs`): testing whether every lane is non-zero, testing shared set bits
   (`cmtst`), and finding horizontal min/max (`umaxv`) map to single Arm64 instructions.
 - **First true lane** (`llvm.experimental.cttz.elts`, emitted by LLVM 22's vectorizer—and thus by `--lto` regardless of
