@@ -315,8 +315,8 @@ both or neither.
   and two pointers, so every word waited for three stores and loads. Blocks that branch, call another function, or have
   more than 200 instructions stay functions, as do further blocks once the caller exceeds 3,000 instructions. So does a
   block that only loads, unless all its loads are volatile (which they are only in blocks with few loads, see
-  [spin-wait loops](#other-threads-and-the-system-in-machine-code)): the JIT could hoist them out of a loop that waits for
-  another thread.
+  [spin-wait loops](#other-threads-and-the-system-in-machine-code)): the JIT could hoist them out of a loop that waits
+  for another thread. With this, an RSA signature takes 0.56x the time on an Apple M4.
 - **`asm goto`** can branch to C labels. Its outlined function returns a target index, and the caller dispatches via a
   `switch`.
 - **`naked` functions** (whose body is pure assembly) are compiled as-is, preserving their own returns.
