@@ -11,7 +11,11 @@ Programs that do not target WebAssembly—most target AArch64 Linux—are compil
 `crt1-reactor.o` for libraries), and `libc.a` as a bitcode archive with one member per C file. On each build the
 script verifies the SHA-256 digest of `eng/musl/musl-1.2.6.tar.gz` and unpacks it in the build directory.
 `RILICA_MUSL_SOURCE` can point to an unpacked tree of the same version instead. The script generates the three
-headers and sets the include paths directly, skipping musl's `configure` and `Makefile`.
+headers and sets the include paths directly, skipping musl's `configure` and `Makefile`. It also writes:
+
+- empty archives for `-lm`, `-lpthread`, and the other libraries that are part of `libc.a`, as musl's Makefile does
+- `sysroot.json`, which records the interface version (`eng/musl/INTERFACE`), the musl and clang versions, and a hash of
+  `eng/musl`
 
 Files under `eng/musl/arch` and `eng/musl/src` replace musl's AArch64 assembly files of the same name with C
 implementations:

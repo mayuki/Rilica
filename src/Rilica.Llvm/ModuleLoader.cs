@@ -25,6 +25,12 @@ public static class ModuleLoader
     /// </summary>
     public const string DefaultPasses = "default<O2>";
 
+    /// <summary>
+    /// The major version of the LLVM that reads the modules, which <c>Directory.Packages.props</c> pins: for who wants to know
+    /// it without having the library loaded. Bitcode of a later one cannot be read.
+    /// </summary>
+    public const int LlvmMajorVersion = 22;
+
     private static readonly Lock s_targetsLock = new();
     private static bool s_targetsInitialized;
 
@@ -71,7 +77,7 @@ public static class ModuleLoader
     /// <param name="assembly">What is to become of the assembly in the module; null: it stays as it is.</param>
     public static unsafe Module Load(ReadOnlySpan<byte> data, string name, AssemblyOptions? assembly = null)
     {
-        var context = LLVMContextRef.Create();
+        var context = LlvmLibrary.CreateContext();
         using var diagnostics = new Diagnostics(context);
         try
         {
@@ -163,7 +169,7 @@ public static class ModuleLoader
             allBitcode &= IsBitcode(source.Data.Span);
         }
 
-        var context = LLVMContextRef.Create();
+        var context = LlvmLibrary.CreateContext();
         using var diagnostics = new Diagnostics(context);
         try
         {
