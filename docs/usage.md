@@ -202,13 +202,16 @@ that matches no output has no effect. `RILICA_VERBOSE=1` shows whether an output
 
 | Item | Effect |
 |---|---|
-| `copyTo` | After the link, copy the assembly to this path, relative to `rilica.json`, and create its directory. A file that is there is overwritten. For a program, `.runtimeconfig.json` is copied too, so that `dotnet dist/app.dll` works. With portable debug information, so is the `.pdb`. The path must end in `.dll`. For a library, the file name must be that of the assembly (`ZLib.dll` for `ZLib`) |
+| `copyTo` | After the link, copy the assembly to this path (relative to `rilica.json`, ending in `.dll`) |
 | `assemblyName` | As `--rilica-assembly-name` of [`rilica ld.lld`](#rilica-ldlld). Only for libraries |
 | `exports` | As `--rilica-export`, a list. Only for libraries |
 | `namespace` | As `--rilica-namespace` |
 | `lto` | `true` or `false`. As `--rilica-lto` |
 | `debug` | `"embedded"` (or `true`), `"portable"`, or `"none"` (or `false`). As `--rilica-debug`. Also needs `-g` in `CFLAGS` |
 
+- **`copyTo`** creates the directory. An existing file is overwritten. For a program, `.runtimeconfig.json` is copied
+  too, so that `dotnet dist/app.dll` works, and with portable debug information the `.pdb`. For a library, the file name
+  must be that of the assembly (`ZLib.dll` for `ZLib`).
 - **`defaults`** applies to all outputs, including the test programs of `configure`. It can contain `namespace`, `lto`,
   and `debug`.
 - **Precedence:** options on the command line (`-Wl,--rilica-...`), then `targets`, then `defaults`.

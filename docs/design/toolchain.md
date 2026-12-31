@@ -137,8 +137,8 @@ With `-shared`, the functions on `Exports` should be those that the ELF file wou
 `LibraryExports` determines them before the link:
 
 1. `ExportCandidates`, which `rilica library --list` also uses, reads the functions and aliases that the objects on the
-   command line define, without `static`, hidden, and machine-code functions and names that C# cannot write. A function is
-   hidden if any of these objects declares it so. Of the archives, it reads only those inside `--whole-archive` that
+   command line define, without `static`, hidden, and machine-code functions and names that C# cannot write. A function
+   is hidden if any of these objects declares it so. Of the archives, it reads only those inside `--whole-archive` that
    `--exclude-libs` does not name.
 2. `VersionScript` removes the names that are `local` in the version script.
 
@@ -161,7 +161,8 @@ For `-o app`, `ProgramOutput` writes the assembly `app.dll`, its runtime configu
 for, and may run it.
 
 - **Old files are deleted before the link**, and a failed link leaves none of them. Otherwise a new script could
-  start an old assembly. A `.pdb` is only deleted if it belongs to the assembly, which contains its ID.
+  start an old assembly. A `.pdb` that does not belong to the assembly (which contains its ID) is kept, unless the
+  link writes one itself.
 - **An `app.dll` that is not an assembly named `app` made by Rilica is an error.** The build does not know that this
   file is written, so another rule may have made it. `LinkOutput` recognizes Rilica's assemblies by their types, also
   for the `.dll` of a library.
@@ -175,9 +176,9 @@ linked as. If it is a symbolic link, it looks beside the target too.
 
 - **Two names:** Makefiles often link to a temporary name and rename the result (`cc -o app.tmp && mv app.tmp app`),
   which leaves `app` beside `app.tmp.dll`.
-- **The script checks the assembly.** `app.dll` may be from an earlier link, for example if `make install` copied only the
-  script over an older one, and `app.tmp.dll` from a later link. The script contains the output of `cksum` for its
-  assembly and starts no other.
+- **The script checks the assembly.** `app.dll` may be from an earlier link, for example if `make install` replaced only
+  the script of an older installation, and `app.tmp.dll` from a later link. The script contains the output of `cksum`
+  for its assembly and starts no other.
 - **No absolute path:** with one, a copied build directory would start the assembly of the original directory.
 
 The script is meant for running programs during a build. To distribute a program, use `eng/executable/Executable.csproj`
@@ -207,14 +208,15 @@ For `-shared -o libfoo.so.1.2`, `LibraryOutput` writes the assembly under that n
 - **Every link checks the whole file.** An unknown item, a wrong type, or two outputs with the same `copyTo` then stops
   the build at the first link. A wrong path in `targets` cannot be found this way, because a link knows only its own
   output.
-- **`copyTo` replaces any file** except an input of the link, unlike the outputs beside a program, because the user named
-  the path. A failed link leaves the previous copy, just as a failed build leaves installed files. All files are first
-  copied under temporary names and then renamed, so that a full disk does not leave some of them old.
+- **`copyTo` replaces any file** except an input of the link, unlike the outputs beside a program, because the user
+  named the path. A failed link leaves the previous copy, just as a failed build leaves installed files. All files are
+  first copied under temporary names and then renamed, so that a full disk does not leave a mix of old and new files.
 
 ## `rilica` as a .NET tool
 
-`eng/package/pack.sh` makes [a tool with one package per system](https://learn.microsoft.com/dotnet/core/tools/rid-specific-tools):
-`Rilica`, which only names the others, and `Rilica.linux-x64` (62 MB), which contains:
+`eng/package/pack.sh` makes [a tool with one package per
+system](https://learn.microsoft.com/dotnet/core/tools/rid-specific-tools): `Rilica`, which only names the others, and
+`Rilica.linux-x64` (62 MB), which contains:
 
 | Files | Size in the package | Purpose |
 |---|---|---|
@@ -232,5 +234,5 @@ For `-shared -o libfoo.so.1.2`, `LibraryOutput` writes the assembly under that n
   this.
 - **No package for other systems:** build `rilica` from the repository there. There is no package for all systems
   either, because it would have to contain libLLVM for each of them.
-- **Ordinary builds are unaffected:** the project sets the properties of the package only with `-p:RilicaTool=true`, which
-  the script passes.
+- **Ordinary builds are unaffected:** the project sets the properties of the package only with `-p:RilicaTool=true`,
+  which the script passes.
