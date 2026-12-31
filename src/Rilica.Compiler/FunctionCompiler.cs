@@ -760,6 +760,11 @@ internal sealed partial class FunctionCompiler
         {
             case Argument argument:
                 _il.LoadArgument(argument.Index);
+                if (_module.Compared.Contains(argument))
+                {
+                    _il.NoteCompared();
+                }
+
                 break;
 
             case AllocaInst alloca when _frameOffsets.TryGetValue(alloca, out long offset):

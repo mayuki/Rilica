@@ -15,8 +15,9 @@ programs. Everything else defaults to `isolated`.
 In `isolated` mode, a pointer is an offset into linear memory. Each memory access computes
 `Memory + (pointer & MemoryMask) + displacement` with no bounds check: `LinearMemory` reserves the entire reachable
 address space, so out-of-bounds accesses fault instead of reaching host memory. Constant layout addresses are not
-masked. `unaligned.` and `volatile.` prefixes are emitted whenever the IR requires them. Each function loads the memory
-base address and mask into locals once and caches masked pointer offsets for subsequent accesses
+masked. `unaligned.` and `volatile.` prefixes are emitted whenever the IR requires them (and `volatile.` for some stores,
+see "Stores of values computed from the flags" below). Each function loads the memory base address and mask into locals
+once and caches masked pointer offsets for subsequent accesses
 ([Displacements and masked pointers](#displacements-and-masked-pointers)). Programs whose memory never exceeds 4 GiB
 omit the mask ([The width of a pointer](#the-width-of-a-pointer)).
 
@@ -42,6 +43,27 @@ atomic accesses are left unchanged. SQLite reads page numbers this way in roughl
 
 A 16- or 32-bit integer widened to a larger type is byte-swapped at full width and right-shifted into place
 (`rev; lsr`), because for `bswap.i16` the JIT emits `rev16` and truncates the result twice.
+
+**Stores of values computed from the flags.** .NET 10's JIT for Arm64 pairs two stores to adjacent addresses into one
+`stp` by moving the computation of the second value ahead of the first store. If that computation reads the processor's
+flags, it is moved without the instruction that sets them, and a wrong value is stored
+([dotnet/runtime#135521](https://github.com/dotnet/runtime/issues/135521), fixed in .NET 11). C code such as
+`p[0] = r; p[1] = a == b && c < d;` triggers it, as do `a % 2` and `(a & 6) == 6`. `ILBuilder.MayReadFlags` detects such
+values from the CIL just emitted, and `KeepFromStoreBefore` evaluates them into a local before the store. The local is
+read twice (`local & local`), because the JIT substitutes a value back into the store if the local has a single use.
+Integers are treated the same way before they are converted to floating point or put into a vector; other floating-point
+and vector values get a `volatile.` store instead.
+
+The JIT also substitutes across methods it inlines, so an argument may be the caller's comparison, and a call's result the
+callee's. `ComparedValues` therefore finds, over the whole program, the arguments and results that may be built from a
+comparison, a remainder, a select, or anything else that may use the flags (`IsComparison`), and stores of these are
+treated alike. So are comparisons of an argument or a result with a constant: if the other method computes it as a sum or
+as `a & ~b`, Arm64 sets the flags in that computation, and `x == 0` only reads them. Comparisons of two arguments or
+results are as well, since the other method may pass a constant.
+
+The compiler does all this for every host and version of .NET, because the same assembly runs on all of them. .NET 10 then
+emits two `str` in place of the wrong `stp`, as .NET 11 does without this. On emulated Arm64, SQLite, Lua, and QuickJS run
+0 to 0.6% more instructions.
 
 **Short comparisons.** Calls to `memcmp` or `bcmp` with a constant length are lowered to inline integer comparisons
 (`ShortComparisons`), matching what LLVM backends do after the last IR pass. For equality-only checks, up to 32 bytes
