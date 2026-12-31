@@ -1,5 +1,6 @@
 using System.Reflection.Emit;
 using System.Text;
+using Rilica.IR;
 using Rilica.Linker;
 using Rilica.Llvm;
 using Rilica.TestSupport;
@@ -14,15 +15,13 @@ public class NumbersHeldWideTests
     // The way through a list of indices, some of which are negative. From each the way goes to the entry of its lower bits
     private static readonly short[] s_next = [5, -9, 0, -3, 12, -5, 1, 100, -128, -14, 3, 127, -1, 8, -8, 6];
 
-    private static CompiledProgram Build(string body, int bits = 16) => CompiledProgram.Build(
-        [ModuleLoader.Load(Encoding.UTF8.GetBytes($$"""
+    private static CompiledProgram Build(string body, int bits = 16, params Module[] others) => CompiledProgram.Build(
+        [.. others, ModuleLoader.Load(Encoding.UTF8.GetBytes($$"""
             target datalayout = "e-m:e-i8:8:32-i16:16:32-i64:64-i128:128-n32:64-S128"
             target triple = "aarch64-unknown-linux-musl"
 
             @next = internal constant [16 x iN] [{{string.Join(", ", s_next.Select(static next => $"iN {next}"))}}]
             @kept = internal global [16 x iN] zeroinitializer
-
-            declare i32 @__gxx_personality_v0(...)
 
             define iN @given(iN %x) noinline {
               %r = xor iN %x, 1
@@ -274,48 +273,74 @@ public class NumbersHeldWideTests
         Assert.Equal(s_next[s_next[7] & 15], program.Call<long>("run", -9, 3L));
     }
 
-    /// <summary>The result of a call that may leave by an exception is there on one of its ways only, and a landing pad stands before all but phis.</summary>
+    /// <summary>The result of a call that may leave by an exception, and what a landing pad takes from before it, are held with 64 bits as well.</summary>
     [Fact]
-    public void WhatACallThatMayUnwindGivesStaysAsItIs()
+    public void ALoopGoesOnBehindAnException()
     {
         using var program = Build("""
-            define i64 @run(i16 %first, i64 %steps) personality ptr @__gxx_personality_v0 {
+            declare i16 @raises(i16)
+            declare i32 @__gxx_personality_v0(...)
+            declare ptr @__cxa_begin_catch(ptr)
+            declare void @__cxa_end_catch()
+
+            define i64 @run(i16 signext %first, i64 %steps) personality ptr @__gxx_personality_v0 {
             entry:
               br label %loop
             loop:
-              %x = phi i16 [ %first, %entry ], [ %n, %next ]
-              %sum = phi i64 [ 0, %entry ], [ %added, %next ]
-              %step = phi i64 [ 0, %entry ], [ %counted, %next ]
+              %x = phi i16 [ %first, %entry ], [ %n, %given ], [ %at, %pad ]
+              %sum = phi i64 [ 0, %entry ], [ %added, %given ], [ %counted, %pad ]
+              %step = phi i64 [ %steps, %entry ], [ %left, %given ], [ %left, %pad ]
               %i = sext i16 %x to i64
               %lower = and i64 %i, 15
               %place = getelementptr inbounds i16, ptr @next, i64 %lower
               %m = load i16, ptr %place
-              %n = invoke i16 @given(i16 %m) to label %next unwind label %pad
-            next:
               %three = mul i64 %sum, 3
               %added = add i64 %three, %i
-              %counted = add i64 %step, 1
-              %ends = icmp eq i64 %counted, %steps
-              br i1 %ends, label %done, label %loop
+              %left = add i64 %step, -1
+              %ends = icmp eq i64 %left, 0
+              br i1 %ends, label %done, label %ask
+            ask:
+              %n = invoke i16 @raises(i16 %m) to label %given unwind label %pad
+            given:
+              %wide = sext i16 %n to i64
+              store volatile i64 %wide, ptr @kept
+              br label %loop
+            pad:
+              %at = phi i16 [ %m, %ask ]
+              %caught = landingpad { ptr, i32 } catch ptr null
+              %exception = extractvalue { ptr, i32 } %caught, 0
+              %thrown = call ptr @__cxa_begin_catch(ptr %exception)
+              call void @__cxa_end_catch()
+              %w = sext i16 %at to i64
+              %counted = add i64 %added, %w
+              br label %loop
             done:
               ret i64 %added
-            pad:
-              %at = phi i16 [ %m, %loop ]
-              %caught = landingpad { ptr, i32 } cleanup
-              %w = sext i16 %at to i64
-              ret i64 %w
             }
-            """);
+            """,
+            others: ExceptionRuntime.Modules("extern \"C\" __attribute__((noinline)) short raises(short x) { if (x & 1) throw 1; return x ^ -2; }"));
         for (int first = -20; first < 20; first++)
         {
+            Assert.Equal(SumOf(first, 40), program.Call<long>("run", first, 40L));
+        }
+
+        // The call's result is widened once, where it is given
+        Assert.Equal(1, WidenedAfterwards(program));
+
+        static long SumOf(int first, int steps)
+        {
             long sum = 0, x = first;
-            for (int step = 0; step < 15; step++)
+            while (true)
             {
                 sum = (sum * 3) + x;
-                x = (short)(s_next[x & 15] ^ 1);
-            }
+                if (--steps == 0)
+                {
+                    return sum;
+                }
 
-            Assert.Equal(sum, program.Call<long>("run", (int)(ushort)first, 15L));
+                x = s_next[x & 15];
+                (sum, x) = (x & 1) != 0 ? (sum + x, x) : (sum, x ^ -2);
+            }
         }
     }
 }

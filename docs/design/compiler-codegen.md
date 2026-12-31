@@ -31,14 +31,13 @@ fewer instructions on Arm64 than shifting up and down plus widening.
 **Signed 8- and 16-bit numbers in loops.** Some loops follow a table of `short` values that lead to other entries (the
 chains of libdeflate's match finder, LAME's Huffman trees). In IR, the loaded number is a narrow phi that is
 sign-extended to 64 bits wherever it is used. The JIT needs two instructions for that (`sxth`, `sxtw`), and they sit
-between one load and the next that depends on it. In host-addressed mode, `NumbersHeldWide` widens such phis to 64
-bits: loads extend as they load (`ldrsh`), other incoming values are extended where they are computed, equality and
-signed comparisons compare the wide values, and remaining users truncate, which costs nothing. Phis that feed each
-other are widened together, and only if this removes more than 1.5 times as many extensions as it adds, by estimated
-block frequency. Phis that take the result of an `invoke`, or that are in a landing pad's block, stay narrow. Unsigned
-numbers need no such pass, because loads leave zeros above them. When the pass also covered 32-bit and unsigned
-numbers, libdeflate executed 3% more instructions. On an Apple M4, libdeflate at level 9 takes 0.91 of its previous
-time, at level 6 0.97, and LAME's decoder 0.98.
+between one load and the next that depends on it. In host-addressed mode, `NumbersHeldWide` widens such phis to 64 bits:
+loads extend as they load (`ldrsh`), other incoming values are extended where they are computed, equality and signed
+comparisons compare the wide values, and remaining users truncate, which costs nothing. Phis that feed each other are
+widened together, and only if this removes more than 1.5 times as many extensions as it adds, by estimated block
+frequency. Unsigned numbers need no such pass, because loads leave zeros above them. When the pass also covered 32-bit
+and unsigned numbers, libdeflate executed 3% more instructions. On an Apple M4, libdeflate at level 9 takes 0.91 of its
+previous time, at level 6 0.97, and LAME's decoder 0.98.
 
 **Non-power-of-two integer loads and stores.** clang loads adjacent bit fields at once—for example, a 12-byte DNS
 header as `i96`. Such integers must be loaded and stored using only their exact bytes, because trailing bytes may belong

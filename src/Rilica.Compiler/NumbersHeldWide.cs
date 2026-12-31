@@ -120,10 +120,7 @@ internal sealed class NumbersHeldWide
     private bool IsWorthIt(List<PhiInst> phis)
     {
         var taken = new HashSet<Value>(phis.SelectMany(static phi => phi.Operands).Except(phis), ReferenceEqualityComparer.Instance);
-
-        // (nothing can be put after a call that may leave by an exception, or before a landing pad)
-        if (taken.Any(static value => !CanBeWidened(value)) ||
-            phis.Exists(static phi => phi.Parent.Instructions.Exists(static instruction => instruction is LandingPadInst)))
+        if (taken.Any(static value => !CanBeWidened(value)))
         {
             return false;
         }
@@ -132,8 +129,8 @@ internal sealed class NumbersHeldWide
         return phis.Concat(taken).SelectMany(UsersOf).Distinct().Where(IsWidening).Sum(FrequencyOf) > needed * LeastGain;
     }
 
-    private static bool CanBeWidened(Value value) =>
-        value is Argument or ConstantInt or ConstantUndef || (value is Instruction instruction && instruction != instruction.Parent.Terminator);
+    // (an invoke is a call in its block here, with a branch behind it)
+    private static bool CanBeWidened(Value value) => value is Argument or ConstantInt or ConstantUndef or Instruction;
 
     private double FrequencyOf(Value value) => _frequencies[value is Instruction instruction ? instruction.Parent.Index : 0];
 
