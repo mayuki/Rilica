@@ -253,8 +253,8 @@ public sealed partial class NamedPipeTests : IDisposable
     {
         Assert.SkipWhen(OperatingSystem.IsWindows(), "Windows has no pipes among its files.");
 
-        // (macOS needs many: it lost somebody in rounds 701 and 1,483)
-        int count = OperatingSystem.IsMacOS() ? 3000 : 300;
+        // (macOS needs many: where signals reached the call, it took 2,800 rounds on average until somebody at the writing end was lost)
+        int count = OperatingSystem.IsMacOS() ? 10_000 : 300;
 
         // Each round has a pipe of its own: a process that another test starts has a copy of every descriptor for a moment. In the pipe of the round
         // before, it would be taken for somebody at the other end
