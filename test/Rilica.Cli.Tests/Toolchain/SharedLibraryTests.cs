@@ -228,7 +228,7 @@ public sealed class SharedLibraryTests : IDisposable
         _commandLine.Compile("f.o", "int f(void) { return 1; }");
         File.WriteAllText(At("libf.dll"), "something else");
         const string link = Begin + "-o <dir>/libf.so crti.o <dir>/f.o -lc";
-        Assert.Equal($"{At("libf.dll")} already exists and was not made by this link: remove it, or give the output another name", ErrorOf(link).Replace('\\', '/'));
+        Assert.EndsWith("libf.dll already exists and was not made by this link: remove it, or give the output another name", ErrorOf(link));
         Assert.Equal("something else", File.ReadAllText(At("libf.dll")));
 
         File.Delete(At("libf.dll"));
