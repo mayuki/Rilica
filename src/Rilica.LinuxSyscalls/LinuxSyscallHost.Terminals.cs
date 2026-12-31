@@ -22,7 +22,7 @@ public sealed partial class LinuxSyscallHost
     /// its place), and whether the answer goes there: null for what is asked of other descriptors, or is not here.
     /// </summary>
     /// <remarks>
-    /// Not here: to type for whoever reads the terminal (<c>TIOCSTI</c>), which Linux itself refuses by now, what only the
+    /// Not here: to type for whoever reads the terminal (<c>TIOCSTI</c>), which many a Linux refuses by now, what only the
     /// screen and the keyboard of the machine have, and the settings as they were before POSIX (<c>TCGETA</c>).
     /// </remarks>
     private static (int Size, bool IsAnswered)? ArgumentOfTerminal(uint request)

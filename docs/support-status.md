@@ -33,7 +33,7 @@ this was found](#how-this-was-found) describes how to repeat that.
 | Starting programs (`posix_spawn`, `execve`) | Partly | Windows |
 | `fork` | Not planned | |
 | `dlopen` | No | |
-| Terminal settings (`tcgetattr`) | No | Programs cannot read raw keypresses |
+| Terminal settings (`tcgetattr`) | Partly | Windows: programs cannot read raw keypresses there |
 | Targets | | Only `wasm32-*`, `wasm64-*`, and `aarch64-*-linux-*`; any other target is an immediate error |
 
 ## How one finds out
@@ -196,7 +196,7 @@ other 158 return `ENOSYS`; each one was called to check.
 
 | Group | Calls | Limits |
 |---|---|---|
-| Files | `openat`, `close`, `read`, `write`, `readv`, `writev`, `pread64`, `pwrite64`, `preadv`, `pwritev`, `preadv2`, `pwritev2`, `lseek`, `sendfile`, `copy_file_range`, `ftruncate`, `truncate`, `fallocate`, `fsync`, `fdatasync`, `sync_file_range`, `sync`, `syncfs`, `fadvise64`, `readahead`, `memfd_create`, `dup`, `dup3`, `fcntl`, `flock`, `ioctl` | `ioctl` supports only the terminal size and what sockets need. `preadv2` and `pwritev2` accept no flags (`EOPNOTSUPP`) |
+| Files | `openat`, `close`, `read`, `write`, `readv`, `writev`, `pread64`, `pwrite64`, `preadv`, `pwritev`, `preadv2`, `pwritev2`, `lseek`, `sendfile`, `copy_file_range`, `ftruncate`, `truncate`, `fallocate`, `fsync`, `fdatasync`, `sync_file_range`, `sync`, `syncfs`, `fadvise64`, `readahead`, `memfd_create`, `dup`, `dup3`, `fcntl`, `flock`, `ioctl` | `ioctl` supports what [terminals](design/linux-syscalls.md#terminals) (on Windows only the window size) and sockets need. `preadv2` and `pwritev2` accept no flags (`EOPNOTSUPP`) |
 | Paths | `newfstatat`, `fstat`, `faccessat`, `mkdirat`, `unlinkat`, `renameat`, `renameat2`, `linkat`, `symlinkat`, `readlinkat`, `mknodat`, `getdents64`, `getcwd`, `chdir`, `fchdir`, `statfs`, `fstatfs`, `fchmod`, `fchmodat`, `fchmodat2`, `fchown`, `fchownat`, `umask`, `utimensat` | `mknodat` creates pipes (`mkfifo`) and empty files; devices and sockets return `EPERM`. Files whose names are [not valid UTF-8](design/compiler-packaging.md#a-program-that-starts-by-itself) cannot be opened |
 | Extended attributes | `getxattr` and the 11 others | Always `ENOTSUP`, as on a file system without them |
 | Memory | `mmap`, `munmap`, `mprotect`, `madvise`, `msync`, `brk`, `mremap`, `shmget`, `shmat`, `shmctl`, `shmdt` | `MAP_FIXED` is refused (`ENOTSUP`), and so is every `mremap` (`ENOMEM`); C libraries copy instead. `mprotect` only affects mapped files and shared pages |
@@ -250,6 +250,8 @@ one of each family.
 |---|---|---|---|---|
 | Starting other programs | Yes | Yes | No | No: `ENOSYS` |
 | [Signals from other processes](design/linux-syscalls.md#signals-of-other-processes), in standalone executables | Yes | Yes, except `SIGUSR1` | No | Console events only: Ctrl+C (`SIGINT`), Ctrl+Break (`SIGQUIT`), closing the window (`SIGHUP`), shutdown (`SIGTERM`) |
+| [Terminal settings](design/linux-syscalls.md#terminals) (`tcgetattr`, `tcsetattr`), `/dev/tty` | Yes | Yes | No | No; only the window size |
+| Creating pseudo-terminals (`openpty`) | Yes | No: `ENOTTY` | No | No |
 | [File-backed mappings](design/linux-syscalls.md#memory) (`mmap` of a descriptor), and file locks between processes | Yes | Yes | No: mapping a file fails (`ENODEV`), and with it SQLite's `PRAGMA journal_mode=WAL` fails with an I/O error. Every requested lock is granted, which is safe only while no other process has the file open | Yes; file-backed mappings only in host-addressed programs |
 | Named semaphores and shared memory (`sem_open`, `shm_open`) | Yes; semaphores only within the process | No: `ENOENT` | No | No |
 | Shared memory segments with a key (`shmget`) | The system's | Within the process | Within the process | Within the process |
@@ -337,7 +339,6 @@ Two surveys show what programs need:
 | `fork` (not planned) | 306 (35%) | git's `merge`, `stash`, `repack`; a shell's `a \| b` and `$(a)`; CPython's `subprocess`; PostgreSQL as a server |
 | `setuid` and similar | 160 (18%), 143 of them with `fork` | None |
 | `setsid`, `setpgid` | 159 (18%), all with `fork` | None |
-| Terminal settings | 128 (15%) | None tried: editors, interactive shells, `less` |
 | `dlopen` | 120 (14%) | PostgreSQL's PL/pgSQL, Valkey's Lua (works when linked in), CPython's extension modules |
 | `setrlimit` (descriptors and core files are supported) | 77 (9%) | CPython's tests |
 | `inotify` | 33 (4%) | libuv's tests |
@@ -349,11 +350,11 @@ Two surveys show what programs need:
 | `sched_setscheduler`, `sched_setparam`, which musl itself refuses | 12 (1%) | None |
 | `fetestexcept` and similar; `fesetround` | 3; 0 | None |
 
-- **Nothing missing:** 459 of the 876 projects (52%) refer to none of these. The number was 394 before `statfs`,
-  `mkfifo`, `getpriority`, `fchdir`, `sysinfo`, and related calls were added, and 412 before C++ exceptions, which 98
-  projects (11%) use.
-- **One thing missing:** 31 projects need only `dlopen`, 21 only terminal settings, and 20 only some of the small system
-  calls (from `setrlimit` on, and those for system administration).
+- **Nothing missing:** 482 of the 876 projects (55%) refer to none of these. The number was 394 before `statfs`,
+  `mkfifo`, `getpriority`, `fchdir`, `sysinfo`, and related calls were added, 412 before C++ exceptions, which 98
+  projects (11%) use, and 459 before terminal settings, which 128 projects (15%) use.
+- **One thing missing:** 39 projects need only `dlopen`, and 29 only some of the small system calls (from `setrlimit` on,
+  and those for system administration).
 - **Signal handlers:** 384 of the 876 projects (44%) install them. They are supported, so the table does not list them.
 - **C++:** Alpine's `community` uses more C++ than `main`: 1,523 of 4,425 projects with machine code (34%) depend on
   libstdc++, according to their packages.
@@ -366,8 +367,9 @@ Nothing here is decided. The order follows the counts above and the estimated ef
    ([how](design/compiler-memory-and-calls.md#exceptions-of-the-programs-language)). Where nothing throws, they cost no
    measurable time in realistic programs, and up to 9% (JIT) or 35% (Native AOT) in small loops around a call that may
    throw.
-2. **Terminal settings** (`tcgetattr`, `tcsetattr`), which programs need to read keys as they are pressed. The Windows
-   console exposes them differently.
+2. **Terminal settings** (`tcgetattr`, `tcsetattr`), which programs need to read keys as they are pressed. They work now
+   on Linux and macOS ([how](design/linux-syscalls.md#terminals)). The Windows console exposes them differently and is
+   still missing.
 3. **`dlopen` of modules that were compiled with the program**: a module in the same assembly, found by its name. This
    is enough for PostgreSQL's and Valkey's modules. Separately compiled modules are a larger question: their functions,
    their memory, and the symbols that they share with the program.
