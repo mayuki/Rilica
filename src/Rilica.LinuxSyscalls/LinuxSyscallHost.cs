@@ -838,8 +838,15 @@ public sealed partial class LinuxSyscallHost : IDisposable
         return Error(LinuxErrno.Interrupted);
     }
 
-    private long GetRandom(long buffer, long length)
+    private long GetRandom(long buffer, long length, uint flags)
     {
+        // (none of which changes anything here: the bytes are always there, and one source is as good as the other)
+        const uint NonBlocking = 1, Random = 2, Insecure = 4;
+        if ((flags & ~(NonBlocking | Random | Insecure)) != 0 || (flags & (Random | Insecure)) == (Random | Insecure))
+        {
+            return Error(LinuxErrno.Invalid);
+        }
+
         var bytes = _memory.GetWritableSpan(buffer, (int)Math.Clamp(length, 0, MaximumTransfer));
         FillWithRandom(bytes);
         return bytes.Length;

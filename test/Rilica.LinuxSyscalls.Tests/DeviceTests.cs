@@ -19,7 +19,9 @@ public sealed class DeviceTests
         #include <stdlib.h>
         #include <string.h>
         #include <sys/file.h>
+        #include <sys/ioctl.h>
         #include <sys/mman.h>
+        #include <sys/random.h>
         #include <sys/sendfile.h>
         #include <sys/stat.h>
         #include <sys/statfs.h>
@@ -137,6 +139,81 @@ public sealed class DeviceTests
         Assert.Equal((0, "1"), (program.Run(), program.Output));
     }
 
+    [Fact]
+    public void OnlyWhatLinuxKnowsIsAskedOfRandomBytes()
+    {
+        using var program = Build(
+            """
+            int main(void)
+            {
+                unsigned flags[] = { 0, GRND_NONBLOCK, GRND_RANDOM, 4, 4 | GRND_NONBLOCK, 4 | GRND_RANDOM, 0x100 };
+                for (int i = 0; i < 7; i++)
+                {
+                    char bytes[8];
+                    int count = getrandom(bytes, sizeof(bytes), flags[i]);
+                    printf("%d ", count < 0 ? -errno : count);
+                }
+                return 0;
+            }
+            """,
+            AddressModel.Host);
+        Assert.Equal(0, program.Run());
+        Assert.Equal("8 8 8 8 8 -22 -22 ", program.Output);
+    }
+
+    /// <summary>Nothing is in a descriptor of the program's that is no directory.</summary>
+    [Fact]
+    public void NothingIsInAStandardStream()
+    {
+        using var program = Build(
+            """
+            int main(void)
+            {
+                const char *paths[] = { "/dev/stdout/x", "/dev/fd/1/x", "/dev/stdout/x/y", "/dev/null/x/y" };
+                for (int i = 0; i < 4; i++) printf("%d ", access(paths[i], F_OK) ? errno : 0);
+                return 0;
+            }
+            """,
+            AddressModel.Host);
+        Assert.Equal(0, program.Run());
+        Assert.Equal("20 20 20 20 ", program.Output);
+    }
+
+    /// <summary>
+    /// What is known to be different (<c>docs/design/linux-syscalls.md</c>): Linux's own <c>/dev/random</c> takes <c>epoll</c> and the request, and is seldom
+    /// ready to be written. The host has it as any file on Linux too. Its own devices have no locks.
+    /// </summary>
+    [Fact]
+    public void SomeAnswersAreNotThoseOfLinux()
+    {
+        const string Source =
+            """
+            #include <sys/epoll.h>
+            int main(void)
+            {
+                const char *paths[] = { "/dev/null", "/dev/random", "/dev/urandom" };
+                for (int i = 0; i < 3; i++)
+                {
+                    int file = open(paths[i], O_RDWR), other = open(paths[i], O_RDWR), count = 0;
+                    struct epoll_event event = { .events = EPOLLIN };
+                    struct pollfd ready = { .fd = file, .events = POLLIN | POLLOUT };
+                    struct flock first = { .l_type = F_WRLCK }, second = { .l_type = F_WRLCK }, asked = { .l_type = F_WRLCK };
+                    printf("%d ", epoll_ctl(epoll_create1(0), EPOLL_CTL_ADD, file, &event) ? errno : 0);
+                    printf("%d ", poll(&ready, 1, 0) == 1 ? ready.revents : -1);
+                    printf("%d ", ioctl(file, 0x80045200, &count) ? errno : 0);   // RNDGETENTCNT
+                    printf("%d ", flock(file, LOCK_EX | LOCK_NB) || flock(other, LOCK_EX | LOCK_NB) ? errno : 0);
+                    printf("%d ", fcntl(file, F_OFD_SETLK, &first) || fcntl(other, F_OFD_SETLK, &second) ? errno : 0);
+                    printf("%d\n", fcntl(other, F_OFD_GETLK, &asked) ? -errno : asked.l_type == F_UNLCK);
+                }
+                return 0;
+            }
+            """;
+        using var program = Build(Source, AddressModel.Host);
+        Assert.Equal(0, program.Run());
+        string line = OperatingSystem.IsWindows() ? "1 5 25 0 0 1" : "1 5 25 11 11 0";
+        Assert.Equal([line, line, line, ""], program.Output.Split('\n'));
+    }
+
     [Theory]
     [InlineData(AddressModel.Host)]
     [InlineData(AddressModel.Isolated)]
@@ -193,6 +270,9 @@ public sealed class DeviceTests
                 printf(" %d", poll(&ready, 1, -1));
                 printf(" %d", ready.revents);
                 printf(" %d %d", access(path, R_OK | W_OK), fstatfs(file, &system));
+                int waits = 0;
+                TRY(ioctl(file, FIONBIO, &waits));
+                printf(" %x", fcntl(file, F_GETFL) & (O_ACCMODE | O_APPEND | O_NONBLOCK));
 
                 /* it is no program, and nothing is in it */
                 char within[100];
@@ -200,6 +280,7 @@ public sealed class DeviceTests
                 TRY(access(path, X_OK));
                 TRY(access(within, F_OK));
                 TRY(open(within, O_RDWR | O_CREAT, 0600));
+                TRY(chdir(path));
                 int another = dup(file);
                 printf(" %d\n", close(file) || read(another, bytes, 1) != (strcmp(path, "/dev/null") != 0) || close(another));
             }
@@ -249,11 +330,11 @@ public sealed class DeviceTests
         int flushed = OperatingSystem.IsWindows() ? -22 : 0;
         Assert.Equal(
         [
-            $"/dev/null 1 0 1 666 1:3 0 1 | 0 0 0 0 0 0 0 -9 0 0 | -22 {flushed} -19 -9 -29 -22 -22 -20 -17 -17 | 0 0 0 c02 1 1 0 0 -13 -20 -20 0",
-            $"/dev/zero 1 0 1 666 1:5 0 1 | 16 1 5 0 0 0 0 -9 3000 3000 | -22 {flushed} -19 -9 -29 -22 -22 -20 -17 -17 | 0 0 0 c02 1 1 0 0 -13 -20 -20 0",
-            $"/dev/full 1 0 1 666 1:7 0 1 | 16 1 5 0 0 -28 -28 -9 3000 3000 | -22 {flushed} -19 -9 -29 -22 -22 -20 -17 -17 | 0 0 0 c02 1 1 0 0 -13 -20 -20 0",
-            $"/dev/random 1 0 1 666 1:8 0 1 | 16 0 5 0 0 0 0 -9 3000 3000 | -22 {flushed} -19 -9 -29 -22 -22 -20 -17 -17 | 0 0 0 c02 1 1 0 0 -13 -20 -20 0",
-            $"/dev/urandom 1 0 1 666 1:9 0 1 | 16 0 5 0 0 0 0 -9 3000 3000 | -22 {flushed} -19 -9 -29 -22 -22 -20 -17 -17 | 0 0 0 c02 1 1 0 0 -13 -20 -20 0",
+            $"/dev/null 1 0 1 666 1:3 0 1 | 0 0 0 0 0 0 0 -9 0 0 | -22 {flushed} -19 -9 -29 -22 -22 -20 -17 -17 | 0 0 0 c02 1 1 0 0 0 402 -13 -20 -20 -20 0",
+            $"/dev/zero 1 0 1 666 1:5 0 1 | 16 1 5 0 0 0 0 -9 3000 3000 | -22 {flushed} -19 -9 -29 -22 -22 -20 -17 -17 | 0 0 0 c02 1 1 0 0 0 402 -13 -20 -20 -20 0",
+            $"/dev/full 1 0 1 666 1:7 0 1 | 16 1 5 0 0 -28 -28 -9 3000 3000 | -22 {flushed} -19 -9 -29 -22 -22 -20 -17 -17 | 0 0 0 c02 1 1 0 0 0 402 -13 -20 -20 -20 0",
+            $"/dev/random 1 0 1 666 1:8 0 1 | 16 0 5 0 0 0 0 -9 3000 3000 | -22 {flushed} -19 -9 -29 -22 -22 -20 -17 -17 | 0 0 0 c02 1 1 0 0 0 402 -13 -20 -20 -20 0",
+            $"/dev/urandom 1 0 1 666 1:9 0 1 | 16 0 5 0 0 0 0 -9 3000 3000 | -22 {flushed} -19 -9 -29 -22 -22 -20 -17 -17 | 0 0 0 c02 1 1 0 0 0 402 -13 -20 -20 -20 0",
             "/dev/null -19 -19", "/dev/zero 0 6 0 0 6 0", "/dev/full -19 -19", "/dev/random -19 -19", "/dev/urandom -19 -19", "28 5", "",
         ], program.Output.Split('\n'));
     }

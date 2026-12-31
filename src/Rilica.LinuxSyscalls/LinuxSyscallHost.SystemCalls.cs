@@ -169,7 +169,7 @@ public sealed partial class LinuxSyscallHost
                 return SynchronizeFileSystem(a);
 
             case 278: // getrandom
-                return GetRandom(a, b);
+                return GetRandom(a, b, (uint)c);
             case 29: // ioctl
                 return ControlTerminal(a, (uint)b, c);
 

@@ -156,7 +156,7 @@ internal static class WindowsPaths
 
         parts = [.. names];
         return parts.Length == 0 || IsDrive(parts[0]) || parts[0] is Shares or Temporary || IsOfDevices(parts) ? LinuxErrno.None
-            : parts is [Devices, var device, _, ..] && Array.Exists(s_devices, each => each.Name == device) ? LinuxErrno.NotDirectory
+            : parts is [Devices, _, _, ..] && (IsOfDevices(parts[..2]) || IsOfDevices(parts[..3])) ? LinuxErrno.NotDirectory
             : LinuxErrno.NoEntry;
     }
 

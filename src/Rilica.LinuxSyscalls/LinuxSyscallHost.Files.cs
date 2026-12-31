@@ -1712,6 +1712,9 @@ public sealed partial class LinuxSyscallHost
                 return ControlDescriptor(descriptor, SetDescriptorFlags, (uint)request == CloseOnExecute ? 1 : 0);
             case SystemDescriptor open:
                 return Control(open, request, argument);
+            case FileDescriptor file when (uint)request == NonBlocking:
+                long flags = file.GetFlags();
+                return flags < 0 ? flags : file.SetFlags(_memory.ReadInt32(argument) != 0 ? flags | OpenNonBlocking : flags & ~OpenNonBlocking);
             case StreamDescriptor standard when (uint)request == NonBlocking:
                 standard.IsNonBlocking = _memory.ReadInt32(argument) != 0;
                 return 0;
@@ -2117,9 +2120,9 @@ public sealed partial class LinuxSyscallHost
                 return Error(errno == LinuxErrno.None ? LinuxErrno.Access : errno);
             }
         }
-        else if (!IsDirectory(hostPath))
+        else if (DirectoryAt(hostPath) is not LinuxErrno.None and var none)
         {
-            return Error(HostKernel.IsFile(hostPath) ? LinuxErrno.NotDirectory : MissingEntry(hostPath));
+            return Error(none);
         }
 
         lock (_lock)
