@@ -40,10 +40,10 @@ public sealed class InliningOptions
 
     /// <summary>
     /// The same of a method in which each value has a local of its own, as with addresses of the host. A function that comes
-    /// to more by itself has locals that values share instead. It is closer to where the JIT stops: nothing more is inlined
-    /// for it, but fewer values share their locals.
+    /// to more by itself has locals that values share instead. It is closer to where the JIT stops, which leaves less room
+    /// for what else is inlined, but on an Apple M4 what shared locals cost is more than that.
     /// </summary>
-    public int RootLocalsNotShared { get; set; } = 450;
+    public int RootLocalsNotShared { get; set; } = 800;
 }
 
 /// <summary>What is decided for a function.</summary>

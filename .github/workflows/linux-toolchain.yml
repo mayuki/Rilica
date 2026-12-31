@@ -94,7 +94,8 @@ jobs:
           retention-days: 14
 
   # What clang says of a header is not a format that it promises to keep: each version that Rilica is used with has to
-  # give the same description of the headers of the tests
+  # give the same description of the headers of the tests. What it makes of a structure by value and its debug information
+  # differ between versions too
   headers:
     name: Headers
     needs: changes
@@ -115,7 +116,8 @@ jobs:
           dotnet-version: 10.0.x
 
       # (the system has the first of them, and LLVM's own archive the others)
-      - name: Install clang
+      - &install-clang
+        name: Install clang
         run: |
           key=/etc/apt/keyrings/llvm.asc
           sudo curl --fail --silent --show-error --location --retry 3 --output "$key" https://apt.llvm.org/llvm-snapshot.gpg.key
@@ -130,7 +132,10 @@ jobs:
         run: eng/musl/build.sh
 
       - name: Build
-        run: dotnet build test/Rilica.Cli.Tests -c Release
+        run: |
+          for project in Cli Compiler Llvm; do
+            dotnet build "test/Rilica.$project.Tests" -c Release
+          done
 
       - name: Test
         timeout-minutes: 10
@@ -138,10 +143,18 @@ jobs:
           mkdir results
           for version in $VERSIONS; do
             echo "::group::clang $version"
+            for tests in Cli.Tests.Toolchain.HeaderReaderTests Cli.Tests.Toolchain.TypesCommandTests \
+              Compiler.Tests.StructureByValueTests Llvm.Tests.RecordLayoutTests; do
+              project="Rilica.${tests%%.*}.Tests"
+              result="results/clang-$version-${tests##*.}.trx"
+              RILICA_CLANG="clang-$version" dotnet exec "test/$project/bin/Release/net10.0/linux-x64/$project.dll" \
+                -class "Rilica.$tests" -noColor -result-trx "$result"
+              grep -qE '<Counters total="[1-9]' "$result"
+            done
+            result="results/clang-$version-LibraryTypesTests.trx"
             RILICA_CLANG="clang-$version" dotnet exec test/Rilica.Cli.Tests/bin/Release/net10.0/linux-x64/Rilica.Cli.Tests.dll \
-              -class Rilica.Cli.Tests.Toolchain.HeaderReaderTests -class Rilica.Cli.Tests.Toolchain.TypesCommandTests \
-              -noColor -result-trx "results/clang-$version.trx"
-            grep -qE '<Counters total="[1-9]' "results/clang-$version.trx"
+              -method Rilica.Cli.Tests.Toolchain.LibraryTypesTests.AreThoseOfStructuresByValue -noColor -result-trx "$result"
+            grep -qE '<Counters total="[1-9]' "$result"
             echo "::endgroup::"
           done
 
@@ -152,17 +165,21 @@ jobs:
           path: results
           retention-days: 14
 
-  # The tool as one installs it from NuGet. On an older system than the tests: Native AOT writes a program for systems as
-  # old as the one that it is made on, and libLLVM is content with glibc 2.38
+  # The tool as one installs it from NuGet. (It is made and tried with clang 18)
   package:
     name: Package
     needs: changes
     if: ${{ needs.changes.outputs.tests == 'true' }}
+    uses: ./.github/workflows/package.yml
+
+  # Its libc++ is of one version for all of clang, and LLVM promises that for three of them alone
+  package-clangs:
+    name: Package with each clang
+    needs: package
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     env:
-      # (the oldest clang that Rilica is used with)
-      RILICA_CLANG: clang-18
+      VERSIONS: '18 19 20 21 22'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -172,22 +189,16 @@ jobs:
         with:
           dotnet-version: 10.0.x
 
-      - name: Install what libLLVM needs
-        run: sudo apt-get update -qq && sudo apt-get install -qq -y libz3-4
+      - *install-clang
 
-      - name: Pack
-        run: eng/package/pack.sh --version-suffix "ci.$GITHUB_RUN_NUMBER"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: packages-linux-x64
+          path: artifacts/packages
 
       - name: Install and use it
-        run: eng/package/check.sh "$RUNNER_TEMP/tool" | tee -a "$GITHUB_STEP_SUMMARY"
-
-      - name: Build C projects with it
-        run: RILICA="$RUNNER_TEMP/tool/bin/rilica" eng/toolchain/check.sh | tee -a "$GITHUB_STEP_SUMMARY"
-
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: packages-${{ github.run_attempt }}
-          path: artifacts/packages
-          compression-level: 0
-          if-no-files-found: error
-          retention-days: 14
+        run: |
+          for version in $VERSIONS; do
+            RILICA_CLANG="clang-$version" eng/package/check.sh | tee check.log
+            tail -1 check.log >> "$GITHUB_STEP_SUMMARY"
+          done

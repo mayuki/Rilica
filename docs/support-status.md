@@ -23,8 +23,8 @@ this was found](#how-this-was-found) describes how to repeat that.
 | C | Yes | 128-bit atomics; floating-point rounding modes ([C, C++ and Rust](#c-c-and-rust)) |
 | C++ | Yes, for Linux | Exceptions for WebAssembly |
 | Rust | Yes, for Linux | Backtraces, and processes that need `fork` ([C, C++ and Rust](#c-c-and-rust)) |
-| [Builds of existing C projects](usage.md#building-existing-c-projects) | Partly, on Linux: Makefiles (tested with Lua 5.4.8, zlib 1.3.1, and BusyBox 1.37.0), Autoconf (GNU hello 2.12.1, GNU sed 4.9, Expat 2.7.1, and libpng 1.6.50), CMake (libdeflate 1.24, and libarchive 3.8.1 with zlib), Meson (pixman 0.44.2), and a `configure` of its own (nginx 1.28.0). A shared library becomes a .NET class library | Programs that link against a shared library. C++ needs a sysroot with libc++, which the .NET tool does not contain |
-| [C types in the exports of a library](design/typed-exports.md) | Partly: functions, variables, structures, unions, enumerations, arrays, and macros with a value | Structures passed by value; bit-fields; types of function pointers; macros with parameters |
+| [Builds of existing C projects](usage.md#building-existing-c-projects) | Partly, on Linux: Makefiles (tested with Lua 5.4.8, zlib 1.3.1, and BusyBox 1.37.0), Autoconf (GNU hello 2.12.1, GNU sed 4.9, Expat 2.7.1, and libpng 1.6.50), CMake (libdeflate 1.24, and libarchive 3.8.1 with zlib), Meson (pixman 0.44.2), and a `configure` of its own (nginx 1.28.0). A shared library becomes a .NET class library | Programs that link against a shared library |
+| [C types in the exports of a library](design/typed-exports.md) | Partly: functions, variables, structures and unions (also by value), enumerations, arrays, and macros with a value | Bit-fields; `long double` and 128-bit integers; types of function pointers; macros with parameters |
 | [Archive indexes](usage.md#archive-indexes) | Regular AArch64 Linux bitcode archives | Thin and mixed archives use the ordinary reader. |
 | Vectors | Yes | Scalable vectors in the IR (SVE), and masked operations |
 | `arm_neon.h` | Yes | Four small extensions and three kinds of ciphers ([AArch64](#aarch64)) |
@@ -100,7 +100,7 @@ are errors that name the intrinsic:
 
 | Feature | Supported | Result | Notes |
 |---|---|---|---|
-| C++ without exceptions | Yes | | With LLVM's libc++ as bitcode: `eng/libcxx` builds it for Linux, and wasi-sdk's sysroot contains it. Missing: `std::execution::par`, the time zones of `<chrono>`, `std::osyncstream`, `import std`, and with clang 18 and 19 `std::jthread` ([why](design/linux-syscalls.md#the-library-of-c-englibcxx)) |
+| C++ without exceptions | Yes | | With LLVM's libc++ as bitcode: the [.NET tool](usage.md#installing-rilica-as-a-net-tool) contains it, `eng/libcxx` builds it for Linux, and wasi-sdk's sysroot contains it for WebAssembly. Missing: `std::execution::par`, the time zones of `<chrono>`, `std::osyncstream`, `import std`, and with libc++ 18 and 19 `std::jthread` ([why](design/linux-syscalls.md#the-library-of-c-englibcxx)) |
 | **C++ exceptions**, including destructors during unwinding | Partly | For WebAssembly: error (`landingpad`, `resume`) | For AArch64 Linux, [as .NET exceptions](design/compiler-memory-and-calls.md#exceptions-of-the-programs-language). An uncaught exception runs the destructors on its way before `std::terminate`. C# receives an `UnwindException` |
 | **Rust** with `panic=unwind` (`catch_unwind`) or `panic=abort` | Yes | | For AArch64 Linux, with [`eng/rust`](design/linux-syscalls.md#rust-programs-engrust) as the linker, the standard library built as bitcode (`-Zbuild-std`), and a rustc whose LLVM is not newer than Rilica's (up to 1.98) |
 | Rust backtraces (`RUST_BACKTRACE`, `std::backtrace`) | No | Empty, or `unsupported backtrace` | The unwinder reports no frames |
@@ -117,6 +117,7 @@ are errors that name the intrinsic:
 | A call through a pointer cast to another function type | No | Trap | Works if only pointer types differ. musl's `ftw` traps, because it calls a function of three arguments with four; use `nftw` |
 | Integer division by zero, `INT_MIN / -1` | Undefined in C | Trap | AArch64 hardware returns 0 and `INT_MIN`; translated machine code does so too |
 | Atomic operations at an unaligned address, as in a `packed` structure | Undefined in C | Trap on Arm64 (`DataMisalignedException`). **Silent** on x64 | On x64 it works within a cache line. A load across two lines can return half of each value, which native code did not show. clang 22 emits such a load like any other; where clang 18 sees that the field is `packed`, it calls `__atomic_load_8`, an undefined symbol |
+| `volatile` integers at an unaligned address | Undefined in C | Trap on Arm64 (`DataMisalignedException`) if the function has also accessed memory through the same pointer without `volatile` and with a type that needs the same alignment | Works otherwise, [as in LZO](design/compiler-memory-and-calls.md#memory) |
 | The `destructor` attribute | No | Linker warning | `atexit` handlers and the destructors of C++ static objects work |
 | `ifunc`, `target_clones` | No | Error | clang 22 ignores `ifunc` for musl with a warning, which leaves an undefined symbol |
 | Nested functions | No | clang rejects them | |

@@ -303,19 +303,27 @@ internal sealed partial class ModuleCompiler
         }
 
         var disagreements = new List<string>();
+        var reasons = new Dictionary<string, string>(types.Skipped, StringComparer.Ordinal);
         foreach (var export in exports)
         {
-            if (Options.Untyped.Contains(export.Name) || !types.Functions.TryGetValue(export.Name, out var function) || HasStructureByValue(function))
+            if (Options.Untyped.Contains(export.Name) || !types.Functions.TryGetValue(export.Name, out var function))
             {
                 continue;
             }
 
-            if (DisagreementOf(function, export.Target.Type) is { } disagreement)
+            string? reason = ReasonForNoTypes(function, export.Target);
+            if (StructureWithoutBytes(function) is null && DisagreementOf(function, export.Target) is { } disagreement)
             {
                 disagreements.Add($"the header and the compiled code disagree about '{export.Name}':\n  {disagreement}");
             }
-
-            _typedExports.Add(export.Name, function);
+            else if (reason is not null)
+            {
+                reasons.Add(export.Name, reason);
+            }
+            else
+            {
+                _typedExports.Add(export.Name, function);
+            }
         }
 
         foreach (var export in Program.AddressExports)
@@ -348,9 +356,7 @@ internal sealed partial class ModuleCompiler
             var without = exports.Where(export => !_typedExports.ContainsKey(export.Name))
                 .Select(export => (export.Name, Reason:
                     Options.Untyped.Contains(export.Name) ? "as was asked for" :
-                    types.Skipped.TryGetValue(export.Name, out string? reason) ? reason :
-                    types.Functions.ContainsKey(export.Name) ? "it takes or returns a structure itself" :
-                    "it is not declared there"))
+                    reasons.GetValueOrDefault(export.Name) ?? "it is not declared there"))
                 .GroupBy(static export => export.Reason, static export => export.Name).ToList();
             _logger.LogInformation(
                 "{Typed} of the {All} exported functions have the types of {Description}{Without}", _typedExports.Count, exports.Count, types.Name,
@@ -405,12 +411,6 @@ internal sealed partial class ModuleCompiler
         return disagreements;
     }
 
-    /// <summary>Whether a function takes or returns a structure itself, which its method does not have as one yet.</summary>
-    private bool HasStructureByValue(DescribedFunction function) =>
-        IsStructure(function.Returns) || function.Parameters.Any(parameter => IsStructure(parameter.Type));
-
-    private bool IsStructure(CType type) => type is CType.Named { Name: var name } && _description!.Types[name] is DescribedRecord;
-
     /// <summary>Whether a variable of the program has as many bytes as one of its type, which is all that the program says of it.</summary>
     private bool HasSizeOf(AddressExport export, CType type)
     {
@@ -423,9 +423,10 @@ internal sealed partial class ModuleCompiler
     }
 
     /// <summary>What the description says of a function that the function of the program is not, or null if they agree.</summary>
-    private string? DisagreementOf(DescribedFunction function, FunctionType compiled)
+    private string? DisagreementOf(DescribedFunction function, FunctionTarget target)
     {
         string name = _description!.Name;
+        var compiled = target.Type;
         if (function.IsVariadic != compiled.IsVarArg)
         {
             return function.IsVariadic
@@ -433,23 +434,28 @@ internal sealed partial class ModuleCompiler
                 : $"it takes variable arguments in the program, and none in {name}";
         }
 
-        if (function.Parameters.Count != compiled.Params.Length)
+        // (the address for a large result is no parameter in C)
+        var resultByAddress = ResultByAddress(target);
+        var parameters = compiled.Params.AsSpan(resultByAddress is null ? 0 : 1);
+        if (function.Parameters.Count != parameters.Length)
         {
-            return $"it has {Count(function.Parameters.Count)} in {name}, and {compiled.Params.Length} in the program";
+            return $"it has {Count(function.Parameters.Count)} in {name}, and {parameters.Length} in the program";
         }
 
-        if (!Agree(function.Returns, compiled.Return))
+        if (IsStructure(function.Returns) ? FormOfResult(target, _description.SizeOf(function.Returns)) == StructureForm.Contradiction : resultByAddress is not null || !Agree(function.Returns, compiled.Return))
         {
-            return $"the result is {Written(function.Returns)} in {name}, and {compiled.Return} in the program";
+            return $"the result is {Written(function.Returns)} in {name}, and {(resultByAddress is null ? compiled.Return : $"a structure of {resultByAddress.Size} bytes")} in the program";
         }
 
-        for (int i = 0; i < compiled.Params.Length; i++)
+        for (int i = 0; i < parameters.Length; i++)
         {
             var parameter = function.Parameters[i];
-            if (!Agree(parameter.Type, compiled.Params[i]))
+            if (IsStructure(parameter.Type) ? FormOfArgument(parameters[i], parameter.Type) == StructureForm.Contradiction : !Agree(parameter.Type, parameters[i]))
             {
-                string type = parameter.Declared is { } declared ? $"'{declared}' ({Written(parameter.Type)})" : Written(parameter.Type);
-                return $"parameter {i + 1} '{parameter.Name}' is {type} in {name}, and {compiled.Params[i]} in the program";
+                string type = parameter.Declared is not { } declared ? Written(parameter.Type) :
+                    IsStructure(parameter.Type) ? $"'{declared}' ({_description.SizeOf(parameter.Type)} bytes)" :
+                    $"'{declared}' ({Written(parameter.Type)})";
+                return $"parameter {i + 1} '{parameter.Name}' is {type} in {name}, and {parameters[i]} in the program";
             }
         }
 
@@ -457,8 +463,11 @@ internal sealed partial class ModuleCompiler
 
         static string Count(int parameters) => parameters == 1 ? "1 parameter" : $"{parameters} parameters";
 
-        // (of an enumeration, what a value is: the program knows nothing of the rest)
-        string Written(CType type) => IntegerOf(type) is { } integer && type is CType.Named ? $"{type} ({new CType.Basic(integer)})" : $"{type}";
+        // (of an enumeration, what a value is, and of a structure, its size: the program knows nothing of the rest)
+        string Written(CType type) =>
+            IsStructure(type) ? $"{type} ({_description.SizeOf(type)} bytes)" :
+            IntegerOf(type) is { } integer && type is CType.Named ? $"{type} ({new CType.Basic(integer)})" :
+            $"{type}";
     }
 
     private BasicType? IntegerOf(CType type) => type switch
@@ -521,23 +530,18 @@ internal sealed partial class ModuleCompiler
         return parameters;
     }
 
-    /// <summary>
-    /// Makes of an argument, which is on the stack, what the program's function takes. Of a narrow integer that looks at the bits that
-    /// it has; a truth value of .NET may be any byte.
-    /// </summary>
-    private static void EmitArgument(ILBuilder il, CType type)
-    {
-        if (type is CType.Basic { Type: BasicType.Bool })
-        {
-            il.LoadConstant(0);
-            il.Emit(ILOpCode.Cgt_un);
-        }
-    }
-
     /// <summary>Makes of what the program's function returned, which is on the stack, a value of the type: the upper bits of a narrow integer are any.</summary>
     private void EmitResult(ILBuilder il, CType type)
     {
-        ILOpCode? conversion = IntegerOf(type) switch
+        if (type is CType.Basic { Type: BasicType.Bool })
+        {
+            // (of a bool, only this bit has a value inside of the program)
+            il.LoadConstant(1);
+            il.Emit(ILOpCode.And);
+            return;
+        }
+
+        ILOpCode? conversion = type is CType.Pointer ? ILOpCode.Conv_u : IntegerOf(type) switch
         {
             BasicType.I8 => ILOpCode.Conv_i1,
             BasicType.U8 => ILOpCode.Conv_u1,

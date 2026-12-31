@@ -241,7 +241,7 @@ public class ExceptionRegionTests
         il.MarkLabel(end);
         il.Emit(ILOpCode.Ret);
 
-        Assert.Equal(6, il.Measure().Blocks);
+        Assert.Equal(6, il.Measure(new Dictionary<int, int>()).Blocks);
     }
 
     [Fact]

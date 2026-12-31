@@ -39,9 +39,11 @@ public static class MethodCode
     public static string[] CallsOf(CompiledProgram program, string function) => [.. MethodsOf(program, function).Select(static called => called.Name)];
 
     /// <summary>The methods that a function of a compiled program calls, in the order of its code.</summary>
-    public static MethodBase[] MethodsOf(CompiledProgram program, string function)
+    public static MethodBase[] MethodsOf(CompiledProgram program, string function) => MethodsOf(program.Type("F0").GetMethod(function)!);
+
+    /// <summary>The methods that a method calls, in the order of its code.</summary>
+    public static MethodBase[] MethodsOf(MethodInfo method)
     {
-        var method = program.Type("F0").GetMethod(function)!;
         byte[] code = method.GetMethodBody()!.GetILAsByteArray()!;
         var calls = new List<MethodBase>();
         for (int at = 0; at < code.Length;)

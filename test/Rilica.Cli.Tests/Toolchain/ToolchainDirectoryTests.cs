@@ -41,7 +41,7 @@ public sealed class ToolchainDirectoryTests : IDisposable
         Assert.All([$"bin/{Prefix}cc", "shims/gcc", "shims/cc"], tool => Assert.Equal(Run($"bin/{Prefix}clang"), Run(tool)));
         Assert.Equal(Run($"bin/{Prefix}clang").Replace("<cc>", "<c++>"), Run($"bin/{Prefix}clang++"));
         Assert.All([$"bin/{Prefix}c++", "shims/g++", "shims/c++"], tool => Assert.Equal(Run($"bin/{Prefix}clang++"), Run(tool)));
-        Assert.All([$"bin/{Prefix}strip", "shims/strip"], tool => Assert.Equal("<strip><-c><a b>", Run(tool)));
+        Assert.All([$"bin/{Prefix}strip", "bin/strip"], tool => Assert.Equal("<strip><-c><a b>", Run(tool)));
         Assert.Equal($"<ld.lld><--rilica-clang={clang}><-c><a b>", Run("libexec/ld.lld"));
         Assert.Equal($"<ld.lld><--rilica-clang={clang}><--sysroot={_sysroot.Directory}><-c><a b>", Run($"bin/{Prefix}ld"));
         Assert.Equal(Path.Combine(toolchain.Path, $"bin/{Prefix}ld"), ToolchainDirectory.LinkerToolOf(toolchain.Linker));
@@ -134,7 +134,7 @@ public sealed class ToolchainDirectoryTests : IDisposable
         Assert.False(File.Exists(nm));
         Tool("path/llvm-nm-20", "20.1.8");
         toolchain.AddTools(_commandLine.At("path"));
-        Assert.Equal([$"{Prefix}ar", $"{Prefix}c++", $"{Prefix}cc", $"{Prefix}clang", $"{Prefix}clang++", $"{Prefix}ld", $"{Prefix}nm", $"{Prefix}ranlib", $"{Prefix}strip"], Directory.GetFileSystemEntries(toolchain.Tools).Select(Path.GetFileName).Order(StringComparer.Ordinal));
+        Assert.Equal([$"{Prefix}ar", $"{Prefix}c++", $"{Prefix}cc", $"{Prefix}clang", $"{Prefix}clang++", $"{Prefix}ld", $"{Prefix}nm", $"{Prefix}ranlib", $"{Prefix}strip", "strip"], Directory.GetFileSystemEntries(toolchain.Tools).Select(Path.GetFileName).Order(StringComparer.Ordinal));
     }
 
     [Fact]

@@ -13,22 +13,28 @@ internals, see [design.md](design.md); for supported features and limitations, s
 
 ### Installing `rilica` as a .NET tool
 
-The tool contains the musl sysroot (without libc++), so it works without the repository. It is not on nuget.org:
-`eng/package/pack.sh` writes its packages to `artifacts/packages`.
+The tool contains the sysroot with musl and LLVM's libc++, so it works without the repository. It is not on nuget.org:
+`eng/package/pack.sh` writes its packages to `artifacts/packages`. The first time, it downloads LLVM's sources (150 MB).
 
-- **Systems:** x64 Linux with glibc 2.38 or later, such as Ubuntu 24.04 and Debian 13. Ubuntu 22.04, Debian 12, and
-  Alpine cannot run it.
-- **Required software:** clang 18 to 22, the .NET 10 SDK or later (the runtime is enough to run the compiled programs),
-  and one of these for LLVM:
+- **Systems:**
+  - x64 Linux with glibc 2.38 or later, such as Ubuntu 24.04 and Debian 13. Ubuntu 22.04, Debian 12, and Alpine cannot
+    run it.
+  - x64 Windows, without the commands that [build existing projects](#building-existing-c-projects). Instead,
+    [compile with clang](#compiling-to-bitcode), and link with `rilica compile` or `rilica library`.
+- **Required software:** clang 18 to 22 and the .NET 10 SDK or later (the runtime is enough to run the compiled
+  programs). On Linux also one of these for LLVM:
   - Ubuntu 24.04 and Debian 13: `apt-get install libz3-4 libxml2 libedit2`.
   - Systems with `libxml2.so.16` instead of `libxml2.so.2`, such as Ubuntu 26.04: `apt-get install libllvm22`. The tool
     uses the system's LLVM 22 whenever it is installed.
 
 ```sh
 eng/package/pack.sh
-dotnet tool install Rilica --version 0.1.0 --source artifacts/packages --tool-path "$HOME/rilica"
+dotnet tool install Rilica --source artifacts/packages --tool-path "$HOME/rilica"
 export PATH="$HOME/rilica:$PATH"
 ```
+
+On Windows, `pack.sh` runs in Git Bash and needs Visual Studio's C++ tools for Native AOT. The rest is for PowerShell,
+with `$env:PATH = "$HOME\rilica;$env:PATH"` as the last line. In Git Bash the command is `rilica.cmd`.
 
 ### Building the sysroot in the repository
 
@@ -45,7 +51,8 @@ eng/libcxx/build.sh
 
 ### Compiling to bitcode
 
-Compile source files to LLVM bitcode for `aarch64-unknown-linux-musl`:
+Compile source files to LLVM bitcode for `aarch64-unknown-linux-musl`. (In PowerShell, begin with
+`$MUSL = rilica sysroot`, and end a line that goes on with a backtick instead of `\`.)
 
 ```sh
 MUSL=artifacts/musl-sysroot/aarch64    # with the .NET tool: MUSL="$(rilica sysroot)"
@@ -71,6 +78,8 @@ rilica compile app.bc "$MUSL/lib/crt1.o" "$MUSL/lib/libc++.a" "$MUSL/lib/libc++a
 ```
 
 ## Building existing C projects
+
+These commands need Linux, for example in WSL on Windows:
 
 | Build system | Commands |
 |---|---|
@@ -131,8 +140,8 @@ rilica env make -j4
   `app.runtimeconfig.json`. Copy them to the same directory yourself, or collect the assemblies with
   [`copyTo`](#settings-for-an-output-rilicajson).
 
-With `rilica env --shims`, the names `gcc`, `cc`, `g++`, `c++`, `strip`, and `uname` in `PATH` are Rilica's too. Use it
-if a build:
+With `rilica env --shims`, the names `gcc`, `cc`, `g++`, `c++`, and `uname` in `PATH` are Rilica's too. Use it if a
+build:
 
 - needs the options in `CC = gcc -std=gnu99`, which `rilica make` replaces together with the name, or calls `gcc`
   itself: `rilica env --shims make -j4`.
@@ -148,7 +157,7 @@ Both commands set these variables:
 |---|---|
 | `CC`, `CXX` | The paths of the compilers for C and [C++](#c-projects) |
 | `STRIP` | The path of a `strip` that leaves Rilica's files unchanged, because they have no symbols to remove, and runs the system's `strip` for other files |
-| `PATH` | Starts with the directory of the compiler, and with `--shims` with that of `gcc` and the other names |
+| `PATH` | Starts with the directory of the compiler, and with `--shims` with that of `gcc` and the other names. `strip` is always Rilica's, for builds that do not use `STRIP` (such as FFmpeg's) and for `install -s` |
 | `PKG_CONFIG_LIBDIR` | The sysroot's `lib/pkgconfig`, so that `pkg-config` does not find the host's libraries. Not changed if set, and neither is `PKG_CONFIG_PATH` |
 | `CMAKE_TOOLCHAIN_FILE` | The [toolchain file](#cmake-and-meson) for CMake. Not changed if set |
 | `XDG_DATA_DIRS` | Starts with the directory in which Meson finds the cross file `rilica` |
@@ -226,12 +235,18 @@ rilica library build/libarchive/libarchive.a "$P/lib/libz.a" --export-pattern 'a
 
 ### C++ projects
 
-`rilica c++` compiles C++ like `rilica cc` compiles C. The C++ standard library (libc++) must be in the sysroot:
+`rilica c++` compiles C++ like `rilica cc` compiles C:
 
-- **In the repository,** `eng/libcxx/build.sh` builds it into the sysroot.
-- **The .NET tool does not contain it.** To use libc++ with the tool, build the sysroot in the repository and name it
-  with `RILICA_MUSL_SYSROOT`. Otherwise, only code without its headers compiles. `#include <string>` ends in an error
-  that says so, and `configure` scripts and CMake projects that look for a C++ compiler still find one.
+```sh
+rilica c++ -std=c++20 -O2 main.cc -o app
+```
+
+The C++ standard library is LLVM's libc++ in the sysroot:
+
+- **The .NET tool contains libc++ 20** for all supported versions of clang.
+- **In the repository,** `eng/libcxx/build.sh` builds it into the sysroot. Without it, only code without its headers
+  compiles. `#include <string>` ends in an error that says so, and `configure` scripts and CMake projects that look for
+  a C++ compiler still find one.
 
 ### Shared libraries
 
@@ -886,16 +901,16 @@ constraints.
 public and which types they have, or you name the functions yourself:
 
 ```sh
-clang --target=aarch64-unknown-linux-musl --sysroot="$(rilica sysroot)" -flto=full -O2 -c compress.c
-llvm-ar rcs libcompress.a compress.o
+clang --target=aarch64-unknown-linux-musl --sysroot="$(rilica sysroot)" -flto=full -O2 -g -c compress.c
 
-rilica library libcompress.a --header compress.h -o Library.dll   # all functions of the header, with its types
-rilica library libcompress.a --export compress -o Library.dll     # or only the named functions, without C types
-rilica library libcompress.a --list                               # the functions that can be named
+rilica library compress.o --header compress.h -o Library.dll   # the functions of the header, with its types
+rilica library compress.o --export compress -o Library.dll     # or only the named functions, without C types
+rilica library compress.o --list                               # the functions that can be named
 ```
 
 It links `crt1-reactor.o` and `libc.a` from the [sysroot](#where-the-sysroot-is-found) and sets the options for a
 library that C# calls. `-flto=full` makes clang write LLVM bitcode; `--list` does not show functions of machine code.
+With `-g`, the structures of the header are [compared](#types-from-c-headers) with those of the library.
 See [`rilica library`](#rilica-library) for all options. Pass `-v` to see the equivalent `rilica compile` command, which
 you need for other languages and options:
 
@@ -919,18 +934,20 @@ needs a reference to the `.dll` and `AllowUnsafeBlocks`:
 </ItemGroup>
 ```
 
+For `size_t compress(void *to, size_t to_size, const void *from, size_t from_size);` and the DLL made with `--header`:
+
 ```csharp
-static unsafe long Compress(ReadOnlySpan<byte> input, Span<byte> output)
+static unsafe int Compress(ReadOnlySpan<byte> input, Span<byte> output)
 {
     fixed (byte* from = input, to = output)
     {
-        return Library.Exports.compress(to, output.Length, from, input.Length);
+        return (int)Library.Exports.compress(to, (ulong)output.Length, from, (ulong)input.Length);
     }
 }
 ```
 
-- **Types:** with `--header`, the functions have the [types of C](#types-from-c-headers), and without it
-  [these](#types-of-exported-functions), as in the example above.
+- **Types:** with `--header`, the functions have the [types of C](#types-from-c-headers): `size_t` is `ulong`. Without
+  it, they have [these](#types-of-exported-functions): `size_t` is `long`, and the lengths above need no cast.
 - **Text:** a library that converts UTF-8 needs [`setlocale`](#text-that-is-not-ascii).
 - **Initialization:** `--start` makes the first call run `_initialize` automatically.
 - **Freestanding libraries** (no libc): `rilica compile sum.bc --export sum --address-model host -o Sum.dll`.
@@ -945,7 +962,8 @@ static unsafe long Compress(ReadOnlySpan<byte> input, Span<byte> output)
 If the library has a Makefile that builds a shared library, the Makefile can also build the `.dll`
 ([Shared libraries](#shared-libraries)).
 
-[samples/ZlibFromCSharp](../samples/ZlibFromCSharp) is a complete example: zlib 1.3.1 behind safe `Span` APIs.
+[samples/ZlibFromCSharp](../samples/ZlibFromCSharp) is a complete example: zlib 1.3.1 behind safe `Span` and `Stream`
+APIs, with the types of `zlib.h`.
 
 ### Types of exported functions
 
@@ -978,11 +996,17 @@ int code = libcurl.Exports.curl_easy_setopt(handle, 10002, arguments);
 
 Name the headers of the library, and its functions get the types that the headers declare. `rilica library` makes all
 functions public that the headers declare and the library defines (also hidden ones), unless you name some with
-`--export`:
+`--export`. For zlib, in its source directory ([other build systems](#building-existing-c-projects)):
 
 ```sh
+rilica env ./configure --static
+rilica env make libz.a
 rilica library libz.a --header zlib.h -o Zlib.dll
 ```
+
+`rilica env` needs Linux. On Windows and macOS, `rilica library` takes a `libz.a` that was built on Linux, or the files
+that clang compiles there, as in [samples/ZlibFromCSharp](../samples/ZlibFromCSharp). On macOS, `rilica` has to be
+[built in the repository](../README.md#building).
 
 If a Makefile builds the library ([Shared libraries](#shared-libraries)), name the headers in
 [`rilica.json`](#settings-for-an-output-rilicajson):
@@ -1012,8 +1036,10 @@ static unsafe int Compress(ReadOnlySpan<byte> input, Span<byte> output)
             next_out = to, avail_out = (uint)output.Length,
         };
         int error = deflateInit_(&stream, Z_BEST_COMPRESSION, zlibVersion(), sizeof(z_stream));
-        if (error != Z_OK) throw new InvalidOperationException($"zlib gave {error}");
-        ...
+        if (error == Z_OK) error = deflate(&stream, Z_FINISH);
+        deflateEnd(&stream);
+        if (error == Z_OK) throw new ArgumentException("the output is too small");
+        return error == Z_STREAM_END ? (int)stream.total_out : throw new InvalidDataException($"zlib gave {error}");
     }
 }
 ```
@@ -1026,7 +1052,7 @@ static unsafe int Compress(ReadOnlySpan<byte> input, Span<byte> output)
 | `bool`, `float`, `double` | `bool`, `float`, `double` |
 | Pointers, and arrays as parameters | A pointer to the type: `z_stream*`, `byte**` |
 | Function pointers | `void*` ([Callbacks](#callbacks-and-function-pointers)) |
-| `struct`, `union`, `enum` | A type in the library's namespace, named after its typedef, or its tag if it has none |
+| `struct` and `union` (also by value), `enum` | A type in the library's namespace, named after its typedef, or its tag if it has none |
 | An array in a structure | A structure that C# can index: `s.name[3]` |
 | Macros with a value (`#define Z_OK 0`), and enumerators without a type | Constants of the class `Constants` |
 | `...` (variable arguments) | `void* arguments`, an [area](#types-of-exported-functions) as without headers |
@@ -1037,31 +1063,35 @@ static unsafe int Compress(ReadOnlySpan<byte> input, Span<byte> output)
   with `--header-flag` (`"headerFlags"`): `-D` and `-I`, and also `-fsigned-char`, `-fshort-enums`, `-fpack-struct`,
   and `-fshort-wchar`. `-D_GNU_SOURCE` also changes structures of the C library, such as `struct tcphdr`.
 - **A header that does not match is an error** if it declares another number of parameters, a parameter or a result of
-  another size or kind (pointer, integer, or floating point), or a variable of another size. Some differences, such as
-  signs and the values of constants, [are never found](design/typed-exports.md#the-comparison-with-the-program).
+  another size or kind (pointer, integer, floating point, or structure), or a variable of another size. Some
+  differences, such as signs and the values of constants,
+  [are never found](design/typed-exports.md#the-comparison-with-the-program).
 - **Compile the library with `-g`** to have its structures compared too: a different size, or fields of other sizes or
-  offsets, are then an error. Without `-g`, such a difference is not found, and C can write past the end of a structure
-  that C# has created. Autoconf uses `-g` by default. Otherwise, set it before the first build, for example with
-  `CFLAGS="-g -O2" rilica env ./configure`. `-v` says how many structures were compared. `-g` alone does not change the
-  assembly.
+  offsets, are then an error. Without `-g`, such a difference is found only in some structures passed by value, and C
+  can write past the end of a structure that C# has created. Autoconf uses `-g` by default. Otherwise, set it before the
+  first build, for example with `CFLAGS="-g -O2" rilica env ./configure`. `-v` says how many structures were compared.
+  `-g` alone does not change the assembly.
 - **To build in spite of such an error,** name the function or the structure with `--untyped` (`"untyped"`). The
   function then keeps the types of the program. The structure has no fields, so C# can only use pointers to it that the
-  library returns. If a function and a structure have the same name, both are meant.
+  library returns, and functions that take or return it by value keep the types of the program too. If a function and a
+  structure have the same name, both are meant.
 - **A header that declares none of the public functions is an error too.** Therefore, pass header options to `make`, not
   to `configure`, which links test libraries. If a build links several shared libraries, use `rilica.json`: `LDFLAGS`
   would give all of them the same headers.
 - **Some functions keep the types of the [table above](#types-of-exported-functions):** those that the headers do not
-  declare, those with a type such as `long double`, and those that take or return a structure by value (a later version
-  of Rilica will change the signatures of these). `-v` (`RILICA_VERBOSE=1` in a build) lists all of them. `--untyped`
-  (`"untyped"`) adds others.
+  declare, those with a type that has no equivalent in C#, such as `long double`, and those with
+  [a few kinds of structures by value](design/typed-exports.md#structures-by-value), such as one of 16 bytes that is
+  aligned to 16 bytes. `-v` (`RILICA_VERBOSE=1` in a build) lists all of them. `--untyped` (`"untyped"`) adds others.
 - **Some fields are missing:** bit-fields, arrays without a length, and types that C# does not have
-  ([list](design/typed-exports.md#what-has-no-description)). They are zero if C# creates the structure.
+  ([list](design/typed-exports.md#what-has-no-description)). They are zero if C# creates the structure. A structure that
+  C# received from C keeps them.
 - **`NAME.types.json`** is written beside the `.dll`. It contains the types and constants, and the functions
   (`skipped`) and fields (`omitted`) that have no C# type. The next link replaces the file. To change a type, copy the
   file to another name, edit it, and use it as `--types` (`"types"`) instead of the headers.
 - **Arrays of pointers** in a structure need a cast, because C# cannot index them: `((byte**)&s.names)[i]`.
-- **Structures aligned to more than 8 bytes** (`_Alignas(64)`) need memory from `NativeMemory.AlignedAlloc`: .NET does
-  not guarantee more than 8 bytes for its arrays and local variables.
+- **Structures aligned to more than 8 bytes** (`_Alignas(64)`) need memory from `NativeMemory.AlignedAlloc` if C gets a
+  pointer to them: .NET does not guarantee more than 8 bytes for its arrays and local variables. By value, they can be
+  anywhere.
 - **If the namespace is the name of a type** (`cJSON`), C# takes `cJSON` for the namespace. Choose another one with
   `--namespace` (`"namespace"`).
 - **A macro is a constant** if it has no parameters and its value is an integer, a string literal, or a floating-point
@@ -1197,7 +1227,9 @@ before the first call:
 - **CRC-32:** pass `-march=armv8-a+crc` to clang. Libraries such as zlib then use the CPU's CRC instructions on Arm64
   and an equivalent method on x64.
 - **Whole-program optimization:** `--lto` optimizes all bitcode inputs together before compiling them to CIL.
-- **Assemblies built only for Native AOT:** pass `--whole-functions --widest-vector 128` to `rilica compile`.
+- **Assemblies built only for Native AOT:** pass `--whole-functions --widest-vector 128` to `rilica compile`. Leave out
+  `--whole-functions` for cryptography such as libsodium, whose long products
+  [run faster in several methods](design/compiler-codegen.md#a-function-as-several-methods).
 - **Native AOT on x64:** publish with `-p:IlcInstructionSet=x86-64-v3` (or `x86-64-v3%2caes` for AES-heavy code), which
   improves floating-point and cipher throughput.
 - **Apple Silicon:** publish with `-p:IlcInstructionSet=apple-m1%2caes` for AES-heavy code, and pass `-mtune=apple-m1`

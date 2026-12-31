@@ -121,7 +121,7 @@ public sealed class CcCommandTests : IDisposable
         result = Compile("-c", "words.cc");
         Assert.Equal(1, result.ExitCode);
         Assert.Contains("words.cc:1:", result.Error);
-        Assert.Contains("this toolchain is for C and has no standard library of C++", result.Error);
+        Assert.Contains("the sysroot has no standard library of C++, which eng/libcxx/build.sh adds", result.Error);
         Assert.DoesNotContain("words.cc:2:", result.Error);
     }
 
@@ -150,7 +150,7 @@ public sealed class CcCommandTests : IDisposable
         var result = _commandLine.RilicaWith([("RILICA_MUSL_SYSROOT", SysrootWithoutCxx())], "c++", "-O0", "new.cc", "-o", "new");
         Assert.Equal(1, result.ExitCode);
         Assert.Contains("  _Znwm", result.Error);
-        Assert.Contains("\nnote: this toolchain is for C, and its sysroot has no standard library of C++\n", result.Error);
+        Assert.Contains("\nnote: the sysroot has no standard library of C++, which eng/libcxx/build.sh adds\n", result.Error);
     }
 
     [Fact]

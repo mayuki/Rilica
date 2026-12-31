@@ -57,7 +57,7 @@ internal static class EnvCommand
     }
 
     /// <summary>The variables that tell a build of the toolchain.</summary>
-    /// <param name="hasShims">Whether <c>gcc</c>, <c>cc</c>, <c>g++</c>, <c>c++</c>, <c>strip</c> and <c>uname</c> are those of the toolchain too.</param>
+    /// <param name="hasShims">Whether <c>gcc</c>, <c>cc</c>, <c>g++</c>, <c>c++</c> and <c>uname</c> are those of the toolchain too.</param>
     public static List<(string Name, string? Value)> VariablesOf(ToolchainDirectory toolchain, bool hasShims, ILogger logger)
     {
         var variables = new List<(string, string?)>

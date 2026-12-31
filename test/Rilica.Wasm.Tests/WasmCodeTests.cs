@@ -1,3 +1,4 @@
+using System.Reflection;
 using Rilica.IR;
 using Rilica.Linker;
 using Rilica.Runtime;
@@ -514,6 +515,41 @@ public sealed class WasmCodeTests : IClassFixture<WasmCodeTests.Compiled>
     {
         Assert.Equal(42, _program.Call<int>("apply_twice", 21));
         Assert.Equal(42, _program.Call<int>("apply", _program.Call<int>("address_of_thrice"), 14));
+    }
+
+    /// <summary>
+    /// A function that is more than the JIT optimizes is several methods. It gives its frame back by its own instructions, which is no reason to leave it whole.
+    /// </summary>
+    [Fact]
+    public void AFunctionWithAFrameMayBeSeveralMethods()
+    {
+        string cases = string.Concat(Enumerable.Range(0, 24).Select(static k => $"case {k}: {string.Concat(Enumerable.Range(k, 8).Select(static i => $"x = x * {i + 3} ^ x >> {(i % 7) + 1};"))} at[x & 7] += {k}; break;\n"));
+        string source = $$"""
+            __attribute__((noinline)) static unsigned f(int op, unsigned x, int times)
+            {
+                volatile unsigned at[8] = { 1, 2, 3, 4, 5, 6, 7, 8 };
+                while (times-- > 0) switch ((op + times) % 24) { {{cases}} }
+                return x + at[0] * 3 + at[5];
+            }
+            __attribute__((visibility("default"))) unsigned run(int op) { return f(op, op * 77 + 1, 5) ^ f(op, 3, 2); }
+            """;
+        byte[] compiled = Clang.Run(source, "input.c", ["-O1"], Clang.Triple32);
+        CompiledProgram Build(int instructions) => CompiledProgram.Build([WasmObjectReader.Read(compiled, "input.o")], new CompiledProgram.Options
+        {
+            Compile = options => (options.MethodLimits.Instructions, options.MethodLimits.SmallestPart) = (instructions, 12),
+        });
+
+        using var whole = Build(20_000);
+        using var parted = Build(1200);
+        Assert.Equal(0, Parts(whole));
+        Assert.NotEqual(0, Parts(parted));
+        for (int op = 0; op < 24; op++)
+        {
+            Assert.Equal((op, whole.Call<int>("run", op)), (op, parted.Call<int>("run", op)));
+        }
+
+        static int Parts(CompiledProgram program) => program.Assembly.GetTypes()
+            .Sum(static type => type.GetMethods(BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic).Count(static method => method.Name.Contains('$', StringComparison.Ordinal)));
     }
 
     /// <summary>

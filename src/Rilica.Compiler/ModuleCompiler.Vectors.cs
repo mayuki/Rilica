@@ -108,8 +108,7 @@ internal sealed partial class ModuleCompiler
     /// <summary>A method of the runtime's helpers that is generic in the elements of its vectors.</summary>
     public int VectorOps(string name, SigType returns, SigType[] parameters, SigType element)
     {
-        NoteHelperCall();
-        return Writer.GetMethodSpecification(
-            Writer.GetMemberReference(OpsType, name, Signature.Method(returns, parameters, typeParameters: 1)), [element]);
+        return NoteHelperCall(Writer.GetMethodSpecification(
+            Writer.GetMemberReference(OpsType, name, Signature.Method(returns, parameters, typeParameters: 1)), [element]), hasVectors: true);
     }
 }

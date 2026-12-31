@@ -157,6 +157,9 @@ public sealed class CompileCommandTests : IDisposable
         var result = commandLine.Rilica([.. line, "-o", "other.dll"]);
         Assert.Equal(
             (1, "rilica: error: sum.types.json: schema 2 is not one that this version of Rilica reads, which is 1"), (result.ExitCode, result.Error.Trim()));
+        File.Delete(commandLine.At("sum.types.json"));
+        result = commandLine.Rilica([.. line, "-o", "other.dll"]);
+        Assert.Equal((1, "rilica: error: there is no file sum.types.json, which --types names"), (result.ExitCode, result.Error.Trim()));
         Assert.False(File.Exists(commandLine.At("other.dll")));
 
         string SumOf(string assembly)

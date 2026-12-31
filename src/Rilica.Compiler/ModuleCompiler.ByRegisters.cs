@@ -39,8 +39,7 @@ internal sealed partial class ModuleCompiler
 
     public int CallByRegistersToken(FunctionSignature signature)
     {
-        NoteHelperCall();
-        return _callsByRegisters[signature.Key].Method.Token;
+        return NoteHelperCall(_callsByRegisters[signature.Key].Method.Token);
     }
 
     private void DefineCallsByRegisters(TypeDef module)

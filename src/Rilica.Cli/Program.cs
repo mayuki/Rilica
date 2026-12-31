@@ -31,7 +31,7 @@ var root = new RootCommand("Rilica: LLVM IR to CIL");
 
 // (those of above, for the list of the commands alone)
 root.Add(new Command(CcCommand.Name, "Compile and link C as a compiler of a build does: clang, for the C library that programs are linked with"));
-root.Add(new Command(CcCommand.CxxName, "The same for C++, of which the toolchain has the compiler and no standard library"));
+root.Add(new Command(CcCommand.CxxName, "The same for C++, with LLVM's standard library (libc++)"));
 root.Add(new Command(StripCommand.Name, "Leave the files of this toolchain as they are, and run the system's strip for others"));
 root.Add(new Command(EnvCommand.Name, "Run a command, such as ./configure, with that compiler in CC and PATH, or print the variables for a shell: rilica env [--shims] [--] [COMMAND...]"));
 root.Add(new Command(MakeCommand.Name, "Run make with that compiler, whatever the Makefile says that CC is"));
@@ -392,8 +392,8 @@ compile.SetAction(result =>
     {
         if (result.GetValue(types) is { } typesPath)
         {
-            request.Types = new LibraryTypes { File = typesPath, Directory = Directory.GetCurrentDirectory(), Ways = new("", "--untyped NAME", "--namespace NAME") };
-            options.Types = TypeDescription.Read(File.ReadAllBytes(typesPath), Path.GetFileName(typesPath));
+            request.Types = new LibraryTypes { File = typesPath, Directory = Directory.GetCurrentDirectory(), Ways = new("", "--untyped NAME", "--namespace NAME", "--types") };
+            options.Types = request.Types.ReadFile();
         }
 
         string[] referencePaths = result.GetValue(references) ?? [];
@@ -415,7 +415,7 @@ compile.SetAction(result =>
             options.References.Add(ReferenceAssembly.Read(File.ReadAllBytes(path), path));
         }
     }
-    catch (Exception e) when (e is IOException or UnauthorizedAccessException or CompileException)
+    catch (Exception e) when (e is IOException or UnauthorizedAccessException or CompileException or ToolchainException)
     {
         Console.Error.WriteLine($"rilica: error: {e.Message}");
         return 1;

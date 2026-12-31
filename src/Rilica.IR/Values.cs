@@ -27,8 +27,11 @@ public readonly record struct ParameterAttributes
     /// <summary>The alignment of the <c>byval</c> copy in bytes, or 0.</summary>
     public int ByValAlign { get; init; }
 
+    /// <summary>The type of the structure result that the callee writes to where the pointer says (<c>sret</c>), or null.</summary>
+    public IRType? StructReturnType { get; init; }
+
     /// <summary>The pointer is where the callee writes its structure result (<c>sret</c>).</summary>
-    public bool IsStructReturn { get; init; }
+    public bool IsStructReturn => StructReturnType is not null;
 
     /// <summary>The callee expects a narrow integer zero-extended to its register (<c>zeroext</c>).</summary>
     public bool ZeroExtend { get; init; }
@@ -373,6 +376,12 @@ public sealed class Function : GlobalValue
     /// with a pointer for a parameter.
     /// </summary>
     public bool TakesRegisters { get; init; }
+
+    /// <summary>
+    /// The function was compiled for WebAssembly before it was read: its own instructions take its frame off the stack pointer, and give it
+    /// back before it returns.
+    /// </summary>
+    public bool TakesItsFrame { get; init; }
 
     /// <summary>
     /// A number that is noted of the function where its address is taken, by which machine code that calls it through the
