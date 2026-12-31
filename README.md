@@ -18,6 +18,7 @@ Use it to:
   Linux, Windows, and macOS.
 - **Host programs in-process** (`--hosted`) with managed `Stream` I/O, cancellation, concurrent instances, in-memory
   files (`MemoryFileSystem`), and optional in-process networking (`ProgramNetwork`), without spawning subprocesses.
+  A program can start others that the application registers as files (`AddProgram`).
 - **Compile C/C++/Rust libraries for C#** (`--address-model host`, `--static-link`) with zero-copy buffers, callbacks,
   threads, and no P/Invoke or native binaries.
 
@@ -35,8 +36,8 @@ Full support matrix and limitations: [docs/support-status.md](docs/support-statu
   `NativeMemory`), `<math.h>`, `<complex.h>`, `atexit`, sockets, pipes, `poll`, `epoll`, `eventfd`, `timerfd`,
   `setjmp`/`longjmp`, threads (`pthread_create` / C11 threads with `--address-model host`), signals (`signalfd`,
   `setitimer`, and in standalone executables also those from other processes, such as Ctrl+C and `SIGTERM`), and
-  `posix_spawn`/`system`/`popen` (non-Windows); `fork` is not planned. Runs real programs including nginx, Lua, and
-  busybox.
+  `posix_spawn`/`system`/`popen` (on Windows only for programs that the application registers); `fork` is not planned.
+  Runs real programs including nginx, Lua, and busybox.
 - **C, C++, and Rust.** C compiles broadly. C++ works on Arm64 Linux with LLVM's `libc++` and `libc++abi` built as
   bitcode (`eng/libcxx/build.sh`) and with exceptions
   ([docs/design/compiler-memory-and-calls.md](docs/design/compiler-memory-and-calls.md#exceptions-of-the-programs-language)),
@@ -199,6 +200,15 @@ await Tools.Ffmpeg.RunAsync(new ProgramOptions
     },
 });
 byte[] mp3 = files.ReadAllBytes("/out.mp3");
+```
+
+`AddProgram` makes a hosted program an executable file, which other hosted programs start by its path. Both run inside
+your application:
+
+```csharp
+var bin = new MemoryFileSystem();
+bin.AddProgram("/ls", Tools.Ls.Program);
+await Tools.Report.RunAsync(new ProgramOptions { Mounts = { ["/bin"] = bin } }); // Can start /bin/ls
 ```
 
 Reference the generated assembly with `Rilica.LinuxSyscalls.dll`. `rilica` writes it and `Rilica.Runtime.dll`, which it

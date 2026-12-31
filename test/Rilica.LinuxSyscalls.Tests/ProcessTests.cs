@@ -426,4 +426,28 @@ public sealed class ProcessTests : IDisposable
         other.WaitForExit();
         Assert.Equal(6, other.ExitCode);
     }
+
+    [Fact]
+    public void AreNotNeededForTheGroupOfTheProgram()
+    {
+        const string Source =
+            """
+            #include <errno.h>
+            #include <signal.h>
+            #include <stdio.h>
+            #include <unistd.h>
+            int main(void)
+            {
+                int result = kill(-getpgrp(), 0);
+                printf("%d;", result);
+                result = kill(-999999999, 0);
+                printf("%d %d", result, errno);
+                return 0;
+            }
+            """;
+        using var program = Build(Source, AddressModel.Isolated);
+
+        Assert.Equal(0, program.Run());
+        Assert.Equal("0;-1 3", program.Output);
+    }
 }

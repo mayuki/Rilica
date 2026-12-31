@@ -56,8 +56,31 @@ public sealed partial class LinuxSyscallHost
 
     private abstract class Descriptor : IDisposable
     {
+        /// <summary>How many programs have it, and who holds it for one that is about to begin.</summary>
+        private int _holders = 1;
+
         /// <summary>Whether it is of the process, or of who made the host, and there is no less of it when the program is done with it.</summary>
         public virtual bool StaysOpen => false;
+
+        /// <summary>Has one more program have it, which another one starts, or keeps it until that has begun (<see cref="Release"/>).</summary>
+        public void Share() => Interlocked.Increment(ref _holders);
+
+        /// <summary>Is told that a program has it no more by any number. What nobody has any more is closed.</summary>
+        public void Leave(LinuxSyscallHost host)
+        {
+            bool isLast = Volatile.Read(ref _holders) == 1;
+            (this as FileDescriptor)?.EndLocks(staysOpen: !isLast, host.LockingProgram);
+            Release();
+        }
+
+        /// <summary>Is told that somebody has it no more who has locked nothing.</summary>
+        public void Release()
+        {
+            if (Interlocked.Decrement(ref _holders) == 0)
+            {
+                Dispose();
+            }
+        }
 
         public virtual void Dispose()
         {
@@ -209,7 +232,7 @@ public sealed partial class LinuxSyscallHost
         {
             if (!_descriptors.Contains(descriptor))
             {
-                descriptor.Dispose();
+                descriptor.Leave(this);
             }
 
             return Error(LinuxErrno.TooManyOpenFiles);
@@ -1014,7 +1037,7 @@ public sealed partial class LinuxSyscallHost
             return Error(LinuxErrno.Access);
         }
 
-        opened = new SystemFile(this, HostKernel.OpenNameless(_auxiliaryVector), FileAccess.Read, "");
+        opened = new SystemFile(HostKernel.OpenNameless(_auxiliaryVector), FileAccess.Read, "");
         return 0;
     }
 
@@ -1059,7 +1082,7 @@ public sealed partial class LinuxSyscallHost
             }
         }
 
-        var file = new SystemFile(this, handle, access, hostPath, staysAsItIs: staysAsItIs);
+        var file = new SystemFile(handle, access, hostPath, staysAsItIs: staysAsItIs);
         if (append && !HostKernel.OpensFiles)
         {
             file.SetFlags(OpenAppend);
@@ -1096,12 +1119,15 @@ public sealed partial class LinuxSyscallHost
             // (one of the system's own, or of an application's stream, is of one number alone, and a server has many)
             if (open is SystemDescriptor or StreamDescriptor { Channel: not null })
             {
-                open.Dispose();
-                if (open is SystemDescriptor { Kind: SystemKind.Epoll } && _channels.Count > 0
+                open.Leave(this);
+                if (open is SystemDescriptor { Kind: SystemKind.Epoll }
                     && !_descriptors.Exists(static other => other is SystemDescriptor { Kind: SystemKind.Epoll }))
                 {
                     // (of one that is left it is not known what it watches: it may be another descriptor of the same epoll)
-                    _channels.ForEach(static channel => channel.EndWatches());
+                    foreach (var stream in _descriptors.OfType<StreamDescriptor>())
+                    {
+                        stream.Channel?.EndWatches(stream);
+                    }
                 }
 
                 return 0;
@@ -1119,7 +1145,7 @@ public sealed partial class LinuxSyscallHost
         }
 
         // (nobody else finds it any more, and Windows takes its time to close a file)
-        open.Dispose();
+        open.Leave(this);
         return 0;
     }
 

@@ -99,7 +99,7 @@ internal static partial class HostKernel
                 var owners = OwnersOf(key);
                 if (owners.Find(owner => owner.Program == program) is { } own)
                 {
-                    End(own);
+                    End(owners, own);
                     Keep(key, owners, own);
                 }
             }
@@ -115,7 +115,7 @@ internal static partial class HostKernel
                     var owners = OwnersOf(key);
                     foreach (var own in owners.FindAll(owner => owner.Program == program))
                     {
-                        End(own);
+                        End(owners, own);
                         Keep(key, owners, own);
                     }
                 }
@@ -126,10 +126,50 @@ internal static partial class HostKernel
         /// Gives back all that a program has locked of a file. (That the file is closed would do it as well, but for a process that is
         /// being started at the moment, which has all files of this one open for a while.)
         /// </summary>
-        private static void End(Owner own)
+        private static void End(List<Owner> owners, Owner own)
         {
-            Ask(own.Handle, new Range(0, long.MaxValue, Unlocked));
+            Unlock(owners, own, own.Handle, new Range(0, long.MaxValue, Unlocked));
             own.Ranges.Clear();
+        }
+
+        /// <summary>
+        /// Gives a range back by an open file, but for what other programs have locked by the same one: a program that another one starts
+        /// has its files, and to the system the locks of both are of one owner.
+        /// </summary>
+        private static long Unlock(List<Owner> owners, Owner own, SafeFileHandle file, Range range)
+        {
+            var left = new List<Range> { range };
+            foreach (var held in owners.Where(owner => owner != own && owner.Handle == file).SelectMany(static owner => owner.Ranges))
+            {
+                left = [.. left.SelectMany(one => !one.Overlaps(held) ? [one] : (Range[])[one with { End = held.Start }, one with { Start = held.End }])
+                    .Where(static one => one.Start < one.End)];
+            }
+
+            long result = 0;
+            foreach (var one in left)
+            {
+                result = result != 0 ? result : Ask(file, one);
+            }
+
+            return result;
+        }
+
+        /// <summary>
+        /// The first that another program has locked which keeps one from a range, or null. The system would not know of it where both have one open
+        /// file.
+        /// </summary>
+        private static Range? FindInTheWay(Owner other, int program, Range range)
+        {
+            Range? found = null;
+            foreach (var held in other.Program == program ? [] : other.Ranges)
+            {
+                if (held.Overlaps(range) && (held.Type == ForWriting || range.Type == ForWriting) && !(found?.Start < held.Start))
+                {
+                    found = held;
+                }
+            }
+
+            return found;
         }
 
         private static bool TryGetKey(SafeFileHandle file, out (uint, uint, long) key, out long error)
@@ -198,14 +238,19 @@ internal static partial class HostKernel
                         // (what is only for writing has a lock for that instead, which keeps out more than was asked for)
                         range = range with { Type = ForWriting };
                     }
-                    else if (Move(own, file, access) is not 0 and var wrong)
+                    else if (Move(owners, own, file, access) is not 0 and var wrong)
                     {
                         return wrong;
                     }
                 }
             }
 
-            long result = Ask(own.Handle, range);
+            if (range.Type != Unlocked && owners.Exists(owner => FindInTheWay(owner, program, range) is not null))
+            {
+                return -(long)LinuxErrno.Again;
+            }
+
+            long result = range.Type == Unlocked ? Unlock(owners, own, own.Handle, range) : Ask(own.Handle, range);
             if (result == 0)
             {
                 Put(own.Ranges, range);
@@ -221,7 +266,7 @@ internal static partial class HostKernel
         /// Has another file have the locks of a program: those of one that is only for reading, where one is to write. For a moment
         /// both have them, so nobody else can be faster.
         /// </summary>
-        private static long Move(Owner own, SafeFileHandle file, FileAccess access)
+        private static long Move(List<Owner> owners, Owner own, SafeFileHandle file, FileAccess access)
         {
             if (!Allows(access, ForReading))
             {
@@ -233,12 +278,12 @@ internal static partial class HostKernel
                 long result = Ask(file, range);
                 if (result != 0)
                 {
-                    Ask(file, new Range(0, long.MaxValue, Unlocked));
+                    Unlock(owners, own, file, new Range(0, long.MaxValue, Unlocked));
                     return result;
                 }
             }
 
-            Ask(own.Handle, new Range(0, long.MaxValue, Unlocked));
+            Unlock(owners, own, own.Handle, new Range(0, long.MaxValue, Unlocked));
             own.Handle = file;
             return 0;
         }
@@ -280,6 +325,16 @@ internal static partial class HostKernel
         {
             const int GetOpenFileLock = 36;
             const int Nobody = -1;
+            foreach (var other in owners)
+            {
+                if (FindInTheWay(other, program, range) is { } known)
+                {
+                    asked = LockOf(known);
+                    asked.Process = other.Program;
+                    return 0;
+                }
+            }
+
             var found = LockOf(range);
             long result = HostKernel.Lock(owners.Find(owner => owner.Program == program)?.Handle ?? file, GetOpenFileLock, ref found, Environment.ProcessId);
             if (result != 0)

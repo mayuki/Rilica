@@ -87,7 +87,7 @@ internal readonly record struct SignalAction(long Handler, long Flags, long Rest
     public const int Size = 32;
 
     private const long Default = 0, Ignore = 1;
-    private const long LeavesOutStop = 1, RestartsCalls = 0x10000000, TakesItself = 0x40000000, IsForOnce = 0x80000000;
+    private const long LeavesOutStop = 1, LeavesOutEnds = 2, RestartsCalls = 0x10000000, TakesItself = 0x40000000, IsForOnce = 0x80000000;
 
     public static SignalAction OfIgnored { get; } = new(Ignore, 0, 0, 0);
 
@@ -115,6 +115,9 @@ internal readonly record struct SignalAction(long Handler, long Flags, long Rest
 
     /// <summary>Whether the program is not told that a process which it has started was stopped, or goes on (<c>SA_NOCLDSTOP</c>).</summary>
     public bool LeavesOutStops => (Flags & LeavesOutStop) != 0;
+
+    /// <summary>Whether the program waits for none that it has started: they are gone as they end (<c>SA_NOCLDWAIT</c>, or by <c>SIG_IGN</c>).</summary>
+    public bool LeavesNobodyToWaitFor => IsIgnored || (Flags & LeavesOutEnds) != 0;
 
     /// <summary>What a thread does not take while the handler of a signal runs, beside what it does not take already.</summary>
     public ulong MaskOf(int signal) => Mask | ((Flags & TakesItself) != 0 ? 0 : SignalSet.Of(signal));

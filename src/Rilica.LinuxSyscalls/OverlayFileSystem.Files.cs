@@ -20,8 +20,11 @@ public sealed partial class OverlayFileSystem
         /// <summary>By how many it is open.</summary>
         public int Uses { get; set; }
 
-        /// <summary>Whether it is kept although nobody has it open, for its <see cref="Number"/>.</summary>
+        /// <summary>Whether it is kept although nobody has it open, for its <see cref="Number"/> and its <see cref="Program"/>.</summary>
         public bool IsKept { get; set; }
+
+        /// <summary>What is started by a copy: the upper layer has only what there is to read of it.</summary>
+        public HostedProgram? Program { get; set; }
 
         /// <summary>Where a lower layer has it that programs find, or null.</summary>
         public string[]? NamesBelow { get; set; }
@@ -49,6 +52,20 @@ public sealed partial class OverlayFileSystem
 
     private static FileKey KeyOf(HostKernel.FileStatus status, int layer, string[] names) => new(
         status.DeviceMajor, status.DeviceMinor, status.Number, layer > 0 && status.Links > 1 && !status.IsDirectory ? string.Join('/', names) : null);
+
+    /// <summary>What is started by a file, or null for one that is no program.</summary>
+    private HostedProgram? ProgramOf(in Found found, string[] names)
+    {
+        if (_layers[found.Layer].FindProgram(names) is { } program)
+        {
+            return program;
+        }
+
+        lock (_files)
+        {
+            return found.Layer == 0 && _files.TryGetValue(KeyOf(in found, names), out var state) ? state.Program : null;
+        }
+    }
 
     /// <summary>What programs are told of what a layer has.</summary>
     private HostKernel.FileStatus Shown(in Found found, string[] names)
@@ -164,13 +181,14 @@ public sealed partial class OverlayFileSystem
                 state = new();
             }
 
-            (state.Key, state.Number, state.IsKept, state.NamesBelow) = (KeyOf(copy, 0, names), keepsNumber ? number : null, keepsNumber, null);
+            state.Program = ProgramOf(in found, names);
+            (state.Key, state.Number, state.IsKept, state.NamesBelow) = (KeyOf(copy, 0, names), keepsNumber ? number : null, keepsNumber || state.Program is not null, null);
             if (state.Uses > 0 && _layers[0].Open(names, FileMode.Open, FileAccess.Read, 0, out var opened) == 0)
             {
                 state.Copy = opened;
             }
 
-            if (keepsNumber || state.Uses > 0)
+            if (state.IsKept || state.Uses > 0)
             {
                 _files[state.Key] = state;
             }
@@ -305,9 +323,16 @@ public sealed partial class OverlayFileSystem
 
         public override object Identity => state;
 
+        public override bool IsProgram => state.Program is not null || File.IsProgram;
+
         public override long OpenAgain(FileAccess asked, out OpenedFile? another)
         {
             another = null;
+            if (IsProgram && asked != FileAccess.Read)
+            {
+                return Error(LinuxErrno.BusyProgram);
+            }
+
             long result = (asked & FileAccess.Write) != 0 ? FindToChange() : 0;
             if (result != 0)
             {
