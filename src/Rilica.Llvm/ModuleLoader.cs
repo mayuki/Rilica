@@ -77,7 +77,7 @@ public static class ModuleLoader
     /// <param name="assembly">What is to become of the assembly in the module; null: it stays as it is.</param>
     public static unsafe Module Load(ReadOnlySpan<byte> data, string name, AssemblyOptions? assembly = null)
     {
-        var context = LLVMContextRef.Create();
+        var context = LlvmLibrary.CreateContext();
         using var diagnostics = new Diagnostics(context);
         try
         {
@@ -169,7 +169,7 @@ public static class ModuleLoader
             allBitcode &= IsBitcode(source.Data.Span);
         }
 
-        var context = LLVMContextRef.Create();
+        var context = LlvmLibrary.CreateContext();
         using var diagnostics = new Diagnostics(context);
         try
         {
