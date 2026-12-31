@@ -15,10 +15,10 @@ namespace Rilica.Compiler;
 internal sealed partial class ModuleCompiler
 {
     /// <summary>
-    /// How much is tried to make them small, of 0 to 11. The highest makes them 7% smaller, and takes 1.2 s of every compilation for it
-    /// where this takes 0.05.
+    /// How much is tried to make them small, of 0 to 11. The highest makes them 8% smaller, and takes 1.5 s of every compilation for it
+    /// where this takes 0.02.
     /// </summary>
-    private const int CompressionQuality = 9;
+    private const int CompressionQuality = 5;
 
     private TypeReferenceHandle CarriedAssembliesType => Writer.GetTypeReference(_runtime, "Rilica.Runtime", "CarriedAssemblies");
 

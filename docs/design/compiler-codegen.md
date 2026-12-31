@@ -663,10 +663,10 @@ JIT would otherwise hoist out of the loop, causing an infinite spin. `Ops.Pause`
 (`Volatile.ReadBarrier`), which is a no-op on x64 and `dmb ishld` on Arm64.
 
 Loops containing only a C compiler barrier (`__asm__("" ::: "memory")`, or a hint lowered to no-op) also emit
-`Volatile.ReadBarrier`, but only when multiple threads can call the program: `--address-model host` with static state
-(`ModuleCompiler.KeepsCompilerBarriers`). Elsewhere they are no-ops — a kernel has thousands of them and uses volatile
-loads for cross-thread reads, which the JIT preserves. Empty assembly templates without a `"memory"` clobber (used only
-to hide a value from the optimizer) are no-ops everywhere.
+`Volatile.ReadBarrier`, but only when multiple threads can run the program: `--address-model host` with static state,
+and programs that an application can run (`ModuleCompiler.KeepsCompilerBarriers`). Elsewhere they are no-ops — a kernel
+has thousands of them and uses volatile loads for cross-thread reads, which the JIT preserves. Empty assembly templates
+without a `"memory"` clobber (used only to hide a value from the optimizer) are no-ops everywhere.
 
 On macOS, running child processes while a thread spins in such a loop can hang indefinitely due to a .NET runtime bug
 ([dotnet/runtime#134669](https://github.com/dotnet/runtime/issues/134669)) that also affects C# spin loops: the signal
