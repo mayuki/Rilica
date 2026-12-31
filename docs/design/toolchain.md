@@ -263,12 +263,12 @@ For `-shared -o libfoo.so.1.2`, `LibraryOutput` writes the assembly under that n
 
 `eng/package/pack.sh` makes [a tool with one package per
 system](https://learn.microsoft.com/dotnet/core/tools/rid-specific-tools): `Rilica`, which only names the others, and
-`Rilica.linux-x64` (62 MB), which contains:
+`Rilica.linux-x64` (64 MB) and `Rilica.win-x64` (39 MB), which contain:
 
 | Files | Size in the package | Purpose |
 |---|---|---|
-| `rilica` | 6 MB | The CLI, compiled by Native AOT: linking a small program takes 0.1 s instead of 1 s, and a build links often |
-| `libLLVM.so`, `libLLVMSharp.so` | 54 MB | Read the bitcode |
+| `rilica` (`rilica.exe`) | 8 MB | The CLI, compiled by Native AOT: linking a small program takes 0.1 s instead of 1 s, and a build links often |
+| `libLLVM.so`, `libLLVMSharp.so` (`LLVM-C.dll`, `libLLVMSharp.dll`) | 54 MB (29 MB) | Read the bitcode |
 | `Rilica.Runtime.dll`, `Rilica.LinuxSyscalls.dll`, `Rilica.Wasi.dll` | 0.3 MB | Merged into or embedded in the assemblies that `rilica` writes. With `--hosted`, copied beside them |
 | `sysroot/aarch64-linux-musl` | 1.4 MB | The musl sysroot with an [index](../usage.md#archive-indexes) of `libc.a` |
 | `LICENSE`, `THIRD-PARTY-NOTICES.md`, `licenses` | | |
@@ -279,6 +279,8 @@ system](https://learn.microsoft.com/dotnet/core/tools/rid-specific-tools): `Rili
   [and newer ones](https://learn.microsoft.com/dotnet/core/deploying/native-aot/#publish-native-aot-using-the-cli).
   `libLLVM.so` from NuGet needs glibc 2.38, so `rilica` itself must not need a newer one. `eng/package/check.sh` checks
   this.
+- **The Windows package is made on Windows,** because Native AOT cannot compile for another system. It takes the sysroot
+  of the Linux package (`pack.sh --sysroot`), which contains nothing that depends on the system.
 - **No package for other systems:** build `rilica` from the repository there. There is no package for all systems
   either, because it would have to contain libLLVM for each of them.
 - **Ordinary builds are unaffected:** the project sets the properties of the package only with `-p:RilicaTool=true`,

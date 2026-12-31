@@ -40,12 +40,13 @@ THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ## What the NuGet tool contains
 
-The package `Rilica.linux-x64` ([eng/package](eng/package/pack.sh)) also contains the following as machine code. The
-license files are in the directory `licenses` beside the tool, and that of musl is
+The packages `Rilica.linux-x64` and `Rilica.win-x64` ([eng/package](eng/package/pack.sh)) also contain the following as
+machine code. The license files are in the directory `licenses` beside the tool, and that of musl is
 `sysroot/aarch64-linux-musl/COPYRIGHT`.
 
-- **LLVM** (`libLLVM.so`): Apache License 2.0 with LLVM exceptions, `licenses/libLLVM`.
-- **LLVMSharp** (`libLLVMSharp.so`, and compiled into `rilica`): MIT License, `licenses/libLLVMSharp`.
+- **LLVM** (`libLLVM.so`, `LLVM-C.dll`): Apache License 2.0 with LLVM exceptions, `licenses/libLLVM`.
+- **LLVMSharp** (`libLLVMSharp.so`, `libLLVMSharp.dll`, and compiled into `rilica`): MIT License,
+  `licenses/libLLVMSharp`.
 - **.NET's runtime and libraries**, `Microsoft.Extensions.Logging`, and `System.CommandLine` (compiled into `rilica`):
   the MIT License below. Their own third-party notices are in `licenses/dotnet`.
 

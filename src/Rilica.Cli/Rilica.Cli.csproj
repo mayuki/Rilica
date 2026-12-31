@@ -8,7 +8,7 @@
     <PackAsTool>true</PackAsTool>
     <PackageId>Rilica</PackageId>
     <ToolCommandName>rilica</ToolCommandName>
-    <ToolPackageRuntimeIdentifiers>linux-x64</ToolPackageRuntimeIdentifiers>
+    <ToolPackageRuntimeIdentifiers>linux-x64;win-x64</ToolPackageRuntimeIdentifiers>
     <RuntimeIdentifiers>$(ToolPackageRuntimeIdentifiers)</RuntimeIdentifiers>
     <Description>Compiles LLVM IR to .NET assemblies: programs and libraries of C and other languages of LLVM, built by clang, run on .NET without native code.</Description>
     <Authors>Mayuki Sawatari</Authors>
@@ -95,7 +95,7 @@
   <Target Name="AddLicenses" BeforeTargets="ComputeResolvedFilesToPublishList" Condition="'$(RilicaTool)' == 'true' and '$(RuntimeIdentifier)' != ''">
     <ItemGroup>
       <LicensedPackage Include="@(ResolvedILCompilerPack->'%(PackageDirectory)')" Part="dotnet" />
-      <LicensedPackage Include="@(NativeCopyLocalItems->'%(RootDir)%(Directory)../../..')" Part="%(Filename)" />
+      <LicensedPackage Include="@(NativeCopyLocalItems->'%(RootDir)%(Directory)../../..')" Part="$([System.String]::Copy('%(NuGetPackageId)').Split('.')[0])" />
       <LicenseFile Include="%(LicensedPackage.Identity)/LICENSE.*;%(LicensedPackage.Identity)/NOTICE.*;%(LicensedPackage.Identity)/THIRD-PARTY-NOTICES.*" Part="%(LicensedPackage.Part)" />
       <ResolvedFileToPublish Include="@(LicenseFile)" RelativePath="licenses/%(LicenseFile.Part)/%(Filename)%(Extension)" CopyToPublishDirectory="PreserveNewest" />
     </ItemGroup>

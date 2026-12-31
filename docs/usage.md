@@ -16,10 +16,13 @@ internals, see [design.md](design.md); for supported features and limitations, s
 The tool contains the musl sysroot (without libc++), so it works without the repository. It is not on nuget.org:
 `eng/package/pack.sh` writes its packages to `artifacts/packages`.
 
-- **Systems:** x64 Linux with glibc 2.38 or later, such as Ubuntu 24.04 and Debian 13. Ubuntu 22.04, Debian 12, and
-  Alpine cannot run it.
-- **Required software:** clang 18 to 22, the .NET 10 SDK or later (the runtime is enough to run the compiled programs),
-  and one of these for LLVM:
+- **Systems:**
+  - x64 Linux with glibc 2.38 or later, such as Ubuntu 24.04 and Debian 13. Ubuntu 22.04, Debian 12, and Alpine cannot
+    run it.
+  - x64 Windows, without the commands that [build existing projects](#building-existing-c-projects). Instead,
+    [compile with clang](#compiling-to-bitcode), and link with `rilica compile` or `rilica library`.
+- **Required software:** clang 18 to 22 and the .NET 10 SDK or later (the runtime is enough to run the compiled
+  programs). On Linux also one of these for LLVM:
   - Ubuntu 24.04 and Debian 13: `apt-get install libz3-4 libxml2 libedit2`.
   - Systems with `libxml2.so.16` instead of `libxml2.so.2`, such as Ubuntu 26.04: `apt-get install libllvm22`. The tool
     uses the system's LLVM 22 whenever it is installed.
@@ -29,6 +32,9 @@ eng/package/pack.sh
 dotnet tool install Rilica --source artifacts/packages --tool-path "$HOME/rilica"
 export PATH="$HOME/rilica:$PATH"
 ```
+
+On Windows, `pack.sh` runs in Git Bash and needs Visual Studio's C++ tools for Native AOT. The rest is for PowerShell,
+with `$env:PATH = "$HOME\rilica;$env:PATH"` as the last line. In Git Bash the command is `rilica.cmd`.
 
 ### Building the sysroot in the repository
 
@@ -45,7 +51,8 @@ eng/libcxx/build.sh
 
 ### Compiling to bitcode
 
-Compile source files to LLVM bitcode for `aarch64-unknown-linux-musl`:
+Compile source files to LLVM bitcode for `aarch64-unknown-linux-musl`. (In PowerShell, begin with
+`$MUSL = rilica sysroot`, and end a line that goes on with a backtick instead of `\`.)
 
 ```sh
 MUSL=artifacts/musl-sysroot/aarch64    # with the .NET tool: MUSL="$(rilica sysroot)"
@@ -71,6 +78,8 @@ rilica compile app.bc "$MUSL/lib/crt1.o" "$MUSL/lib/libc++.a" "$MUSL/lib/libc++a
 ```
 
 ## Building existing C projects
+
+These commands need Linux, for example in WSL on Windows:
 
 | Build system | Commands |
 |---|---|
@@ -989,9 +998,9 @@ rilica env make libz.a
 rilica library libz.a --header zlib.h -o Zlib.dll
 ```
 
-`rilica env` needs Linux. On Windows and macOS, `rilica library` ([built in the repository](../README.md#building))
-takes a `libz.a` that was built on Linux, or the files that clang compiles there, as in
-[samples/ZlibFromCSharp](../samples/ZlibFromCSharp).
+`rilica env` needs Linux. On Windows and macOS, `rilica library` takes a `libz.a` that was built on Linux, or the files
+that clang compiles there, as in [samples/ZlibFromCSharp](../samples/ZlibFromCSharp). On macOS, `rilica` has to be
+[built in the repository](../README.md#building).
 
 If a Makefile builds the library ([Shared libraries](#shared-libraries)), name the headers in
 [`rilica.json`](#settings-for-an-output-rilicajson):
