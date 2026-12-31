@@ -251,6 +251,8 @@ reference. The `.dll` needs no other files of Rilica. C# calls its functions as 
   (`-fvisibility=hidden`), or `local` in the version script (`--version-script`). Functions of an archive (`.a`) are
   public only if it is linked with `--whole-archive`. Functions in assembly files (`.S`) and names that C# cannot write
   are left out. To choose them yourself, use [`--rilica-export`](#rilica-ldlld).
+- **Types:** name the library's headers to get the types and structures of C in the assembly, too
+  ([Types from C headers](#types-from-c-headers)). Without them, pointers are `void*`.
 - **Projects that use Autoconf need `--host`**, unlike zlib, whose `configure` is its own:
   `rilica env ./configure --host=aarch64-unknown-linux-musl`. Without it, `configure` takes the host's processor for the
   target. Libtool writes the `.dll` to `.libs` in the directory of the library.
@@ -289,15 +291,17 @@ The names in `targets` are the paths of the outputs (the files after `-o`, not t
 If `make -C src` links with `-o app`, the name is `src/app`. With libtool, it is `lib/.libs/libexpat.so.1.10.2`. A name
 that matches no output has no effect. `RILICA_VERBOSE=1` shows whether an output has settings.
 
+All paths in the file are relative to `rilica.json`.
+
 | Item | Effect |
 |---|---|
-| `copyTo` | After the link, copy the assembly to this path (relative to `rilica.json`, ending in `.dll`) |
+| `copyTo` | After the link, copy the assembly to this path, which ends in `.dll` |
 | `assemblyName` | As `--rilica-assembly-name` of [`rilica ld.lld`](#rilica-ldlld). Only for libraries |
 | `exports` | As `--rilica-export`, a list. Only for libraries |
-| `headers` | Give the public functions the [types of these headers](#types-from-c-headers). A list of paths relative to `rilica.json`. Only for libraries |
-| `headerFlags` | Options for the clang that reads the headers, a list: `["-DNAME", "-Iinclude"]`. Paths in them are relative to `rilica.json` |
-| `types` | A [type description](#rilica-types) to use instead of `headers` |
-| `untyped` | With `headers` or `types`: functions that keep the types of the program, a list |
+| `headers` | Give the public functions the [types of these headers](#types-from-c-headers), a list. Only for libraries |
+| `headerFlags` | Options for the clang that reads the headers, a list: `["-DNAME", "-Iinclude"]`. Only for libraries |
+| `types` | A [type description](#rilica-types) to use instead of `headers`. Only for libraries |
+| `untyped` | With `headers` or `types`: functions that keep the types of the program, a list. Only for libraries |
 | `namespace` | As `--rilica-namespace` |
 | `lto` | `true` or `false`. As `--rilica-lto` |
 | `debug` | `"embedded"` (or `true`), `"portable"`, or `"none"` (or `false`). As `--rilica-debug`. Also needs `-g` in `CFLAGS` |
@@ -877,14 +881,16 @@ constraints.
 
 ## Calling libraries from C#
 
-`rilica library` turns a C library (`.a` archives or objects) into one DLL and makes the functions you name public:
+`rilica library` turns a C library (`.a` archives or objects) into one DLL. Its header says which functions become
+public and which types they have, or you name the functions yourself:
 
 ```sh
 clang --target=aarch64-unknown-linux-musl --sysroot="$(rilica sysroot)" -flto=full -O2 -c compress.c
 llvm-ar rcs libcompress.a compress.o
 
-rilica library libcompress.a --list                          # the functions that can be made public
-rilica library libcompress.a --export compress -o Library.dll
+rilica library libcompress.a --header compress.h -o Library.dll   # all functions of the header, with its types
+rilica library libcompress.a --export compress -o Library.dll     # or only the named functions, without C types
+rilica library libcompress.a --list                               # the functions that can be named
 ```
 
 It links `crt1-reactor.o` and `libc.a` from the [sysroot](#where-the-sysroot-is-found) and sets the options for a
@@ -900,7 +906,17 @@ rilica compile lib.bc "$MUSL/lib/crt1-reactor.o" "$MUSL/lib/libc.a" \
     --reference Rilica.LinuxSyscalls.dll --static-link -o Library.dll
 ```
 
-Exports appear as static methods on `Library.Exports` and take `void*` pointers directly, so buffers are not copied:
+Exports appear as static methods on `Library.Exports` and take pointers directly, so buffers are not copied. The project
+needs a reference to the `.dll` and `AllowUnsafeBlocks`:
+
+```xml
+<PropertyGroup>
+  <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+</PropertyGroup>
+<ItemGroup>
+  <Reference Include="path/to/Library.dll" />
+</ItemGroup>
+```
 
 ```csharp
 static unsafe long Compress(ReadOnlySpan<byte> input, Span<byte> output)
@@ -912,8 +928,8 @@ static unsafe long Compress(ReadOnlySpan<byte> input, Span<byte> output)
 }
 ```
 
-- **Types:** `--header compress.h` gives the functions the [types of C](#types-from-c-headers). Without it, they have
-  [these](#types-of-exported-functions).
+- **Types:** with `--header`, the functions have the [types of C](#types-from-c-headers), and without it
+  [these](#types-of-exported-functions), as in the example above.
 - **Text:** a library that converts UTF-8 needs [`setlocale`](#text-that-is-not-ascii).
 - **Initialization:** `--start` makes the first call run `_initialize` automatically.
 - **Freestanding libraries** (no libc): `rilica compile sum.bc --export sum --address-model host -o Sum.dll`.
@@ -959,28 +975,43 @@ int code = libcurl.Exports.curl_easy_setopt(handle, 10002, arguments);
 
 ### Types from C headers
 
-Name the headers of the library, and its functions get the types that the headers declare. `rilica library` then makes
-all functions public that the headers declare and the library defines:
+Name the headers of the library, and its functions get the types that the headers declare. `rilica library` makes all
+functions public that the headers declare and the library defines, unless you name some with `--export`:
 
 ```sh
 rilica library libz.a --header zlib.h -o Zlib.dll
 ```
 
 If a Makefile builds the library ([Shared libraries](#shared-libraries)), name the headers in
-[`rilica.json`](#settings-for-an-output-rilicajson), or pass `LDFLAGS=-Wl,--rilica-header=zlib.h` to `make`:
+[`rilica.json`](#settings-for-an-output-rilicajson):
 
 ```json
 { "targets": { "libz.so.1.3.1": { "namespace": "Zlib", "headers": ["zlib.h"] } } }
 ```
 
-C# uses the names and types of C:
+Write `rilica.json` before the first `make`, or delete `libz.so.1.3.1` first: `make` does not know this file. If the
+build links only one shared library, `rilica env make libz.so.1.3.1 LDFLAGS=-Wl,--rilica-header=zlib.h` works without
+the file. The namespace is then the name of the assembly, `libz`.
+
+C# uses the names and types of C ([project settings](#calling-libraries-from-c)):
 
 ```csharp
 using Zlib;
 using static Zlib.Exports;
 
-z_stream stream = new() { next_in = from, avail_in = length, next_out = to, avail_out = capacity };
-int error = deflateInit_(&stream, 9, zlibVersion(), sizeof(z_stream));
+static unsafe int Compress(ReadOnlySpan<byte> input, Span<byte> output)
+{
+    fixed (byte* from = input, to = output)
+    {
+        z_stream stream = new()
+        {
+            next_in = from, avail_in = (uint)input.Length,
+            next_out = to, avail_out = (uint)output.Length,
+        };
+        int error = deflateInit_(&stream, 9, zlibVersion(), sizeof(z_stream));
+        ...
+    }
+}
 ```
 
 | C | C# |
@@ -991,35 +1022,36 @@ int error = deflateInit_(&stream, 9, zlibVersion(), sizeof(z_stream));
 | `bool`, `float`, `double` | `bool`, `float`, `double` |
 | Pointers, and arrays as parameters | A pointer to the type: `z_stream*`, `byte**` |
 | Function pointers | `void*` ([Callbacks](#callbacks-and-function-pointers)) |
-| `struct`, `union`, `enum` | A type of the same name in the library's namespace |
+| `struct`, `union`, `enum` | A type in the library's namespace, named after its typedef, or its tag if it has none |
 | An array in a structure | A structure that C# can index: `s.name[3]` |
 | Enumerators without a type | Constants of the class `Constants` |
 | `...` (variable arguments) | `void* arguments`, an [area](#types-of-exported-functions) as without headers |
 | `va_list` as a parameter | `void*` to a `va_list`, which only C can fill |
 | A variable that is exported | A method that returns a pointer to it |
 
-- **What is in the assembly:** the link also writes the types to `NAME.types.json` beside the `.dll`, with everything
-  that has no C# type (`skipped` functions and `omitted` fields). The next link replaces the file. To change a type,
-  copy the file to another name, edit it, and use it as `--types` (`"types"` in `rilica.json`) instead of the headers.
+- **The headers are not read with the options of the build.** Repeat those that change the declarations with
+  `--header-flag` (`"headerFlags"`): `-D` and `-I`, and also `-fsigned-char`, `-fshort-enums`, `-fpack-struct`, and
+  `-fshort-wchar`.
+- **A header that does not match is an error** if it declares another number of parameters, or a parameter, a result, or
+  a variable of another size or kind (pointer, integer, or floating point). Differences in the fields of a structure and
+  in signs [cannot be found](design/typed-exports.md#the-comparison-with-the-program).
+- **A header that declares none of the public functions is an error too.** Therefore, pass header options to `make`, not
+  to `configure`, which links test libraries. If a build links several shared libraries, use `rilica.json`: `LDFLAGS`
+  would give all of them the same headers.
 - **Some functions keep the types of the [table above](#types-of-exported-functions):** those that the headers do not
   declare, those with a type such as `long double`, and those that take or return a structure by value (a later version
   of Rilica will change the signatures of these). `-v` (`RILICA_VERBOSE=1` in a build) lists all of them. `--untyped`
   (`"untyped"`) adds others.
-- **The headers are not read with the options of the build.** Repeat those that change the declarations with
-  `--header-flag` (`"headerFlags"`): `-D` and `-I`, and also `-fsigned-char`, `-fshort-enums`, `-fpack-struct`, and
-  `-fshort-wchar`.
-- **A header that does not match is an error** if a function has another number of parameters, or one of another size.
-  Differences in the fields of a structure and in signs
-  [cannot be found](design/typed-exports.md#the-comparison-with-the-program).
 - **Some fields are missing:** bit-fields, arrays without a length, and types that C# does not have
   ([list](design/typed-exports.md#what-has-no-description)). They are zero if C# creates the structure.
+- **`NAME.types.json`** is written beside the `.dll`. It contains the types, and the functions (`skipped`) and fields
+  (`omitted`) that have no C# type. The next link replaces the file. To change a type, copy the file to another name,
+  edit it, and use it as `--types` (`"types"`) instead of the headers.
 - **Arrays of pointers** in a structure need a cast, because C# cannot index them: `((byte**)&s.names)[i]`.
 - **Structures aligned to more than 8 bytes** (`_Alignas(64)`) need memory from `NativeMemory.AlignedAlloc`: .NET does
   not guarantee more than 8 bytes for its arrays and local variables.
 - **If the namespace is the name of a type** (`cJSON`), C# takes `cJSON` for the namespace. Choose another one with
   `--namespace` (`"namespace"`).
-- **Pass header options to `make`, not to `configure`:** the test libraries that `configure` links have none of the
-  header's functions, which is an error.
 - **Preprocessor macros** of the headers are not in the assembly yet.
 
 ### Callbacks and function pointers
@@ -1227,7 +1259,7 @@ code. Name at least one function or a header, or use `--list`.
 | `--export-pattern GLOB` | Make every function public that `--list` prints and that matches (`*`, `?`, `[a-z]`; repeatable). |
 | `--header FILE` | Give the public functions the [types that they have in this header](#types-from-c-headers) (repeatable). Without an `--export` option, make all functions public that the headers declare and the inputs define. |
 | `--header-flag=FLAG` | An option for the clang that reads the headers, such as `-DNAME` or `-Iinclude` (repeatable). |
-| `--types FILE` | A [type description](#rilica-types) to use instead of `--header`. |
+| `--types FILE` | A [type description](#rilica-types) to use instead of `--header`. It selects functions in the same way. |
 | `--untyped FUNCTION` | With `--header` or `--types`: leave this function the types of the program (repeatable). |
 | `--clang PATH` | The clang that reads the headers ([default](#environment-variables)). |
 | `--list` | Print the functions that the inputs define for other files, and write nothing. `-v` adds the file of each function. |
@@ -1273,7 +1305,8 @@ rilica types include/foo.h -o foo.types.json -- -Iinclude -DFOO_WIDE=1
   sysroot are system headers. If a library is installed there, name each of its headers.
 - **Types** that these files declare are all described, and types of other libraries and of the C library if the others
   need them (`struct timeval`).
-- **What has no C# type** is in the items `skipped` and `omitted` of the description, with the reason.
+- **Functions and fields that have no C# type** are in the items `skipped` and `omitted` of the description, with the
+  reason. Only `-v` names the variables that have none.
 
 ### `rilica ld.lld`
 

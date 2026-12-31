@@ -84,8 +84,8 @@ error.
 have been written by hand and a mistake would otherwise appear as a `TypeLoadException` in the user's program. Unknown
 items are errors. So are unknown type names, names that C cannot have, fields outside their structure, a size that is
 not a multiple of the alignment, enumerators outside the range of their type, structures that contain themselves, and
-arrays without elements (omit such a field: the runtime does not load an `InlineArray` of length 0). Fields have to
-end within the first 128 MiB (minus 8 bytes) of a structure, because the runtime does not load others.
+arrays without elements (omit such a field: the runtime does not load an `InlineArray` of length 0). Fields have to end
+within the first 128 MiB (minus 8 bytes) of a structure, because the runtime does not load others.
 
 ## Reading the headers
 
@@ -104,11 +104,13 @@ Rilica contains no C parser and does not use libclang: the types come from clang
 4. **Further syntax trees** are only needed if an answer leads to types that were not known before, such as
    `struct timeval` of the C library or a structure without a name. They ask until nothing new appears.
 
-- **The clang is that of the build:** the scripts of [the toolchain
-  directory](toolchain.md#the-directory-of-a-toolchain) pass its path to the linker (`--rilica-clang`).
+- **In a build, the clang is the one that compiles:** the scripts of [the toolchain
+  directory](toolchain.md#the-directory-of-a-toolchain) pass its path to `rilica ld.lld` (`--rilica-clang`). The other
+  commands use the one that `ClangLocator` finds.
 - **The options of the build are not used.** clang does not pass them on to the linker, and the ones that a build
-  system repeats at the link differ from project to project. The user names those that matter (`--header-flag`), and
-  [the comparison](#the-comparison-with-the-program) finds most mistakes.
+  system repeats at the link differ from project to project. The user names those that matter (`--header-flag`).
+  [The comparison](#the-comparison-with-the-program) finds mistakes that change the number or the size of parameters,
+  but not those that only change the fields of a structure.
 - **Names are undefined before they are used in a question** (`#undef`), because they are names after preprocessing.
   musl, for example, has a field `sa_handler` and a macro of the same name. The same goes for the words of C in the
   questions, such as `char`.
@@ -162,21 +164,14 @@ A variable of such a type is not in the description at all. Only `-v` names it, 
 Structures, unions, and enumerations are defined directly in the library's namespace under their C names
 (`Zlib.z_stream`), so `using Zlib;` is enough to write them as in C.
 
-| C | C# |
-|---|---|
-| `char`, `unsigned char` | `byte` (a plain `char` is unsigned on AArch64) |
-| `signed char`, `short`, `int`, `long` | `sbyte`, `short`, `int`, `long` |
-| Unsigned integers | `ushort`, `uint`, `ulong`. `size_t` is `ulong` and not `nuint`: the compiled code always reads 64 bits |
-| `float`, `double` | `float`, `double` |
-| `_Bool` | `bool` |
-| Pointers | Pointers to the type |
-| Function pointers | `void*` |
-| Structures and unions | A structure with the same size, fields, and offsets |
-| A type without definition | An empty structure, so that C# distinguishes pointers to different types |
-| Enumerations | An `enum` with the same members and the integer type that the description gives |
-| Arrays in structures and behind pointers, `T[N]` | `InlineArray<N>_<element>`, a structure with `[InlineArray(N)]`. A pointer to an array whose elements have no size, or that is larger than 128 MiB, is `void*` |
-| Constants | `const` fields of the class `Constants` |
+[The usage guide](../usage.md#types-from-c-headers) lists which C# type each C type becomes. These have a reason that
+the guide does not give:
 
+- **`size_t` is `ulong`**, not `nuint`: the compiled code always reads 64 bits.
+- **A plain `char` is `byte`**, because it is unsigned on AArch64.
+- **A type without a definition is an empty structure**, so that C# distinguishes pointers to different types.
+- **`T[N]` in structures and behind pointers is `InlineArray<N>_<element>`**, a structure with `[InlineArray(N)]`. A
+  pointer to an array whose elements have no size, or that is larger than 128 MiB, is `void*`.
 - **Structures have an explicit layout** with the size that the description gives. The runtime does not compute any
   layout, because nothing guarantees that it follows C's rules for `packed`, `aligned`, and bit-fields. The packing
   size is the alignment in C, at most 128: with the default, the runtime would round a packed structure of 9 bytes up

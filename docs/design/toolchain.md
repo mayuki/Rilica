@@ -138,7 +138,9 @@ what it writes. Such a file inside another archive is an error: the link would t
 those that nothing refers to.
 
 `--rilica-*` options are Rilica's own ([usage](../usage.md#rilica-ldlld)). A build passes them through clang with
-`-Wl,`.
+`-Wl,`. A program ignores `--rilica-header` and the options that belong to it, because `LDFLAGS` reaches all links of a
+build, and these options only add types. `--rilica-export` is an error for a program: whoever names public functions
+wants a library.
 
 ## Start files and libraries
 
@@ -250,9 +252,8 @@ For `-shared -o libfoo.so.1.2`, `LibraryOutput` writes the assembly under that n
 - **Every link checks the whole file.** An unknown item, a wrong type, or two outputs with the same `copyTo` then stops
   the build at the first link. A wrong path in `targets` cannot be found this way, because a link knows only its own
   output.
-- **A program ignores header options on the command line** (`--rilica-header` and those that belong to it), because
-  `LDFLAGS` reaches all links of a build. `headers` in `rilica.json` is an error for a program, because the file names
-  the output.
+- **`headers` for a program is an error**, unlike [on the command line](#arguments-of-the-linker), because the file
+  names the output.
 - **`copyTo` replaces any file**, unlike the outputs beside a program, because the user named the path. Only an input of
   the link and a type description that no link made are errors. A failed link leaves the previous copy, just as a failed
   build leaves installed files. All files are first copied under temporary names and then renamed, so that a full disk
