@@ -12,7 +12,7 @@ public sealed class MountedFileTests(MountedFileTests.CallsProgram calls) : ICla
 {
     public sealed class CallsProgram : IDisposable
     {
-        private readonly CompiledProgram _compiled = LinuxProgram.BuildHosted(ReadResource("FileCalls.c"), "-w", "-D_GNU_SOURCE");
+        private readonly CompiledProgram _compiled = Build("FileCalls.c");
 
         public HostedProgram Program => LinuxProgram.HostedIn(_compiled);
 
@@ -21,7 +21,11 @@ public sealed class MountedFileTests(MountedFileTests.CallsProgram calls) : ICla
 
     private static CancellationToken Cancellation => TestContext.Current.CancellationToken;
 
-    private static string ReadResource(string name)
+    /// <summary>Compiles a program that tells what the calls on files answer.</summary>
+    internal static CompiledProgram Build(string name) => LinuxProgram.BuildHosted(
+        ReadResource(name).Replace("#include \"FileCalls.h\"", ReadResource("FileCalls.h")), "-w", "-D_GNU_SOURCE");
+
+    internal static string ReadResource(string name)
     {
         using var reader = new StreamReader(typeof(MountedFileTests).Assembly.GetManifestResourceStream(name)!);
         return reader.ReadToEnd().ReplaceLineEndings("\n");
@@ -64,6 +68,26 @@ public sealed class MountedFileTests(MountedFileTests.CallsProgram calls) : ICla
         finally
         {
             Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task AnOverlayAnswersAsOneFileSystem() =>
+        AssertAnswers(await RunAsync("/work", ("/work", new OverlayFileSystem(new MemoryFileSystem(), new MemoryFileSystem()))));
+
+    [Fact]
+    public async Task AnOverlayOfDirectoriesAnswersAsOneFileSystem()
+    {
+        Assert.SkipUnless(OperatingSystem.IsLinux(), "Other systems do not answer all of the calls as Linux does.");
+        var directory = Directory.CreateTempSubdirectory("rilica-mounted-");
+        try
+        {
+            var (upper, lower) = (directory.CreateSubdirectory("upper"), directory.CreateSubdirectory("lower"));
+            AssertAnswers(await RunAsync("/work", ("/work", new OverlayFileSystem(new DirectoryFileSystem(upper.FullName), new DirectoryFileSystem(lower.FullName)))));
+        }
+        finally
+        {
+            directory.Delete(recursive: true);
         }
     }
 

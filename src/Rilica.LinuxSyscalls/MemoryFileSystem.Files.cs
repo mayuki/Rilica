@@ -373,7 +373,11 @@ public sealed unsafe partial class MemoryFileSystem
 
         public override object Identity => _node;
 
-        public override OpenedFile OpenAgain() => new Opened(_files, _node);
+        public override long OpenAgain(FileAccess access, out OpenedFile? another)
+        {
+            another = new Opened(_files, _node);
+            return 0;
+        }
 
         public override void Dispose()
         {

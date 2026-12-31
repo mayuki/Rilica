@@ -590,6 +590,8 @@ internal static class DescriptorPrograms
 
                 int f = open("watched/one", O_WRONLY | O_CREAT, 0600);
                 CHECK(f >= 0 && write(f, "text", 4) == 4 && close(f) == 0 && polled(w, POLLIN, 10000) == POLLIN && ioctl(w, FIONREAD, &count) == 0 && count >= 32);
+                /* (a process that another test is just starting has the file open too until it is another program, and the word of its end comes only then) */
+                for (int i = 0; i < 10000 && count < 64; i++) { usleep(1000); ioctl(w, FIONREAD, &count); }
                 FAILS(read(w, small, 4), EINVAL);
                 CHECK(rename("watched/one", "watched/two") == 0 && unlink("watched/two") == 0);
                 CHECK(!strcmp(come(w), "100:one 8:one 40:one 80:two 200:two "));

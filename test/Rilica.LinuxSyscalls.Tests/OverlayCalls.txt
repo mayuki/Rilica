@@ -1,0 +1,312 @@
+-- files
+of the first
+a file covers a directory
+of the second
+in the second
+of the second
+deep leaf
+access("under/x", F_OK): ENOENT
+access("covered/x", F_OK): ENOTDIR
+.: ./4 ../4 again/4 append/8 bare/4 both/4 covered/8 dated/4 empty/8 file/8 full/4 gone/8 large/8 link/10 locked/8 lost/10 moves/4 one/8 only/8 onto/4 read/8 short/8 tree/4 two/8 under/4
+both: ./4 ../4 first/8 same/8 second/8 x/8
+under: ./4 ../4 new/8
+file: 100664 1 links, size 12
+read: 100440 1 links, size 4
+one: 100644 2 links, size 12
+link: 120777 1 links, size 14
+both: 40755 1 links, size 0
+tree/deep: 40750 1 links, size 0
+bare: 40700 2 links, size 0
+changed("file") = 1100000000
+fstat(r, &before) = 0
+read(r, b, 3) = 3
+of 
+w >= 0 = 1
+changed("file") = 1100000000
+number("file") == n = 1
+fstat(w, &after) = 0
+before.st_ino == after.st_ino && before.st_dev == after.st_dev && before.st_mode == after.st_mode = 1
+after.st_mtim.tv_nsec = 500
+pwrite(w, "OF", 2, 0) = 2
+pread(r, b, 12, 0) = 12
+OF the first
+read(r, b, 100) = 9
+fchmod(r, 0600) = 0
+file: 100600 1 links, size 12
+ftruncate(w, 4) = 0
+fstat(r, &after) = 0
+after.st_size = 4
+after.st_ino == n = 1
+close(w) = 0
+close(r) = 0
+OF t
+put("tree/deep/new", "new") = 0
+number("tree/deep") == d = 1
+number("tree") == t = 1
+tree/deep: ./4 ../4 leaf/8 new/8
+deep leaf
+tree/deep: 40750 1 links, size 0
+changed("dated") = 1100000000
+close(r) = 0
+rename("dated/link", "dated/moved") = 0
+changed("dated") > 1200000000 = 1
+lstat("dated/moved", &after) = 0
+after.st_mtime = 1100000000
+mkdir("dated/open", 0777) = 0
+dated/open: 40777 2 links, size 0
+close(open("dated/all", O_CREAT | O_WRONLY, 0666)) = 0
+dated/all: 100666 1 links, size 0
+fchmod(r, 0604) = 0
+read: 100604 1 links, size 4
+read(r, b, 4) = 4
+close(r) = 0
+chmod("under/new", 0600) = 0
+under/new: 100600 1 links, size 13
+in the second
+changed("tree/deep/leaf") > 1200000000 = 1
+utime("tree/deep/leaf", &times) = 0
+changed("tree/deep/leaf") = 6
+deep leaf
+write(w, "two", 3) = 3
+close(w) = 0
+one,two
+close(w) = 0
+empty: 100644 1 links, size 0
+truncate("short", 5) = 0
+short
+truncate("no", 5): ENOENT
+truncate("large", 4999999) = 0
+large: 100644 1 links, size 4999999
+pread(r, b, 100, 4999990) = 9
+enrst
+pread(r, &i, 4, 4 * 99999) = 4
+i = 99999
+close(r) = 0
+is("one", "two") = 1
+put("one", "changed") = 0
+of two names
+is("one", "two") = 0
+link("two", "three") = 0
+is("two", "three") = 1
+put("three", "of three") = 0
+of three
+changed
+two: 100644 2 links, size 8
+flock(r, LOCK_EX | LOCK_NB) = 0
+flock(w, LOCK_EX | LOCK_NB): EAGAIN
+close(r) = 0
+flock(w, LOCK_EX | LOCK_NB) = 0
+close(w) = 0
+m[0] = 49
+close(r) = 0
+1
+munmap(m, 4096) = 0
+munmap(p, 4096) = 0
+close(w) = 0
+m
+munmap(m, 4096) = 0
+-- all
+again 40755 
+  old 100644 old
+append 100644 one,two
+bare 40700 
+both 40755 
+  first 100644 m
+  same 100644 of the second
+  second 100644 2
+  x 100644 x
+covered 100644 a file covers a directory
+dated 40755 
+  all 100666 
+  file 100644 in it
+  moved 120777 file
+  open 40777 
+empty 100644 
+file 100600 OF t
+full 40755 
+  x 100644 x
+gone 100644 gone
+large 100644 (large)
+link 120777 tree/deep/leaf
+locked 100644 
+lost 120777 nothing
+moves 40755 
+  x 100644 x
+one 100644 changed
+only 100644 of the second
+onto 40755 
+  old 100644 old
+read 100604 read
+short 100644 short
+three 100644 of three
+tree 40755 
+  deep 40750 
+    leaf 100644 deep leaf
+    new 100644 new
+  leaf 100644 leaf
+two 100644 of three
+under 40755 
+  new 100600 in the second
+-- names
+open("file", O_CREAT | O_EXCL | O_WRONLY, 0644): EEXIST
+mkdir("tree", 0755): EEXIST
+mkdir("file", 0755): EEXIST
+symlink("x", "file"): EEXIST
+link("only", "file"): EEXIST
+unlink("gone") = 0
+gone: ENOENT
+unlink("gone"): ENOENT
+read(r, b, 4) = 4
+gone
+fstat(r, &s) = 0
+s.st_nlink = 1
+close(r) = 0
+access("gone", F_OK): ENOENT
+put("gone", "back") = 0
+back
+unlink("gone") = 0
+gone: ENOENT
+.: ./4 ../4 again/4 append/8 bare/4 both/4 covered/8 dated/4 empty/8 file/8 full/4 large/8 link/10 locked/8 lost/10 moves/4 one/8 only/8 onto/4 read/8 short/8 three/8 tree/4 two/8 under/4
+unlink("tree"): EISDIR
+unlink("bare"): EISDIR
+rmdir("file"): ENOTDIR
+rmdir("full"): ENOTEMPTY
+rmdir("bare") = 0
+bare: ENOENT
+unlink("full/x") = 0
+full: ./4 ../4
+rmdir("full") = 0
+full: ENOENT
+mkdir("full", 0700) = 0
+full: ./4 ../4
+full: 40700 2 links, size 0
+unlink("covered") = 0
+covered: ENOENT
+mkdir("covered", 0755) = 0
+covered: ./4 ../4
+unlink("again/old") = 0
+rmdir("again") = 0
+mkdir("again", 0755) = 0
+put("again/new", "new") = 0
+again: ./4 ../4 new/8
+access("again/old", F_OK): ENOENT
+unlink("link") = 0
+symlink("again/new", "link") = 0
+new
+unlink("lost") = 0
+rename("moves", "moved"): EXDEV
+rename("both", "moved"): EXDEV
+rename("tree/deep", "deep"): EXDEV
+mkdir("made", 0755) = 0
+put("made/x", "x") = 0
+rename("made", "moved") = 0
+moved: ./4 ../4 x/8
+rename("moved", "full") = 0
+full: ./4 ../4 x/8
+rename("full", "tree"): ENOTEMPTY
+rename("full", "tree/deep"): ENOTEMPTY
+unlink("onto/old") = 0
+rename("full", "onto") = 0
+onto: ./4 ../4 x/8
+full: ENOENT
+access("onto/old", F_OK): ENOENT
+rename("onto", "file"): ENOTDIR
+rename("moves", "file"): ENOTDIR
+rename("moves", "moves/x"): EINVAL
+rename("moves", "tree"): EXDEV
+rename("file", "renamed") = 0
+number("renamed") == n = 1
+file: ENOENT
+OF t
+rename("only", "both/same") = 0
+of the second
+only: ENOENT
+rename("both/same", "tree/leaf") = 0
+of the second
+rename("both/x", "both"): ENOTEMPTY
+rename("both/x", "both/first") = 0
+both: ./4 ../4 first/8 second/8
+renameat2(AT_FDCWD, "short", AT_FDCWD, "empty", RENAME_NOREPLACE): EEXIST
+renameat2(AT_FDCWD, "short", AT_FDCWD, "gone", RENAME_NOREPLACE) = 0
+short
+link("read", "tree/read") = 0
+is("read", "tree/read") = 1
+rename("one", "two") = 0
+changed
+rename("lost", "x"): ENOENT
+.: ./4 ../4 again/4 append/8 both/4 covered/4 dated/4 empty/8 gone/8 large/8 link/10 locked/8 moves/4 onto/4 read/8 renamed/8 three/8 tree/4 two/8 under/4
+chdir("both") = 0
+put("here", "here") = 0
+chdir("..") = 0
+both: ./4 ../4 first/8 here/8 second/8
+rename(".", "x"): EBUSY
+-- all
+again 40755 
+  new 100644 new
+append 100644 one,two
+both 40755 
+  first 100644 x
+  here 100644 here
+  second 100644 2
+covered 40755 
+dated 40755 
+  all 100666 
+  file 100644 in it
+  moved 120777 file
+  open 40777 
+empty 100644 
+gone 100644 short
+large 100644 (large)
+link 120777 again/new
+locked 100644 
+moves 40755 
+  x 100644 x
+onto 40755 
+  x 100644 x
+read 100604 read
+renamed 100600 OF t
+three 100644 of three
+tree 40755 
+  deep 40750 
+    leaf 100644 deep leaf
+    new 100644 new
+  leaf 100644 of the second
+  read 100604 read
+two 100644 changed
+under 40755 
+  new 100600 in the second
+-- all
+again 40755 
+  new 100644 new
+append 100644 one,two
+both 40755 
+  first 100644 x
+  here 100644 here
+  second 100644 2
+covered 40755 
+dated 40755 
+  all 100666 
+  file 100644 in it
+  moved 120777 file
+  open 40777 
+empty 100644 
+gone 100644 short
+large 100644 (large)
+link 120777 again/new
+locked 100644 
+moves 40755 
+  x 100644 x
+onto 40755 
+  x 100644 x
+read 100604 read
+renamed 100600 OF t
+three 100644 of three
+tree 40755 
+  deep 40750 
+    leaf 100644 deep leaf
+    new 100644 new
+  leaf 100644 of the second
+  read 100604 read
+two 100644 changed
+under 40755 
+  new 100600 in the second
