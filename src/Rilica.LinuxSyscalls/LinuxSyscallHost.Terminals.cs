@@ -39,6 +39,7 @@ public sealed partial class LinuxSyscallHost
             0x540c or 0x540d => (0, false), // TIOCEXCL, TIOCNXCL
             HostKernel.TakeTerminal or HostKernel.GiveTerminalUp => (0, false), // TIOCSCTTY, TIOCNOTTY
             0x540f or 0x5429 => (sizeof(int), true), // TIOCGPGRP, TIOCGSID
+            0x5424 or 0x80045440 => (sizeof(int), true), // TIOCGETD, TIOCGEXCL
             HostKernel.SetForegroundGroup => (sizeof(int), false), // TIOCSPGRP
             0x5411 or 0x541b => (sizeof(int), true), // TIOCOUTQ, FIONREAD
             0x5413 => (WindowSize, true), // TIOCGWINSZ
@@ -84,8 +85,9 @@ public sealed partial class LinuxSyscallHost
     /// Writes to a terminal that is a standard stream of the process's, which may wait for as long as somebody has it stand still
     /// (Ctrl+S). One buffer after the other: what other threads write comes between them at the most.
     /// </summary>
-    private long WriteToTerminal(SafeFileHandle terminal, ReadOnlySpan<HostKernel.Buffer> buffers)
+    private long WriteToTerminal(StreamDescriptor standard, ReadOnlySpan<HostKernel.Buffer> buffers)
     {
+        var terminal = standard.Impatient ?? standard.Handle!;
         var thread = CurrentSignals;
         using var wait = thread.Enter();
         SystemWait.LookBeforeCall();
@@ -93,7 +95,7 @@ public sealed partial class LinuxSyscallHost
         while (true)
         {
             long result = HostKernel.Write(terminal, buffers);
-            if (result != Error(LinuxErrno.Again))
+            if (result != Error(LinuxErrno.Again) || standard.IsNonBlocking)
             {
                 return result;
             }
@@ -108,10 +110,76 @@ public sealed partial class LinuxSyscallHost
     }
 
     /// <summary>
-    /// How often the program was told of one of the two signals that stop who uses a terminal from the background, once that was
-    /// over: also when the process was stopped by it and has gone on.
+    /// Has the process not end by a signal, until what is returned is disposed, as the program's terminals are closed: with the side that
+    /// makes one, the process that has the other one for its own gets <c>SIGHUP</c>, which natively finds no program any more.
     /// </summary>
-    private int _toldOfTerminal;
+    private TerminalsLeft LeaveTerminals()
+    {
+        bool hasTerminals;
+        lock (_lock)
+        {
+            hasTerminals = IsTheProcess && HostKernel.HasTerminals && _descriptors.Exists(static open => open is SystemDescriptor { Kind: SystemKind.Terminal });
+        }
+
+        if (!hasTerminals)
+        {
+            return default;
+        }
+
+        lock (_signalLock)
+        {
+            HostKernel.Use(SignalSet.HangUp, HostKernel.SignalUse.Ignored, TakeFromOutside);
+        }
+
+        return new(this);
+    }
+
+    /// <summary>The time in which the terminals are closed.</summary>
+    private readonly struct TerminalsLeft(LinuxSyscallHost host) : IDisposable
+    {
+        public void Dispose()
+        {
+            if (host is not null)
+            {
+                lock (host._signalLock)
+                {
+                    host.Arrange(SignalSet.HangUp);
+                }
+            }
+        }
+    }
+
+    /// <summary>
+    /// When a thread was last given one of the two signals that stop who uses a terminal from the background, once that was over: also
+    /// when the process was stopped by it and has gone on. While that lasts it is <see cref="IsBeingTold"/>, and 0 before the first one.
+    /// </summary>
+    private long _toldByCall;
+
+    private const long IsBeingTold = long.MaxValue;
+
+    /// <summary>The terminals that threads use just now. Its own lock.</summary>
+    private readonly List<TerminalUse> _terminalUses = [];
+
+    /// <summary>
+    /// Whether one of the two signals is that of a call which a thread makes just now or has just made, so that the thread itself has the
+    /// program be told of it. It comes more than once for one call where another thread of the process takes it from the system first:
+    /// the system makes the call again then.
+    /// </summary>
+    private bool IsToldByCall(int signal)
+    {
+        // (.NET tells some microseconds later, or some milliseconds where all processors have work)
+        var latest = TimeSpan.FromSeconds(1);
+        long told = Volatile.Read(ref _toldByCall);
+        if (told == IsBeingTold || (told != 0 && Stopwatch.GetElapsedTime(told) < latest))
+        {
+            return true;
+        }
+
+        lock (_terminalUses)
+        {
+            return _terminalUses.Exists(use => use.IsInterruptedBy(signal));
+        }
+    }
 
     /// <summary>
     /// The time in which a thread uses a terminal, which may be one that other processes use now. The system sends the process a
@@ -119,52 +187,58 @@ public sealed partial class LinuxSyscallHost
     /// </summary>
     /// <remarks>
     /// What the program blocks or ignores the thread blocks for the system in this time: such a program may change the terminal,
-    /// and is told that it cannot read. Any other is told of the signal by .NET, some time after that has ended the call.
+    /// and is told that it cannot read. Any other is told of the signal by the thread, once that has ended the call.
     /// </remarks>
     private sealed class TerminalUse : IDisposable
     {
         private readonly LinuxSyscallHost _host;
         private readonly ThreadSignals _thread;
         private readonly SafeFileHandle _terminal;
+        private readonly int _signal;
         private readonly HostKernel.BlockedHere _blocked;
-        private int _told;
 
         /// <param name="signal">What comes for it: that for who reads, or that for who writes or changes something.</param>
         public TerminalUse(LinuxSyscallHost host, ThreadSignals thread, SafeFileHandle terminal, int signal)
         {
-            (_host, _thread, _terminal) = (host, thread, terminal);
-            _told = Volatile.Read(ref host._toldOfTerminal);
+            (_host, _thread, _terminal, _signal) = (host, thread, terminal, signal);
             if ((thread.Mask & SignalSet.Of(signal)) != 0 || host._signalActions[signal].IsIgnored)
             {
                 _blocked = HostKernel.BlockHere(SignalSet.Of(signal));
             }
 
+            lock (host._terminalUses)
+            {
+                host._terminalUses.Add(this);
+            }
+
             thread.Terminal = this;
         }
 
-        /// <inheritdoc cref="SystemWait.AwaitSignal"/>
-        public bool AwaitSignal()
+        public bool IsInterruptedBy(int signal) => signal == _signal && HostKernel.IsInBackground(_terminal);
+
+        /// <inheritdoc cref="SystemWait.RaiseForCall"/>
+        public bool Raise()
         {
             if (!_host.IsTheProcess || !HostKernel.IsInBackground(_terminal))
             {
                 return false;
             }
 
-            var patience = TimeSpan.FromSeconds(1);
-            long begun = Stopwatch.GetTimestamp();
-            var spin = new SpinWait();
-            while (Volatile.Read(ref _host._toldOfTerminal) == _told && !_thread.Waits.IsRequested && Stopwatch.GetElapsedTime(begun) < patience)
-            {
-                spin.SpinOnce();
-            }
-
-            _told = Volatile.Read(ref _host._toldOfTerminal);
+            // (this returns only when the process has gone on, if the signal stops it)
+            Volatile.Write(ref _host._toldByCall, IsBeingTold);
+            _host.Raise(new SignalInfo(_signal, SignalInfo.ByKernel, IsFromOutside: true), _thread.Group, sender: _thread);
+            Volatile.Write(ref _host._toldByCall, Stopwatch.GetTimestamp());
             return true;
         }
 
         public void Dispose()
         {
             _thread.Terminal = null;
+            lock (_host._terminalUses)
+            {
+                _host._terminalUses.Remove(this);
+            }
+
             _blocked.Dispose();
         }
     }

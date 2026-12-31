@@ -91,23 +91,43 @@ public sealed partial class LinuxSyscallHost
 
         private FileAccess? _access;
 
-        /// <summary>Whether the program would not wait for something to read. (The process's own is not changed, which other code reads too.)</summary>
+        /// <summary>
+        /// Whether the program would not wait for something to read. (The process's own is not changed, which other code and other
+        /// processes read too.)
+        /// </summary>
         public bool IsNonBlocking
         {
             get => Channel?.IsNonBlocking ?? field;
             set
             {
+                if (value && IsTerminal && Handle is not null)
+                {
+                    _impatient ??= HostKernel.OpenImpatiently(Handle);
+                }
+
                 field = value;
                 Channel?.IsNonBlocking = value;
             }
         }
+
+        /// <summary>
+        /// The terminal by a descriptor of its own that does not wait, for as long as the program would not, or null: only the system knows
+        /// what a terminal has for who does not wait, and whether it stands still.
+        /// </summary>
+        public SafeFileHandle? Impatient => IsNonBlocking ? _impatient : null;
+
+        private SafeFileHandle? _impatient;
 
         /// <summary>Whether the program has closed it. With the lock of the channel, which alone asks for it.</summary>
         public bool IsClosed { get; set; }
 
         public override bool StaysOpen => true;
 
-        public override void Dispose() => Channel?.Close(this);
+        public override void Dispose()
+        {
+            Channel?.Close(this);
+            _impatient?.Dispose();
+        }
     }
 
     /// <summary>A file. Its place, and whether it is written behind its end, are the system's to keep, for all that have it open.</summary>
@@ -945,7 +965,7 @@ public sealed partial class LinuxSyscallHost
         file = new(
             hostPath, mode, read && write ? FileAccess.ReadWrite : write ? FileAccess.Write : FileAccess.Read,
             Appends: (flags & OpenAppend) != 0, IsNonBlocking: (flags & OpenNonBlocking) != 0, followsLink,
-            modeOfNew, IsCompleted: create && !exists && hasMask, TakesTerminal: (flags & OpenNoTerminal) == 0,
+            modeOfNew, IsCompleted: create && !exists && hasMask, TakesTerminal: IsTheProcess && (flags & OpenNoTerminal) == 0,
             Source: FindDescriptor(parts, out int source, out _) && Find(source) is { } open ? HandleOfTheSystem(open) : null);
         return 0;
     }
@@ -1343,9 +1363,9 @@ public sealed partial class LinuxSyscallHost
             return Error(LinuxErrno.BadDescriptor);
         }
 
-        if (standard is { IsTerminal: true, Handle: { } terminal })
+        if (standard is { IsTerminal: true, Handle: not null })
         {
-            return WriteToTerminal(terminal, buffers);
+            return WriteToTerminal(standard, buffers);
         }
 
         if (standard.Channel is { } channel)

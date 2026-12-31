@@ -69,13 +69,16 @@ internal static class MacOSTerminals
     private const uint SpeedBits = 0x100f, AboveFirst = 0x1000;
     private const int CountOfFirst = 16;
 
+    /// <summary>How much further the speed of what comes stands than that of what goes out, which it is if there is 0 (<c>IBSHIFT</c>).</summary>
+    private const int InputSpeedAt = 16;
+
     /// <summary>Writes settings as Linux has them.</summary>
     public static unsafe void ToLinux(in Settings settings, Span<byte> to)
     {
         to.Clear();
         BinaryPrimitives.WriteUInt32LittleEndian(to, FlagsOfLinux(s_input, settings.Input));
         BinaryPrimitives.WriteUInt32LittleEndian(to[4..], FlagsOfLinux(s_output, settings.Output));
-        BinaryPrimitives.WriteUInt32LittleEndian(to[8..], FlagsOfLinux(s_control, settings.Control) | NumberOf(settings.OutputSpeed));
+        BinaryPrimitives.WriteUInt32LittleEndian(to[8..], FlagsOfLinux(s_control, settings.Control) | SpeedsOf(in settings));
         BinaryPrimitives.WriteUInt32LittleEndian(to[12..], FlagsOfLinux(s_local, settings.Local));
         var characters = to[CharactersAt..];
         for (int i = 0; i < Places.Length; i++)
@@ -99,11 +102,11 @@ internal static class MacOSTerminals
 
         // (a speed that Linux has no number for, which the program was told another one of, is not to change by that. And
         // the bit alone says that the speed is told elsewhere, BOTHER)
-        uint speed = control & SpeedBits;
-        if (speed != NumberOf(settings.OutputSpeed) && speed != AboveFirst)
+        uint output = control & SpeedBits, input = control >> InputSpeedAt & SpeedBits, before = SpeedsOf(in settings);
+        if ((output | input << InputSpeedAt) != before && output != AboveFirst && input != AboveFirst)
         {
-            int at = (int)((speed & AboveFirst) != 0 ? CountOfFirst - 1 + (speed & ~AboveFirst) : speed);
-            settings.InputSpeed = settings.OutputSpeed = (ulong)Speeds[at];
+            settings.OutputSpeed = output == (before & SpeedBits) ? settings.OutputSpeed : SpeedOf(output);
+            settings.InputSpeed = input == 0 ? settings.OutputSpeed : SpeedOf(input);
         }
 
         var characters = from.Slice(CharactersAt, LinuxCharacters);
@@ -131,11 +134,20 @@ internal static class MacOSTerminals
     {
         foreach (var flag in flags)
         {
-            before = (wanted & flag.Linux) == flag.Linux ? before | flag.MacOS : before & ~(ulong)flag.MacOS;
+            // (of what is two flags of macOS's and one here, there may be one, which the program was told is not there)
+            bool isWanted = (wanted & flag.Linux) == flag.Linux;
+            before = isWanted == ((before & flag.MacOS) == flag.MacOS) ? before
+                : isWanted ? before | flag.MacOS : before & ~(ulong)flag.MacOS;
         }
 
         return before;
     }
+
+    /// <summary>Linux's numbers for both speeds, where they stand among the flags.</summary>
+    private static uint SpeedsOf(in Settings settings) =>
+        NumberOf(settings.OutputSpeed) | (settings.InputSpeed == settings.OutputSpeed ? 0 : NumberOf(settings.InputSpeed) << InputSpeedAt);
+
+    private static ulong SpeedOf(uint number) => (ulong)Speeds[(int)((number & AboveFirst) != 0 ? CountOfFirst - 1 + (number & ~AboveFirst) : number)];
 
     /// <summary>Linux's number for a speed, or for the next lower one.</summary>
     private static uint NumberOf(ulong speed)

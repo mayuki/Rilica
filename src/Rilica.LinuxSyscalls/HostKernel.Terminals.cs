@@ -66,6 +66,21 @@ internal static unsafe partial class HostKernel
     }
 
     /// <summary>
+    /// Opens a terminal that is open already once more, for calls that do not wait (<c>O_NONBLOCK</c>): that is of the open file, which
+    /// other processes have as well. Null where the user may not, or it cannot be opened by a name.
+    /// </summary>
+    public static SafeFileHandle? OpenImpatiently(SafeFileHandle terminal)
+    {
+        // (by the name of the side that makes a terminal there would be another one)
+        int number = (int)terminal.DangerousGetHandle();
+        return PathOf(number) is { } name && !name.EndsWith("/ptmx", StringComparison.Ordinal)
+            && Open(
+                s_isMacOS ? name : $"/proc/self/fd/{number}", FileMode.Open, GetAccess(terminal), append: false, nonBlocking: true, followsLink: true, 0,
+                out var opened, takesTerminal: false) == 0
+            ? opened : null;
+    }
+
+    /// <summary>
     /// Has the calling thread block signals until what is returned is disposed. The system does not stop a process for what a
     /// thread does with a terminal that blocks the signal for that.
     /// </summary>
@@ -112,6 +127,7 @@ internal static unsafe partial class HostKernel
             0x5418 => 0x8004746d, // TIOCMSET
             0x541b => 0x4004667f, // FIONREAD
             0x5420 => 0x80047470, // TIOCPKT
+            0x5424 => 0x4004741a, // TIOCGETD
             GiveTerminalUp => 0x20007471, // TIOCNOTTY
             0x5427 => 0x2000747b, // TIOCSBRK
             0x5428 => 0x2000747a, // TIOCCBRK

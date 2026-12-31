@@ -50,6 +50,45 @@ public sealed class MacOSTerminalTests
         Assert.Equal(CharactersOf(before), CharactersOf(after));
     }
 
+    /// <summary>Of the two flags that Linux has one for, a terminal may have either (CCTS_OFLOW, CRTS_IFLOW).</summary>
+    [Theory]
+    [InlineData(0x10000)]
+    [InlineData(0x20000)]
+    [InlineData(0x30000)]
+    public void AFlagStaysAsItIsUnlessTheProgramWantsAnother(ulong flags)
+    {
+        const uint Both = 0x80000000;
+        var settings = NewTerminal();
+        settings.Control |= flags;
+        byte[] wanted = new byte[MacOSTerminals.SizeOfLinuxSettings];
+        MacOSTerminals.ToLinux(in settings, wanted);
+        MacOSTerminals.FromLinux(wanted, ref settings);
+        Assert.Equal(0x4b00 | flags, settings.Control);
+
+        BinaryPrimitives.WriteUInt32LittleEndian(wanted.AsSpan(8), FlagsOf(wanted).Control ^ Both);
+        MacOSTerminals.FromLinux(wanted, ref settings);
+        Assert.Equal(flags == 0x30000 ? 0x4b00ul : 0x34b00ul, settings.Control);
+    }
+
+    /// <summary>A line may bring less in a second than it takes. Linux has the other speed 16 bits further, and 0 there for the same.</summary>
+    [Fact]
+    public void HasASpeedForEachWay()
+    {
+        var settings = NewTerminal();
+        byte[] wanted = new byte[MacOSTerminals.SizeOfLinuxSettings], found = new byte[MacOSTerminals.SizeOfLinuxSettings];
+        MacOSTerminals.ToLinux(in settings, wanted);
+        const uint B1200 = 9, B115200 = 0x1002, Speeds = 0x100f;
+        BinaryPrimitives.WriteUInt32LittleEndian(wanted.AsSpan(8), FlagsOf(wanted).Control & ~Speeds | B115200 | B1200 << 16);
+        MacOSTerminals.FromLinux(wanted, ref settings);
+        Assert.Equal((1200ul, 115200ul), (settings.InputSpeed, settings.OutputSpeed));
+        MacOSTerminals.ToLinux(in settings, found);
+        Assert.Equal(wanted, found);
+
+        BinaryPrimitives.WriteUInt32LittleEndian(wanted.AsSpan(8), FlagsOf(wanted).Control & ~(Speeds << 16));
+        MacOSTerminals.FromLinux(wanted, ref settings);
+        Assert.Equal((115200ul, 115200ul), (settings.InputSpeed, settings.OutputSpeed));
+    }
+
     [Fact]
     public void AreChangedToWhatAProgramWants()
     {

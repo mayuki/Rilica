@@ -107,21 +107,12 @@ public sealed partial class LinuxSyscallHost
     /// </summary>
     private bool TakeFromOutside(int number)
     {
-        try
+        if (number is SignalSet.ReadsInBackground or SignalSet.WritesInBackground && IsToldByCall(number))
         {
-            return TakeFromOutside(number, _program!);
+            return true;
         }
-        finally
-        {
-            if (number is SignalSet.ReadsInBackground or SignalSet.WritesInBackground)
-            {
-                Interlocked.Increment(ref _toldOfTerminal);
-            }
-        }
-    }
 
-    private bool TakeFromOutside(int number, ThreadGroup program)
-    {
+        var program = _program!;
         if (number == SignalSet.Child)
         {
             HearOfChildren();
@@ -156,7 +147,7 @@ public sealed partial class LinuxSyscallHost
             HostProcess.Stay();
         }
 
-        return number != SignalSet.Continue;
+        return true;
     }
 
     // ---- Processes that the program has started ----

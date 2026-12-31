@@ -107,14 +107,14 @@ internal static unsafe partial class HostKernel
         return Take(fcntl(descriptor, DuplicateCloseOnExecute, 0), out made);
     }
 
-    /// <summary>Which way it can be used (<c>O_ACCMODE</c>), and whether it waits (<c>O_NONBLOCK</c>).</summary>
+    /// <summary>Which way it can be used (<c>O_ACCMODE</c>), whether it waits (<c>O_NONBLOCK</c>), and whether it was opened to be added to (<c>O_APPEND</c>).</summary>
     public static long GetFlags(SafeFileHandle descriptor)
     {
-        const int GetStatusFlags = 3, AccessMode = 3;
+        const int GetStatusFlags = 3, AccessMode = 3, Append = 0x400;
 
         // (the numbers of other flags are not the same on every processor, and are none that these have)
         long flags = Answer(fcntl(descriptor, GetStatusFlags, 0));
-        return flags < 0 ? flags : flags & (AccessMode | NonBlocking);
+        return flags < 0 ? flags : flags & (AccessMode | NonBlocking | Append);
     }
 
     /// <summary>Has all descriptors of what this one is of wait, or not.</summary>

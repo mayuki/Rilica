@@ -475,6 +475,7 @@ public sealed partial class LinuxSyscallHost : IDisposable
         }
 
         ForgetChildren();
+        using var end = LeaveTerminals();
 
         // (a thread of the program may be opening a file yet)
         lock (_lock)

@@ -57,10 +57,10 @@ internal abstract class SystemWait
     public abstract bool EndsWait();
 
     /// <summary>
-    /// Waits for word of a signal that has interrupted the call without this having been told of it yet, where a call that is made
-    /// again before that would only give the signal once more: whether there was one to wait for.
+    /// Raises the signal that the system has just given for the call itself, and by which it has interrupted that: whether there was one.
+    /// .NET tells of it only later, and the same call would give it again before that.
     /// </summary>
-    protected virtual bool AwaitSignal() => false;
+    protected virtual bool RaiseForCall() => false;
 
     /// <summary>Whether the call that this thread is in goes on, which something has interrupted.</summary>
     public static bool GoesOn
@@ -74,7 +74,7 @@ internal abstract class SystemWait
 
             // (who asks this in a loop looks at the error of its call after that, and locks of .NET's have errors of their own)
             int error = Marshal.GetLastPInvokeError();
-            bool goesOn = !(current.Waits.Take() || (current.AwaitSignal() && current.Waits.Take())) || !current.EndsWait();
+            bool goesOn = !(current.Waits.Take() || (current.RaiseForCall() && current.Waits.Take())) || !current.EndsWait();
             Marshal.SetLastPInvokeError(error);
             return goesOn;
         }

@@ -187,6 +187,7 @@ public sealed class TerminalTests : IDisposable
         #include <fcntl.h>
         #include <pty.h>
         #include <stdio.h>
+        #include <stdlib.h>
         #include <sys/ioctl.h>
         #include <sys/socket.h>
         #include <sys/syscall.h>
@@ -231,6 +232,12 @@ public sealed class TerminalTests : IDisposable
             show(tcsetpgrp(slave, getpid()));
             show(ioctl(slave, TIOCSCTTY, 0));
             printf("\n");
+
+            int of_its_own = open(ptsname(master), O_WRONLY | O_APPEND | O_NOCTTY), kind = -1, is_alone = -1;
+            show(fcntl(of_its_own, F_GETFL) & (O_ACCMODE | O_APPEND | O_NONBLOCK));
+            show(ioctl(slave, TIOCGETD, &kind));
+            show(ioctl(slave, 0x80045440, &is_alone)); /* TIOCGEXCL */
+            printf(" %d %d\n", kind, is_alone);
             return 0;
         }
         """;
@@ -247,6 +254,7 @@ public sealed class TerminalTests : IDisposable
              -9 -9 -9 -9 -9 0
              0 3
              -14 -14 -25 -22 -25 -1 -1
+             1025 0 0 0 0
 
             """,
             Run(Others, AddressModel.Host, "/"));

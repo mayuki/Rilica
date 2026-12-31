@@ -158,7 +158,7 @@ internal sealed class SignalActions
 /// <summary>Sets of signals: a bit for each, from 1 on.</summary>
 internal static class SignalSet
 {
-    public const int Count = 64, Kill = 9, Pipe = 13, Alarm = 14, Child = 17, Continue = 18, Stop = 19, ReadsInBackground = 21, WritesInBackground = 22;
+    public const int Count = 64, HangUp = 1, Kill = 9, Pipe = 13, Alarm = 14, Child = 17, Continue = 18, Stop = 19, ReadsInBackground = 21, WritesInBackground = 22;
 
     /// <summary>The first of the signals of which as many wait as were sent. Of one before it no more than one does.</summary>
     public const int FirstQueued = 32;

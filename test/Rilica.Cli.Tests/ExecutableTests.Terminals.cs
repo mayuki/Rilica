@@ -1,5 +1,7 @@
 using System.Diagnostics;
 using System.Text;
+using Rilica.LinuxSyscalls;
+using Rilica.TestSupport;
 
 namespace Rilica.Cli.Tests;
 
@@ -19,6 +21,7 @@ public sealed partial class ExecutableTests
         string[] arguments = OperatingSystem.IsLinux() ? ["-qec", command, "/dev/null"] : ["-q", "/dev/null", "/bin/sh", "-c", command];
         var start = new ProcessStartInfo("/usr/bin/script", arguments) { WorkingDirectory = _directory, RedirectStandardInput = true, RedirectStandardOutput = true };
         start.Environment["COMMAND"] = $"{CommandInTerminal} background";
+        start.Environment["PROGRAM"] = CommandInTerminal;
         using var process = Process.Start(start)!;
         using var limit = new Timer(_ => process.Kill(entireProcessTree: true), null, TimeSpan.FromMinutes(1), Timeout.InfiniteTimeSpan);
         var output = new StringBuilder();
@@ -216,6 +219,7 @@ public sealed partial class ExecutableTests
         #include <string.h>
         #include <sys/wait.h>
         #include <termios.h>
+        #include <time.h>
         #include <unistd.h>
 
         extern char **environ;
@@ -228,10 +232,17 @@ public sealed partial class ExecutableTests
             sigaction(signal, &action, 0);
         }
 
+        static long now(void)
+        {
+            struct timespec t;
+            clock_gettime(CLOCK_MONOTONIC, &t);
+            return t.tv_sec * 1000 + t.tv_nsec / 1000000;
+        }
+
         static void show(const char *name, long result)
         {
             printf("%s %ld", name, result < 0 ? -(long)errno : result);
-            printf(" %d %d\n", count > 0, last);
+            printf(" %d %d\n", count, last);
             count = last = 0;
         }
 
@@ -239,26 +250,35 @@ public sealed partial class ExecutableTests
         static int background(void)
         {
             char key;
+            long begun, taken = 0;
             struct termios t;
             sigset_t both, before;
             printf("%d %d\n", tcgetattr(0, &t), tcgetpgrp(0) == getpgrp());
             sigemptyset(&both);
             sigaddset(&both, SIGTTOU);
             sigaddset(&both, SIGTTIN);
+            int result;
 
             set(SIGTTOU, SIG_IGN);
             set(SIGTTIN, SIG_IGN);
             show("ignored", tcsetattr(0, TCSANOW, &t));
-            show("ignored", read(0, &key, 1));
+            begun = now(), result = read(0, &key, 1), taken += now() - begun;
+            show("ignored", result);
 
             set(SIGTTOU, handler);
             set(SIGTTIN, handler);
             show("handled", tcsetattr(0, TCSANOW, &t));
-            show("handled", read(0, &key, 1));
+            begun = now(), result = read(0, &key, 1), taken += now() - begun;
+            show("handled", result);
+
+            /* (a call right behind one that was interrupted has a signal of its own) */
+            for (int i = 0; i < 100; i++) read(0, &key, 1);
+            show("each", 0);
 
             sigprocmask(SIG_BLOCK, &both, &before);
             show("blocked", tcsetattr(0, TCSANOW, &t));
-            show("blocked", read(0, &key, 1));
+            begun = now(), result = read(0, &key, 1), taken += now() - begun;
+            show("blocked", result);
 
             /* (as a shell takes the terminal for itself) */
             int is_done = tcsetpgrp(0, getpgrp()) == 0;
@@ -267,9 +287,12 @@ public sealed partial class ExecutableTests
             printf("given back %d %d\n", is_done, tcgetpgrp(0) == getppid());
             sigprocmask(SIG_SETMASK, &before, 0);
 
+            /* (each of the three reads is told at once, and none waits for a signal that does not come) */
+            printf("soon %d\n", taken < 2500);
+
             /* Without a word the system stops it, and it goes on with the same call */
             set(SIGTTOU, SIG_DFL);
-            int result = tcsetattr(0, TCSANOW, &t);
+            result = tcsetattr(0, TCSANOW, &t);
             printf("went on %d\n", result);
             return 0;
         }
@@ -311,10 +334,12 @@ public sealed partial class ExecutableTests
             ignored -5 0 0
             handled -4 1 22
             handled -4 1 21
+            each 0 100 21
             blocked 0 0 0
             blocked -5 0 0
             taken 1 1
             given back 1 1
+            soon 1
             stopped 1 1
             foreground 0
             went on 0
@@ -323,5 +348,260 @@ public sealed partial class ExecutableTests
 
             """),
             RunInTerminal());
+    }
+
+    /// <summary>
+    /// A terminal is as the program has left it when that goes on after a stop (Ctrl+Z and <c>fg</c>), and when it is over: nobody but the
+    /// program changes it.
+    /// </summary>
+    [Fact]
+    public void FindsItsTerminalAsItWasAfterAStop()
+    {
+        const string Source =
+            """
+            #define _GNU_SOURCE
+            #include <signal.h>
+            #include <spawn.h>
+            #include <stdio.h>
+            #include <stdlib.h>
+            #include <string.h>
+            #include <sys/wait.h>
+            #include <termios.h>
+            #include <unistd.h>
+
+            extern char **environ;
+            static struct termios before, raw, found;
+            static void nothing(int signal) { }
+            static int is_raw(void) { return tcgetattr(0, &found) == 0 && !(found.c_lflag & ICANON); }
+            static void stop(void) { raise(SIGTSTP); }
+
+            static int stopped(const char *way)
+            {
+                tcgetattr(0, &before);
+                raw = before;
+                raw.c_lflag &= ~(ICANON | ECHO);
+                if (!strcmp(way, "handler"))
+                {
+                    /* What has a handler before it changes the terminal, and leaves that as it has made it */
+                    signal(SIGWINCH, nothing);
+                    tcsetattr(0, TCSANOW, &raw);
+                    stop();
+                    usleep(200000);
+                    printf("%s %d\n", way, is_raw());
+
+                    /* As a pager does: the terminal is as before while the program stands still, and as the program wants it right after */
+                    int kept = 0;
+                    for (int i = 0; i < 20; i++)
+                    {
+                        tcsetattr(0, TCSANOW, &before);
+                        stop();
+                        tcsetattr(0, TCSANOW, &raw);
+                        usleep(20000);
+                        kept += is_raw();
+                    }
+
+                    printf("%s %d\n", way, kept);
+                }
+                else if (!strcmp(way, "command"))
+                {
+                    /* (which has the process be told of its children) */
+                    int result = system("exit 3");
+                    tcsetattr(0, TCSANOW, &raw);
+                    stop();
+                    usleep(200000);
+                    printf("%s %d %d\n", way, WEXITSTATUS(result), is_raw());
+                }
+                else
+                {
+                    /* What changes the terminal before it has a handler, and changes it back at its end */
+                    tcsetattr(0, TCSANOW, &raw);
+                    signal(SIGWINCH, nothing);
+                    stop();
+                    usleep(200000);
+                    printf("%s %d\n", way, is_raw());
+                    tcsetattr(0, TCSANOW, &before);
+                }
+
+                return 0;
+            }
+
+            int main(int count, char **arguments)
+            {
+                static const char *ways[] = { "handler", "command", "raw" };
+                char command[1000];
+                setvbuf(stdout, 0, _IOLBF, 1000);
+                if (count > 1) return stopped(arguments[count - 1]);
+
+                signal(SIGTTOU, SIG_IGN);
+                tcgetattr(0, &before);
+                for (int i = 0; i < 3; i++)
+                {
+                    pid_t child;
+                    int status, stops = 0;
+                    posix_spawnattr_t attributes;
+                    char *given[] = { "sh", "-c", command, 0 };
+                    sigset_t defaults;
+                    sigemptyset(&defaults);
+                    sigaddset(&defaults, SIGTTOU);
+                    snprintf(command, sizeof command, "%s %s", getenv("PROGRAM"), ways[i]);
+                    posix_spawnattr_init(&attributes);
+                    posix_spawnattr_setflags(&attributes, POSIX_SPAWN_SETPGROUP | POSIX_SPAWN_SETSIGDEF);
+                    posix_spawnattr_setsigdefault(&attributes, &defaults);
+                    if (posix_spawn(&child, "/bin/sh", 0, &attributes, given, environ)) return 1;
+                    tcsetpgrp(0, child);
+                    while (waitpid(child, &status, WUNTRACED) == child && WIFSTOPPED(status))
+                    {
+                        /* (it may have been stopped as it was not yet in the foreground) */
+                        stops += WSTOPSIG(status) == SIGTSTP;
+                        kill(-child, SIGCONT);
+                    }
+
+                    tcsetpgrp(0, getpgrp());
+                    printf("%s ended %d after %d, raw %d\n", ways[i], status, stops, is_raw());
+                    tcsetattr(0, TCSANOW, &before);
+                }
+
+                return 0;
+            }
+            """;
+        Assert.SkipWhen(OperatingSystem.IsWindows(), "Windows stops no programs.");
+        Assert.Equal(0, Compile(Library.Musl, Source, "--executable"));
+        Assert.Equal(
+            (0, """
+            handler 1
+            handler 20
+            handler ended 0 after 21, raw 1
+            command 3 1
+            command ended 0 after 1, raw 1
+            raw 1
+            raw ended 0 after 1, raw 0
+
+            """),
+            RunInTerminal());
+    }
+
+    /// <summary>What a program reads and writes is what there is, and it waits only if it wants to.</summary>
+    [Fact]
+    public void WaitsForItsTerminalAsItIsAsked()
+    {
+        const string Source =
+            """
+            #define _GNU_SOURCE
+            #include <errno.h>
+            #include <fcntl.h>
+            #include <stdio.h>
+            #include <string.h>
+            #include <sys/ioctl.h>
+            #include <termios.h>
+            #include <unistd.h>
+
+            static void show(long result) { printf(" %ld", result < 0 ? -(long)errno : result); }
+
+            int main(void)
+            {
+                char text[32];
+                int count = 0;
+                struct termios before, t;
+                setvbuf(stdout, 0, _IONBF, 0);
+                tcgetattr(0, &before);
+                t = before;
+                t.c_lflag &= ~ECHO;
+                tcsetattr(0, TCSANOW, &t);
+
+                /* Lines that were typed ahead, with an end of the input between them: a read of the library's has two buffers */
+                printf("lines\n");
+                usleep(500000);
+                show(fread(text, 1, 3, stdin));
+                show(feof(stdin) != 0);
+                clearerr(stdin);
+                show(fgets(text, sizeof text, stdin) != 0);
+                printf(" %s", text);
+
+                /* Less than what a read waits for, which one that does not wait has as well */
+                t.c_lflag &= ~ICANON;
+                t.c_cc[VMIN] = 4, t.c_cc[VTIME] = 0;
+                tcsetattr(0, TCSANOW, &t);
+                fcntl(0, F_SETFL, O_RDWR | O_NONBLOCK);
+                show(read(0, text, sizeof text));
+                printf("keys\n");
+                while (!count) ioctl(0, FIONREAD, &count), usleep(1000);
+                show(read(0, text, sizeof text));
+                show(read(0, text, sizeof text));
+                t.c_cc[VMIN] = 0;
+                tcsetattr(0, TCSANOW, &t);
+                show(read(0, text, sizeof text));
+                show((fcntl(0, F_GETFL) & O_NONBLOCK) != 0);
+                fcntl(0, F_SETFL, O_RDWR);
+                printf("\n");
+
+                /* A terminal that stands still (Ctrl+S) */
+                tcflow(1, TCOOFF);
+                fcntl(1, F_SETFL, O_RDWR | O_NONBLOCK);
+                long still = write(1, "lost", 4) < 0 ? -errno : 0;
+                tcflow(1, TCOON);
+                show(still);
+                show(write(1, "seen", 4));
+                fcntl(1, F_SETFL, O_RDWR);
+                printf("\n");
+                tcsetattr(0, TCSANOW, &before);
+                return 0;
+            }
+            """;
+        Assert.SkipWhen(OperatingSystem.IsWindows(), "A console of Windows has no settings yet.");
+        Assert.Equal(0, Compile(Library.Musl, Source, "--executable"));
+        Assert.Equal((0, "lines\n 2 1 1 c\n -11keys\n 1 -11 0 1\n -11seen 4\n"), RunInTerminal(("lines\r\n", "a\r\u0004c\r"), ("keys\r\n", "x")));
+    }
+
+    /// <summary>
+    /// An application that has no terminal gets none by a program that it runs: it would end with that (<c>SIGHUP</c>). A program by itself
+    /// gets the first one that it opens, unless it says otherwise.
+    /// </summary>
+    [Fact]
+    public void ItsApplicationGetsNoTerminalByIt()
+    {
+        const string Source =
+            """
+            #define _GNU_SOURCE
+            #include <errno.h>
+            #include <fcntl.h>
+            #include <stdio.h>
+            #include <stdlib.h>
+            #include <unistd.h>
+
+            int main(void)
+            {
+                int master = posix_openpt(O_RDWR | O_NOCTTY);
+                grantpt(master), unlockpt(master);
+                int slave = open(ptsname(master), O_RDWR);
+                int own = open("/dev/tty", O_RDWR);
+                printf("%d %d", isatty(slave), own < 0 ? -errno : 1);
+                return 0;
+            }
+            """;
+        const string Application =
+            """
+            using Rilica.LinuxSyscalls;
+            namespace Own;
+            public static class Host
+            {
+                public static unsafe int Run(string[] arguments, delegate*<void*, void> start)
+                {
+                    using var output = new System.IO.MemoryStream();
+                    int result = Tool.RunAsync(new ProgramOptions { StandardOutput = output }).GetAwaiter().GetResult();
+                    System.IO.File.WriteAllBytes("output.txt", output.ToArray());
+                    return result;
+                }
+            }
+            """;
+        Assert.SkipUnless(OperatingSystem.IsLinux() && File.Exists("/usr/bin/setsid"), "Only Linux has the terminals that a C library of Linux opens (/dev/pts).");
+        Assert.Equal(0, Compile(Library.Musl, Source, "--executable"));
+        Assert.Equal((0, "1 1", ""), RunCommand("/usr/bin/setsid", "", "-w", Dotnet, At("program.dll")));
+
+        Assert.Equal(0, Compile(Library.Musl, Source, "--hosted", "Tool"));
+        File.WriteAllBytes(At("Own.dll"), CSharp.CompileLibrary("Own", Application, File.ReadAllBytes(typeof(LinuxSyscallHost).Assembly.Location), File.ReadAllBytes(At("program.dll"))));
+        string[] inputs = Inputs(Library.Musl, "int main(void) { return 0; }");
+        Assert.Equal(0, Rilica(["compile", .. inputs, "-o", At("application.dll"), "--main", "Own.Host,Own", "--reference", At("Own.dll"), "--reference", At("program.dll")]));
+        Assert.Equal((0, "", ""), RunCommand("/usr/bin/setsid", "", "-w", Dotnet, At("application.dll")));
+        Assert.Equal("1 -6", File.ReadAllText(At("output.txt")));
     }
 }

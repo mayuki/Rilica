@@ -74,7 +74,7 @@ public sealed partial class LinuxSyscallHost
         /// <summary>The terminal that the thread uses just now, for which the system may send the process a signal, or null.</summary>
         public TerminalUse? Terminal { get; set; }
 
-        protected override bool AwaitSignal() => Terminal?.AwaitSignal() == true;
+        protected override bool RaiseForCall() => Terminal?.Raise() == true;
     }
 
     private const long NoStack = 2;

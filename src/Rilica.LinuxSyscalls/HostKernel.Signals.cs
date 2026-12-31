@@ -201,7 +201,7 @@ internal static unsafe partial class HostKernel
             if (s_isWindows || signal == SignalSet.Continue)
             {
                 // Windows does nothing about its events that is not said when they come. And .NET has its handler for SIGCONT from
-                // the start, by which it finds the terminal as it left it: that one stays
+                // the start: that one stays
                 if (use != SignalUse.AsBefore && canTell)
                 {
                     Register(signal, tell);
@@ -263,6 +263,13 @@ internal static unsafe partial class HostKernel
     {
         if (!s_registrations.ContainsKey(signal))
         {
+            // With the first of these .NET notes the settings of the terminal, and gives it the same ones again whenever the process goes
+            // on after a stop, when the program may have set others since. It does not where somebody else sees to SIGCONT
+            if (!s_isWindows && signal != SignalSet.Continue)
+            {
+                Register(SignalSet.Continue, tell);
+            }
+
             // (a number that is above 0 is the system's own)
             var number = s_isWindows ? RegisteredOnWindows(signal)!.Value : (PosixSignal)SystemNumberOf(signal);
             s_registrations.Add(signal, PosixSignalRegistration.Create(number, context => context.Cancel = tell(signal)));

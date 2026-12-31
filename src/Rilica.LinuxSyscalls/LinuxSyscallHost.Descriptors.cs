@@ -143,7 +143,8 @@ public sealed partial class LinuxSyscallHost
             return channel.Read(buffers, mayWait: !standard.IsNonBlocking);
         }
 
-        bool mayWait = !standard.IsOfTheSystem || !standard.IsNonBlocking;
+        var impatient = standard.Impatient;
+        bool mayWait = !standard.IsOfTheSystem || !standard.IsNonBlocking || impatient is not null;
         long total = 0;
 
         // (threads that wait for the system's own descriptor do so there, each for itself)
@@ -159,10 +160,20 @@ public sealed partial class LinuxSyscallHost
 
         var thread = CurrentSignals;
         var wait = thread.Enter();
-        var use = TerminalOf(standard) is { } terminal ? new TerminalUse(this, thread, terminal, SignalSet.ReadsInBackground) : null;
+        TerminalUse? use = null;
         try
         {
+            // (it looks for a signal of the terminal's only after a call that was ended by one)
             SystemWait.LookBeforeCall();
+            use = TerminalOf(standard) is { } terminal ? new TerminalUse(this, thread, terminal, SignalSet.ReadsInBackground) : null;
+            if (standard.Handle is { } handle)
+            {
+                // One call for all buffers: a second one might take what comes after the line, which may be the end of the input
+                return EmulatedDescriptors.SizeOf(buffers) == 0 ? 0
+                    : !mayWait && !IsReadable(standard.Number) ? Error(LinuxErrno.Again)
+                    : HostKernel.Read(impatient ?? handle, buffers);
+            }
+
             foreach (var buffer in buffers)
             {
                 if (buffer.Length == 0)
@@ -211,11 +222,6 @@ public sealed partial class LinuxSyscallHost
 
     private unsafe long Read(StreamDescriptor standard, HostKernel.Buffer buffer)
     {
-        if (standard.Handle is { } handle)
-        {
-            return HostKernel.Read(handle, [buffer]);
-        }
-
         // Nothing brings a thread back that reads a stream. One that has handlers to call reads when there is something
         if (standard.IsOfTheSystem && _hasHandlers)
         {

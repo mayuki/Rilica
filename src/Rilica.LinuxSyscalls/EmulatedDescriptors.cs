@@ -246,7 +246,11 @@ internal sealed unsafe partial class EmulatedDescriptors(SystemSockets? sockets,
     {
         lock (_lock)
         {
-            _standardStreams[0]?.HasUsed(HostKernel.PollInput);
+            // (of a terminal a program reads what comes by any of them)
+            foreach (var stream in _standardStreams)
+            {
+                stream?.HasUsed(HostKernel.PollInput);
+            }
         }
     }
 
@@ -289,7 +293,7 @@ internal sealed unsafe partial class EmulatedDescriptors(SystemSockets? sockets,
 
     // ---- The buffers of a call ----
 
-    private static long SizeOf(ReadOnlySpan<HostKernel.Buffer> buffers)
+    public static long SizeOf(ReadOnlySpan<HostKernel.Buffer> buffers)
     {
         long size = 0;
         foreach (ref readonly var buffer in buffers)
