@@ -278,18 +278,38 @@ public sealed partial class ExecutableTests
         Assert.Contains("program.c:line 2", Start(At("out/" + NameOf("program")), "").Error);
     }
 
-    /// <summary>A program that an application runs as well has its host with it, and what is trimmed or compiled ahead loads none.</summary>
+    /// <summary>A program that an application can run as well has its host in it compressed: what is made ahead is made of the files beside it.</summary>
+    [Theory]
+    [InlineData(AheadOfTime)]
+    [InlineData(SingleFile, "-p:PublishTrimmed=true", "-p:PublishReadyToRun=true")]
+    public void IsPublishedWithTheHostBesideIt(params string[] options)
+    {
+        File.WriteAllText(At("a file.txt"), "read");
+        Assert.Equal(0, Compile(Library.Musl, Surroundings, "--executable", "--hosted", "Tool"));
+        PublishProgram(options);
+        string program = At("out/" + NameOf("program"));
+        var (exitCode, output, error) = Start(program, "typed", "a file.txt", "ない");
+        Assert.Equal((7, "told"), (exitCode, error));
+        Assert.EndsWith(";a file.txt;ない;of the process;typed;read;none", output);
+
+        // (which has no use for the compressed one)
+        Assert.Equal(-1, File.ReadAllBytes(program).AsSpan().IndexOf("Rilica.LinuxSyscalls.dll.br"u8));
+    }
+
     [Fact]
-    public void IsPublishedAheadWithoutTheClassForApplicationsOnly()
+    public void TellsThatItsHostIsNotBesideIt()
     {
         Assert.Equal(0, Compile(Library.Musl, "int main(void) { return 3; }", "--executable", "--hosted", "Tool"));
-        foreach (string option in (string[])[AheadOfTime, "-p:PublishTrimmed=true"])
+        File.Delete(At("Rilica.LinuxSyscalls.dll"));
+        foreach (string option in (string[])[AheadOfTime, "-p:PublishTrimmed=true", "-p:PublishReadyToRun=true"])
         {
             var (exitCode, output, _) = Publish("program.dll", option);
             Assert.NotEqual(0, exitCode);
-            Assert.Contains("--hosted", output);
+            Assert.Contains(At("Rilica.LinuxSyscalls.dll"), output);
+            Assert.DoesNotContain(At("Rilica.Runtime.dll"), output);
         }
 
+        // (as it is, it has all that it needs)
         PublishProgram(SingleFile);
         Assert.Equal((3, "", ""), Start(At("out/" + NameOf("program")), ""));
     }

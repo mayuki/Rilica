@@ -55,12 +55,22 @@
     <Error Condition="'$(RilicaAssembly)' == ''" Text="Name the assembly that `rilica compile --executable` wrote: -p:RilicaAssembly=/path/to/program.dll" />
     <Error Condition="!Exists('$(_ProgramAssembly)')" Text="There is no assembly $(_ProgramAssembly) (RilicaAssembly)" />
 
-    <!-- (neither the trimmer nor the compiler says that the host is missing, and the program would not start. What is looked for is
-         of the resource by which `rilica` has a trimmer leave the host out) -->
-    <PropertyGroup Condition="'$(PublishAot)' == 'true' Or '$(PublishTrimmed)' == 'true'">
-      <_CarriesHost>$([System.IO.File]::ReadAllText('$(_ProgramAssembly)').Contains('&lt;resource name="Rilica.LinuxSyscalls.dll.br"'))</_CarriesHost>
+    <!-- An assembly that an application can run as well has its host in it compressed, and nothing can be trimmed or compiled ahead
+         there. So the files that these were made of, which `rilica` writes beside the program, are referred to. They are found by the
+         resource that has a trimmer leave the compressed ones out. (Without the check nobody would say that the host is missing, and
+         the program would not start.) -->
+    <PropertyGroup Condition="'$(PublishAot)' == 'true' Or '$(PublishTrimmed)' == 'true' Or '$(PublishReadyToRun)' == 'true'">
+      <_ProgramDirectory>$([System.IO.Path]::GetDirectoryName('$(_ProgramAssembly)'))</_ProgramDirectory>
+      <_Carried>$([System.Text.RegularExpressions.Regex]::Match($([System.IO.File]::ReadAllText('$(_ProgramAssembly)')), '&lt;resource name="Rilica\.LinuxSyscalls\.dll\.br" action="remove"/>(&lt;resource name="[^"]+" action="remove"/>)*'))</_Carried>
+      <_Carried>$([System.Text.RegularExpressions.Regex]::Replace($(_Carried), '&lt;resource name="|" action="remove"/>', ';'))</_Carried>
     </PropertyGroup>
-    <Error Condition="'$(_CarriesHost)' == 'True'" Text="$(_ProgramAssembly) has its host compressed in it, because an application can run it as well, and what is trimmed or compiled ahead cannot load that. Compile the program for this with `rilica compile --executable` alone, without --hosted" />
+    <ItemGroup>
+      <_CarriedFile Include="$([MSBuild]::Unescape($(_Carried)))" />
+      <_HostFile Include="@(_CarriedFile->'$(_ProgramDirectory)/%(Filename)')" />
+      <_MissingFile Include="@(_HostFile)" Condition="!Exists('%(FullPath)')" />
+      <Reference Include="@(_HostFile)" />
+    </ItemGroup>
+    <Error Condition="'@(_MissingFile)' != ''" Text="$(_ProgramAssembly) was compiled with --hosted, and to trim it or compile it ahead of time takes the assemblies that it refers to beside it: there is no @(_MissingFile, ', ')" />
   </Target>
 
   <!-- In place of the compiler of C#. What the SDK makes of the assembly it makes again only where the assembly is newer,

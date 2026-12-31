@@ -490,8 +490,10 @@ dotnet Tools.App.dll arg1 arg2
 - **To run it in an application**, reference it and `Rilica.LinuxSyscalls.dll` (with `Rilica.Runtime.dll` beside it), as
   without `--executable`. An application does not use the compressed copies.
 - **Native AOT and trimming:** an application that uses the class can be published in this way; the compressed copies
-  are left out. To publish the program itself with `PublishAot` or `PublishTrimmed` ([Publishing with the .NET
-  SDK](#publishing-with-the-net-sdk)), compile it with `--executable` alone.
+  are left out.
+- **To publish the program itself**, see [Publishing with the .NET SDK](#publishing-with-the-net-sdk). Native AOT,
+  trimming, and ReadyToRun need the two DLLs that `--hosted` writes, and any assemblies of `--import`, beside the
+  assembly.
 - `--main` cannot be combined with `--hosted`.
 
 ### Generated class API

@@ -310,9 +310,13 @@ that `dotnet program.dll` also runs as a process.
   embedded copies, because only `Main` calls `Provide`. They need both assemblies, as with `--hosted` alone.
 - **Trimming and Native AOT.** Applications published in these ways have the host in them, because they reference it,
   and Native AOT could not load a copy at run time. An embedded `ILLink.Substitutions.xml` therefore removes the
-  compressed copies. For the program itself, `Executable.csproj` rejects `PublishAot` and `PublishTrimmed`: the host
-  would be missing, which neither the trimmer nor the AOT compiler reports, and the program would fail at startup. A
-  program compiled with `--executable` alone has its host merged.
+  compressed copies.
+- **Publishing the program itself.** For Native AOT, trimming, and ReadyToRun, `Executable.csproj` references the host
+  assemblies beside the program, whose names it reads from `ILLink.Substitutions.xml`. The resulting files start as fast
+  as those of a program compiled with `--executable` alone. With Native AOT, they also have the same size; with
+  ReadyToRun, they are 0.8 MB larger, because they contain all of the host. If a host assembly is missing, publishing
+  fails: neither the trimmer nor the AOT compiler would report it, and the program would fail at startup. With
+  ReadyToRun, the program would start, but without the benefit, since the embedded host is not compiled ahead of time.
 - **Cost** (Linux x64, .NET 11, a program that prints one line):
 
   | | `--executable` | `--executable --hosted` | `--hosted` |
