@@ -48,6 +48,7 @@ public sealed partial class LinuxSyscallHost
 
         foreach (var (path, names, files) in asked)
         {
+            files.Refresh();
             string[] place = MakePlace(table, path, names);
             if (places.Exists(other => other.AsSpan().SequenceEqual(place)))
             {

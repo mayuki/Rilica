@@ -17,11 +17,7 @@ public sealed partial class MemoryFileSystem : ProgramFileSystem
     /// <summary>In place of a file's user or group: whoever asks. In a call: the one that it has.</summary>
     private const uint AnyUser = uint.MaxValue;
 
-    /// <summary>What Linux numbers no device by. The file systems are told apart by the other half of the number.</summary>
-    private const uint DeviceMajor = 0xfff;
-    private static uint s_devices;
-
-    private readonly uint _device = Interlocked.Increment(ref s_devices);
+    private readonly uint _device = NewDevice();
     private readonly bool _isReadOnly;
 
     /// <summary>For the tree, and all that is known of what is in it but the contents of files, each of which has a lock of its own.</summary>

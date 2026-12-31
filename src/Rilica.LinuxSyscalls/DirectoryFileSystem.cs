@@ -7,7 +7,7 @@ namespace Rilica.LinuxSyscalls;
 /// A symbolic link in it leads to what the program finds by the link's text, as with a directory that is mounted on Linux: one to
 /// <c>/etc/x</c> to the program's <c>/etc/x</c>. This is no wall: other processes may change the directory while a path is followed.
 /// </remarks>
-public sealed class DirectoryFileSystem : ProgramFileSystem
+public sealed partial class DirectoryFileSystem : ProgramFileSystem
 {
     private readonly bool _isReadOnly;
 
@@ -141,10 +141,6 @@ public sealed class DirectoryFileSystem : ProgramFileSystem
         entries.AddRange(new DirectoryInfo(HostPathOf(names)).EnumerateFileSystemInfos().Select(static entry => entry.Name).Order(StringComparer.Ordinal));
         return 0;
     }
-
-    /// <summary>Is not asked for: the host opens the file by <see cref="HostPathOf"/>, and the application by <see cref="OpenStream"/>.</summary>
-    internal override long Open(ReadOnlySpan<string> names, FileMode mode, FileAccess access, int permissions, out OpenedFile? file) =>
-        throw new System.Diagnostics.UnreachableException();
 
     private protected override long OpenStream(string[] names, FileMode mode, FileAccess access, int permissions, out Stream? stream)
     {

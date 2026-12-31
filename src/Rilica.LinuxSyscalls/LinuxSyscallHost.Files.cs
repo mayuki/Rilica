@@ -1783,7 +1783,7 @@ public sealed partial class LinuxSyscallHost
     }
 
     /// <summary>In place of a file's user: the program's, since the system does not say whose it is.</summary>
-    private const uint OwnUser = uint.MaxValue;
+    internal const uint OwnUser = uint.MaxValue;
 
     /// <summary>
     /// Writes a <c>struct stat</c> of AArch64. All that there is belongs to the program's user, but for one that is a user

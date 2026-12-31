@@ -260,6 +260,7 @@ byte[] mp3 = work.ReadAllBytes("/out.mp3");
 |---|---|
 | `MemoryFileSystem()` | Files in memory, empty at first. They exist until nothing refers to the object. |
 | `DirectoryFileSystem(string directory, bool isReadOnly = false)` | An existing directory of the OS. With `isReadOnly`, changes fail (`EROFS`). |
+| `OverlayFileSystem(ProgramFileSystem upper, params ReadOnlySpan<ProgramFileSystem> lowers)` | Several file systems combined into one. All changes are kept in `upper` (see [Overlays](#overlays)). |
 
 - **Where to mount:** The path must start with `/`. The directory does not have to exist, and missing parent directories
   appear as empty, read-only directories. A mount hides what the OS has at that path. An invalid path, a second mount at
@@ -268,7 +269,7 @@ byte[] mp3 = work.ReadAllBytes("/out.mp3");
   `/proc/self/fd`, and these entries of `/dev`: `null`, `zero`, `full`, `random`, `urandom`, `tty`, `ptmx`, `pts`, `fd`,
   `stdin`, `stdout`, `stderr`, and an empty `shm`. It starts in `/` unless `WorkingDirectory` is set.
 - **Sharing:** Several programs can use the same file system, at the same time and at different paths.
-- **Access from the application:** Both types have `OpenRead`, `Open`, `ReadAllBytes`, `WriteAllBytes`, `FileExists`,
+- **Access from the application:** All types have `OpenRead`, `Open`, `ReadAllBytes`, `WriteAllBytes`, `FileExists`,
   `DirectoryExists`, `CreateDirectory`, `Delete`, and `EnumerateFiles`. Their paths start at the root of the file
   system: `/work/out.mp3` of the program above is `/out.mp3` of `work`. You can call them while programs run. `Delete`
   removes a file or an empty directory. Changes to a read-only file system throw `UnauthorizedAccessException`. Links are
@@ -276,6 +277,35 @@ byte[] mp3 = work.ReadAllBytes("/out.mp3");
 - **Memory:** A `MemoryFileSystem` has no size limit, so a program can use up your application's memory.
 - **Not a sandbox:** Mounts select what a program finds by a path. A hosted program still runs with the rights of your
   process ([limitations](design/linux-syscalls.md#a-program-inside-of-an-application)).
+
+#### Overlays
+
+An `OverlayFileSystem` shows a program the files of several layers and leaves all layers but the upper one unchanged. In
+this example, the program can change files below `/srv/site`, but the changes exist only in `changes`:
+
+```csharp
+var changes = new MemoryFileSystem();
+var site = new OverlayFileSystem(changes, new DirectoryFileSystem("/srv/site"));
+await Tools.Generator.RunAsync(new ProgramOptions { WorkingDirectory = "/site", Mounts = { ["/site"] = site } });
+
+foreach (string path in changes.EnumerateFiles(recursive: true))
+{
+    Console.WriteLine(path); // Such as "/index.html", or "/.wh.old.html" for a deleted "/old.html"
+}
+```
+
+- **Layers:** `upper` covers the first lower layer, which covers the second, and so on. Directories with the same path
+  are merged. A lower layer can be an overlay itself; `upper` cannot. The same object as two layers throws
+  `ArgumentException`.
+- **Changes:** Before a program changes a file of a lower layer, the overlay copies the whole file to `upper`. For a
+  deleted file `name`, `upper` gets an empty file `.wh.name`, as in the layers of container images. Programs do not see
+  such names and cannot create them (`EPERM`).
+- **Keeping changes:** Use a `DirectoryFileSystem` as `upper` to keep the changes on disk. A new overlay with the same
+  layers continues from there.
+- **Read-only:** If `upper` is read-only, so is the overlay.
+- **Changing layers directly:** Do not change a layer while a program uses the overlay. Between runs you can.
+- **Renaming directories:** Renaming a directory that exists in a lower layer fails with `EXDEV`, as with `overlayfs` on
+  Linux. Commands such as `mv` then copy it.
 
 Child processes (`StartsProcesses`) do not see mounts. See
 [design/linux-syscalls.md](design/linux-syscalls.md#file-systems-that-an-application-provides) for details and

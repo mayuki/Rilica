@@ -201,6 +201,7 @@ public abstract class ProgramFileSystem
     private long Follow(string path, bool isThere, bool followsLast, out string[] found)
     {
         const int MostLinks = 40;
+        Refresh();
         var names = new List<string>();
         var left = new Stack<string>(NamesOf(path).Reverse());
         for (int links = 0; left.TryPop(out string? name);)
@@ -270,6 +271,17 @@ public abstract class ProgramFileSystem
         };
     }
 
+    /// <summary>What Linux numbers no device by. The file systems that the system does not know are told apart by the other half of the number.</summary>
+    private protected const uint DeviceMajor = 0xfff;
+    private static uint s_devices;
+
+    private protected static uint NewDevice() => Interlocked.Increment(ref s_devices);
+
+    /// <summary>Has it forget what it knows of others that it is made of: a program begins with it, or the application uses it.</summary>
+    internal virtual void Refresh()
+    {
+    }
+
     /// <summary>Whether nothing in it can be changed.</summary>
     internal virtual bool IsReadOnly => false;
 
@@ -286,7 +298,7 @@ public abstract class ProgramFileSystem
 
     /// <summary>
     /// Opens a file, or makes it. A symbolic link is not followed (<see cref="LinuxErrno.TooManyLinks"/>). The host does not ask
-    /// this of a <see cref="DirectoryFileSystem"/>, whose files it opens by the paths that the system has for them.
+    /// this of a <see cref="DirectoryFileSystem"/> that is mounted, whose files it opens by the paths that the system has for them.
     /// </summary>
     /// <param name="mode">But for <see cref="FileMode.Append"/>.</param>
     /// <param name="permissions">The mode of a new file.</param>
@@ -368,8 +380,11 @@ internal abstract class OpenedFile : IDisposable
     /// <summary>What two that are of one file have in common, and no others.</summary>
     public abstract object Identity { get; }
 
-    /// <summary>The same file, open once more.</summary>
-    public abstract OpenedFile OpenAgain();
+    /// <summary>Whether the contents are in a file of the system's from the beginning (<see cref="GetSystemFile"/>).</summary>
+    public virtual bool IsOfSystem => false;
+
+    /// <summary>Opens the same file once more: 0, or an error.</summary>
+    public abstract long OpenAgain(FileAccess access, out OpenedFile? another);
 
     public abstract void Dispose();
 }

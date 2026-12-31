@@ -1360,12 +1360,13 @@ verifies identical behavior.
 ### File systems that an application provides
 
 `ProgramOptions.Mounts` maps paths of a hosted program to file systems. [File systems](../usage.md#file-systems-mounts)
-in the usage guide has the API and an example. There are two types, both derived from `ProgramFileSystem`:
+in the usage guide has the API and an example. There are three types, all derived from `ProgramFileSystem`:
 
 - **`DirectoryFileSystem`** is a directory of the OS at another path. The host replaces the start of the path and passes
   the calls to the OS. Only links and `isReadOnly` are handled by the host (see below).
 - **`MemoryFileSystem`** keeps its files in .NET memory. The host implements all calls itself and follows Linux's
   `tmpfs`.
+- **`OverlayFileSystem`** combines other file systems and follows Linux's `overlayfs`.
 
 #### Paths
 
@@ -1409,6 +1410,37 @@ in the usage guide has the API and an example. There are two types, both derived
 - **Not available:** named pipes, devices, and sockets. `mkfifo` and `bind` of a Unix socket fail with `EPERM`, as on
   file systems without them. Child processes cannot find files in memory by a path or start in such a directory
   (`ENOENT`).
+
+#### Overlays
+
+- **Looking up a name.** `Look` asks the layers from top to bottom until it finds something other than a directory, or a
+  mark that hides the layers below. Directories found on the way are merged (`MergedDirectory`) and kept in a tree, so a
+  path costs no search for each of its parents. `stat` of a path with six names takes 3.6 µs with an upper layer in memory
+  and 5.9 µs with one in a directory. `Refresh` drops the tree at the start of each run and before each access by the
+  application, because the application may have changed a layer.
+- **Marks are files,** not the character devices and extended attributes of `overlayfs`: they work on every OS, without
+  privileges, and in memory. `.wh.name` hides `name` below, and `.wh..wh..opq` hides everything below a directory, as in
+  the layers of container images. The overlay reads both kinds in every layer but writes only the first. Such a mark can
+  stay when the program creates `name` again.
+- **Copying up.** A file, or a directory without its contents, is copied to a temporary name (`.wh..wh.copy.*`), gets its
+  mode, owner, and times, and is then renamed. If the process ends in between, programs cannot see what is left. The copy
+  skips blocks of zeros. Meanwhile, calls that look up, open, or change names in the overlay wait. Reading and writing
+  open files does not.
+- **Open files.** `FileState` belongs to all descriptors of a file, whichever layer it came from. After a copy,
+  descriptors that were opened before read from the copy, as on Linux since 4.19. Mappings made before keep the old
+  contents. Locks and inode numbers stay the same. A new overlay with the same layers gives copied files other inode numbers.
+- **Hard links.** A file with several names in a lower layer becomes a separate file once one of its names is changed.
+- **Renaming a directory** that a lower layer has fails with `EXDEV`. Linux does the same unless `redirect_dir` is set.
+- **Order of changes.** Removing and renaming first write the mark and then change the name. A process that ends in between
+  never brings back a deleted file, and never loses a renamed one.
+- **Names that differ only in case** are different files to a program. On Windows and macOS, the overlay therefore compares
+  names with the list of each directory. If the upper layer is a directory there and already has such a name, creating or
+  copying the other file fails with `EEXIST`.
+- **Not available:** the same as in memory. A named pipe, socket, or device in a layer is visible, but opening it fails
+  with `ENXIO`.
+
+`OverlayTests` compares about 280 answers of a C program on two lower layers with those of the same program on Linux's
+`overlayfs`.
 
 `MountedFileTests` runs a C program with about 400 file operations on a `MemoryFileSystem` and compares the results with
 those of the same program on Linux's `tmpfs`. `MountTests` covers mount points, links across mounts, and access from the

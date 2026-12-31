@@ -160,7 +160,8 @@ await using RunningProgram hello = Tools.Hello.Start(new ProgramOptions
 exitCode = await hello.Completion;
 ```
 
-`Mounts` gives a program files in memory, or a directory under another path:
+`Mounts` gives a program files in memory, a directory under another path, or a directory that stays as it is while the
+program changes files in it:
 
 ```csharp
 var files = new MemoryFileSystem();
@@ -172,6 +173,7 @@ await Tools.Ffmpeg.RunAsync(new ProgramOptions
     {
         ["/work"] = files,
         ["/presets"] = new DirectoryFileSystem("/srv/presets", isReadOnly: true),
+        ["/data"] = new OverlayFileSystem(new MemoryFileSystem(), new DirectoryFileSystem("/srv/data")),
     },
 });
 byte[] mp3 = files.ReadAllBytes("/out.mp3");
