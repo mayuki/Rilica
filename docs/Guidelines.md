@@ -151,11 +151,11 @@ change that could affect a C library.
 | Rust programs (`RustTests`) | A rustc whose LLVM is not newer than Rilica's, with the sources of its standard library | `rustup toolchain install 1.98.0 --component rust-src` | `RUSTUP_TOOLCHAIN=1.98.0`, if it is not the default toolchain |
 
 - **Outdated musl sysroot:** `eng/musl/build.sh` records a hash of `eng/musl` in `sysroot.json`. Tests fail instead of
-  skipping if the hash does not match the current files, because an outdated sysroot looks like a regression. A sysroot
-  built with `RILICA_MUSL_SOURCE` is not checked.
+  running with a sysroot whose hash is missing or does not match the current files, because the failures would look like
+  regressions. A sysroot built with `RILICA_MUSL_SOURCE` is not checked.
 - **`eng/musl/INTERFACE`** is the version of the interface between the musl sysroot and `Rilica.LinuxSyscalls`. Increase
-  it when a change makes older sysroots incompatible with the current `rilica`, or the other way around. `rilica`
-  rejects a sysroot with another version.
+  it when a change makes older sysroots incompatible with the current `rilica`, or the other way around.
+  `rilica library` and `rilica sysroot` reject a sysroot with another version.
 - **Requiring clang and musl:** with `RILICA_TESTS_REQUIRE_TOOLCHAIN=1`, tests fail instead of skipping when clang or the
   musl sysroot is missing.
 - **libc++** is built from the version of the clang in use (18 to 22). The script downloads all of LLVM's sources for
@@ -196,12 +196,12 @@ and Release on .NET 10. `.github/workflows/linux-toolchain.yml` runs the tests o
 - **Results** of the Windows tests: the job "Results" reports for each configuration how many tests ran, failed, and
   were skipped, which failed, and the reasons for skipping. It fails if a test failed, a job did not finish, a project
   ran no tests, or tests were skipped because a C library was missing. For a job that was run again it counts the last
-  results and names the earlier failures. To read the results without a browser, run `gh api
-  repos/mayuki/Rilica/actions/jobs/ID/logs`. The result files (`.trx`, `.md`, `.log`) are kept as artifacts of the run
-  for 14 days.
+  results and names the earlier failures. To read the results without a browser, run
+  `gh api repos/mayuki/Rilica/actions/jobs/ID/logs`. The Linux tests write theirs to the summary of the run. The result
+  files (`.trx`, `.md`, `.log`) are kept as artifacts of the run for 14 days.
 - **Slow tests:** the log names any test that takes longer than a minute, once a minute, so that a hanging test can be
   found when the job is stopped after 20 minutes.
-- **Toolchain:** clang is the one in GitHub's Windows image (20.1.8 in December 2026). musl and libc++ are built once,
-  on Linux, by the same version, which the Linux tests use too.
+- **Toolchain:** clang is the one in GitHub's Windows image (20.1.8 in December 2026). For the Windows tests, musl and
+  libc++ are built once, on Linux, by the same version. The Linux tests also use clang 20 and build their own musl.
 - **Speed:** the machines are shared, have four processors of varying models, and do not all support the same vector
   instructions. Do not use them for benchmarks.

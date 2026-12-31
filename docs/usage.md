@@ -282,8 +282,8 @@ rilica library libcompress.a --export compress -o Library.dll
 ```
 
 It links `crt1-reactor.o` and `libc.a` from the [sysroot](#where-the-sysroot-is-found) and sets the options for a
-library that C# calls. See [`rilica library`](#rilica-library) for its options. Pass `-v` to see the equivalent
-`rilica compile` command, which you need for other languages and options:
+library that C# calls. `-flto=full` makes clang write LLVM bitcode; `--list` does not show functions of machine code. See
+[`rilica library`](#rilica-library) for all options. Pass `-v` to see the equivalent `rilica compile` command, which you need for other languages and options:
 
 ```sh
 rilica compile lib.bc "$MUSL/lib/crt1-reactor.o" "$MUSL/lib/libc.a" \
@@ -308,11 +308,11 @@ static unsafe long Compress(ReadOnlySpan<byte> input, Span<byte> output)
 - **Initialization:** `--start` makes the first call run `_initialize` automatically.
 - **Freestanding libraries** (no libc): `rilica compile sum.bc --export sum --address-model host -o Sum.dll`.
 - **Static link vs. shared host:** `--static-link` puts the used parts of `Rilica.Runtime` and `Rilica.LinuxSyscalls`
-  into one self-contained DLL (Native AOT compatible). Omit it to share one copy of both across multiple libraries
-  ([One assembly with all that it uses](design/compiler-packaging.md#one-assembly-with-all-that-it-uses)).
+  into one self-contained DLL (Native AOT compatible). With `rilica compile`, omit it to share one copy of both across
+  multiple libraries ([One assembly with all that it uses](design/compiler-packaging.md#one-assembly-with-all-that-it-uses)).
 - **Customizing the default host:** Set `LinuxSyscallHost.Default` before the first export call to change I/O or the
   files that the library sees. Under `--static-link`, keep the type accessible with
-  `--public-type Rilica.LinuxSyscalls.LinuxSyscallHost` (and any exception types you want to catch, e.g.
+  `rilica compile --public-type Rilica.LinuxSyscalls.LinuxSyscallHost` (and any exception types you want to catch, e.g.
   `Rilica.Runtime.TrapException`).
 
 [samples/ZlibFromCSharp](../samples/ZlibFromCSharp) is a complete example: zlib 1.3.1 behind safe `Span` APIs.
@@ -344,7 +344,8 @@ fixed (int* p = values)
   them with `NativeMemory.Free`, and the library can `free` blocks from `NativeMemory.Alloc`.
 - **Aligned blocks are different** (`aligned_alloc`, `memalign`, and `posix_memalign` for more than 16 bytes). Return
   them to the library's own `free` (`--export free`), and never pass it a block from `NativeMemory.AlignedAlloc`.
-- Link `"$MUSL/lib/malloc-musl.o"` to use musl's allocator instead of .NET's.
+- To use musl's allocator instead of .NET's, pass `--malloc musl` to `rilica library`, or link
+  `"$MUSL/lib/malloc-musl.o"` with `rilica compile`.
 
 See [A `malloc` that is .NET's](design/linux-syscalls.md#a-malloc-that-is-nets) for details and measurements.
 
@@ -459,18 +460,6 @@ wasi_snapshot_preview1=Rilica.Wasi.WasiSnapshotPreview1,Rilica.Wasi` instead of 
 
 ## Common CLI options
 
-### Where the sysroot is found
-
-`rilica library` and `rilica sysroot` use the first of these:
-
-1. `--sysroot DIR`
-2. The environment variable `RILICA_MUSL_SYSROOT`
-3. `artifacts/musl-sysroot/aarch64` of the repository that `rilica` was built in (written by `eng/musl/build.sh`)
-
-`rilica sysroot` prints the directory, so that clang can use it: `clang --sysroot="$(rilica sysroot)"`. With `-v` it also
-prints which musl and clang the sysroot was built from. A sysroot is rejected if it does not match the version of
-`rilica`; run `eng/musl/build.sh` again in that case.
-
 ### `rilica compile`
 
 | Category | Option | Summary |
@@ -507,24 +496,42 @@ prints which musl and clang the sysroot was built from. A sysroot is rejected if
 ### `rilica library`
 
 `rilica library INPUT... -o NAME.dll` makes a class library from archives and objects of LLVM bitcode or AArch64 machine
-code. At least one function must be named.
+code. Name at least one function, or use `--list`.
 
 | Option | Summary |
 |---|---|
-| `--export NAME` | Make a function public as `NAME.Exports.<function>` (repeatable). |
-| `--export-file FILE` | Read function names from a file, one per line. `#` begins a comment. |
-| `--export-pattern GLOB` | Make every function public that `--list` prints and that matches (`*`, `?`, `[a-z]`). |
+| `--export FUNCTION` | Make a function public as `<namespace>.Exports.FUNCTION` (repeatable). |
+| `--export-file FILE` | Read function names from a file, one per line (repeatable). `#` begins a comment. |
+| `--export-pattern GLOB` | Make every function public that `--list` prints and that matches (`*`, `?`, `[a-z]`; repeatable). |
 | `--list` | Print the functions that the inputs define for other files, and write nothing. `-v` adds the file of each function. |
 | `--namespace NAME` | Namespace of the generated types. |
 | `--sysroot DIR` | The C library to link ([default](#where-the-sysroot-is-found)). |
 | `--whole-archive` | Link every member of the archives, not only those that the public functions need. |
 | `--malloc host\|musl` | Back `malloc` with .NET's `NativeMemory` (default) or use musl's allocator. |
-| `--lto`, `--debug KIND`, `-v` | As for `rilica compile`. |
+| `--lto`, `--debug none\|portable\|embedded` | As for `rilica compile`. |
+| `-v, --verbose` | Print progress logs and the equivalent `rilica compile` command. |
 
 - **Listed functions:** `--list` omits functions that are `static`, hidden (`-fvisibility=hidden`), inline, or machine
   code. `--export` accepts hidden functions, and machine code that the library's C code declares and uses.
-- **Namespace:** the default is the file name without `.dll` (`My.Lib.dll` → `My.Lib`). If C# cannot write that name, each
-  character that is not a letter, a digit, or `_` becomes `_` (`lua5.4.dll` → `lua5_4`, `7z.dll` → `_7z`).
+- **Namespace:** the default is the file name without `.dll` (`My.Lib.dll` → `My.Lib`). If that is not a valid
+  C# namespace, each character other than a letter, a digit, or `_` becomes `_`, and a name that starts with a digit gets
+  a `_` in front (`lua5.4.dll` → `lua5_4`, `7z.dll` → `_7z`).
+
+### Where the sysroot is found
+
+`rilica library` and `rilica sysroot` use the first of these:
+
+1. `--sysroot DIR`
+2. The environment variable `RILICA_MUSL_SYSROOT`
+3. `artifacts/musl-sysroot/aarch64` of the repository that `rilica` was built in (written by `eng/musl/build.sh`)
+
+`rilica sysroot` prints the directory, so that clang can use it: `clang --sysroot="$(rilica sysroot)"`. With `-v` it also
+prints, on standard error, which musl and clang the sysroot was built from.
+
+Both commands reject a sysroot in two cases:
+
+- Its interface version differs from that of `rilica`: run the `eng/musl/build.sh` of the same version of Rilica.
+- Its clang is newer than Rilica's LLVM: set `RILICA_CLANG` to an older clang and run the script again.
 
 ### Archive indexes
 
@@ -532,9 +539,9 @@ When building many programs against the same library, run `rilica index path/to/
 `eng/musl/build.sh --index` runs this step after creating `libc.a`. Set `RILICA` to the path of the CLI executable
 if it is outside your `PATH`. The ordinary sysroot build still works without the CLI.
 
-Keep the generated `lib.a.rilica-index` next to the archive. Use the same `rilica compile` command as before.
-The compiler reads the archive bytes, checks the index against them, and parses only selected bitcode members.
-Use `-v` to see the member count. Compilation never creates or refreshes indexes. Regenerate them when you
+Keep the generated `lib.a.rilica-index` next to the archive. Use the same `rilica compile` or `rilica library`
+command as before. The compiler reads the archive bytes, checks the index against them, and parses only selected bitcode
+members. Use `-v` to see the member count. Compilation never creates or refreshes indexes. Regenerate them when you
 replace an archive or change tool versions.
 
 Treat the index as a build input with the same trust requirements as the archive. Checksums detect stale or
