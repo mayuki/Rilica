@@ -3,7 +3,7 @@ using Rilica.IR;
 namespace Rilica.Compiler;
 
 /// <summary>
-/// Holds a number of 8 or 16 bits that a loop hands on, and uses with 64 bits and its sign, with 64 bits, before a function is compiled.
+/// Holds a number of 8 or 16 bits that a loop hands on, and uses with 64 bits and its sign, with 64 or 32 bits, before a function is compiled.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -13,6 +13,11 @@ namespace Rilica.Compiler;
 /// and the next, which waits for them. A load can widen as it loads (<c>ldrsh x</c>), so all phis that hand the number on to each other
 /// are wide here, and what they take is widened where it is made. LLVM's back ends widen it at the use too, but by one instruction.
 /// (libdeflate's strongest compression takes 0.91 of the time so on an Apple M4, and LAME's decoder 0.98.)
+/// </para>
+/// <para>
+/// The JIT has a load widen to 64 bits only if its address is a pointer with or without a constant (<c>Lowering::ContainCheckCast</c>), and makes
+/// <c>ldrsh w; sxtw</c> of one from an element of an array. If there is one of those, the numbers have 32 bits: an addition and an address
+/// widen such a number themselves (<c>add x, x, w, sxtw</c>), and the lower bits of it are the place of the next with nothing in between.
 /// </para>
 /// <para>
 /// What needs the lower bits only takes them from the wide number, for which the JIT needs no instruction. A comparison of two such numbers, for equality or
@@ -25,9 +30,11 @@ internal sealed class NumbersHeldWide
     /// <summary>How many times as often as numbers have to be widened anew those have to be used wide that are so already.</summary>
     private const double LeastGain = 1.5;
 
-    private static readonly IntType s_wide = FunctionLowering.IntegerOf(64);
-
     private readonly Function _function;
+
+    /// <summary>What the numbers of the function are held as.</summary>
+    private IntType _held = FunctionLowering.IntegerOf(64);
+
     private readonly double[] _frequencies;
     private readonly Dictionary<Value, List<Instruction>> _users = new(ReferenceEqualityComparer.Instance);
 
@@ -79,6 +86,7 @@ internal sealed class NumbersHeldWide
 
     private void Run()
     {
+        var groups = new List<List<PhiInst>>();
         var seen = new HashSet<PhiInst>(ReferenceEqualityComparer.Instance);
         foreach (var first in Instructions.Select(NarrowPhiOf).OfType<PhiInst>().ToArray())
         {
@@ -96,15 +104,21 @@ internal sealed class NumbersHeldWide
 
             if (IsWorthIt(phis))
             {
-                HoldWide(phis);
+                groups.Add(phis);
             }
         }
 
-        if (_wide.Count == 0)
+        if (groups.Count == 0)
         {
             return;
         }
 
+        if (groups.Exists(phis => phis.Exists(phi => Array.Exists(phi.Operands, IsElement))))
+        {
+            _held = FunctionLowering.IntegerOf(32);
+        }
+
+        groups.ForEach(HoldWide);
         foreach (var (number, wide) in _wide.ToArray())
         {
             ReplaceUses(number, wide);
@@ -115,6 +129,10 @@ internal sealed class NumbersHeldWide
             Rewrite(block);
         }
     }
+
+    /// <summary>Whether a number is loaded from an element of an array, by an address that the load computes itself.</summary>
+    private bool IsElement(Value number) =>
+        number is LoadInst { Operands: [GetElementPtrInst { Operands: [_, .., not ConstantInt] } address] } && UsersOf(address).TrueForAll(static user => user is LoadInst or StoreInst);
 
     /// <summary>Whether the widenings that are not needed any more run more often than those that are needed instead. A load needs none.</summary>
     private bool IsWorthIt(List<PhiInst> phis)
@@ -138,7 +156,7 @@ internal sealed class NumbersHeldWide
     {
         foreach (var phi in phis)
         {
-            var wide = new PhiInst { Type = s_wide, Op = Opcode.Phi, IncomingBlocks = phi.IncomingBlocks };
+            var wide = new PhiInst { Type = _held, Op = Opcode.Phi, IncomingBlocks = phi.IncomingBlocks };
             _wide[phi] = wide;
             PutAfter(phi, wide);
         }
@@ -150,23 +168,22 @@ internal sealed class NumbersHeldWide
         }
     }
 
-    /// <summary>A number with 64 bits, which is made where the number is if there is none.</summary>
+    /// <summary>A number with the bits that it is held with, which is made where the number is if there is none.</summary>
     private Value WideOf(Value number)
     {
         if (number is ConstantInt constant)
         {
-            int above = s_wide.Bits - constant.Type.IntegerBits;
-            return new ConstantInt { Type = s_wide, Value = (ulong)((long)(constant.ZExtValue << above) >> above) };
+            return new ConstantInt { Type = _held, Value = (ulong)constant.SExtValue & (ulong.MaxValue >> (64 - _held.Bits)) };
         }
 
         if (number is ConstantUndef)
         {
-            return new ConstantInt { Type = s_wide, Value = 0 };
+            return new ConstantInt { Type = _held, Value = 0 };
         }
 
         if (!_wide.TryGetValue(number, out var wide))
         {
-            wide = _wide[number] = new Instruction { Type = s_wide, Op = Opcode.SExt, Operands = [number] };
+            wide = _wide[number] = new Instruction { Type = _held, Op = Opcode.SExt, Operands = [number] };
             if (number is Instruction instruction)
             {
                 PutAfter(instruction, wide);
@@ -197,14 +214,14 @@ internal sealed class NumbersHeldWide
                 continue;
             }
 
-            if (IsWidening(user))
+            if (user.Op == Opcode.SExt && user.Type.IntegerBits == _held.Bits)
             {
-                foreach (var next in UsersOf(user))
-                {
-                    next.Operands = Array.ConvertAll(next.Operands, operand => operand == user ? wide : operand);
-                }
-
-                _dropped.Add(user);
+                Replace(user, wide);
+            }
+            else if (IsWidening(user))
+            {
+                user.Operands = [wide];
+                UsersOf(user).ForEach(next => MaskBeforeWidening(next, user, wide));
             }
             else if (user is ICmpInst comparison && IsComparedWide(comparison))
             {
@@ -223,6 +240,31 @@ internal sealed class NumbersHeldWide
                 user.Operands = Array.ConvertAll(user.Operands, operand => operand == number ? lower : operand);
             }
         }
+    }
+
+    /// <summary>
+    /// The lower bits of a number that is widened are those of the number itself, and zeros: they wait for no widening then.
+    /// </summary>
+    private void MaskBeforeWidening(Instruction masked, Instruction widened, Instruction number)
+    {
+        if (masked is { Op: Opcode.And, Operands: [var one, ConstantInt { ZExtValue: <= int.MaxValue and var mask }] } && one == widened)
+        {
+            var lower = new Instruction { Type = _held, Op = Opcode.And, Operands = [number, new ConstantInt { Type = _held, Value = mask }] };
+            var whole = new Instruction { Type = masked.Type, Op = Opcode.ZExt, Operands = [lower] };
+            PutAfter(masked, lower);
+            PutAfter(masked, whole);
+            Replace(masked, whole);
+        }
+    }
+
+    private void Replace(Instruction instruction, Instruction other)
+    {
+        foreach (var user in UsersOf(instruction))
+        {
+            user.Operands = Array.ConvertAll(user.Operands, operand => operand == instruction ? other : operand);
+        }
+
+        _dropped.Add(instruction);
     }
 
     /// <summary>Whether a comparison can take wide numbers, and none has to be widened for it as often as it compares.</summary>
