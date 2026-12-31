@@ -267,7 +267,10 @@ public sealed class CompilerOptions
     /// </summary>
     public TypeDescription? Types { get; set; }
 
-    /// <summary>The exported functions whose methods have no types of <see cref="Types"/>, whatever that says of them.</summary>
+    /// <summary>
+    /// The exported functions whose methods have no types of <see cref="Types"/>, whatever that says of them. A name that it does not have
+    /// is an error.
+    /// </summary>
     public HashSet<string> Untyped { get; } = new(StringComparer.Ordinal);
 
     /// <summary>What a call of a function that its header marks as one that cannot work is.</summary>

@@ -107,6 +107,9 @@ public sealed class TypeDescriptionTests
         Assert.Equal("a.types.json: " + message, Assert.Throws<CompileException>(() => Read(json)).Message);
 
     [Fact]
+    public void ReadsAFileWithAByteOrderMark() => Assert.Equal("a.types.json", Read($"\uFEFF{{ {Head} }}").Name);
+
+    [Fact]
     public void TellsWhereTheFileIsNoJson() =>
         Assert.StartsWith("a.types.json: ", Assert.Throws<CompileException>(() => Read("{ \"schema\": 1,\n  oops }")).Message);
 

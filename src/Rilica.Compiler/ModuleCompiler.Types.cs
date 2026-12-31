@@ -183,6 +183,11 @@ internal sealed partial class ModuleCompiler
             return;
         }
 
+        if (Options.Untyped.FirstOrDefault(name => !types.Functions.ContainsKey(name) && !types.Variables.ContainsKey(name) && !types.Skipped.ContainsKey(name)) is { } unknown)
+        {
+            throw new CompileException($"--untyped: {types.Name} has no function or variable '{unknown}'");
+        }
+
         var exports = Program.FunctionExports.Where(export => !IsStart(export)).DistinctBy(static export => export.Name).ToList();
         if (exports.Count > 0 && !exports.Exists(export => types.Functions.ContainsKey(export.Name) || types.Skipped.ContainsKey(export.Name)))
         {
