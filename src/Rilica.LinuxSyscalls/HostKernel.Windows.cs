@@ -78,6 +78,8 @@ internal static unsafe partial class HostKernel
                     : (basic.Attributes & Directory) != 0 ? (ushort)0x41ed
                     : (basic.Attributes & ReadOnly) != 0 ? (ushort)0x8124 : (ushort)0x81a4,
                 Links = standard.Links,
+                User = LinuxSyscallHost.OwnUser,
+                Group = LinuxSyscallHost.OwnUser,
                 Size = standard.Size,
                 BlockSize = (uint)ProgramMemory.PageSize,
                 Blocks = (standard.Allocated + 511) / 512,

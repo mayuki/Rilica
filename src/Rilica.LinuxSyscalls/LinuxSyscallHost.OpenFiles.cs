@@ -5,6 +5,20 @@ namespace Rilica.LinuxSyscalls;
 // What the program has open of files: those of the operating system, and those of a file system that the application has given it.
 public sealed partial class LinuxSyscallHost
 {
+    /// <summary>What the system tells of a file that it has open: 0, or an error.</summary>
+    /// <param name="hostPath">What it was called when it was opened, for a system that does not number files.</param>
+    internal static long StatusOf(SafeFileHandle file, string hostPath, out HostKernel.FileStatus status)
+    {
+        if (HostKernel.HasStatus)
+        {
+            return HostKernel.GetStatus(file, out status);
+        }
+
+        int permissions = OperatingSystem.IsWindows() ? 0x1a4 : (int)File.GetUnixFileMode(file);
+        status = StatusOf(FileNumber(hostPath), permissions | ModeRegularFile, RandomAccess.GetLength(file), File.GetLastAccessTimeUtc(file), File.GetLastWriteTimeUtc(file));
+        return 0;
+    }
+
     /// <summary>A file, with a place in it that all descriptors of one open file have together.</summary>
     /// <param name="access">What the program may do with it.</param>
     private abstract class FileDescriptor(FileAccess access) : Descriptor
@@ -161,18 +175,7 @@ public sealed partial class LinuxSyscallHost
             return 0;
         }
 
-        public override long GetStatus(out HostKernel.FileStatus status)
-        {
-            if (HostKernel.HasStatus)
-            {
-                return HostKernel.GetStatus(Handle, out status);
-            }
-
-            int permissions = OperatingSystem.IsWindows() ? 0x1a4 : (int)File.GetUnixFileMode(Handle);
-            status = StatusOf(
-                FileNumber(HostPath), permissions | ModeRegularFile, RandomAccess.GetLength(Handle), File.GetLastAccessTimeUtc(Handle), File.GetLastWriteTimeUtc(Handle));
-            return 0;
-        }
+        public override long GetStatus(out HostKernel.FileStatus status) => StatusOf(Handle, HostPath, out status);
 
         public override long GetFileSystem(out HostKernel.FileSystemStatus status) => HostKernel.GetFileSystem(Handle, out status);
 
@@ -379,7 +382,7 @@ public sealed partial class LinuxSyscallHost
         }
 
         /// <remarks>
-        /// Pages that only the program has are a copy. So what is written to the file later is not seen in them, which a program
+        /// Pages that only the program has are a copy of what is not the system's. So what is written to the file later is not seen in them, which a program
         /// cannot count on by POSIX. All others are the system's, of a file of its own that has the contents from then on.
         /// </remarks>
         public override unsafe long Map(ProgramMemory memory, long length, int protection, bool shared, long offset)
@@ -389,7 +392,7 @@ public sealed partial class LinuxSyscallHost
                 return Error(LinuxErrno.Access);
             }
 
-            if (shared)
+            if (shared || file.IsOfSystem)
             {
                 return OpenForSystem(out var handle, out bool isOwn) is < 0 and var error ? error : MapFile(handle, isOwn);
             }
@@ -418,7 +421,7 @@ public sealed partial class LinuxSyscallHost
             {
                 try
                 {
-                    return memory.MapFile(handle, length, protection, shared: true, offset);
+                    return memory.MapFile(handle, length, protection, shared, offset);
                 }
                 finally
                 {
@@ -494,8 +497,15 @@ public sealed partial class LinuxSyscallHost
                 return error;
             }
 
-            opened = new ContentFile(host, file.OpenAgain(), parts, access, flags);
-            return truncates ? file.SetLength(0) : 0;
+            // (what is in a lower layer of an overlay is copied before it is emptied)
+            long result = file.OpenAgain(truncates ? access | FileAccess.Write : access, out var another);
+            if (result < 0)
+            {
+                return result;
+            }
+
+            opened = new ContentFile(host, another!, parts, access, flags);
+            return truncates ? another!.SetLength(0) : 0;
         }
 
         public override bool IsOfSameFile(FileDescriptor other) => other is ContentFile content && content.Identity == Identity;

@@ -1412,12 +1412,13 @@ verifies identical behavior.
 ### File systems that an application provides
 
 `ProgramOptions.Mounts` maps paths of a hosted program to file systems. [File systems](../usage.md#file-systems-mounts)
-in the usage guide has the API and an example. There are two types, both derived from `ProgramFileSystem`:
+in the usage guide has the API and an example. There are three types, all derived from `ProgramFileSystem`:
 
 - **`DirectoryFileSystem`** is a directory of the OS at another path. The host replaces the start of the path and passes
   the calls to the OS. Only links and `isReadOnly` are handled by the host (see below).
 - **`MemoryFileSystem`** keeps its files in .NET memory. The host implements all calls itself and follows Linux's
   `tmpfs`.
+- **`OverlayFileSystem`** combines other file systems and follows Linux's `overlayfs`.
 
 #### Paths
 
@@ -1428,16 +1429,16 @@ in the usage guide has the API and an example. There are two types, both derived
   program's `/etc/x`, as on Linux. `..` after a link leads to the parent of the link's target, also as on Linux. Each
   name costs one more call to the OS, about 0.3 µs on Linux: `stat` of a path with six names takes 2.9 µs in a mounted
   directory, 2.0 µs in memory, and 1.1 µs without mounts. Mount paths are resolved in the same way once, at the start.
-- **Files that the OS does not have.** `HostPathOf` returns a path of the OS for most files. For a file in memory it
-  returns a path that cannot exist: below `/dev/null` (on Windows, below `\\?\`), with half of a surrogate pair as its
-  next name. `IsElsewhere` recognizes this path and finds the file system. A call that does not check for it fails with
-  "not found" and never reaches a wrong file.
+- **Files that the OS does not have.** `HostPathOf` returns a path of the OS for most files. For a file in memory or in
+  an overlay it returns a path that cannot exist: below `/dev/null` (on Windows, below `\\?\`), with half of a surrogate
+  pair as its next name. `IsElsewhere` recognizes this path and finds the file system. A call that does not check for it
+  fails with "not found" and never reaches a wrong file.
 - **`/` as a mount.** The host adds the parts of `/dev` and `/proc` that a C library needs (`MountDevices`). An
   application that mounts its own `/dev` or `/proc` gets only what it provides there, except that paths of the program's
   descriptors (`/dev/fd/N`, `/proc/self/fd/N`) keep working.
-- **Links of descriptors.** `readlink` on `/proc/self/fd/N` returns the program's path. For a file in memory it is the
-  absolute path that the file had when it was opened, followed by ` (deleted)` if the path no longer leads to this file.
-  This is also the result after a `rename`, where Linux returns the new path.
+- **Links of descriptors.** `readlink` on `/proc/self/fd/N` returns the program's path. For a file in memory or in an
+  overlay it is the absolute path that the file had when it was opened, followed by ` (deleted)` if the path no longer
+  leads to this file. This is also the result after a `rename`, where Linux returns the new path.
 - **Between mounts,** also between two mounts of the same file system, `rename` and `link` fail with `EXDEV`. Renaming
   or removing a mount point fails with `EBUSY`.
 - **Read-only directories.** The OS does not know that a mounted directory is read-only, so the host checks before each
@@ -1466,9 +1467,51 @@ in the usage guide has the API and an example. There are two types, both derived
   file systems without them. Child processes cannot find files in memory by a path or start in such a directory
   (`ENOENT`).
 
-`MountedFileTests` runs a C program with about 400 file operations on a `MemoryFileSystem` and compares the results with
-those of the same program on Linux's `tmpfs`. `MountTests` covers mount points, links across mounts, and access from the
-application.
+#### Overlays
+
+- **Looking up a name.** `Look` asks the layers from top to bottom until it finds something other than a directory, or a
+  mark that hides the layers below. Directories found on the way are merged (`MergedDirectory`) and kept in a tree, so a
+  lookup does not search the parent directories again. `stat` of a path with six names takes 3.6 µs with an upper layer
+  in memory and 5.9 µs with one in a directory. `Refresh` drops the tree at the start of each run and before each access
+  by the application, because the application may have changed a layer.
+- **Marks are files,** not the character devices and extended attributes of `overlayfs`: they work on every OS, without
+  privileges, and in memory. `.wh.name` hides `name` below, and `.wh..wh..opq` hides what lower layers have in its
+  directory, as in the layers of container images. The overlay reads both kinds in every layer but writes only the
+  first. Such a mark can stay when the program creates `name` again.
+- **Copying up.** A file, or a directory without its contents, is copied to a temporary name (`.wh..wh.copy.*`), gets
+  its mode, owner, and times, and is then renamed. If the process ends in between, programs cannot see what is left. The
+  copy skips blocks of zeros. Meanwhile, calls that look up, open, or change names in the overlay wait. Reading and
+  writing open files does not. If the owner may not write to the parent directory, its copy in the upper layer is made
+  writable for that moment, because a program can change such a file on Linux too. If the process ends in that moment,
+  the directory stays writable.
+- **Open files.** `FileState` belongs to all descriptors of a file, whichever layer it came from. After a copy,
+  descriptors that were opened before read from the copy, as on Linux since 4.19. Mappings made before keep the old
+  contents. Locks and inode numbers stay the same. A new overlay with the same layers gives copied files other inode
+  numbers.
+- **Hard links.** A file with several names in a lower layer becomes a separate file once it is changed through one of
+  its names.
+- **Renaming a directory that exists in a lower layer** fails with `EXDEV`. Linux does the same unless `redirect_dir` is
+  set.
+- **Order of changes.** Removing and renaming first write the mark and then change the name. A process that ends in
+  between never brings back a deleted file, and never loses a renamed one.
+- **Names that differ only in case** are different files to a program. On Windows and macOS, the overlay therefore
+  compares names with the list of each directory. If the upper layer is a directory there and already has such a name,
+  creating the other file, copying it, or renaming a file to its name fails with `EEXIST`. If the upper layer has the
+  mark of such a name, deleting or renaming the other file fails in the same way.
+- **Long names.** A mark adds four bytes to a name, and names are limited to 255 bytes. A file of a lower layer whose
+  name has more than 251 bytes therefore cannot be deleted or renamed (`ENAMETOOLONG`).
+- **Access times** of files in a lower layer change when a program reads them, as without an overlay. `overlayfs`
+  leaves them unchanged.
+- **Not available:** the same as in memory. A named pipe, socket, or device in a layer is visible, but opening it fails
+  with `ENXIO`.
+
+#### Tests
+
+- `MountedFileTests` runs a C program with about 400 file operations on each type of file system and compares the
+  results with those of the same program on Linux's `tmpfs`.
+- `OverlayTests` compares about 280 results of a C program on an overlay with two lower layers with those of the same
+  program on Linux's `overlayfs`.
+- `MountTests` covers mount points, links across mounts, and access from the application.
 
 ### Where the system is not Linux
 
