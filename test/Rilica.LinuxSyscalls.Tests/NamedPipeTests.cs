@@ -220,6 +220,7 @@ public sealed partial class NamedPipeTests : IDisposable
         Assert.Equal((output, "", 0), (program.Output, program.Error, code));
         Assert.Empty(program.Logged);
     }
+
     private string MakePipe()
     {
         string pipe = Path.Combine(_directory, "pipe");
