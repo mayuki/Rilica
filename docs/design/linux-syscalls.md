@@ -1082,10 +1082,10 @@ without `/etc/resolv.conf` resolves any name the host can, including corporate n
   must pass port numbers.
 
 nginx (HTTP, HTTP/2, reverse proxy, `sendfile`), Valkey, curl, BusyBox's `sh`, `wget`, and `nc`, and the libuv test
-suite have been run on it. Of the 413 libuv 1.51.0 tests that pass natively, 355 pass here (2026-12-31), including all
-that watch files. The others start processes with `fork`, pass descriptors to another process, or need terminals, CPU
-affinity, `setgid`, or the title and path of the native process. Servers requiring `fork` must be configured
-single-process (e.g., nginx `master_process off`).
+suite have been run on it. Of the 413 libuv 1.51.0 tests that pass natively, 356 pass here (2026-12-31), including all
+that watch files. The others start processes with `fork`, pass descriptors to another process, or need CPU affinity,
+`setgid`, or the title and path of the native process. Servers requiring `fork` must be configured single-process (e.g.,
+nginx `master_process off`).
 
 ### Other programs
 
