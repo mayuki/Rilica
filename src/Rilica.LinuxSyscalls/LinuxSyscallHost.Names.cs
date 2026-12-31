@@ -48,14 +48,26 @@ public sealed partial class LinuxSyscallHost
     {
         get
         {
-            if (_root == FileSystemRoot && !OperatingSystem.IsLinux())
-            {
-                return false;
-            }
-
+            const string Path = "/etc/resolv.conf";
             lock (_lock)
             {
-                return Follow([], "/etc/resolv.conf", out string[] parts) == LinuxErrno.None && IsThere(HostPathOf(parts));
+                if (_mounts is not null)
+                {
+                    var end = PathEnd.Name;
+                    if (Walk([], Path, follows: true, out string[] names, ref end) != LinuxErrno.None)
+                    {
+                        return false;
+                    }
+
+                    if (_mounts.Find(names) is not null)
+                    {
+                        // (it is there for the program alone, on whichever system)
+                        return DirectoryAt(HostPathOf(names)) == LinuxErrno.NotDirectory;
+                    }
+                }
+
+                return (_root != FileSystemRoot || OperatingSystem.IsLinux())
+                    && Follow([], Path, out string[] parts) == LinuxErrno.None && IsThere(HostPathOf(parts));
             }
         }
     }

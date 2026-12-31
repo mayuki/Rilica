@@ -23,6 +23,12 @@ public sealed partial class LinuxSyscallHost
             return Find(number) is null ? Error(LinuxErrno.NoEntry) : GetFileSystemOfDescriptor(number, buffer);
         }
 
+        if (IsElsewhere(hostPath, out var files, out string[] names))
+        {
+            return files.GetStatus(names, out _) is < 0 and var missing ? missing
+                : files.GetFileSystem(out var told) is < 0 and var error ? error : WriteFileSystem(buffer, in told);
+        }
+
         if (IsOfTheProgramAlone(hostPath) || IsDevice(hostPath))
         {
             return WriteFileSystem(buffer, HostKernel.FileSystemStatus.Empty(HostKernel.FileSystemStatus.Memory));
@@ -44,8 +50,8 @@ public sealed partial class LinuxSyscallHost
                 return GetFileSystem(HostPathOf(directory.Parts), buffer);
 
             // (a pipe among the files is on a file system as they are)
-            case FileDescriptor file when !(HasDrives && WindowsPaths.IsNull(file.HostPath)):
-                long result = HostKernel.GetFileSystem(file.Handle, out var status);
+            case FileDescriptor file when !(HasDrives && file is SystemFile { HostPath: var path } && WindowsPaths.IsNull(path)):
+                long result = file.GetFileSystem(out var status);
                 return result < 0 ? result : WriteFileSystem(buffer, in status);
 
             // What is no file is on one of the kernel's own, which has no room
@@ -107,10 +113,16 @@ public sealed partial class LinuxSyscallHost
             return Error(LinuxErrno.Invalid);
         }
 
-        var errno = ResolveName(directory, path, out _, out string hostPath, out var end);
+        var errno = ResolveName(directory, path, out string[] parts, out string hostPath, out var end);
         if (errno != LinuxErrno.None)
         {
             return Error(errno);
+        }
+
+        if (IsElsewhere(hostPath, out var files, out string[] names))
+        {
+            return end == PathEnd.Name ? MakeNodeElsewhere(files, names, kind, mode)
+                : RefuseNew(files, names) is not 0 and var refusal ? refusal : Error(LinuxErrno.NoEntry);
         }
 
         using var name = Use(hostPath);
@@ -122,6 +134,11 @@ public sealed partial class LinuxSyscallHost
         if (end != PathEnd.Name || !Directory.Exists(Path.GetDirectoryName(hostPath)))
         {
             return Error(MissingEntry(hostPath));
+        }
+
+        if (IsReadOnly(parts))
+        {
+            return Error(LinuxErrno.ReadOnly);
         }
 
         if (kind is not (0 or ModeRegularFile) && !(kind == ModeFifo && HostKernel.HasNamedPipes))
@@ -178,7 +195,7 @@ public sealed partial class LinuxSyscallHost
 
         lock (_lock)
         {
-            return Allocate(new FileDescriptor(this, file, FileAccess.ReadWrite, hostPath: ""), (flags & IsClosedOnExecute) != 0);
+            return Allocate(new SystemFile(this, file, FileAccess.ReadWrite, hostPath: ""), (flags & IsClosedOnExecute) != 0);
         }
     }
 
@@ -221,7 +238,8 @@ public sealed partial class LinuxSyscallHost
         }
 
         count = Math.Min(count, MaximumTransfer);
-        long copied = HostKernel.Copy(read.Handle, ref place, written.Handle, ref other, count) ?? CopyHere(read, ref place, written, ref other, count);
+        long copied = (read is SystemFile one && written is SystemFile another ? HostKernel.Copy(one.Handle, ref place, another.Handle, ref other, count) : null)
+            ?? CopyHere(read, ref place, written, ref other, count);
         if (copied > 0)
         {
             WritePlace(at, place);
@@ -245,9 +263,9 @@ public sealed partial class LinuxSyscallHost
     /// <inheritdoc cref="HostKernel.Copy"/>
     private long CopyHere(FileDescriptor source, ref long? from, FileDescriptor target, ref long? to, long count)
     {
-        long begin = from ?? HostKernel.Seek(source.Handle, 0, HostKernel.FromHere), other = to ?? HostKernel.Seek(target.Handle, 0, HostKernel.FromHere);
-        count = Math.Clamp(RandomAccess.GetLength(source.Handle) - begin, 0, count);
-        if (begin < other + count && other < begin + count && HostKernel.AreOfOneFile(source.Handle, target.Handle))
+        long begin = from ?? source.Seek(0, HostKernel.FromHere), other = to ?? target.Seek(0, HostKernel.FromHere);
+        count = Math.Clamp(source.GetLength() - begin, 0, count);
+        if (begin < other + count && other < begin + count && source.IsOfSameFile(target))
         {
             return Error(LinuxErrno.Invalid);
         }
@@ -265,7 +283,7 @@ public sealed partial class LinuxSyscallHost
         {
             if (place is null)
             {
-                HostKernel.Seek(file.Handle, before + copied, HostKernel.FromStart);
+                file.Seek(before + copied, HostKernel.FromStart);
             }
             else
             {
@@ -303,7 +321,7 @@ public sealed partial class LinuxSyscallHost
         {
             try
             {
-                RandomAccess.FlushToDisk(file.Handle);
+                file.Synchronize();
             }
             catch (Exception exception) when (exception is IOException or ObjectDisposedException)
             {
@@ -317,7 +335,7 @@ public sealed partial class LinuxSyscallHost
     private long SynchronizeFileSystem(long descriptor) => Find(descriptor) switch
     {
         null => Error(LinuxErrno.BadDescriptor),
-        FileDescriptor file when HostKernel.SynchronizeFileSystem(file.Handle) is { } result => result,
+        SystemFile file when HostKernel.SynchronizeFileSystem(file.Handle) is { } result => result,
         _ => SynchronizeFiles(),
     };
 }

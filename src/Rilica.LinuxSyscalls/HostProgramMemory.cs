@@ -36,6 +36,9 @@ internal sealed unsafe class HostProgramMemory : ProgramMemory
         /// <summary>Whether they are a segment of the system's (<c>shmget</c>).</summary>
         public bool IsSegment { get; init; }
 
+        /// <summary>Whether they are a copy of what was in a file.</summary>
+        public bool IsCopy { get; init; }
+
         /// <summary>The ranges that are still the program's, by address.</summary>
         public List<(long Start, long End)> Mapped { get; } = [(start, end)];
 
@@ -92,7 +95,11 @@ internal sealed unsafe class HostProgramMemory : ProgramMemory
     /// </summary>
     public override long Break(long address) => 0;
 
-    public override long? Map(long length)
+    public override long? Map(long length) => Map(length, isCopy: false);
+
+    public override long? MapCopy(long length) => Map(length, isCopy: true);
+
+    private long? Map(long length, bool isCopy)
     {
         byte* pages = VirtualMemory.Allocate((nuint)length);
         if (pages is null)
@@ -101,7 +108,7 @@ internal sealed unsafe class HostProgramMemory : ProgramMemory
         }
 
         long start = (long)pages;
-        _mappings.Insert(FirstAfter(start), new Mapping(start, start + length));
+        _mappings.Insert(FirstAfter(start), new Mapping(start, start + length) { IsCopy = isCopy });
         return start;
     }
 
@@ -235,6 +242,12 @@ internal sealed unsafe class HostProgramMemory : ProgramMemory
         long cleared = 0;
         foreach (var range in Within(start, end))
         {
+            if (range.Mapping.IsCopy)
+            {
+                // (as macOS says of the pages of any file: HostKernel.DropPages)
+                return LinuxErrno.Invalid;
+            }
+
             if (range.Mapping.Pages is not { } pages)
             {
                 if (!range.Mapping.IsShared)

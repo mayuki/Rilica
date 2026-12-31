@@ -54,6 +54,13 @@
   <Target Name="CheckProgram" BeforeTargets="_CheckForInvalidConfigurationAndPlatform;Restore;CollectPackageReferences">
     <Error Condition="'$(RilicaAssembly)' == ''" Text="Name the assembly that `rilica compile --executable` wrote: -p:RilicaAssembly=/path/to/program.dll" />
     <Error Condition="!Exists('$(_ProgramAssembly)')" Text="There is no assembly $(_ProgramAssembly) (RilicaAssembly)" />
+
+    <!-- (neither the trimmer nor the compiler says that the host is missing, and the program would not start. What is looked for is
+         of the resource by which `rilica` has a trimmer leave the host out) -->
+    <PropertyGroup Condition="'$(PublishAot)' == 'true' Or '$(PublishTrimmed)' == 'true'">
+      <_CarriesHost>$([System.IO.File]::ReadAllText('$(_ProgramAssembly)').Contains('&lt;resource name="Rilica.LinuxSyscalls.dll.br"'))</_CarriesHost>
+    </PropertyGroup>
+    <Error Condition="'$(_CarriesHost)' == 'True'" Text="$(_ProgramAssembly) has its host compressed in it, because an application can run it as well, and what is trimmed or compiled ahead cannot load that. Compile the program for this with `rilica compile --executable` alone, without --hosted" />
   </Target>
 
   <!-- In place of the compiler of C#. What the SDK makes of the assembly it makes again only where the assembly is newer,

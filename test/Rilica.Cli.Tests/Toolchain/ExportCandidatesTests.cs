@@ -50,6 +50,15 @@ public sealed class ExportCandidatesTests : IDisposable
     }
 
     [Fact]
+    public void AreNotWhatTheDeclarationOfAnotherFileHides()
+    {
+        _commandLine.Compile("definitions.o", "int inner(void) { return 1; } int outer(void) { return 2; }");
+        _commandLine.Compile("uses.o", "__attribute__((visibility(\"hidden\"))) int inner(void); int uses(void) { return inner(); }");
+
+        Assert.Equal(["outer", "uses"], Of("definitions.o", "uses.o").Names.Select(static candidate => candidate.Name));
+    }
+
+    [Fact]
     public void AreNotTheCopiesThatEachFileHas()
     {
         File.WriteAllBytes(_commandLine.At("inline.o"), Clang.Run(

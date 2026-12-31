@@ -99,7 +99,7 @@ internal static class LinkBundle
         }
     }
 
-    private static void WriteMember(Stream output, string name, ReadOnlySpan<byte> data)
+    internal static void WriteMember(Stream output, string name, ReadOnlySpan<byte> data)
     {
         // name/, modification time, owner, group, mode, size, end: 16 + 12 + 6 + 6 + 8 + 10 + 2 characters
         string header = $"{name + "/",-16}{"0",-12}{"0",-6}{"0",-6}{"644",-8}{data.Length,-10}`\n";

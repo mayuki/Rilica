@@ -12,7 +12,8 @@ internal static unsafe partial class HostKernel
     public struct FileSystemStatus
     {
         /// <summary>What kinds of file systems Linux has a number for (<c>linux/magic.h</c>).</summary>
-        public const long Ext = 0xef53, Memory = 0x01021994, Pipes = 0x50495045, Sockets = 0x534f434b, Anonymous = 0x09041934, Terminals = 0x1cd1;
+        public const long Ext = 0xef53, Memory = 0x01021994, Pipes = 0x50495045, Sockets = 0x534f434b, Anonymous = 0x09041934, Terminals = 0x1cd1,
+            Overlay = 0x794c7630;
 
         public long Type, BlockSize;
         public ulong Blocks, Free, Available, Files, FreeFiles;

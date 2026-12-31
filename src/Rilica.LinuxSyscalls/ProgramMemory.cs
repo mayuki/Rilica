@@ -189,6 +189,9 @@ internal abstract class ProgramMemory : IDisposable
     /// <param name="length">How many bytes, a multiple of <see cref="PageSize"/>.</param>
     public abstract long? Map(long length);
 
+    /// <summary>The same for a copy of what is in a file. The program is told that the pages do not become the file's once more (<see cref="Clear"/>).</summary>
+    public virtual long? MapCopy(long length) => Map(length);
+
     /// <summary>
     /// Gives the program pages that a process which it makes has in common with it, where the system has such, and answers
     /// where they are, or an error's number as its negative. They are zero, or those of a segment of the system's.

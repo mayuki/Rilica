@@ -23,6 +23,7 @@ this was found](#how-this-was-found) describes how to repeat that.
 | C | Yes | 128-bit atomics; floating-point rounding modes ([C, C++ and Rust](#c-c-and-rust)) |
 | C++ | Yes, for Linux | Exceptions for WebAssembly |
 | Rust | Yes, for Linux | Backtraces, and processes that need `fork` ([C, C++ and Rust](#c-c-and-rust)) |
+| [Builds of existing C projects](usage.md#building-existing-c-projects) | Partly, on Linux: Makefiles (tested with Lua 5.4.8, zlib 1.3.1, and BusyBox 1.37.0), Autoconf (GNU hello 2.12.1, GNU sed 4.9, Expat 2.7.1, and libpng 1.6.50), CMake (libdeflate 1.24, and libarchive 3.8.1 with zlib), Meson (pixman 0.44.2), and a `configure` of its own (nginx 1.28.0). A shared library becomes a .NET class library | Programs that link against a shared library. C++ needs a sysroot with libc++, which the .NET tool does not contain |
 | [Archive indexes](usage.md#archive-indexes) | Regular AArch64 Linux bitcode archives | Thin and mixed archives use the ordinary reader. |
 | Vectors | Yes | Scalable vectors in the IR (SVE), and masked operations |
 | `arm_neon.h` | Yes | Four small extensions and three kinds of ciphers ([AArch64](#aarch64)) |
@@ -258,6 +259,7 @@ one of each family.
 | Watching files (`inotify`) | The system's | No: `ENOSYS`, without a compiler warning | The same | The same |
 | Network interfaces, `AF_NETLINK`, `AF_PACKET`, `cmsg` | Yes, except in a program with a `ProgramNetwork` | No | No | No |
 | [In-process network](design/linux-syscalls.md#a-network-inside-of-an-application) | TCP; UDP uses the system's network | The same | The same, but only for connections inside the process | The same |
+| [File systems of the application](design/linux-syscalls.md#file-systems-that-an-application-provides) (`ProgramOptions.Mounts`): files in memory, directories at other paths, overlays. In memory and in overlays: no named pipes, devices, sockets, or `inotify`. Child processes do not see mounts | Yes | Yes | Yes, except `MAP_SHARED` of files in memory and any `mmap` of files in directories (also as layers of an overlay) | Yes |
 | File modes and owners | Yes | Yes | Yes | Only whether a file is writable |
 | Named pipes (`mkfifo`) | Yes | Yes | Yes | No: `EPERM` |
 | File system space (`statfs`) | Yes | Yes | No: `ENOSYS` | Yes, except the number of files |
@@ -308,8 +310,11 @@ The project's owner decided against these. Do not start them without being asked
 The owner chose these as stages, so the rest is not decided against.
 [Programs inside an application](design/linux-syscalls.md#a-program-inside-of-an-application) can be run and stopped,
 and have their own streams (first stage, 2026-12-27).
-[An in-process network](design/linux-syscalls.md#a-network-inside-of-an-application) was the second (2026-12-28). A
-private file system and a memory limit are later stages that wait for a request.
+[An in-process network](design/linux-syscalls.md#a-network-inside-of-an-application) was the second (2026-12-28).
+[File systems of the application](design/linux-syscalls.md#file-systems-that-an-application-provides) are the third
+(requested 2026-12-31): in-memory files, mounted directories, and overlays exist; programs registered as executable
+files and file systems that an application implements itself are being added. A memory limit is a later stage that waits
+for a request.
 
 The following were chosen during implementation. The owner was not asked, or not about this alone, so each can change:
 
