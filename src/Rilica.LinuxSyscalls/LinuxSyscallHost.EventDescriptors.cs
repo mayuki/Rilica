@@ -52,7 +52,7 @@ public sealed partial class LinuxSyscallHost
         }
 
         // (so late that nobody lives to see it, and early enough to add to)
-        const long Never = long.MaxValue / 4;
+        const long Never = long.MaxValue / 2;
         var setting = new HostTimerSetting
         {
             IsSet = first != 0,
@@ -138,6 +138,11 @@ public sealed partial class LinuxSyscallHost
         if (errno != LinuxErrno.None)
         {
             return Error(errno);
+        }
+
+        if (EndsAsDirectory(path))
+        {
+            events &= ~DoesNotFollow;
         }
 
         errno = Resolve(CurrentDirectoryDescriptor, path, out _, out string hostPath, follows: (events & DoesNotFollow) == 0);

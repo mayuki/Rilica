@@ -503,6 +503,16 @@ internal static class DescriptorPrograms
                 CHECK(read(t, &count, 8) == 8 && count == 1 && polled(t, POLLIN, 0) == 0);
                 CHECK(timerfd_gettime(t, &is) == 0 && !memcmp(&is, &none, sizeof is));
 
+                /* As soon as its time is over, also for who does not wait (a busy machine may be late once) */
+                int seen = 0;
+                for (int i = 0; i < 10 && !seen; i++) {
+                    struct itimerspec soon = in(1, 500);
+                    CHECK(timerfd_settime(t, 0, &soon, NULL) == 0);
+                    for (struct timespec end = after(CLOCK_MONOTONIC, 1), now = { 0, 0 }; nanoseconds(now) <= nanoseconds(end) + 50000;) clock_gettime(CLOCK_MONOTONIC, &now);
+                    seen = polled(t, POLLIN, 0) == POLLIN && read(t, &count, 8) == 8 && count == 1;
+                }
+                CHECK(seen);
+
                 /* Again and again, counted until somebody reads */
                 CHECK(timerfd_settime(t, 0, &often, NULL) == 0 && usleep(30000) == 0 && read(t, &count, 8) == 8 && count >= 15);
                 CHECK(polled(t, POLLIN, 10000) == POLLIN && timerfd_gettime(t, &is) == 0);
@@ -597,6 +607,8 @@ internal static class DescriptorPrograms
                 /* A link itself, where that is asked for */
                 CHECK(symlink("nowhere", "link") == 0 && inotify_add_watch(w, "link", IN_ATTRIB | IN_DONT_FOLLOW) > 0);
                 FAILS(inotify_add_watch(w, "link", IN_ATTRIB), ENOENT);
+                CHECK(mkdir("place", 0700) == 0 && symlink("place", "way") == 0 && inotify_add_watch(w, "way/", IN_ATTRIB | IN_DONT_FOLLOW | IN_ONLYDIR) > 0);
+                FAILS(inotify_add_watch(w, "way", IN_ATTRIB | IN_DONT_FOLLOW | IN_ONLYDIR), ENOTDIR);
                 FAILS(inotify_add_watch(w, "file", IN_ATTRIB | IN_ONLYDIR), ENOTDIR);
                 FAILS(inotify_add_watch(w, "file", 0), EINVAL);
                 FAILS(inotify_add_watch(e, "file", IN_ATTRIB), EINVAL);

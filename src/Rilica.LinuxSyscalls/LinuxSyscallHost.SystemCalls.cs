@@ -1,3 +1,5 @@
+using System.Diagnostics;
+
 namespace Rilica.LinuxSyscalls;
 
 // The table of system calls, by the numbers of AArch64 (those of asm-generic, which every newer architecture has).
@@ -102,6 +104,7 @@ public sealed partial class LinuxSyscallHost
 
         if ((AnswerOfTheSystem(number, a, b, c, d, e, f) ?? AnswerOfFiles(number, a, b, c, d, e)) is { } answer)
         {
+            Debug.Assert(!_lock.IsHeldByCurrentThread, $"System call {number} has kept the host's lock.");
             return answer;
         }
 
@@ -181,8 +184,6 @@ public sealed partial class LinuxSyscallHost
                 return GetTimerDescriptor(a, b);
             case 26 when SystemDescriptors.HasFileWatchers: // inotify_init1
                 return MakeFileWatcher(a);
-            case 27: // inotify_add_watch
-                return WatchFile(a, b, c);
             case 28: // inotify_rm_watch
                 return NoLongerWatchFile(a, b);
             case 20: // epoll_create1
@@ -289,6 +290,8 @@ public sealed partial class LinuxSyscallHost
         {
             switch (number)
             {
+                case 27: // inotify_add_watch
+                    return WatchFile(a, b, c);
                 case 33: // mknodat
                     return MakeNode(a, b, c);
                 case 34: // mkdirat

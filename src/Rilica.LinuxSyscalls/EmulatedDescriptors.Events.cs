@@ -21,7 +21,16 @@ internal sealed unsafe partial class EmulatedDescriptors
 
         public override bool IsOfTheDay => isOfTheDay;
 
-        public override short Look() => _count > 0 ? HostKernel.PollInput : (short)0;
+        public override short Look()
+        {
+            // (its time may have come while the thread that has it go off is still on its way)
+            if (_count == 0)
+            {
+                Advance();
+            }
+
+            return _count > 0 ? HostKernel.PollInput : (short)0;
+        }
 
         /// <summary>A clock in nanoseconds that nobody sets.</summary>
         private static long Now => (long)((Int128)Stopwatch.GetTimestamp() * 1_000_000_000 / Stopwatch.Frequency);
@@ -56,7 +65,8 @@ internal sealed unsafe partial class EmulatedDescriptors
         {
             lock (Lock)
             {
-                if (_due == 0)
+                // (or it has been seen to go off already)
+                if (_due == 0 || _count > 0)
                 {
                     return null;
                 }

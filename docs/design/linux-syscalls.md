@@ -933,7 +933,8 @@ and a few `open` flag values.
 **Timers (`timerfd`)** use the host's clocks. A program's monotonic clock starts at 0 with its host, so the host
 converts absolute times (`TFD_TIMER_ABSTIME`) on it to the OS's clock. Absolute times of `CLOCK_REALTIME` are passed
 unchanged, which keeps `TFD_TIMER_CANCEL_ON_SET` working on Linux. `CLOCK_REALTIME_ALARM` and `CLOCK_BOOTTIME_ALARM`
-return `EPERM`, as they do for unprivileged programs.
+return `EPERM`, as they do for unprivileged programs. `CLOCK_BOOTTIME` is the same as `CLOCK_MONOTONIC`, also for
+`clock_gettime`, so it does not count the time that the machine is suspended.
 
 **File watching (`inotify`)** is supported only on Linux. Elsewhere `inotify_init1` returns `ENOSYS`: neither Windows
 nor macOS reports opens, reads, and closes, and a program that expects these events would wait forever, while one
@@ -1321,6 +1322,8 @@ Differences from Linux:
 - **Idle connections scale linearly.** Each `poll` call scans every watched descriptor: 4 µs with 1 connection, 15 µs
   with 100, and 0.3 ms with 1,000 (measured on Linux with `EmulatedDescriptors`; native `epoll` takes 2.5 µs regardless
   of count).
+- **`EPOLLET` on `inotify` descriptors** (on Linux, with an in-process network) reports new events only after the
+  program has read the earlier ones.
 - **Setting the system clock** does not affect a `timerfd` that is already set: `CLOCK_REALTIME` timers keep their
   remaining time, and `TFD_TIMER_CANCEL_ON_SET` has no effect.
 - **Path-based Unix sockets (`AF_UNIX`)** support neither abstract names nor `SO_PASSCRED`. Windows supports only
