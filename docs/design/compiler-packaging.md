@@ -192,7 +192,7 @@ dotnet program.dll ARGUMENTS
   `ProgramStart.Run`, which accepts a configuration callback as an extra argument. That host assembly is also merged
   into the output assembly.
 - **Rejected configurations**: programs without their C library's entry point, self-initializing libraries (`--start`),
-  programs with instance state other than [hosted ones](#one-assembly-that-is-both), and programs for Rulidot's host
+  programs with instance state other than [hosted ones](#one-assembly-for-both-uses), and programs for Rulidot's host
   (which launches them itself).
 
 ### Files that the system starts
@@ -268,7 +268,7 @@ API, and examples.
   table. The state class derives from the host's `ProgramInstance`, so the object passed to every compiled function also
   identifies the run to the host: C library imports bind to `HostedImports`, which accept it as a trailing parameter.
   System calls and `malloc` therefore need no per-thread host lookup. Storing program data in an instance object rather
-  than static fields adds no measurable overhead (zlib, LZ4, SQLite, Lua).
+  than static fields costs 0.4% on average under the JIT ([Cost](#one-assembly-for-both-uses)).
 - **Per-thread state.** Each thread of a run also gets its own object, copied from the run's state
   (`ProgramInstance.CreateThread`): all copies share the same data image and function table, while the thread pointer
   and the address of [thread-local variables](compiler-memory-and-calls.md#addresses-of-the-host) are fields initialized
@@ -287,7 +287,7 @@ API, and examples.
 - **Rejected configurations**: everything `--executable` rejects, plus `--main`, `--static-link`, callbacks,
   linear-memory mode, and WebAssembly inputs.
 
-### One assembly that is both
+### One assembly for both uses
 
 `--executable --hosted NAMESPACE.CLASS` (`CompilerOptions.Main` and `CompilerOptions.Hosted`) produces a hosted program
 that `dotnet program.dll` also runs as a process.
@@ -303,18 +303,18 @@ that `dotnet program.dll` also runs as a process.
   (`ModuleCompiler.Carrying.cs`).
 - **Finding it.** `Main` calls `CarriedAssemblies.Provide` (`Rilica.Runtime`), which handles `AssemblyLoadContext.Resolving`,
   before the runtime compiles the method that calls the host. The event is raised only for an assembly that is found
-  nowhere else, so a host beside the program takes precedence. Applications never use the embedded copy: they cannot be
-  compiled without a reference to `Rilica.LinuxSyscalls`.
-- **Trimming and Native AOT.** Nothing can be loaded there, so an application must link the host itself, which it does
-  because it references it. An embedded `ILLink.Substitutions.xml` removes the compressed copies from such an application.
-  For the program itself, `Executable.csproj` rejects `PublishAot` and `PublishTrimmed`: the host would be missing, which
+  nowhere else, so a host beside the program takes precedence. Applications never use the embedded copies, because only
+  `Main` calls `Provide`. They need both assemblies, as with `--hosted` alone.
+- **Trimming and Native AOT.** Applications published in these ways have the host in them, because they reference it, and
+  Native AOT could not load a copy at run time. An embedded `ILLink.Substitutions.xml` therefore removes the compressed
+  copies. For the program itself, `Executable.csproj` rejects `PublishAot` and `PublishTrimmed`: the host would be missing, which
   neither the trimmer nor the AOT compiler reports, and the program would fail at startup. A program compiled with
   `--executable` alone has its host merged.
 - **Cost** (Linux x64, .NET 11, a program that prints one line):
 
   | | `--executable` | `--executable --hosted` | `--hosted` |
   |---|---|---|---|
-  | Assembly | 485 KB | 323 KB | 52 KB, and 660 KB for the two host assemblies |
+  | Assembly | 485 KB | 323 KB (in an application, also the 660 KB) | 52 KB, and 660 KB for the two host assemblies |
   | Start with `dotnet` | 60 ms | 67 ms (61 ms with the host assemblies beside it) | - |
 
   Across 35 benchmark cases of seven libraries, the instance state costs 0.4% under the JIT; QuickJS, the most affected,
