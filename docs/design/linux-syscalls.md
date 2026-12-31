@@ -413,8 +413,9 @@ current thread, and `LinuxSyscallHost.Run` returning the exit code.
   threads in the program can open it.
   - **On macOS**, a signal that interrupts this wait makes the OS forget a peer that has just opened the pipe: the peer
     gets `SIGPIPE` or end-of-file, and the restarted `open` waits for another one. .NET suspends threads for garbage
-    collection with such a signal, so the host blocks signals during `open`. The program's own signals still interrupt
-    the wait and, with `SA_RESTART`, can lose the peer, as in native macOS programs.
+    collection with such a signal, so the host blocks signals during `open`. This delays no collection, because .NET
+    does not wait for a thread in a system call. The program's own signals still interrupt the wait and can lose the
+    peer, as in native macOS programs.
 - **Standard streams backed by files** (`program < file > other`) appear as regular files with length, device/inode
   numbers, and seek offset (`lseek`), and can be mapped and locked whenever the process's own stream is a file.
   Caller-supplied streams (`StandardInput`, etc.) are sequential byte streams only. Process standard descriptors remain
