@@ -491,6 +491,9 @@ dotnet Tools.App.dll arg1 arg2
 - **The class has the name of the assembly:** `Tools.App` for `Tools.App.dll`, and `app` (without a namespace) for
   `app.dll`. Characters that C# does not allow become `_` (`lua5.4` → `lua5_4`). `--namespace Tools` puts the class of
   `app.dll` in a namespace (`Tools.app`), and `--hosted Tools.App` sets its whole name.
+- **Names to avoid:** C# writes the class of `true.dll` as `@true`, because `true` is a keyword. The class of
+  `System.dll` or `Console.dll` hides .NET's `System` or `Console` in the application. Choose another name with
+  `--hosted`.
 - **In a build**, the name is the one that the program was linked as, also if the Makefile renames the file afterwards.
   `-Wl,--rilica-namespace=Tools` sets the namespace.
 - **To run it in an application**, reference it and `Rilica.LinuxSyscalls.dll`, with `Rilica.Runtime.dll` beside it.
