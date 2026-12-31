@@ -94,9 +94,9 @@ linked as. If it is a symbolic link, it looks beside the target too.
 
 - **Two names:** Makefiles often link to a temporary name and rename the result (`cc -o app.tmp && mv app.tmp app`),
   which leaves `app` beside `app.tmp.dll`.
-- **A renamed script checks the assembly.** `app.dll` may be from an earlier link, and `app.tmp.dll` from a later one, so
-  the script contains the output of `cksum` for its assembly and starts no other. A script that still has its original
-  name skips this check, because the linker replaces both files together.
+- **The script checks the assembly.** `app.dll` may be from an earlier link, for example if `make install` copied only the
+  script over an older one, and `app.tmp.dll` from a later link. The script contains the output of `cksum` for its
+  assembly and starts no other.
 - **No absolute path:** with one, a copied build directory would start the assembly of the original directory.
 
 It is meant for running programs during a build. To distribute a program, use `eng/executable/Executable.csproj`

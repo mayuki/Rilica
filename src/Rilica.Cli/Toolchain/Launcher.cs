@@ -21,9 +21,9 @@ internal static class Launcher
     /// build in the script would start an old program after the directory was copied.
     /// </para>
     /// <para>
-    /// Builds also link to a name of their own and rename the file. An assembly under the new name may then be of an earlier
-    /// link, and one under the old name of a later one, so the script knows its own by what <c>cksum</c> says of it. A script
-    /// that has its name yet does not look: the linker writes both at once.
+    /// Builds also link to a name of their own and rename the file, or install the script alone. An assembly under the new name
+    /// may then be of an earlier link, and one under the old name of a later one, so the script knows its own by what
+    /// <c>cksum</c> says of it.
     /// </para>
     /// </remarks>
     /// <param name="name">The name of the assembly's file without <c>.dll</c>.</param>
@@ -33,16 +33,18 @@ internal static class Launcher
         {{Beginning}}starts the .NET assembly beside this file
         n='{{name.Replace("'", @"'\''", StringComparison.Ordinal)}}'
         c='{{checksum}}'
-        beside() {
-            p=$1.dll
-            [ "${1##*/}" != "$n" ] || { [ -f "$p" ]; return; }
-            [ -f "$p" ] && [ "$(cksum < "$p")" = "$c" ] && return
-            p=${1%/*}/$n.dll
-            [ "$p" != "$1/$n.dll" ] || p=$n.dll
+        its() {
             [ -f "$p" ] && [ "$(cksum < "$p")" = "$c" ]
         }
+        beside() {
+            p=$1.dll
+            its && return
+            p=${1%/*}/$n.dll
+            [ "$p" != "$1/$n.dll" ] || p=$n.dll
+            its
+        }
         if ! beside "$0" && ! { [ -L "$0" ] && beside "$(readlink -f -- "$0")"; }; then
-            echo "$0: $n.dll of the link that made this launcher is not beside it: copy it and its .runtimeconfig.json together with this file" >&2
+            echo "$0: the $n.dll of the link that made this launcher is not beside it: copy it and its .runtimeconfig.json together with this file" >&2
             exit 127
         fi
         d=dotnet
