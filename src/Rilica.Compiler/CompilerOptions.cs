@@ -205,7 +205,8 @@ public sealed class CompilerOptions
     /// <c>Run(string[] arguments, delegate*&lt;void*, void&gt; start)</c>. For one with a memory of its own it is
     /// <c>Run(string[] arguments, long minimum, delegate*&lt;LinearMemory, void&gt; initialize, delegate*&lt;long, void&gt;
     /// start)</c>, whose memory has at least the size <c>minimum</c> and is given to <c>initialize</c> first. The start of a
-    /// program of WebAssembly takes nothing (<c>delegate*&lt;void&gt;</c>).
+    /// program of WebAssembly takes nothing (<c>delegate*&lt;void&gt;</c>). With <see cref="Hosted"/> it is
+    /// <c>Run(string[] arguments, delegate*&lt;ProgramInstance&gt; create)</c>, of the same assembly as the types of that.
     /// </summary>
     public ImportBinding? Main { get; set; }
 
@@ -216,6 +217,8 @@ public sealed class CompilerOptions
     /// start (<see cref="ProgramTargets.StartOf"/>); its state is an object, one for each run (<see cref="StateMode.Instance"/>). What it
     /// uses of <see cref="RuntimeAssemblyName"/>, which has to be one of the <see cref="References"/>, is put into the assembly.
     /// What runs it stays an assembly of its own, since its types are the application's too, and those of all programs that it runs.
+    /// With <see cref="Main"/> the program is a process by itself as well. The assembly then has with it what runs it, which has to be one
+    /// of the <see cref="References"/>, and those of these that this refers to: compressed, as resources, for where they are not beside it.
     /// </summary>
     public HostedClass? Hosted { get; set; }
 

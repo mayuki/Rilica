@@ -52,7 +52,8 @@ Full support matrix and limitations: [docs/support-status.md](docs/support-statu
   *(Experimental; CLI/API may change.)*
 - **In-process hosted execution.** `rilica compile --hosted` emits a .NET class (`RunAsync` / `Start`) accepting any
   `Stream` for stdin/stdout/stderr, with cancellation and concurrent instances in one process. Servers such as nginx can
-  run on an application-private `ProgramNetwork` without opening an OS port. *(Experimental; CLI/API may change.)*
+  run on an application-private `ProgramNetwork` without opening an OS port. With `--executable --hosted`, one assembly
+  serves both purposes. *(Experimental; CLI/API may change.)*
 - **C#-callable libraries.** With `--address-model host`, `--start`, and `--static-link`, a C library shares the process
   address space and .NET's `NativeMemory` heap
   ([docs/design/linux-syscalls.md](docs/design/linux-syscalls.md#a-malloc-that-is-nets)), supports multi-threaded calls
@@ -166,6 +167,13 @@ accept `Stream` connections via `hello.ConnectAsync(80)`
 ([A network inside of an application](docs/design/linux-syscalls.md#a-network-inside-of-an-application)). Because
 pointers are host addresses, memory errors in the compiled program can still affect the host process
 ([docs/design/linux-syscalls.md](docs/design/linux-syscalls.md#a-program-inside-of-an-application)).
+
+Add `--executable` to get an assembly that an application can run and that also starts by itself
+(`dotnet Tools.Hello.dll world`):
+
+```sh
+rilica compile hello.bc "$MUSL/lib/crt1.o" "$MUSL/lib/libc.a" --executable --hosted Tools.Hello -o Tools.Hello.dll
+```
 
 ### 4. Call a C library from C#
 

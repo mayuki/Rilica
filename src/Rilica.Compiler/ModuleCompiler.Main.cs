@@ -13,6 +13,9 @@ internal sealed partial class ModuleCompiler
 
     private MethodDef? _main;
 
+    /// <summary>What <c>Main</c> calls once the assembly of its host can be found, for a program that carries it (<see cref="CarriedAssemblies"/>).</summary>
+    private MethodDef? _run;
+
     /// <summary>Whether an export is the start that <c>Main</c> gives the host, which nobody else is to call.</summary>
     private bool IsMain(FunctionExport export) => Options.Main is not null && IsStartOfProgram(export);
 
@@ -30,7 +33,8 @@ internal sealed partial class ModuleCompiler
         string? refused =
             Options.Host == HostKind.Rulidot ? "an assembly for Rulidot's host has no entry point: that host starts it" :
             Options.Start is not null ? "a program that runs from an entry point is not started as a library: it has the one start or the other" :
-            HasStateArgument ? "a program whose state is an object has no entry point: its host makes the objects, and starts each" :
+            HasStateArgument && !IsHosted ? "a program whose state is an object has no entry point: its host makes the objects, and starts each" :
+            Options.Hosted is { } hosted && !hosted.HostAssembly.Equals(main.AssemblyName, StringComparison.OrdinalIgnoreCase) ? $"a program that {hosted.HostAssembly} runs for an application is run by it as a process too, and not by {main.AssemblyName}" :
             null;
         if (refused is not null)
         {
@@ -77,8 +81,15 @@ internal sealed partial class ModuleCompiler
             Attributes = MethodAttributes.Private | MethodAttributes.Static | MethodAttributes.HideBySig,
             Signature = Signature.Method(SigType.Int32, [SigType.Array(SigType.String)]),
         };
-        Writer.DefineType(_namespace, "Program", StaticClass & ~TypeAttributes.VisibilityMask, ObjectType).Methods.Add(_main);
+        var type = Writer.DefineType(_namespace, "Program", StaticClass & ~TypeAttributes.VisibilityMask, ObjectType);
+        type.Methods.Add(_main);
         Writer.EntryPoint = _main;
+        if (IsHosted)
+        {
+            // (a method of its own: the runtime looks for the host as it compiles what calls it)
+            _run = new MethodDef { Name = RunName, Attributes = _main.Attributes, ImplAttributes = MethodImplAttributes.NoInlining, Signature = _main.Signature };
+            type.Methods.Add(_run);
+        }
     }
 
     /// <summary>
@@ -95,18 +106,36 @@ internal sealed partial class ModuleCompiler
         var il = new ILBuilder();
         List<SigType> parameters = [SigType.Array(SigType.String)];
         il.LoadArgument(0);
-        if (!UsesHostAddresses)
+        if (IsHosted)
         {
-            // (the memory is the host's to make, since only the host can say how large it may become)
-            il.LoadConstant(Program.MemoryEnd);
-            parameters.Add(SigType.Int64);
-            AddFunction(initialize);
+            // (the data is an object's, whose class has the start)
+            AddFunction(_hosted.Create);
+        }
+        else
+        {
+            if (!UsesHostAddresses)
+            {
+                // (the memory is the host's to make, since only the host can say how large it may become)
+                il.LoadConstant(Program.MemoryEnd);
+                parameters.Add(SigType.Int64);
+                AddFunction(initialize);
+            }
+
+            AddFunction(_exportMethods.First(e => IsMain(e.Export)).Method);
         }
 
-        AddFunction(_exportMethods.First(e => IsMain(e.Export)).Method);
         il.EmitToken(ILOpCode.Call, Writer.GetMemberReference(HostType(host), RunName, Signature.Method(SigType.Int32, parameters)), parameters.Count, 1);
         il.Emit(ILOpCode.Ret);
-        _main.Body = il.Assemble();
+        (_run ?? _main).Body = il.Assemble();
+        if (_run is not null)
+        {
+            il = new ILBuilder();
+            il.EmitToken(ILOpCode.Call, Writer.GetMemberReference(CarriedAssembliesType, "Provide", Signature.Method(SigType.Void, [])), 0, 0);
+            il.LoadArgument(0);
+            il.EmitToken(ILOpCode.Call, _run.Token, 1, 1);
+            il.Emit(ILOpCode.Ret);
+            _main.Body = il.Assemble();
+        }
 
         void AddFunction(MethodDef method)
         {

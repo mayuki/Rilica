@@ -192,7 +192,8 @@ dotnet program.dll ARGUMENTS
   `ProgramStart.Run`, which accepts a configuration callback as an extra argument. That host assembly is also merged
   into the output assembly.
 - **Rejected configurations**: programs without their C library's entry point, self-initializing libraries (`--start`),
-  programs with instance state, and programs for Rulidot's host (which launches them itself).
+  programs with instance state other than [hosted ones](#one-assembly-that-is-both), and programs for Rulidot's host
+  (which launches them itself).
 
 ### Files that the system starts
 
@@ -283,8 +284,43 @@ API, and examples.
   either way.
 - **AOT and trimming.** Hosted programs can be compiled with Native AOT and trimmed alongside the application, since
   nothing looks up types by name.
-- **Rejected configurations**: everything `--executable` rejects, plus `--executable` itself, `--static-link`,
-  callbacks, linear-memory mode, and WebAssembly inputs.
+- **Rejected configurations**: everything `--executable` rejects, plus `--main`, `--static-link`, callbacks,
+  linear-memory mode, and WebAssembly inputs.
+
+### One assembly that is both
+
+`--executable --hosted NAMESPACE.CLASS` (`CompilerOptions.Main` and `CompilerOptions.Hosted`) produces a hosted program
+that `dotnet program.dll` also runs as a process.
+
+- **State.** The program's state is an object in both uses, so the compiled functions exist only once. `Main` passes the
+  function that creates the state to `ProgramStart.Run(string[] arguments, delegate*<ProgramInstance> create)`. From
+  there on, the program owns the process like any [standalone executable](#a-program-that-starts-by-itself). Its memory
+  is never released, because threads may still be computing when the process exits, and `malloc` is that of standalone
+  executables, without the per-run lists that let the host free a hosted program's blocks.
+- **The host assembly is embedded, not merged.** The application, and every program it runs, must share the types of
+  `Rilica.LinuxSyscalls`. If two programs each contained them as public types, C# could not tell them apart (CS0433).
+  So the assembly references the host, and carries it and the `Rilica.Runtime` it needs as Brotli-compressed resources
+  (`ModuleCompiler.Carrying.cs`).
+- **Finding it.** `Main` calls `CarriedAssemblies.Provide` (`Rilica.Runtime`), which handles `AssemblyLoadContext.Resolving`,
+  before the runtime compiles the method that calls the host. The event is raised only for an assembly that is found
+  nowhere else, so a host beside the program takes precedence. Applications never use the embedded copy: they cannot be
+  compiled without a reference to `Rilica.LinuxSyscalls`.
+- **Trimming and Native AOT.** Nothing can be loaded there, so an application must link the host itself, which it does
+  because it references it. An embedded `ILLink.Substitutions.xml` removes the compressed copies from such an application.
+  For the program itself, `Executable.csproj` rejects `PublishAot` and `PublishTrimmed`: the host would be missing, which
+  neither the trimmer nor the AOT compiler reports, and the program would fail at startup. A program compiled with
+  `--executable` alone has its host merged.
+- **Cost** (Linux x64, .NET 11, a program that prints one line):
+
+  | | `--executable` | `--executable --hosted` | `--hosted` |
+  |---|---|---|---|
+  | Assembly | 485 KB | 323 KB | 52 KB, and 660 KB for the two host assemblies |
+  | Start with `dotnet` | 60 ms | 67 ms (61 ms with the host assemblies beside it) | - |
+
+  Across 35 benchmark cases of seven libraries, the instance state costs 0.4% under the JIT; QuickJS, the most affected,
+  is 6% slower. Native AOT shows no difference.
+- **Compression** uses Brotli quality 9 rather than the maximum of 11, which would save another 19 KB but add 1.2 seconds
+  to every compilation.
 
 ## An assembly for Rulidot's host
 
