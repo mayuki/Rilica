@@ -141,6 +141,17 @@ internal sealed partial class FunctionCompiler
     private void VecMethod(int width, string name, SigType returns, SigType[] parameters, params SigType[] typeArguments) =>
         _il.EmitToken(ILOpCode.Call, _module.VectorMethod(width, name, returns, parameters, typeArguments), parameters.Length, 1);
 
+    /// <summary>Makes a vector of the number on the stack, or puts that into the vector under it (<paramref name="name"/>).</summary>
+    private void EmitFromScalar(int width, string name, Lane lane, SigType[] parameters)
+    {
+        if (!CilTypes.IsFloat(lane))
+        {
+            KeepFromStoreBefore(lane == Lane.U64 ? CilType.I8 : CilType.I4);
+        }
+
+        VecMethod(width, name, VSig(width, s_t0), parameters, Elem(lane));
+    }
+
     /// <summary>
     /// The first element of the vector on the stack. An integer is taken out by a helper and not by <c>ToScalar</c>, which .NET 10
     /// compiles wrongly for a vector whose first element was read as floating point (<c>Ops.VectorFirst</c>).
@@ -1377,7 +1388,7 @@ internal sealed partial class FunctionCompiler
         EmitVector(vector, type);
         EmitElementIndex(index, type);
         EmitLaneScalar(element, lane);
-        VecMethod(width, "WithElement", VSig(width, s_t0), [VSig(width, s_t0), SigType.Int32, s_t0], Elem(lane));
+        EmitFromScalar(width, "WithElement", lane, [VSig(width, s_t0), SigType.Int32, s_t0]);
     }
 
     /// <summary>Whether the code of a shuffle pushes one of its operands, and does so once.</summary>
@@ -1445,7 +1456,7 @@ internal sealed partial class FunctionCompiler
                 Element(single);
             }
 
-            VecMethod(width, "Create", VSig(width, s_t0), [s_t0], Elem(lane));
+            EmitFromScalar(width, "Create", lane, [s_t0]);
             return;
         }
 
@@ -1815,7 +1826,7 @@ internal sealed partial class FunctionCompiler
                 _il.Emit(ILOpCode.Conv_u8);
             }
 
-            VecMethod(width, "Create", VSig(width, s_t0), [s_t0], Elem(lane));
+            EmitFromScalar(width, "Create", lane, [s_t0]);
         }
 
         if (gep.Operands[0].Type is VectorType)
@@ -2033,7 +2044,7 @@ internal sealed partial class FunctionCompiler
     /// moves a scalar to one of which nothing is left.
     /// </summary>
     private void EmitScalarVector(int width, Lane lane) =>
-        VecMethod(width, lane is Lane.U32 or Lane.U64 ? "CreateScalar" : "CreateScalarUnsafe", VSig(width, s_t0), [s_t0], Elem(lane));
+        EmitFromScalar(width, lane is Lane.U32 or Lane.U64 ? "CreateScalar" : "CreateScalarUnsafe", lane, [s_t0]);
 
     /// <summary>The element that a scalar of so many bytes is moved to a vector as: of 32 bits, or of 64.</summary>
     private static Lane IntegerLaneOf(int size) => size == 8 ? Lane.U64 : Lane.U32;

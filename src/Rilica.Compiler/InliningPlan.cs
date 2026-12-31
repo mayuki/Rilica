@@ -90,6 +90,12 @@ internal sealed class InliningFunction
     /// </summary>
     public bool IsNever { get; set; }
 
+    /// <summary>
+    /// Its code is only right in a method of its own: it goes by the place of its frame, or a jump goes back to it. Its
+    /// method says so even where the rest is left to the JIT.
+    /// </summary>
+    public bool NeedsOwnMethod { get; set; }
+
     /// <summary>It is called through a pointer, by the host or by a tail call as well: there is a copy of it that is not inlined.</summary>
     public bool IsAddressTaken { get; set; }
 
@@ -159,7 +165,7 @@ internal static class InliningPlan
     {
         foreach (var function in functions)
         {
-            function.Decision = InliningDecision.Jit;
+            function.Decision = function.NeedsOwnMethod ? InliningDecision.Never : InliningDecision.Jit;
         }
 
         if (!options.Enabled)
@@ -246,7 +252,7 @@ internal static class InliningPlan
             cost[index] = (((2 * own) + 4) / 5) + (PerHelper * function.Helpers) + inlined;
             expanded[index] = size;
 
-            if (function.IsNever || function.FrameSize > options.Frame)
+            if (function.IsNever || function.NeedsOwnMethod || function.FrameSize > options.Frame)
             {
                 function.Decision = InliningDecision.Never;
             }

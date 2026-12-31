@@ -327,6 +327,7 @@ internal sealed partial class FunctionLowering
                 };
                 arguments.Add(leaf);
                 values[i] = leaf;
+                _module.Compared.Copy(argument, leaf);
             }
 
             _arguments[argument] = values;

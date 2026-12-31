@@ -290,7 +290,7 @@ Nothing reports these differences, neither at compile time nor at run time.
 | A handler for any signal from another process on Intel macOS | Accepted but never called: `kill` and Ctrl+C terminate the process | |
 | `__builtin_return_address(0)` | Returns 0 | |
 | A program that generates machine code (`mmap` with `PROT_EXEC`) | The pages exist, but the first call into them traps | Disable the program's JIT, for example PCRE2's |
-| A garbage collector that scans the stack | In linear-memory programs it misses pointers that are held only in CIL locals; MicroPython loses objects this way. In host-addressed programs it finds them | |
+| A garbage collector that scans the stack | In linear-memory programs it misses pointers that are held only in CIL locals; MicroPython loses objects this way. In host-addressed programs it finds them, except pointers copied (`memcpy`) into an array of variable size with 16- or 32-bit elements (`int a[n]`) | [Why](design/compiler-memory-and-calls.md#the-stack) |
 | Thread-local variables shared by threads, and `pthread_key_create` destructors that do not run | See [C, C++ and Rust](#c-c-and-rust) | |
 | A signaling NaN constant (`__builtin_nansf("5")`) of type `float` or `half` | Becomes a quiet NaN (0x7fc00005 instead of 0x7f800005), in code and in the program's data. `double` constants are unchanged | A bug: constants pass through the compiler as `double` |
 | `a * b + c` | Rounded twice, where native AArch64 code uses `fmadd`. `-ffp-contract=off` makes native code do the same | On purpose |
