@@ -83,7 +83,9 @@ public sealed class CommandLine : IDisposable
         Assert.SkipWhen(MuslSysroot.Path is null, NoSysroot);
         string input = Path.ChangeExtension(name, ".c");
         File.WriteAllText(At(input), source);
-        Run(Clang.Path!, [], [$"--target={Clang.TripleAArch64}", $"--sysroot={MuslSysroot.Path}", "-flto=full", "-O2", "-c", input, "-o", name, .. options]).Succeeded();
+
+        // (clang 18 takes the headers of a GCC for the same processor before the sysroot's, if it finds one)
+        Run(Clang.Path!, [], [$"--target={Clang.TripleAArch64}", $"--sysroot={MuslSysroot.Path}", $"--gcc-toolchain={MuslSysroot.Path}", "-flto=full", "-O2", "-c", input, "-o", name, .. options]).Succeeded();
         return name;
     }
 

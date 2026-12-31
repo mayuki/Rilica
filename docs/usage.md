@@ -553,6 +553,9 @@ code. Name at least one function, or use `--list`.
 `rilica sysroot` prints the directory, so that clang can use it: `clang --sysroot="$(rilica sysroot)"`. With `-v` it also
 prints, on standard error, which musl and clang the sysroot was built from.
 
+If a GCC for AArch64 Linux is installed (`gcc-aarch64-linux-gnu`), some versions of clang, such as 18, take its headers
+before those of the sysroot. `--gcc-toolchain="$(rilica sysroot)"` prevents that.
+
 Both commands reject a sysroot in two cases:
 
 - Its interface version differs from that of `rilica`: run the `eng/musl/build.sh` of the same version of Rilica.
