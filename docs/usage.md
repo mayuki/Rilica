@@ -83,22 +83,32 @@ rilica cc main.o util.o -o app
 
 `-o app` writes three files, which belong together:
 
-| File | |
+| File | Content |
 |---|---|
 | `app.dll` | The program. `dotnet app.dll` runs it on any system. |
 | `app.runtimeconfig.json` | What `dotnet` needs to start it. |
 | `app` | A shell script that starts `app.dll`, so that a build can run what it has linked. |
 
-With `-o app.dll`, no script is written.
+- **`-o app.dll` and `-o app.exe`** write no script, only the assembly and `app.runtimeconfig.json`.
+- **`-Wl,--rilica-debug=portable`** adds `app.pdb`.
 
-### The compiler for a Makefile
+### Makefiles and `configure`
 
 A build needs a compiler that it can call by one path. `rilica cc` creates such a compiler when it runs for the first
-time:
+time. Install LLVM's tools before that (`apt-get install llvm` on Ubuntu and Debian), so that it also creates `ar` and
+`ranlib`:
 
 ```sh
 LD="$(rilica cc -print-prog-name=ld)"           # .../bin/aarch64-unknown-linux-musl-ld
 make CC="${LD%ld}clang" AR="${LD%ld}ar" RANLIB="${LD%ld}ranlib"
+```
+
+For a `configure` script made by Autoconf, name the compiler in `CC`, and keep the directory in `PATH` for `make` too:
+
+```sh
+export PATH="${LD%/*}:$PATH"
+RILICA_LOG="$PWD/rilica.log" ./configure --host=aarch64-unknown-linux-musl CC=aarch64-unknown-linux-musl-clang
+make
 ```
 
 - **Location:** `~/.local/share/rilica/toolchains/`, or `$RILICA_HOME/toolchains/`. `XDG_DATA_HOME` replaces
@@ -114,16 +124,17 @@ All options go to clang unchanged, except these:
 
 | Option | Effect |
 |---|---|
-| `-flto=thin`, `-flto=auto` | Compiled as `-flto=full`, with a note |
+| `-flto=thin`, `-flto=auto`, `-flto=jobserver` | Compiled as `-flto=full`, with a note |
 | `-fno-lto`, `-ffat-lto-objects` | Ignored with a warning: objects are always LLVM bitcode |
 | `--target=...` | An error unless it is AArch64 Linux with musl |
 | `-fuse-ld=...`, `--ld-path=...` | Ignored |
 | `--sysroot=DIR` | Used instead of [the default sysroot](#where-the-sysroot-is-found) |
+| `-print-prog-name=ld` | Prints the path of Rilica's linker |
 
-- **Host directories are kept out.** clang does not see `CPATH`, `C_INCLUDE_PATH`, `LIBRARY_PATH`, or its configuration
-  files. Name directories for the target with `-I` and `-L`.
+- **Host directories are kept out.** clang sees neither its configuration files nor variables such as `CPATH`,
+  `C_INCLUDE_PATH`, and `LIBRARY_PATH`. Name directories for the target with `-I` and `-L`.
 - **Objects are not ELF files.** GNU `nm`, `objdump`, and `strip` cannot read them. Use LLVM's tools.
-- **Not supported:** C++, shared libraries (`-shared`), and other hosts than Linux.
+- **Not supported:** C++, shared libraries (`-shared`), and hosts other than Linux.
 
 ### Environment variables
 
@@ -132,8 +143,9 @@ All options go to clang unchanged, except these:
 | `RILICA_CLANG` | The clang to use, as a name or a path. Default: `clang`, then `clang-22` to `clang-18` |
 | `RILICA_MUSL_SYSROOT` | The [sysroot](#where-the-sysroot-is-found) |
 | `RILICA_HOME` | Where compilers for builds are created |
-| `RILICA_VERBOSE=1` | Print the clang and `rilica compile` commands that run |
-| `RILICA_LOG=FILE` | Append these commands, notes, and warnings to a file instead. Use it with `configure` scripts, which treat any message as a failure |
+| `RILICA_VERBOSE=1` | Print the commands that run, ignored linker arguments, and progress logs |
+| `RILICA_LOG=FILE` | Append all of this, notes, and warnings to a file instead, also without `RILICA_VERBOSE`. Errors go to the file and to standard error. Use it with `configure` scripts, which treat any message as a failure |
+| `DOTNET_ROOT` | The .NET directory for the scripts that start programs, if `dotnet` is not on `PATH` |
 
 ## Standalone executables (`--executable`)
 
@@ -625,8 +637,8 @@ clang --target=aarch64-unknown-linux-musl --sysroot="$(rilica sysroot)" -flto=fu
 | `-Wl,--rilica-debug[=embedded\|portable\|none]` | As `--debug` of `rilica compile`. Without a value: `embedded`. |
 
 - **Not supported:** shared libraries (`-shared`, or a `.so` as an input), linker scripts, and `-r`.
-- **Diagnostics:** with `RILICA_VERBOSE=1` in the environment, it prints the ignored arguments, progress logs, and the
-  equivalent `rilica compile` command.
+- **Diagnostics:** see [Environment variables](#environment-variables). The equivalent `rilica compile` command is
+  among what `RILICA_VERBOSE=1` prints.
 
 See [Building C projects](design/toolchain.md) for how arguments, start files, and libraries are handled.
 
@@ -653,10 +665,10 @@ When building many programs against the same library, run `rilica index path/to/
 `eng/musl/build.sh --index` runs this step after creating `libc.a`. Set `RILICA` to the path of the CLI executable
 if it is outside your `PATH`. The ordinary sysroot build still works without the CLI.
 
-Keep the generated `lib.a.rilica-index` next to the archive. Use the same `rilica compile` or `rilica library`
-command as before. The compiler reads the archive bytes, checks the index against them, and parses only selected bitcode
-members. Use `-v` to see the member count. Compilation never creates or refreshes indexes. Regenerate them when you
-replace an archive or change tool versions.
+Keep the generated `lib.a.rilica-index` next to the archive. Use the same commands as before. The compiler reads the
+archive bytes, checks the index against them, and parses only selected bitcode members. Use `-v` to see the member
+count. Compilation never creates or refreshes indexes. Regenerate them when you replace an archive or change tool
+versions.
 
 Treat the index as a build input with the same trust requirements as the archive. Checksums detect stale or
 damaged files but do not authenticate their origin. Use `--no-archive-index` to ignore adjacent indexes.
@@ -667,6 +679,7 @@ Indexing supports regular archives containing only AArch64 Linux bitcode. Thin a
 
 ### Other subcommands
 
+- `rilica cc` — A C compiler for existing builds (see [Building existing C projects](#building-existing-c-projects)).
 - `rilica sysroot` — Print [the directory of the sysroot](#where-the-sysroot-is-found).
 - `rilica index <archive>` — Write an [archive index](#archive-indexes) next to an AArch64 Linux bitcode archive.
 - `rilica inspect <inputs...>` — Summarize IR instruction and feature counts in bitcode/archives.

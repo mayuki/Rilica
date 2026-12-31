@@ -32,8 +32,9 @@ hello.dll, hello.runtimeconfig.json, and hello (a script that starts the assembl
 target, the object format, and the linker ([usage](../usage.md#how-options-are-handled)). `CcArguments` reads the
 command line, including response files, only to find these options.
 
-- **`-flto=full` makes objects bitcode.** It is not set for `-S` and `-E`: `-S` would write LLVM IR instead of assembly.
-  An assembly file (`.S`) becomes an ELF object, which the linker lifts ([Machine code](aarch64.md)).
+- **`-flto=full` makes objects bitcode.** It is not set where no object is made (`-S`, `-E`, `-M`, `-fsyntax-only`):
+  `-S` would write LLVM IR instead of assembly. An assembly file (`.S`) becomes an ELF object, which the linker lifts
+  ([Machine code](aarch64.md)).
 - **The added options are between `--start-no-unused-arguments` and `--end-no-unused-arguments`.** Otherwise,
   `-c -Werror` fails because clang does not use `--ld-path`.
 - **`--no-default-config` and the removed environment variables** (`CPATH` and others) keep the host's headers out.
@@ -50,16 +51,17 @@ would be left to delete a temporary one.
 A build calls its compiler by a path and stores that path (in `config.status`, for example). `ToolchainDirectory`
 creates one with scripts that call `rilica` with the clang and the sysroot that were found:
 
-| Path | |
+| Path | Content |
 |---|---|
 | `bin/aarch64-unknown-linux-musl-clang`, `-cc` | `rilica cc` |
 | `bin/aarch64-unknown-linux-musl-ld` | `rilica ld.lld` with the sysroot, for a build that links without the compiler |
 | `bin/aarch64-unknown-linux-musl-ar`, `-ranlib`, `-nm` | Links to LLVM's tools, if they are installed |
 | `libexec/ld.lld` | `rilica ld.lld`, which clang gets as `--ld-path` |
-| `toolchain.json` | What the directory was created from, for people who look at it |
+| `toolchain.json` | What the directory was created from, for information only |
 
-- **The names have the target as a prefix**, so that adding `bin` to `PATH` does not hide the host's tools. Autoconf
-  looks for these names if it is given `--host=aarch64-unknown-linux-musl`.
+- **The names have the target as a prefix**, so that adding `bin` to `PATH` does not hide the host's tools. With
+  `--host=aarch64-unknown-linux-musl`, Autoconf finds `ar`, `ranlib`, and `nm` by these names. The compiler must be
+  given as `CC`, because Autoconf prefers the host's `gcc` to a prefixed `cc` or `clang`.
 - **The directory name contains a hash of everything it depends on**: the scripts, the version of `rilica`, clang's
   path, size, and date, and the sysroot's description. A different clang gets a different directory, and an existing
   directory never changes, so old build trees keep working.
@@ -73,9 +75,9 @@ creates one with scripts that call `rilica` with the clang and the sysroot that 
 
 | Group | Examples | Handling |
 |---|---|---|
-| Used | `-o`, `-L`, `-l`, `--sysroot`, `--whole-archive`, `--push-state`, `--version` | Changes the link |
+| Used | `-o`, `-L`, `-l`, `--sysroot`, `--whole-archive`, `--push-state` | Changes the link |
 | Without effect | `-z relro`, `--build-id`, `-dynamic-linker`, `-rpath`, `--gc-sections`, `-s`, `-Map`, `-E` | Describes only the ELF file. Ignored, and listed with `RILICA_VERBOSE=1` |
-| Refused | `-r`, `-T`, `--defsym`, `--wrap`, `-u`, `-e`, `--unresolved-symbols` | An error: ignoring it would make another program than the one requested |
+| Refused | `-shared`, `-r`, `-T`, `--defsym`, `--wrap`, `-u`, `-e`, `--unresolved-symbols` | An error: ignoring it would make another program than the one requested |
 
 An argument in none of the groups is an error (`unknown argument '--foo'`, lld's wording). `configure` scripts try
 options to learn what a linker supports, so accepting everything would give them wrong answers. `--version` and `--help`
@@ -91,10 +93,10 @@ clang names start files for ELF and libraries of its own runtime. `GnuLdInputs` 
 | On the command line | Linked |
 |---|---|
 | `crt1.o`, `Scrt1.o`, `rcrt1.o`, `gcrt1.o` | The sysroot's `crt1.o`, before all other inputs |
-| `crti.o`, `crtn.o`, `crtbegin*.o`, `crtend*.o`, `clang_rt.*` | Nothing: they frame constructors and unwind tables in ELF files |
-| `-lgcc`, `-lgcc_s`, `-lgcc_eh`, `-lcompiler_rt` | Nothing: the compiler generates these operations itself |
-| `-latomic`, `-lunwind`, `-lssp` | The archive if a `-L` directory has one, otherwise nothing |
-| `-lstdc++` | libc++ and libc++abi |
+| `crti.o`, `crtn.o`, and `crtbegin*.o` and `crtend*.o` with or without `clang_rt.` in front | Nothing: they frame constructors and unwind tables in ELF files |
+| `-lgcc`, `-lgcc_s`, `-lgcc_eh`, `-lcompiler_rt`, `-lclang_rt.*`, `libclang_rt.*.a` | Nothing: the compiler generates these operations itself |
+| `-latomic`, `-lunwind`, `-lssp`, `-lssp_nonshared` | The archive if there is one, otherwise nothing |
+| `-lc++`, `-lstdc++` | libc++ and libc++abi |
 | `-lNAME` | `libNAME.a` from the `-L` directories in order, then from the sysroot |
 
 - **Nothing is added that the command line lacks.** clang implements `-nostartfiles` and `-nolibc` by leaving files out.
@@ -112,16 +114,11 @@ would report hundreds of undefined symbols instead of the cause.
 
 ## Files that a link writes
 
-`ProgramOutput` writes three files for `-o app`:
+For `-o app`, `ProgramOutput` writes the assembly `app.dll`, its runtime configuration, and a script named `app`
+([usage](../usage.md#building-existing-c-projects)). The script exists because a build expects the file that it asked
+for, and may run it.
 
-| File | |
-|---|---|
-| `app.dll` | The assembly |
-| `app.runtimeconfig.json` | Its runtime configuration |
-| `app` | A shell script that starts `app.dll`, so that the build finds the file it asked for and can run it |
-
-- **`-o app.dll` writes no script**: whoever asks for an assembly gets that alone.
-- **Old files are deleted before the link**, and a failed link leaves none of the three. Otherwise a new script could
+- **Old files are deleted before the link**, and a failed link leaves none of them. Otherwise a new script could
   start an old assembly.
 - **An `app.dll` that is not an assembly named `app` is an error.** The build does not know that this file is written,
   so another rule may have made it.
@@ -135,17 +132,17 @@ linked as. If it is a symbolic link, it looks beside the target too.
 
 - **Two names:** Makefiles often link to a temporary name and rename the result (`cc -o app.tmp && mv app.tmp app`),
   which leaves `app` beside `app.tmp.dll`.
-- **No absolute path:** a copied build directory would start the assembly of the original one.
+- **No absolute path:** with one, a copied build directory would start the assembly of the original directory.
 
 It is meant for running programs during a build. To distribute a program, use `eng/executable/Executable.csproj`
-([how executables are published](compiler-packaging.md#a-program-that-starts-by-itself)).
+([how executables are published](compiler-packaging.md#files-that-the-system-starts)).
 
 ## `rilica` as a .NET tool
 
 `eng/package/pack.sh` makes [a tool with one package per system](https://learn.microsoft.com/dotnet/core/tools/rid-specific-tools):
 `Rilica`, which only names the others, and `Rilica.linux-x64` (62 MB), which contains:
 
-| Files | Size in the package | Why |
+| Files | Size in the package | Purpose |
 |---|---|---|
 | `rilica` | 6 MB | The CLI, compiled by Native AOT: linking a small program takes 0.1 s instead of 1 s, and a build links often |
 | `libLLVM.so`, `libLLVMSharp.so` | 54 MB | Read the bitcode |
