@@ -28,13 +28,12 @@ public class WideDivisionTests
             {
                 foreach (ulong low in numbers)
                 {
-                    var quotient = BigInteger.DivRem(((BigInteger)high << 64) | low, divisor, out var rest);
-                    var expected = ((ulong)quotient, (ulong)rest);
-                    Assert.Equal(expected, (WideDivision.DivideInSteps(high, low, divisor, out ulong left), left));
-                    Assert.Equal(expected, (WideDivision.Divide(high, low, divisor, out left), left));
+                    ulong quotient = (ulong)((((BigInteger)high << 64) | low) / divisor);
+                    Assert.Equal(quotient, WideDivision.Divide(high, low, divisor));
+                    Assert.Equal(quotient, WideDivision.DivideInSteps(high, low, divisor));
                     if (divisor >> 63 != 0)
                     {
-                        Assert.Equal(expected, (WideDivision.DivideInSteps(high, low, divisor, out left, isNormalized: true), left));
+                        Assert.Equal(quotient, WideDivision.DivideByNormalized(high, low, divisor));
                     }
                 }
             }

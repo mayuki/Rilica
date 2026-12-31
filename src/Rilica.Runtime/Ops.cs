@@ -1117,14 +1117,21 @@ public static unsafe partial class Ops
             return DivideAny128(left, right);
         }
 
-        ulong high = (ulong)(left >> 64), divisor = (ulong)right, upper = 0;
+        ulong high = (ulong)(left >> 64), low = (ulong)left, divisor = (ulong)right, upper = 0;
+        if (high == 0)
+        {
+            // As by a small divisor where a number's digits have less than 64 bits. A processor that foresees this jump does not wait for the upper word,
+            // which is the last thing that the step before computes.
+            return low / divisor;
+        }
+
         if (high >= divisor)
         {
             upper = high / divisor;
             high -= upper * divisor;
         }
 
-        return new UInt128(upper, WideDivision.Divide(high, (ulong)left, divisor, out _));
+        return new UInt128(upper, WideDivision.Divide(high, low, divisor));
     }
 
     private static UInt128 DivideAny128(UInt128 left, UInt128 right) => left / right;
@@ -1138,14 +1145,18 @@ public static unsafe partial class Ops
             return RemainderOfAny128(left, right);
         }
 
-        ulong high = (ulong)(left >> 64), divisor = (ulong)right;
+        ulong high = (ulong)(left >> 64), low = (ulong)left, divisor = (ulong)right;
+        if (high == 0)
+        {
+            return low % divisor;
+        }
+
         if (high >= divisor)
         {
             high %= divisor;
         }
 
-        WideDivision.Divide(high, (ulong)left, divisor, out ulong rest);
-        return rest;
+        return low - (WideDivision.Divide(high, low, divisor) * divisor);
     }
 
     private static UInt128 RemainderOfAny128(UInt128 left, UInt128 right) => left % right;
