@@ -989,8 +989,9 @@ rilica env make libz.a
 rilica library libz.a --header zlib.h -o Zlib.dll
 ```
 
-`rilica env` needs Linux. `rilica library` also runs on Windows and macOS, with a `libz.a` that was built on Linux or with
-clang alone, as [samples/ZlibFromCSharp](../samples/ZlibFromCSharp) does.
+`rilica env` needs Linux. On Windows and macOS, `rilica library` ([built in the repository](../README.md#building))
+takes a `libz.a` that was built on Linux, or the files that clang compiles there, as in
+[samples/ZlibFromCSharp](../samples/ZlibFromCSharp).
 
 If a Makefile builds the library ([Shared libraries](#shared-libraries)), name the headers in
 [`rilica.json`](#settings-for-an-output-rilicajson):

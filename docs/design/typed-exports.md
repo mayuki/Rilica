@@ -320,8 +320,8 @@ because enumerations are not compared.
 
 A header that is read without a `-D` of the build can give a structure too few fields. C then writes behind the
 structure of C#. Most functions only have a pointer to it, so the IR shows the difference only in its debug information,
-if the program was compiled with `-g`. Only a structure that is passed by value also has [its form](#structures-by-value)
-in the IR.
+if the program was compiled with `-g`. Only a structure that is passed by value also has
+[its form](#structures-by-value) in the IR.
 
 - **`RecordReader` (`Rilica.Llvm`) reads the layouts** into `Module.Records` when the program has a description. It
   follows the metadata from the compile units (types of variables and casts) and the functions (types of parameters and,
