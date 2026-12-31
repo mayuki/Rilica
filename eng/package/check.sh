@@ -73,8 +73,8 @@ sysroot="$("$rilica" sysroot | text)"
 [ "$sysroot" -ef "$tool/sysroot/aarch64-linux-musl" ] || fail "the sysroot is $sysroot, and not the one of the package"
 
 for file in LICENSE THIRD-PARTY-NOTICES.md sysroot/aarch64-linux-musl/COPYRIGHT sysroot/aarch64-linux-musl/LICENSE.libcxx \
-    licenses/dotnet/THIRD-PARTY-NOTICES.TXT licenses/libLLVM/LICENSE.TXT licenses/libLLVMSharp/LICENSE.md \
-    licenses/libLLVMSharp/NOTICE.md; do
+    sysroot/aarch64-linux-musl/NOTICES.musl licenses/dotnet/THIRD-PARTY-NOTICES.TXT licenses/libLLVM/LICENSE.TXT \
+    licenses/libLLVMSharp/LICENSE.md licenses/libLLVMSharp/NOTICE.md; do
     [ -f "$tool/$file" ] || fail "the package has no $file"
 done
 
@@ -106,45 +106,12 @@ int main(int count, char **arguments)
 }
 END
 cat > words.cc << 'END'
-#include <algorithm>
-#include <any>
-#include <atomic>
-#include <chrono>
-#include <filesystem>
-#include <functional>
 #include <future>
 #include <iostream>
 #include <map>
-#include <memory>
-#include <numeric>
-#include <optional>
-#include <random>
-#include <regex>
 #include <sstream>
+#include <stdexcept>
 #include <string>
-#include <thread>
-#include <unordered_map>
-#include <variant>
-#include <vector>
-#if __cplusplus >= 202002L
-#include <barrier>
-#include <bit>
-#include <concepts>
-#include <coroutine>
-#include <format>
-#include <latch>
-#include <numbers>
-#include <ranges>
-#include <semaphore>
-#include <span>
-#include <stop_token>
-#endif
-#if __cplusplus >= 202302L
-#include <expected>
-#include <flat_map>
-#include <mdspan>
-#include <print>
-#endif
 int main(int count, char **arguments)
 {
     std::map<std::string, int> words;
@@ -162,12 +129,26 @@ int main(int count, char **arguments)
 END
 
 compile() {
-    "$clang" --target=aarch64-unknown-linux-musl --sysroot="$sysroot" --gcc-toolchain="$sysroot" -flto=full -O2 -Wall -Wextra -Werror -c "$@"
+    "$clang" --target=aarch64-unknown-linux-musl --sysroot="$sysroot" --gcc-toolchain="$sysroot" -flto=full -O2 -Wall -Wextra -Werror "$@"
 }
-compile library.c program.c
-for standard in 17 20 23; do
-    compile -xc++ -std=c++$standard -nostdinc++ -isystem "$sysroot/include/c++/v1" words.cc -o words-$standard.o
+compile -c library.c program.c
+compile_cxx() {
+    compile -xc++ -nostdinc++ -isystem "$sysroot/include/c++/v1" "$@"
+}
+compile_cxx -c words.cc -o words.o
+
+# The headers of libc++ are of one version for all of clang (those with a dot or _ in front are its own)
+for header in "$sysroot"/include/c++/v1/[a-z]*; do
+    case "$(basename "$header")" in
+        *.*) ;;
+        *) [ ! -f "$header" ] || echo "#include <$(basename "$header")>" ;;
+    esac
+done > headers.cc
+[ "$(wc -l < headers.cc)" -gt 90 ] || fail "libc++ has too few headers: $(cat headers.cc)"
+for standard in 03 11 14 17 20 23 2c; do
+    compile_cxx -std=c++$standard -fsyntax-only headers.cc
 done
+compile_cxx -std=c++20 -fno-exceptions -fno-rtti -fsyntax-only headers.cc
 
 # (for the types of the header the tool starts clang)
 RILICA_CLANG="$clang" "$rilica" library library.o --header library.h -o Library.dll
@@ -202,12 +183,9 @@ expect 0 abab dotnet called/caller.dll
 
 "$rilica" compile program.o "$sysroot/lib/crt1.o" "$sysroot/lib/libc.a" --executable -o compiled.dll
 expect 7 "it has 2 arguments" dotnet compiled.dll it
-for standard in 17 20 23; do
-    "$rilica" compile words-$standard.o "$sysroot/lib/crt1.o" "$sysroot/lib/libc++.a" "$sysroot/lib/libc++abi.a" "$sysroot/lib/libc.a" \
-        --executable -o words-$standard.dll
-    expect 7 "2 of 2
-no c" dotnet words-$standard.dll "a b a"
-done
+"$rilica" compile words.o "$sysroot/lib/crt1.o" "$sysroot/lib/libc++.a" "$sysroot/lib/libc++abi.a" "$sysroot/lib/libc.a" --executable -o words.dll
+expect 7 "2 of 2
+no c" dotnet words.dll "a b a"
 
 # As a build has it: the tool becomes clang, which starts the tool again as its linker
 if [ "$system" = linux-x64 ]; then

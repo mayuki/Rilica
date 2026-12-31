@@ -199,5 +199,6 @@ jobs:
       - name: Install and use it
         run: |
           for version in $VERSIONS; do
-            RILICA_CLANG="clang-$version" eng/package/check.sh | tail -1 | tee -a "$GITHUB_STEP_SUMMARY"
+            RILICA_CLANG="clang-$version" eng/package/check.sh | tee check.log
+            tail -1 check.log >> "$GITHUB_STEP_SUMMARY"
           done
