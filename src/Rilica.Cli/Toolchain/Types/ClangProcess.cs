@@ -21,36 +21,58 @@ internal sealed class ClangProcess(string clang, string sysroot, IReadOnlyList<s
     /// <summary>Lets clang describe the declarations of a file. No code is made.</summary>
     public Task<Result> Describe(string source) => Run(["-fsyntax-only", "-Xclang", "-ast-dump=json"], source);
 
-    /// <summary>What the options for other files begin with: that of the object, and those with the names of the headers for make.</summary>
-    private static readonly string[] s_outputs = ["-o", "-M", "-Wp,-M"];
-
     /// <summary>
     /// The options without those that say what clang writes and where, which a build has among its others: this reads what clang writes, and
-    /// functions would be missing without a word (<c>-P</c> leaves out where they are from).
+    /// functions would be missing without a word (<c>-P</c> leaves out where they are from), or a file of the build would have another text.
     /// </summary>
-    private static IEnumerable<string> WithoutOutputs(IReadOnlyList<string> flags)
+    /// <param name="ofPreprocessor">Whether they are the parts of a <c>-Wp,</c>, in which <c>-MD</c> has the name of a file after it.</param>
+    private static IEnumerable<string> WithoutOutputs(IReadOnlyList<string> flags, bool ofPreprocessor = false)
     {
         for (int i = 0; i < flags.Count; i++)
         {
             string flag = flags[i];
-            if (flag is "-o" or "-MF" or "-MT" or "-MQ" or "-MJ")
+            switch (flag)
             {
-                i++;
-            }
-            else if (flag is not ("-c" or "-S" or "-E" or "-P" or "-fsyntax-only") && !s_outputs.Any(output => flag.StartsWith(output, StringComparison.Ordinal)))
-            {
-                yield return flag;
+                case "-o" or "--output" or "-MF" or "-MT" or "-MQ" or "-MJ":
+                case "-MD" or "-MMD" when ofPreprocessor:
+                    i++;
+                    break;
+                case "-c" or "-S" or "-E" or "-P" or "-C" or "-CC" or "-fsyntax-only":
+                    break;
+                case ['@', ..]:
+                    // (what is in it would have to be looked at in the same way)
+                    throw new ToolchainException($"{flag} names a file with options, which is not read for headers: give the options themselves");
+                case ['-', 'W', 'p', ',', .. var parts]:
+                    string[] others = [.. WithoutOutputs(parts.Split(','), ofPreprocessor: true)];
+                    if (others.Length > 0)
+                    {
+                        yield return $"-Wp,{string.Join(',', others)}";
+                    }
+
+                    break;
+                default:
+                    if (!s_outputs.Any(output => flag.StartsWith(output, StringComparison.Ordinal)))
+                    {
+                        yield return flag;
+                    }
+
+                    break;
             }
         }
     }
 
+    /// <summary>What other options begin with that say what clang writes: the names of headers for make, and macros in the place of the text.</summary>
+    private static readonly string[] s_outputs = ["-o", "--output=", "-M", "-dM", "-dD", "-dN", "-dI", "-dU", "-save-temps", "--save-temps"];
+
     private async Task<Result> Run(string[] mode, string source)
     {
-        // (as `rilica cc` compiles, so that the types are those of the build)
+        // (as `rilica cc` compiles, so that the types are those of the build. The last of two options counts: none of the flags
+        // makes the headers those of another processor)
         string[] arguments =
         [
-            "--no-default-config", $"--target={Sysroot.Target}", $"--sysroot={sysroot}", $"--gcc-toolchain={sysroot}", "-x", "c",
+            "--no-default-config",
             .. WithoutOutputs(flags),
+            $"--target={Sysroot.Target}", $"--sysroot={sysroot}", $"--gcc-toolchain={sysroot}", "-x", "c",
             "-w", "-ferror-limit=0", "-fno-color-diagnostics", "-fno-caret-diagnostics", .. mode, "-",
         ];
         logger.LogInformation("{Command}", Shell.Line([clang, .. arguments]));

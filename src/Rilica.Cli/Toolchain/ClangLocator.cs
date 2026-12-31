@@ -112,20 +112,24 @@ internal static partial class ClangLocator
     public static string? FindTool(string name, string clang, string? version, string? searchPath)
     {
         string beside = Path.Combine(Path.GetDirectoryName(FileSystem.RealPathOf(clang))!, name);
-        return ((string?[])[IsProgram(beside) ? beside : null, FindProgram($"{name}-{MajorOf(version)}", searchPath), FindProgram(name, searchPath)])
+        return ((string?[])[ProgramAt(beside), FindProgram($"{name}-{MajorOf(version)}", searchPath), FindProgram(name, searchPath)])
             .OfType<string>().FirstOrDefault(program => MajorOf(VersionOf(program, VersionOfToolPattern)) >= MajorOf(version));
     }
 
     /// <summary>The path of a program that is named as a shell takes it: by its path, or by a name that is looked for.</summary>
     public static string? FindProgram(string name, string? searchPath)
     {
-        if (name.Contains('/'))
+        if (name.Contains(Path.DirectorySeparatorChar) || name.Contains(Path.AltDirectorySeparatorChar))
         {
-            return IsProgram(name) ? Path.GetFullPath(name) : null;
+            return ProgramAt(Path.GetFullPath(name));
         }
 
-        return searchPath?.Split(Path.PathSeparator).Select(directory => Path.GetFullPath(Path.Combine(directory, name))).FirstOrDefault(IsProgram);
+        return searchPath?.Split(Path.PathSeparator).Select(directory => ProgramAt(Path.GetFullPath(Path.Combine(directory, name)))).OfType<string>().FirstOrDefault();
     }
+
+    /// <summary>The path of the program that a path names, or null. On Windows the name need not have its <c>.exe</c>.</summary>
+    private static string? ProgramAt(string path) =>
+        OperatingSystem.IsWindows() && IsProgram($"{path}.exe") ? $"{path}.exe" : IsProgram(path) ? path : null;
 
     private static bool IsProgram(string path) => File.Exists(path) &&
         (OperatingSystem.IsWindows() || (File.GetUnixFileMode(path) & (UnixFileMode.UserExecute | UnixFileMode.GroupExecute | UnixFileMode.OtherExecute)) != 0);
