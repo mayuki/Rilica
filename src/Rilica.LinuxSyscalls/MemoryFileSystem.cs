@@ -42,8 +42,9 @@ public sealed partial class MemoryFileSystem : ProgramFileSystem
 
     /// <summary>
     /// Makes a file that is a program, which other programs start by its path as they start any other (<c>posix_spawn</c>, <c>system</c>,
-    /// <c>popen</c>). It runs in the process of the application then, as the one does that has started it, with the same files, the
-    /// same network, and what that one gives it. The directories of the path are made where they are not there yet.
+    /// <c>popen</c>), or put in their own place (<c>execve</c>). It runs in the process of the application then, as the one does that has
+    /// started it, with the same files, the same network, and what that one gives it. The directories of the path are made where they are not
+    /// there yet.
     /// </summary>
     /// <remarks>To read, it is a file without anything to run in it. It is taken away and given another name as any other, and cannot be written.</remarks>
     /// <param name="path">Such as <c>/bin/ls</c>. A program may be put at several paths.</param>

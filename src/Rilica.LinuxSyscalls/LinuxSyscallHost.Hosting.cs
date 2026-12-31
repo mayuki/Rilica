@@ -127,16 +127,33 @@ public sealed unsafe partial class LinuxSyscallHost
 
     private void RunHosted(delegate*<ProgramInstance> create)
     {
-        try
+        HostedProgram? next = null;
+        do
         {
-            var program = CreateInstance(create);
-            program.Blocks = new ProgramBlocks();
-            _end = (Run(program.Run), null);
+            var program = _hosted!;
+            try
+            {
+                if (next is not null)
+                {
+                    MakeWay(next.Name);
+                    create = next.Create;
+                }
+
+                var instance = CreateInstance(create);
+                instance.Blocks = new ProgramBlocks();
+                _end = (Run(instance.Run), null);
+            }
+            catch (Exception exception)
+            {
+                _end = (0, exception);
+
+                // (one that could not even begin has the timer yet of the program whose place it has taken)
+                program.End(0);
+            }
+
+            next = program.Successor?.Program;
         }
-        catch (Exception exception)
-        {
-            _end = (0, exception);
-        }
+        while (next is not null);
 
         if (!HasParent)
         {
@@ -147,6 +164,60 @@ public sealed unsafe partial class LinuxSyscallHost
         EndStreams(s_streamPatience);
         Dispose();
     }
+
+    /// <summary>
+    /// Takes from the process what was the program's alone, which has ended for another one in its place (<c>execve</c>): its memory, its handlers
+    /// of signals, and the descriptors that it wants closed then. This is its first thread, on which the other one runs.
+    /// </summary>
+    private void MakeWay(string name)
+    {
+        // (the others run no code of the program's any more, and are about to end)
+        SpinWait.SpinUntil(() => Volatile.Read(ref _users) == 1);
+        int[] closed;
+        lock (_lock)
+        {
+            closed = [.. _closedOnExecute];
+        }
+
+        foreach (int descriptor in closed)
+        {
+            _ = Close(descriptor);
+        }
+
+        lock (_signalLock)
+        {
+            _hasHandlers = false;
+            for (int signal = 1; signal <= SignalSet.Count; signal++)
+            {
+                _signalActions[signal] = _signalActions[signal].IsIgnored ? SignalAction.OfIgnored : default;
+            }
+        }
+
+        lock (_lock)
+        {
+            _segments = null;
+            _memory.Dispose();
+        }
+
+        _instance?.GiveBack();
+        _instance = null;
+        Thread.CurrentThread.Name = name;
+    }
+
+    /// <summary>Gives the first thread of a program the signals that had come to the one that asked for it (<c>execve</c>).</summary>
+    private void TakeSignalsOver(ProgramThread first)
+    {
+        lock (_signalLock)
+        {
+            _signals -= first.Signals.Pending.TakeFrom(first.Group.PendingOfFirst);
+        }
+
+        // (also where there are none: what tells of signals is not to keep the program that has ended)
+        TellSignalQueues();
+    }
+
+    /// <summary>The name of the program that has taken the place of the first one last, or null where none has.</summary>
+    internal string? NameOfLatest => _hosted?.Program?.Name;
 
     /// <summary>Gives back what the program had, and tells of its end: the last of its threads has ended.</summary>
     private void EndHosted()
@@ -167,18 +238,16 @@ public sealed unsafe partial class LinuxSyscallHost
 
     private void SendToHosted(in SignalInfo signal)
     {
-        var program = _hosted!;
-        if (program.HasEnded)
-        {
-            return;
-        }
-
         if (signal.Number == SignalSet.Kill)
         {
-            program.End(128 + signal.Number, signal: signal.Number);
-            return;
+            // (another program may take the place of the one that is there just now)
+            for (var program = _hosted; program is not null && !program.End(128 + signal.Number, signal: signal.Number); program = program.Successor)
+            {
+            }
         }
-
-        Raise(signal, program);
+        else if (_hosted is { IsOver: false } program)
+        {
+            Raise(signal, program);
+        }
     }
 }

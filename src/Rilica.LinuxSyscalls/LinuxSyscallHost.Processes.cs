@@ -1,5 +1,6 @@
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using System.Text;
 using Microsoft.Win32.SafeHandles;
 
 namespace Rilica.LinuxSyscalls;
@@ -176,6 +177,25 @@ public sealed partial class LinuxSyscallHost
     /// <summary><c>execve</c>, and <c>execveat</c> of a file that is open (<paramref name="path"/> is 0): only an error comes back.</summary>
     private unsafe long ReplaceProgram(long path, long arguments, long variables, long opened = 0)
     {
+        if (IsHosted && _mounts is not null)
+        {
+            if (path == 0)
+            {
+                // (what the application has put there is known by its path alone)
+                Descriptor? open;
+                lock (_lock)
+                {
+                    open = Get(opened);
+                }
+
+                return open is ContentFile file ? ReplaceInside(Encoding.UTF8.GetBytes(file.Path), arguments, variables)
+                    : Error(open is null ? LinuxErrno.BadDescriptor : LinuxErrno.Access);
+            }
+
+            byte* first = StringAt(path, out int length);
+            return ReplaceInside(new ReadOnlySpan<byte>(first, length), arguments, variables);
+        }
+
         long refusal = Refusal();
         if (refusal < 0)
         {

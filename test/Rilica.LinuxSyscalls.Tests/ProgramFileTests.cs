@@ -40,6 +40,7 @@ public sealed class ProgramFileTests(ProgramFileTests.CallsProgram calls, Progra
             #include <sys/signalfd.h>
             #include <sys/socket.h>
             #include <sys/stat.h>
+            #include <sys/time.h>
             #include <sys/wait.h>
             #include <unistd.h>
 
@@ -236,6 +237,55 @@ public sealed class ProgramFileTests(ProgramFileTests.CallsProgram calls, Progra
                     chmod(words[2], 0755);
                     pid_t child = start(words[2], words + 2);
                     return printf("%d\n", child > 0 ? end_of(child) : -errno) < 0;
+                }
+
+                /* puts what the words after it say in its place */
+                if (!strcmp(what, "exec"))
+                {
+                    execvp(words[2], words + 2);
+                    return printf("%d\n", -errno) < 0;
+                }
+
+                /* the same with a timer that goes on, of which nothing is to be seen */
+                if (!strcmp(what, "exec with a timer"))
+                {
+                    struct itimerval time = { { 5 }, { 5 } };
+                    signal(SIGALRM, SIG_IGN);
+                    CHECK(!setitimer(ITIMER_REAL, &time, NULL));
+                    execvp(words[2], words + 2);
+                    return 1;
+                }
+
+                /* comes into its own place for ever */
+                if (!strcmp(what, "again"))
+                {
+                    CHECK(write(1, ".", 1) == 1);
+                    execvp("command", words);
+                    return 1;
+                }
+
+                /* starts one of the system's, whose end the next one is told of, and that of another that it starts itself */
+                if (!strcmp(what, "passes on") || !strcmp(what, "hears"))
+                {
+                    sigset_t set;
+                    siginfo_t news;
+                    struct signalfd_siginfo read_news;
+                    char *late[] = { "sh", "-c", "sleep 0.3", NULL };
+                    sigemptyset(&set);
+                    sigaddset(&set, SIGCHLD);
+                    if (!strcmp(what, "passes on"))
+                    {
+                        CHECK(!sigprocmask(SIG_BLOCK, &set, NULL) && (n = start(words[2], late)) > 0);
+                        sprintf(text, "%d", n);
+                        execvp("command", (char *[]){ "command", "hears", words[2], text, NULL });
+                        return 1;
+                    }
+
+                    struct timespec most = { 20 };
+                    CHECK(sigtimedwait(&set, &news, &most) == SIGCHLD && news.si_pid == atoi(words[3]) && end_of(news.si_pid) == 0);
+                    CHECK((f = signalfd(-1, &set, 0)) >= 0 && (n = start(words[2], late)) > 0);
+                    CHECK(read(f, &read_news, sizeof read_news) == sizeof read_news && read_news.ssi_pid == n && end_of(n) == 0);
+                    return 0;
                 }
 
                 CHECK(!strcmp(what, "many"));
@@ -518,9 +568,9 @@ public sealed class ProgramFileTests(ProgramFileTests.CallsProgram calls, Progra
         Assert.Contains(log, static line => line.Contains(nameof(MemoryFileSystem.AddProgram)) && line.Contains("/bin/cat"));
     }
 
-    private static void AssertAnswers(string answers)
+    internal static void AssertAnswers(string answers, string expectedOnes = "ProgramCalls.txt")
     {
-        string[] expected = MountedFileTests.ReadResource("ProgramCalls.txt").Split('\n'), actual = answers.Split('\n');
+        string[] expected = MountedFileTests.ReadResource(expectedOnes).Split('\n'), actual = answers.Split('\n');
         string[] different = [.. expected.Zip(actual).Where(static pair => pair.First != pair.Second).Select(static pair => $"{pair.First}, but not: {pair.Second}")];
         Assert.True(different.Length == 0, string.Join('\n', different));
         Assert.Equal(expected.Length, actual.Length);
