@@ -195,7 +195,7 @@ public sealed partial class LinuxSyscallHost
 
         lock (_lock)
         {
-            return Allocate(new SystemFile(this, file, FileAccess.ReadWrite, hostPath: ""), (flags & IsClosedOnExecute) != 0);
+            return Allocate(new SystemFile(file, FileAccess.ReadWrite, hostPath: ""), (flags & IsClosedOnExecute) != 0);
         }
     }
 

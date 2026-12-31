@@ -25,6 +25,9 @@ public sealed class HostedProgram
     /// <summary>The program's name.</summary>
     public string Name { get; }
 
+    /// <summary>What makes the program's data anew for a run.</summary>
+    internal unsafe delegate*<ProgramInstance> Create => _create;
+
     /// <inheritdoc cref="RunAsync(ProgramOptions, CancellationToken)"/>
     /// <param name="arguments">The program's arguments, without its name.</param>
     public Task<int> RunAsync(IReadOnlyList<string> arguments, CancellationToken cancellationToken = default) =>

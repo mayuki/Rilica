@@ -152,6 +152,9 @@ public sealed unsafe partial class LinuxSyscallHost
 
         public bool HasEnded => Volatile.Read(ref _hasEnded);
 
+        /// <summary>The signal that has ended the program, or 0 where it was not one.</summary>
+        public int EndedBy { get; private set; }
+
         public int Count
         {
             get
@@ -414,8 +417,9 @@ public sealed unsafe partial class LinuxSyscallHost
         /// each ends at its next system call, or where it looks for signals.
         /// </summary>
         /// <param name="error">What went wrong in a thread that is not the first one.</param>
+        /// <param name="signal">The signal that ends it, if one does.</param>
         /// <returns>Whether it had not.</returns>
-        public bool End(int exitCode, Exception? error = null)
+        public bool End(int exitCode, Exception? error = null, int signal = 0)
         {
             List<ProgramThread> threads;
             lock (_threads)
@@ -425,7 +429,7 @@ public sealed unsafe partial class LinuxSyscallHost
                     return false;
                 }
 
-                _exitCode = exitCode;
+                (_exitCode, EndedBy) = (exitCode, signal);
                 _error = error is null ? null : ExceptionDispatchInfo.Capture(error);
                 Volatile.Write(ref _hasEnded, true);
                 Monitor.PulseAll(_threads);
@@ -444,6 +448,7 @@ public sealed unsafe partial class LinuxSyscallHost
                 thread.Signals.Waits.Request();
             }
 
+            Host.EndStartedPrograms();
             return true;
         }
 
@@ -595,7 +600,7 @@ public sealed unsafe partial class LinuxSyscallHost
         }
         catch (LinuxExitException exit) when (thread.Group != _threadsOfLibraries)
         {
-            thread.Group.End(exit.ExitCode);
+            thread.Group.End(exit.ExitCode, signal: exit.Signal);
         }
         catch (Exception exception) when (thread.Group != _threadsOfLibraries && !IsTheProcess)
         {
@@ -624,7 +629,7 @@ public sealed unsafe partial class LinuxSyscallHost
     {
         if (thread.Group == _hosted && (exception is not ThreadExitException || thread.Group.HasEnded))
         {
-            _ = exception is LinuxExitException exit ? thread.Group.End(exit.ExitCode) : thread.Group.End(0, exception);
+            _ = exception is LinuxExitException exit ? thread.Group.End(exit.ExitCode, signal: exit.Signal) : thread.Group.End(0, exception);
             thread.Group.WaitForOthers(thread);
         }
 
