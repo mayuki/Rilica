@@ -31,6 +31,7 @@ public sealed class ProgramFileTests(ProgramFileTests.CallsProgram calls, Progra
             #include <arpa/inet.h>
             #include <errno.h>
             #include <fcntl.h>
+            #include <pthread.h>
             #include <signal.h>
             #include <spawn.h>
             #include <stdio.h>
@@ -62,8 +63,21 @@ public sealed class ProgramFileTests(ProgramFileTests.CallsProgram calls, Progra
                 return WIFEXITED(status) ? WEXITSTATUS(status) : 1000 + WTERMSIG(status);
             }
 
+            static void *starts_later(void *path)
+            {
+                usleep(50000);
+                return (void *)(long)start(path, (char *[]){ path, NULL });
+            }
+
+            static void *writes(void *text)
+            {
+                write(1, text, strlen(text));
+                return NULL;
+            }
+
             int main(int count, char **words)
             {
+                pthread_t thread;
                 char text[200] = "", *what = count > 1 ? words[1] : "";
                 struct stat s;
                 int f, n = 0;
@@ -139,6 +153,45 @@ public sealed class ProgramFileTests(ProgramFileTests.CallsProgram calls, Progra
                     for (;;) CHECK(write(1, text, sizeof text) == sizeof text);
                 }
 
+                /* ends others that write: one whose write the stream does not end, and one that waits for its turn */
+                if (!strcmp(what, "cuts"))
+                {
+                    pid_t child = START("floods", "too");
+                    CHECK(read(0, text, 1) == 1 && !kill(child, SIGKILL) && end_of(child) == 1000 + SIGKILL);
+                    return printf("over\n") < 0;
+                }
+
+                if (!strcmp(what, "cuts one that waits"))
+                {
+                    CHECK(!pthread_create(&thread, NULL, writes, "first"));
+                    usleep(50000);
+                    pid_t child = START("say", "second");
+                    usleep(50000);
+                    CHECK(!kill(child, SIGKILL) && end_of(child) == 1000 + SIGKILL);
+                    return 0;
+                }
+
+                /* waits for any, and one of the system's comes later and ends first */
+                if (!strcmp(what, "waits for any"))
+                {
+                    void *later;
+                    pid_t child = START("forever");
+                    CHECK(!pthread_create(&thread, NULL, starts_later, words[2]));
+                    n = waitpid(-1, &f, 0);
+                    CHECK(!pthread_join(thread, &later) && n == (long)later && f == 0);
+                    CHECK(!kill(child, SIGKILL) && end_of(child) == 1000 + SIGKILL);
+                    return 0;
+                }
+
+                /* a signal to all is not for who sends it */
+                if (!strcmp(what, "ends all"))
+                {
+                    pid_t one = START("forever"), two = START("forever");
+                    CHECK(!kill(-1, SIGTERM) && end_of(one) == 1000 + SIGTERM && end_of(two) == 1000 + SIGTERM);
+                    CHECK(kill(-1, SIGTERM) == -1 && errno == ESRCH);
+                    return 0;
+                }
+
                 if (!strcmp(what, "serves"))
                 {
                     CHECK(START("serve") > 0);
@@ -164,6 +217,9 @@ public sealed class ProgramFileTests(ProgramFileTests.CallsProgram calls, Progra
                     CHECK(open("/bin/command", O_WRONLY) == -1 && errno == ETXTBSY);
                     CHECK(open("/bin/command", O_RDONLY | O_TRUNC) == -1 && errno == ETXTBSY);
                     CHECK(truncate("/bin/command", 0) == -1 && errno == ETXTBSY);
+                    sprintf(text, "/dev/fd/%d", f);
+                    if (!access(text, F_OK)) /* (not on Windows) */
+                        CHECK(open(text, O_WRONLY) == -1 && errno == ETXTBSY && (n = open(text, O_RDONLY)) >= 0 && !close(n));
                     close(f);
                     sigemptyset(&set);
                     sigaddset(&set, SIGUSR1);
@@ -183,7 +239,12 @@ public sealed class ProgramFileTests(ProgramFileTests.CallsProgram calls, Progra
                 }
 
                 CHECK(!strcmp(what, "many"));
-                for (int i = 0; i < 300; i++) CHECK(end_of(START("code", "1")) == 1);
+                for (int i = 0; i < 300; i++)
+                {
+                    n = START("code", "1");
+                    CHECK(end_of(n) == 1 && kill(n, 0) == -1 && errno == ESRCH);
+                }
+
                 return 0;
             }
             """, "-w", "-D_GNU_SOURCE");
@@ -261,7 +322,12 @@ public sealed class ProgramFileTests(ProgramFileTests.CallsProgram calls, Progra
     [InlineData("leave", 3, "")]
     [InlineData("looks", 0, "")]
     [InlineData("many", 0, "")]
+    [InlineData("ends all", 0, "")]
     public async Task StartsPrograms(string command, int exitCode, string output) => Assert.Equal((exitCode, output), await RunCommandAsync([command]));
+
+    [Fact]
+    public async Task ProgramsOfAnOverlayAreNotWritten() =>
+        Assert.Equal((0, ""), await RunCommandAsync(["looks"], change: static options => options.Mounts["/bin"] = new OverlayFileSystem(new MemoryFileSystem(), options.Mounts["/bin"])));
 
     [Fact]
     public async Task AProgramThatHasLostItsParentHasTheFirstOne()
@@ -287,6 +353,48 @@ public sealed class ProgramFileTests(ProgramFileTests.CallsProgram calls, Progra
         var log = new ConcurrentQueue<string>();
         Assert.Equal((0, "1011\n"), await RunCommandAsync(["fails"], log: log.Enqueue));
         Assert.Contains(log, static line => line.Contains(nameof(NullReferenceException)));
+
+        // (nobody would have what this throws)
+        Assert.Equal((0, "1011\n"), await RunCommandAsync(["fails"], log: static line => throw new InvalidOperationException(line)));
+    }
+
+    /// <summary>The stream is still at what one has written that was ended meanwhile, and takes nothing else before it is done with that.</summary>
+    [Fact]
+    public async Task AProgramWritesAfterOneThatHasEndedInItsWrite()
+    {
+        Pipe input = new(), output = new(new PipeOptions(pauseWriterThreshold: 1, resumeWriterThreshold: 1));
+        await using var running = commands.Program.Start(Options(["cuts"], output.Writer.AsStream(), input.Reader.AsStream()));
+        output.Reader.AdvanceTo((await output.Reader.ReadAsync(Cancellation)).Buffer.Start);
+        await input.Writer.WriteAsync(new byte[1], Cancellation);
+        await Task.Delay(200, Cancellation);
+        using var written = new MemoryStream();
+        var reading = output.Reader.CopyToAsync(written, Cancellation);
+        Assert.Equal(0, await running.Completion.WaitAsync(TimeSpan.FromSeconds(30), Cancellation));
+        await output.Writer.CompleteAsync();
+        await reading;
+        Assert.EndsWith("over\n", Encoding.UTF8.GetString(written.ToArray()));
+    }
+
+    [Fact]
+    public async Task OneThatWaitsForItsTurnToWriteIsEnded()
+    {
+        var output = new Pipe(new PipeOptions(pauseWriterThreshold: 1, resumeWriterThreshold: 1));
+        await using var running = commands.Program.Start(Options(["cuts one that waits"], output.Writer.AsStream()));
+        Assert.Equal(0, await running.Completion.WaitAsync(TimeSpan.FromSeconds(30), Cancellation));
+    }
+
+    [Fact]
+    public async Task AWaitForAnyIsToldOfOneOfTheSystemThatIsStartedLater()
+    {
+        Assert.SkipWhen(OperatingSystem.IsWindows(), "There are no programs that a C program could start.");
+        var options = Options(["waits for any", "/usr/bin/true"], Stream.Null, startsProcesses: true);
+
+        // (where /bin is a link to /usr/bin, a mount there hides both)
+        options.Mounts["/tools"] = options.Mounts["/bin"];
+        options.Mounts.Remove("/bin");
+        options.EnvironmentVariables["PATH"] = "/tools";
+        await using var running = commands.Program.Start(options);
+        Assert.Equal(0, await running.Completion.WaitAsync(TimeSpan.FromSeconds(30), Cancellation));
     }
 
     /// <summary>All write to a stream that nobody reads, one of them inside of a write and the other one before it.</summary>

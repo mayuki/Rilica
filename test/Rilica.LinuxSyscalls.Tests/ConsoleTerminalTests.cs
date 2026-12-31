@@ -444,6 +444,15 @@ public sealed class ConsoleTerminalTests
         }
     }
 
+    /// <summary>A program that another one has started takes what that one waits by, which has the console.</summary>
+    [Fact]
+    public void AnotherProgramLeavesTheConsoleToTheFirst()
+    {
+        using var descriptors = new EmulatedDescriptors(null) { Console = (_terminal, 1) };
+        using var other = new LinuxSyscallHost { SystemDescriptors = descriptors };
+        Assert.Equal((_terminal, 1), descriptors.Console);
+    }
+
     private string Run(string source, AddressModel model, params string[] keys)
     {
         using var program = LinuxProgram.BuildWithLibc($"#define NOWHERE {LinuxProgram.NoAddress(model)}L\n" + source, model);

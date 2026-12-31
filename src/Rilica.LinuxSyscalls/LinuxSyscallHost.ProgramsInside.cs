@@ -129,13 +129,23 @@ public sealed partial class LinuxSyscallHost
     /// <summary>With the lock of <see cref="_children"/>.</summary>
     private readonly Dictionary<int, StartedProgram> _startedPrograms = [];
 
-    /// <summary>Is done as soon as one of them has ended. With their lock.</summary>
+    /// <summary>Is done as soon as one of them has ended, or there is another process to wait for. With their lock.</summary>
     private TaskCompletionSource _newsOfStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    /// <summary>Has all look again that wait for what this program has started. With the lock of <see cref="_children"/>.</summary>
+    private void TellOfStarted()
+    {
+        _newsOfStarted.SetResult();
+        _newsOfStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    }
 
     /// <summary>The arguments and the environment that another program has given this one, each string with the zero at its end.</summary>
     private (byte[][] Arguments, byte[][] Variables)? _given;
 
     // ---- Which file is one ----
+
+    /// <summary>How much of a script is looked at for what it is read by.</summary>
+    private const int LongestStart = 256;
 
     /// <summary>
     /// Finds what is to be started at a path: 0, or an error where there is nothing, or nothing that may be.
@@ -146,7 +156,6 @@ public sealed partial class LinuxSyscallHost
     /// <param name="start">The first bytes of any other file, which say whether it is a script.</param>
     private unsafe long FindToStart(string[] directory, byte[] path, out HostedProgram? program, out string hostPath, out bool isMounted, out byte[] start)
     {
-        const int LongestStart = 256;
         (program, hostPath, isMounted, start) = (null, "", false, []);
         string text = Encoding.UTF8.GetString(path);
         var end = EndOf(text);
@@ -222,6 +231,12 @@ public sealed partial class LinuxSyscallHost
         int end = start.IndexOf((byte)'\n');
         var line = start[2..(end < 0 ? start.Length : end)].Trim(" \t"u8);
         int length = line.IndexOfAny((byte)' ', (byte)'\t');
+        if (length < 0 && end < 0 && start.Length == LongestStart)
+        {
+            // (the path goes on after that)
+            return false;
+        }
+
         interpreter = (length < 0 ? line : line[..length]).ToArray();
         argument = length < 0 ? null : line[length..].Trim(" \t"u8).ToArray();
         return interpreter.Length > 0;
@@ -328,6 +343,11 @@ public sealed partial class LinuxSyscallHost
 
     private unsafe long StartInside(HostedProgram program, byte[][] arguments, byte[][] variables, in AskedProgram asked, in PreparedProgram prepared)
     {
+        if ((asked.Flags & HostKernel.NewProgram.HasGroup) != 0 && (int)asked.Group is not 0 and var group && group != _group && !HasGroup(group))
+        {
+            return Error(LinuxErrno.NotPermitted);
+        }
+
         var child = new LinuxSyscallHost(new HostProgramMemory(), readsProcessInput: false, hasProcessOutput: false);
         StartedProgram? known = null;
         bool isStarted = false;
@@ -356,8 +376,10 @@ public sealed partial class LinuxSyscallHost
 
             isStarted = child.TryBegin(program.Name, program.Create, (exitCode, error) =>
             {
-                NoteEnd(known, child.HowEnded(program.Name, exitCode, error));
+                // (in this order: who has waited for it does not find it any more)
+                var end = child.HowEnded(program.Name, exitCode, error);
                 _family.Remove(child);
+                NoteEnd(known, end);
             });
             return isStarted ? known.Number : Error(LinuxErrno.Again);
         }
@@ -370,6 +392,7 @@ public sealed partial class LinuxSyscallHost
                     lock (_children)
                     {
                         _startedPrograms.Remove(known.Number);
+                        TellOfStarted();
                     }
                 }
 
@@ -458,7 +481,14 @@ public sealed partial class LinuxSyscallHost
         const int WrongAccess = 11, WrongNumber = 8;
         if (error is not null)
         {
-            Log($"Rilica.LinuxSyscalls: the program {name} (process {_processId}) failed, which ends it as a signal does: {error}");
+            try
+            {
+                Log($"Rilica.LinuxSyscalls: the program {name} (process {_processId}) failed, which ends it as a signal does: {error}");
+            }
+            catch (Exception)
+            {
+                // (nothing is below this on the thread, so it would end the application)
+            }
         }
 
         int signal = error is ArithmeticException ? WrongNumber : error is not null ? WrongAccess : _hosted!.EndedBy;
@@ -482,8 +512,7 @@ public sealed partial class LinuxSyscallHost
                 Raise(end, program);
             }
 
-            _newsOfStarted.SetResult();
-            _newsOfStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            TellOfStarted();
         }
     }
 
@@ -529,6 +558,20 @@ public sealed partial class LinuxSyscallHost
     /// for one that the application has started.
     /// </summary>
     private int ParentOfHosted => !HasParent ? 0 : (_family!.Find(_parent) ?? _family.First)._processId;
+
+    /// <summary>Whether something is in a group that a program can be put in: one that runs in this process, or a child, also after its end.</summary>
+    private bool HasGroup(long group)
+    {
+        lock (_children)
+        {
+            if (_startedPrograms.Values.Any(child => child.Group == group) || _children.Values.Any(child => child.Group == group))
+            {
+                return true;
+            }
+        }
+
+        return _family!.FindAll(host => host._group == group && host._session == _session).Count > 0;
+    }
 
     /// <summary>The group and the session of a program that runs in this process, or null for any other.</summary>
     /// <param name="process">Its number, or 0 for this one.</param>

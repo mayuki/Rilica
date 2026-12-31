@@ -390,9 +390,11 @@ public sealed unsafe partial class MemoryFileSystem
 
         public override object Identity => _node;
 
+        public override bool IsProgram => _node.Program is not null;
+
         public override long OpenAgain(FileAccess access, out OpenedFile? another)
         {
-            if (_node.Program is not null && access != FileAccess.Read)
+            if (IsProgram && access != FileAccess.Read)
             {
                 another = null;
                 return Answer(LinuxErrno.BusyProgram);

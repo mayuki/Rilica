@@ -267,6 +267,7 @@ public sealed partial class LinuxSyscallHost
                 _children[(int)result] = new(leads ? result
                     : (flags & HostKernel.NewProgram.HasGroup) != 0 ? (int)asked.Group
                     : HostKernel.GetGroup(0));
+                TellOfStarted();
             }
 
             return result;
@@ -920,21 +921,23 @@ public sealed partial class LinuxSyscallHost
         }
 
         long? sent = SendToFamily(to, SentByProgram(signal, SignalInfo.ByUser));
-        bool isForItself = to is 0 or -1 || (to < 0 && OwnGroup == -(long)to);
+        bool isForItself = to == 0 || (to < 0 && OwnGroup == -(long)to);
         if (!HostKernel.HasProcesses)
         {
             return isForItself ? null : sent ?? Error(LinuxErrno.NoProcess);
         }
 
-        if (isForItself)
+        if (isForItself || to == -1)
         {
             // All of the user's (-1) are none of the program's business, and neither are those of its group that it has not started
             foreach (int child in ChildrenOf(to))
             {
-                HostKernel.SendSignal(child, (int)signal);
+                long result = HostKernel.SendSignal(child, (int)signal);
+                sent = sent == 0 ? 0 : result;
             }
 
-            return null;
+            // (who sends one to all has none of it itself, as on Linux)
+            return isForItself ? null : sent ?? Error(LinuxErrno.NoProcess);
         }
 
         return sent is not null ? sent : to != int.MinValue && (IsTheProcess || IsChild(Math.Abs(to))) ? HostKernel.SendSignal(to, (int)signal) : Error(LinuxErrno.NoProcess);

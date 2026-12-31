@@ -354,6 +354,9 @@ bin.AddProgram("/gzip", Tools.Gzip.Program);
 await Tools.Backup.RunAsync(new ProgramOptions { Mounts = { ["/bin"] = bin } });
 ```
 
+- **Mount point:** The mount hides the directory of the OS. Where `/bin` is a link to `/usr/bin`, as on Ubuntu, a mount
+  at `/bin` hides all of `/usr/bin`. If the program also starts programs of the OS, use another mount point, such as
+  `/tools`, and add it to `PATH`.
 - **Path:** `AddProgram` creates missing parent directories. It throws `IOException` if the path exists. You can
   register a program at several paths. `Delete` removes it, and runs that have started continue. Programs can rename or
   delete the file, but not write to it (`ETXTBSY`).

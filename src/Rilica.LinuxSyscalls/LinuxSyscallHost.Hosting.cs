@@ -141,7 +141,11 @@ public sealed unsafe partial class LinuxSyscallHost
     private void EndHosted()
     {
         _instance?.GiveBack();
-        _whenGone?.Invoke(_end.ExitCode, _end.Error);
+
+        // (it knows the program that has started this one, and that one the one before: they are not to stay for each other)
+        var whenGone = _whenGone;
+        _whenGone = null;
+        whenGone?.Invoke(_end.ExitCode, _end.Error);
     }
 
     /// <summary>Sends the program a signal from outside, or ends it.</summary>

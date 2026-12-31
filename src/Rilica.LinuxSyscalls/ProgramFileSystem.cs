@@ -390,6 +390,9 @@ internal abstract class OpenedFile : IDisposable
     /// <summary>What two that are of one file have in common, and no others.</summary>
     public abstract object Identity { get; }
 
+    /// <summary>Whether it is a program of the application's (<see cref="MemoryFileSystem.AddProgram"/>), which nobody writes.</summary>
+    public virtual bool IsProgram => false;
+
     /// <summary>Whether the contents are in a file of the system's from the beginning (<see cref="GetSystemFile"/>).</summary>
     public virtual bool IsOfSystem => false;
 

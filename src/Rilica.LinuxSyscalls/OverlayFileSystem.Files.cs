@@ -323,9 +323,16 @@ public sealed partial class OverlayFileSystem
 
         public override object Identity => state;
 
+        public override bool IsProgram => state.Program is not null || File.IsProgram;
+
         public override long OpenAgain(FileAccess asked, out OpenedFile? another)
         {
             another = null;
+            if (IsProgram && asked != FileAccess.Read)
+            {
+                return Error(LinuxErrno.BusyProgram);
+            }
+
             long result = (asked & FileAccess.Write) != 0 ? FindToChange() : 0;
             if (result != 0)
             {

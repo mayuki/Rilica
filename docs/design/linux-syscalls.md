@@ -1195,8 +1195,8 @@ Differences from native behavior:
 - **`posix_spawn_file_actions_addopen`** opens files in the parent process: opening a file locked via `fcntl` drops the
   parent's locks, and opening a named pipe (`mkfifo`) blocks other threads from opening or closing files until the peer
   end opens.
-- **`kill(0, ...)` and `kill(-1, ...)`** target only the program and its children, not other processes in the group or
-  owned by the user.
+- **`kill(0, ...)` and `kill(-1, ...)`** reach only the program's children, and `kill(0, ...)` the program itself, not
+  other processes in the group or owned by the user.
 - **Caller-supplied streams** (`LinuxSyscallHost.StandardOutput`) cannot be inherited by child processes: children
   receive `/dev/null` and `Log` is notified. `signalfd` descriptors—and on macOS, emulated `eventfd`, `timerfd`,
   `epoll`, and sockets—are closed in the child.
@@ -1544,7 +1544,8 @@ Differences from Linux:
 - **`execve`** of a registered program fails as any other `execve` of a hosted program.
 - **Stop signals** (`SIGSTOP`, `SIGTSTP`) to a registered program fail with `ENOSYS`, because .NET cannot stop its
   threads.
-- **`signalfd` descriptors** are closed in the started program.
+- **`signalfd` descriptors** are closed in the started program. For descriptors that the parent added to an inherited
+  `epoll`, `EPOLL_CTL_MOD` and `EPOLL_CTL_DEL` fail with `ENOENT` in the started program.
 - **In an overlay,** a program stays registered when it is copied to the upper layer, but only in this
   `OverlayFileSystem` object. A new overlay with the same upper layer has a file there that cannot be started
   (`ENOEXEC`).

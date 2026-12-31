@@ -76,10 +76,12 @@ public sealed partial class LinuxSyscallHost
         private Task _reading = Task.CompletedTask, _writing = Task.CompletedTask;
 
         /// <summary>
-        /// Held by the thread that writes, until the stream has taken what it writes. (It is not the stream itself, which may lock that
-        /// where it goes on, on another thread.)
+        /// Whether a thread writes, until the stream has taken what it writes, and what is done then if others wait for their turn. (It is no
+        /// lock, out of which nothing would bring a thread whose program ends.)
         /// </summary>
-        private readonly Lock _writes = new();
+        private readonly Lock _writers = new();
+        private bool _isWriting;
+        private TaskCompletionSource? _turn;
         private byte[] _outgoing = [];
 
         public bool IsOf(Stream other) => other == stream;
@@ -321,11 +323,16 @@ public sealed partial class LinuxSyscallHost
         /// </summary>
         public unsafe long Write(ReadOnlySpan<HostKernel.Buffer> buffers)
         {
-            lock (_writes)
+            if (!TakeTurn())
             {
-                if (Current.CurrentSignals.Group.HasEnded)
+                return Error(LinuxErrno.Interrupted);
+            }
+
+            try
+            {
+                // (one that has ended in its write has left that to the stream, and most take one after the other only)
+                if (!WaitUntilDone(_writing))
                 {
-                    // (while the thread waited for another one's write)
                     return Error(LinuxErrno.Interrupted);
                 }
 
@@ -362,6 +369,54 @@ public sealed partial class LinuxSyscallHost
                 // What the program says is seen when it says it: its C library has done the buffering
                 return Finish(FlushAsync()) ? total : Error(LinuxErrno.Interrupted);
             }
+            finally
+            {
+                lock (_writers)
+                {
+                    _isWriting = false;
+                    _turn?.SetResult();
+                    _turn = null;
+                }
+            }
+        }
+
+        /// <summary>Has the thread be the only one that writes: false where its program has ended before that.</summary>
+        private bool TakeTurn()
+        {
+            while (true)
+            {
+                Task turn;
+                lock (_writers)
+                {
+                    if (!_isWriting)
+                    {
+                        return _isWriting = !Current.CurrentSignals.Group.HasEnded;
+                    }
+
+                    _turn ??= new(TaskCreationOptions.RunContinuationsAsynchronously);
+                    turn = _turn.Task;
+                }
+
+                if (!WaitUntilDone(turn))
+                {
+                    return false;
+                }
+            }
+        }
+
+        /// <summary>Waits until something is done, or has failed: false where the program has ended before.</summary>
+        private static bool WaitUntilDone(Task task)
+        {
+            var program = Current;
+            while (!program.WaitFor(task))
+            {
+                if (program.CurrentSignals.Group.HasEnded)
+                {
+                    return false;
+                }
+            }
+
+            return true;
         }
 
         private Task WriteAsync(int size)
@@ -380,15 +435,11 @@ public sealed partial class LinuxSyscallHost
         private bool Finish(Task task)
         {
             _writing = task;
-            var program = Current;
             try
             {
-                while (!program.WaitFor(task))
+                if (!WaitUntilDone(task))
                 {
-                    if (program.CurrentSignals.Group.HasEnded)
-                    {
-                        return false;
-                    }
+                    return false;
                 }
             }
             finally

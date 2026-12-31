@@ -317,6 +317,11 @@ int main(int count, char **words)
     T(start_all("empty", NULL, NULL, WORDS()));
     T(chmod("script", 0644));
     T(start_all("script", NULL, NULL, WORDS()));
+    char longer[400] = "#!./";
+    memset(longer + 4, 'a', 300);
+    strcpy(longer + 304, "\n");
+    script("cut", longer, 0755);
+    T(start_all("cut", NULL, NULL, WORDS()));
 
     puts("-- descriptors");
     f = open("file", O_CREAT | O_RDWR, 0644);
@@ -450,6 +455,19 @@ int main(int count, char **words)
     T(killpg(child, 0));
     close(input[1]);
     T(kill(child, 1000));
+    posix_spawnattr_setpgroup(&attributes, child);
+    T(START_WITH(NULL, &attributes, "exit", "0"));
+    posix_spawnattr_setpgroup(&attributes, 0);
+    begin(&attributes, WORDS("exit", "3"));
+    close(input[1]);
+    pid_t leader = child;
+    T(waitid(P_PID, leader, &news, WEXITED | WNOWAIT));
+    posix_spawnattr_setpgroup(&attributes, leader);
+    T(START_WITH(NULL, &attributes, "exit", "4"));
+    T(getpgid(child) == leader);
+    wait_for("in a group whose leader has ended");
+    child = leader;
+    wait_for("the leader");
 
     puts("-- what tells of its end");
     on(SIGCHLD, 0);
