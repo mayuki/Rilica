@@ -240,9 +240,7 @@ one of each family.
 - Programs make calls for which musl has no function by number (`syscall`). Nothing detects these before the program
   runs.
 - `eng/musl/unsupported.txt` lists the functions that trigger a warning. It includes `sem_open`, which works within one
-  process on Linux.
-- On Windows and macOS `sem_open` always fails, and so does `shm_open`, for which there is no warning: musl implements
-  both as files in `/dev/shm`, which those systems do not have. (This was not run on macOS.)
+  process.
 
 ### By system
 
@@ -253,7 +251,7 @@ one of each family.
 | [Terminal settings](design/linux-syscalls.md#terminals) (`tcgetattr`, `tcsetattr`), `/dev/tty` | Yes | Yes | No | [Yes](design/linux-syscalls.md#the-windows-console), without job control |
 | Creating pseudo-terminals (`openpty`) | Yes | No: `ENOTTY` | No | No |
 | [File-backed mappings](design/linux-syscalls.md#memory) (`mmap` of a descriptor), and file locks between processes | Yes | Yes | No: mapping a file fails (`ENODEV`), and with it SQLite's `PRAGMA journal_mode=WAL` fails with an I/O error. Every requested lock is granted, which is safe only while no other process has the file open | Yes; file-backed mappings only in host-addressed programs |
-| Named semaphores and shared memory (`sem_open`, `shm_open`) | Yes; semaphores only within the process | No: `ENOENT` | No | No |
+| [Named semaphores and shared memory](design/linux-syscalls.md#memory) (`sem_open`, `shm_open`) | Yes; semaphores only within the process | The same | No: `ENOENT` | The same as Linux, but only in host-addressed programs |
 | Shared memory segments with a key (`shmget`) | The system's | Within the process | Within the process | Within the process |
 | Sockets, `epoll` | The system's | [Through `poll`](design/linux-syscalls.md#where-the-system-is-not-linux) | Through `poll` | Through `WSAPoll` |
 | Network interfaces, `AF_NETLINK`, `AF_PACKET`, `cmsg` | Yes, except in a program with a `ProgramNetwork` | No | No | No |
@@ -373,8 +371,7 @@ Nothing here is decided. The order follows the counts above and the estimated ef
 3. **`dlopen` of modules that were compiled with the program**: a module in the same assembly, found by its name. This
    is enough for PostgreSQL's and Valkey's modules. Separately compiled modules are a larger question: their functions,
    their memory, and the symbols that they share with the program.
-4. **Small things**: `sem_open` and `shm_open` on Windows and macOS.
-5. **On demand**: `inotify` and `timerfd`, starting other programs on Windows, and the rest of `arm_neon.h`.
+4. **On demand**: `inotify` and `timerfd`, starting other programs on Windows, and the rest of `arm_neon.h`.
 
 ## How this was found
 

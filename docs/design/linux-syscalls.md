@@ -344,6 +344,16 @@ current thread, and `LinuxSyscallHost.Run` returning the exit code.
   unlinked temporary file, where seal operations fail with `EINVAL` (matching Linux on non-memory files, since nothing
   prevents external access). Newer flags such as `MFD_EXEC` are also rejected there, which programs handle for older
   kernels.
+- **Named memory (`shm_open`, `sem_open`).** musl implements both as files in `/dev/shm`. Windows and macOS have no such
+  directory, so under `FileSystemRoot` the host creates one in the temporary directory on first use: `rilica-shm` on
+  Windows, `rilica-shm-UID` on macOS (Arm64). A user's programs that have the same temporary directory share these
+  files. The files persist until they are unlinked, even across a reboot (Linux keeps them in memory), unless the system
+  cleans up the temporary directory (macOS may delete files that were not accessed for 3 days). On macOS, where users
+  may share `/tmp`, the directory is used only if it belongs to the user and nobody else has access; otherwise
+  `/dev/shm` does not exist. Programs unlink such files while they are mapped, as `sem_open` does with the temporary
+  name of every semaphore that it creates. This works on Windows because the host deletes files with POSIX semantics. On
+  Windows, the names follow [the rules for file names](#windows-paths-and-console): `/Two` and `/two` are the same, and
+  a name with `:` or `?` returns `EINVAL`.
 
 ### Files and paths
 
@@ -408,8 +418,9 @@ current thread, and `LinuxSyscallHost.Run` returning the exit code.
   offset on Linux, or `dup` on macOS; synthetic host descriptors always `dup`. Subpaths under a directory descriptor
   (`/proc/self/fd/5/name`) resolve through that directory's path, since another file—or that directory itself—may later
   occupy the number. `readlink` returns the open file's path as on Linux—including on macOS, which has no symlinks
-  there—and resolves `/dev/stdout` (which points to `/proc/self/fd/1` on Linux). Under a custom `RootDirectory`, only
-  what exists inside that directory is visible.
+  there—and resolves `/dev/stdout` (which points to `/proc/self/fd/1` on Linux). On macOS (Arm64), `/dev/shm` is the
+  host's own directory instead ([Memory](#memory)). Under a custom `RootDirectory`, only what exists inside that
+  directory is visible.
     - Symlinks to these paths (`FollowToDescriptor`) resolve to the program's descriptor on every symlink-following
       call: container images commonly symlink a server's `access.log` to `/dev/stdout`. Leaving resolution to the OS
       would hit the host process's descriptor, letting `truncate` corrupt a .NET file or JIT code memory. This adds one
@@ -505,13 +516,14 @@ current thread, and `LinuxSyscallHost.Run` returning the exit code.
   provides standard device entries; nothing else exists at `/` (`/etc/passwd` is not found). Case sensitivity follows
   the filesystem. None of these virtual paths exist under a custom `RootDirectory`.
 - **`/dev` on Windows** provides `null` (discarding writes), `tty` ([the console](#the-windows-console), or `ENXIO` if
-  the process has none), and `stdin`, `stdout`, and `stderr` (also as `fd/0`–`fd/2`). Opening any of the last three
-  duplicates (`dup`) the existing descriptor, as on macOS: `access_log /dev/stdout` writes after existing output, and
-  open flags (`O_TRUNC`, `O_APPEND`, `O_NONBLOCK`) do not alter the existing descriptor. (Linux opens the underlying
-  file anew and overwrites from offset 0.) `stat` reports the same metadata as `fstat`, and none of these entries can be
-  created, renamed, or deleted. Other descriptors have no paths, since a descriptor may be someone else's connection and
-  must not be reachable by path. There is no `/dev/urandom` (use `getrandom`) or `/proc` (except `/proc/self/auxv`, see
-  [Process information](#process-information)).
+  the process has none), `stdin`, `stdout`, and `stderr` (also as `fd/0`–`fd/2`), and `shm` for named memory
+  ([Memory](#memory)). Opening `stdin`, `stdout`, or `stderr` duplicates (`dup`) the existing descriptor, as on macOS:
+  `access_log /dev/stdout` writes after existing output, and open flags (`O_TRUNC`, `O_APPEND`, `O_NONBLOCK`) do not
+  alter the existing descriptor. (Linux opens the underlying file anew and overwrites from offset 0.) `stat` reports the
+  same metadata as `fstat`, and none of these entries can be created, renamed, or deleted. Other descriptors have no
+  paths, since a descriptor may be someone else's connection and must not be reachable by path. There is no
+  `/dev/urandom` (use `getrandom`) or `/proc` (except `/proc/self/auxv`, see [Process
+  information](#process-information)).
 - **Windows-style paths** (`C:\data`, `..\x`) come from users and library callers, but untrusted input can carry the
   same text (a server appending a request path after checking for `..`, or `tar` extracting archive names). To a Linux
   program, `C:` and `..\x` are ordinary names. Windows syntax is therefore parsed only when its origin is known;
@@ -798,11 +810,12 @@ How the host supports musl's threads:
 
 - **Futexes** back musl's locks: `FUTEX_WAIT` returns when woken, on timeout, or immediately if the word differs from
   the expected value, without missing wakes between check and wait (`AtomicWaiters`, keyed by address and also used by
-  WebAssembly threads). `FUTEX_REQUEUE` (used by `pthread_cond_broadcast`) wakes threads instead so they recheck and
-  wait on the target address. In linear-memory programs, wakes affect no one, and an untimed wait throws an exception
-  rather than hanging forever. Rust's standard library locks wait via `FUTEX_WAIT_BITSET` with an absolute clock
-  deadline. The remaining duration is computed once at wait start, so wall-clock adjustments (`FUTEX_CLOCK_REALTIME`) do
-  not shift an in-progress wait as they would on Linux.
+  WebAssembly threads). A wake therefore does not reach a thread that waits on a second mapping of the same memory at
+  another address. `FUTEX_REQUEUE` (used by `pthread_cond_broadcast`) wakes threads instead so they recheck and wait on
+  the target address. In linear-memory programs, wakes affect no one, and an untimed wait throws an exception rather
+  than hanging forever. Rust's standard library locks wait via `FUTEX_WAIT_BITSET` with an absolute clock deadline. The
+  remaining duration is computed once at wait start, so wall-clock adjustments (`FUTEX_CLOCK_REALTIME`) do not shift an
+  in-progress wait as they would on Linux.
 - **Per-thread library storage (`RILICA_THREAD_AREA`)** uses native memory: 240 bytes, plus 1 KiB in libraries using
   `pthread_key_create`. Because .NET provides no thread-exit notification, a thread-static slot holds an object whose
   finalizer frees the memory once the thread exits and GC collects it; running 50,000 sequential threads keeps memory

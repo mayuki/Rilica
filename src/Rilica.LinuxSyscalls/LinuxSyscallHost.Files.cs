@@ -295,7 +295,21 @@ public sealed partial class LinuxSyscallHost
     /// <summary>Whether the program has the files of Windows as they are, and not those under a directory.</summary>
     private bool HasDrives => _root == WindowsPaths.Root;
 
+    /// <summary>
+    /// Whether <c>/dev/shm</c>, by which C libraries have memory with a name, is a directory of the host's own
+    /// (<see cref="HostKernel.MakeDirectoryOfNamedMemory"/>) where the program has all files: macOS has none. Windows has none either,
+    /// and there it always is.
+    /// </summary>
+    internal bool HasOwnNamedMemory { get; set; } = OperatingSystem.IsMacOS() && HostKernel.HasStatus;
+
+    private bool IsOfNamedMemory(string[] parts) =>
+        parts is [WindowsPaths.Devices, WindowsPaths.NamedMemory, ..] && (HasDrives || (HasOwnNamedMemory && _root == FileSystemRoot));
+
+    /// <summary>Whether a directory is not the program's to remove or to rename: its root, and what Linux has mounted.</summary>
+    private bool IsMounted(string[] parts) => parts.Length == 0 || (parts.Length == 2 && IsOfNamedMemory(parts));
+
     private string HostPathOf(string[] parts) =>
+        IsOfNamedMemory(parts) && HostKernel.MakeDirectoryOfNamedMemory() is { } directory ? Path.Join([directory, .. parts[2..]]) :
         HasDrives ? WindowsPaths.HostPathOf(parts, HostKernel.TemporaryDirectory) :
         parts.Length == 0 ? _hostRoot :
         FindDescriptor(parts, out int number, out string[] rest) ? HostPathOf(number, rest) :
@@ -2337,8 +2351,7 @@ public sealed partial class LinuxSyscallHost
             return Error(LinuxErrno.NotDirectory);
         }
 
-        // (the root is not the program's to remove)
-        if (parts.Length == 0 || IsOfTheProgramAlone(hostPath))
+        if (IsMounted(parts) || IsOfTheProgramAlone(hostPath))
         {
             return Error(LinuxErrno.Busy);
         }
@@ -2371,7 +2384,7 @@ public sealed partial class LinuxSyscallHost
             return Error(errno);
         }
 
-        if (fromParts.Length == 0 || toParts.Length == 0 || fromEnd == PathEnd.Dot || toEnd == PathEnd.Dot || IsOfTheProgramAlone(from) || IsOfTheProgramAlone(to))
+        if (IsMounted(fromParts) || IsMounted(toParts) || fromEnd == PathEnd.Dot || toEnd == PathEnd.Dot || IsOfTheProgramAlone(from) || IsOfTheProgramAlone(to))
         {
             return Error(LinuxErrno.Busy);
         }
