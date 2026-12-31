@@ -1227,7 +1227,7 @@ public static unsafe partial class Ops
     /// <remarks>
     /// Not <see cref="BitConverter.Int32BitsToSingle"/>: of that and a load of the integer the JIT of .NET 10 and 11 makes a load of a <see langword="float"/>, also where the
     /// integer has 8 or 16 bits in memory (dotnet/runtime#133580). Where the integer comes from is not to be seen here, nor in the function that has it: the JIT finds
-    /// the load through locals, inlined calls, and operations that cancel each other out. An element of a vector it loads by its size.
+    /// the load through locals, inlined calls, and operations that cancel each other out. An element of a vector it loads by its size. .NET 12 has that fixed.
     /// </remarks>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static float Int32BitsToSingle(int value) =>
