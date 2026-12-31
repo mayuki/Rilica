@@ -1195,8 +1195,8 @@ Differences from native behavior:
 - **`posix_spawn_file_actions_addopen`** opens files in the parent process: opening a file locked via `fcntl` drops the
   parent's locks, and opening a named pipe (`mkfifo`) blocks other threads from opening or closing files until the peer
   end opens.
-- **`kill(0, ...)` and `kill(-1, ...)`** reach only the program's children, and `kill(0, ...)` the program itself, not
-  other processes in the group or owned by the user.
+- **`kill(0, ...)` and `kill(-1, ...)`:** Of the processes of the OS, they reach only the program's children, not others
+  in the group or owned by the user.
 - **Caller-supplied streams** (`LinuxSyscallHost.StandardOutput`) cannot be inherited by child processes: children
   receive `/dev/null` and `Log` is notified. `signalfd` descriptors—and on macOS, emulated `eventfd`, `timerfd`,
   `epoll`, and sockets—are closed in the child.
@@ -1212,8 +1212,10 @@ Differences from native behavior:
 
 `execve` and its libc wrappers (`execvp`, `execl`, `fexecve`) replace a standalone executable (`--executable`, `--main`)
 in place: the PID and child processes remain, and .NET is gone. Libraries return `ENOSYS`, since replacing the process
-would terminate the host application. A program that an application runs can be replaced by one that the application
-registers ([Programs as files](#programs-as-files)), without a new process.
+would terminate the host application.
+
+A hosted program can replace itself with a [registered program](#programs-as-files), without a new process. The rest of
+this section is about standalone executables.
 
 The new program needs the same setup as `posix_spawn`, but OS `execve` accepts no action or attribute lists: process
 descriptors, working directory, and signals must be configured before calling `execve` (which may still fail), all
@@ -1315,8 +1317,8 @@ like `LinuxSyscallHost.Run` except as follows:
   while external processes see `-1` (as for any OFD lock). On Windows the host already tracks locks per run.
 - **Process impact** is limited to filesystem changes. `umask` and ignored signals are per-run. `execve` works only for
   [programs that the application registers](#programs-as-files), because replacing the process would kill the
-  application. Without mounts it fails with `ENOSYS`, or on Linux and macOS (Arm64) with `EACCES` without
-  `StartsProcesses`.
+  application. Without mounts it fails with `ENOSYS`, or with `EACCES` on Linux and macOS (Arm64) if `StartsProcesses`
+  is `false`.
 
 Limitations compared to OS processes:
 
@@ -1513,12 +1515,12 @@ in the usage guide has the API and an example. There are three types, all derive
 ([usage](../usage.md#programs-as-files)). Its content is an ELF header without code, because some programs look at the
 first bytes before they start a file. The code is in `LinuxSyscallHost.ProgramsInside.cs`.
 
-- **Which program is started.** With mounts, the host resolves the path of `posix_spawn` itself (`FindToStart`). For a
-  registered program it creates a second `LinuxSyscallHost` in the process, with its own memory. Any other executable
-  file in memory or in an overlay fails with `ENOEXEC`, unless it is a script (see below). Files outside memory and
-  overlays, except scripts for a registered program, are started by the OS under the rules of
-  [Other programs](#other-programs). With a mount at `/` this fails with `EACCES`, because an OS program would see files
-  that the program itself cannot see.
+- **Which program is started.** With mounts, the host resolves the path of `posix_spawn` and `execve` itself
+  (`FindToStart`). For a registered program, `posix_spawn` creates a second `LinuxSyscallHost` in the process, with its
+  own memory. Any other executable file in memory or in an overlay fails with `ENOEXEC`, unless it is a script (see
+  below). Files outside memory and overlays, except scripts for a registered program, are started by the OS under the
+  rules of [Other programs](#other-programs). With a mount at `/` this fails with `EACCES`, because an OS program would
+  see files that the program itself cannot see.
 - **Speed.** Starting a registered program and waiting for it takes about 0.35 ms, and 0.8 ms for `/bin/true` of the OS
   (Linux x64).
 - **Descriptors** are shared as on Linux: parent and child have the same file offset, and a `flock` lock ends when both
@@ -1530,8 +1532,10 @@ first bytes before they start a file. The code is in `LinuxSyscallHost.ProgramsI
   program whose parent has ended gets the first program as its parent, as in a container. No program waits for it then,
   so its exit status is lost.
 - **End of the first program.** All others are killed, as in a container, and `Completion` waits for them. The
-  application can then reuse its streams and file systems. A program that computes without system calls delays this, as
-  it delays `StopAsync`.
+  application can then reuse its streams and file systems.
+- **Programs that only compute.** Signals, including `SIGKILL`, take effect only at system calls. A started program in
+  an endless loop without system calls therefore never ends: neither `waitpid` of its parent nor `Completion` returns,
+  and `StopAsync` throws `TimeoutException`.
 - **Failures.** An exception that would end a run with `ProgramFailedException` ends a started program as if by
   `SIGSEGV`, or by `SIGFPE` for a division by zero. The parent can handle this as on Linux, so the application is not
   told except by `Log`.
@@ -1543,8 +1547,8 @@ first bytes before they start a file. The code is in `LinuxSyscallHost.ProgramsI
   timer (`setitimer`), as Linux does. `ReplaceInside` ends the threads of the old program as `exit` does. When all have
   ended, its first thread frees the memory, closes `FD_CLOEXEC` descriptors, resets signal handlers (`MakeWay`), and
   runs the new program. A signal that arrives in between waits for the new program (`ThreadGroup.Successor`). A
-  replacement takes about 0.2 ms. A program of the OS returns `EACCES`, so that `execvp` continues with the next
-  directory of `PATH`. A thread that computes without system calls delays the new program.
+  replacement takes about 0.2 ms. For a program of the OS, `execve` fails with `EACCES`, so that `execvp` continues with
+  the next directory in `PATH`. A thread that computes without system calls delays the new program.
 
 Differences from Linux:
 

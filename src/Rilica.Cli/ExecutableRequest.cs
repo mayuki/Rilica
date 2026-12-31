@@ -67,7 +67,8 @@ internal sealed class ExecutableRequest(ImportBinding? host, AddressModel? addre
             request.StackSize ??= StackSize;
         }
 
-        options.StaticLink = true;
+        // (one that an application runs as well shares its host with that, and has it with it: HostedRequest)
+        options.StaticLink = options.Hosted is null;
         AddReferences(options, [options.RuntimeAssemblyName, assembly]);
     }
 

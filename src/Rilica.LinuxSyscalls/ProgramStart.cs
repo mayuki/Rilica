@@ -29,6 +29,19 @@ public static unsafe class ProgramStart
         return Run(host, arguments, configure, block => start((void*)block));
     });
 
+    /// <summary>
+    /// Runs a program that an application can run as well (<see cref="HostedProgram"/>; <c>rilica compile --executable</c> with
+    /// <c>--hosted</c>), and whose data is an object therefore.
+    /// </summary>
+    /// <param name="arguments">The arguments of the process, without the program's name.</param>
+    /// <param name="create">What makes the program's data.</param>
+    /// <returns>The program's exit code (<see cref="LinuxSyscallHost.Run"/>).</returns>
+    public static int Run(string[] arguments, delegate*<ProgramInstance> create) => HostProcess.Run(() =>
+    {
+        using var host = new LinuxSyscallHost();
+        return Run(host, arguments, static _ => { }, host.CreateInstance(create).Run);
+    });
+
     /// <summary>Runs a program with a memory of its own, which is made here and grows as far as its addresses reach.</summary>
     /// <param name="arguments">The arguments of the process, without the program's name.</param>
     /// <param name="minimum">The size of the memory that the program is linked to.</param>
