@@ -150,23 +150,27 @@ cp "$musl"/arch/generic/bits/*.h "$sysroot/include/bits/"
 cp "$musl"/arch/aarch64/bits/*.h "$sysroot/include/bits/"
 cp "$work"/include/bits/*.h "$sysroot/include/bits/"
 
-# What does not work here is marked where its header declares it (clang's attributes warning and error), so that it is
-# declared and marked under the same conditions. The library was compiled without the marks: its own calls are not told.
+# CMSG_NXTHDR compares a size with a difference of pointers, of which clang's -Wsign-compare warns in the program that uses it:
+# nginx, for one, is compiled with -Wextra -Werror. (The difference is to the end of the buffer, and not negative)
+socket="$sysroot/include/sys/socket.h"
+sed 's/>= __MHDR_END(mhdr) - (unsigned char \*)(cmsg)/>= (size_t)(__MHDR_END(mhdr) - (unsigned char *)(cmsg))/' "$socket" > "$work/socket.h"
+! cmp -s "$work/socket.h" "$socket" || { echo "CMSG_NXTHDR of sys/socket.h is not as expected" >&2; exit 1; }
+cp "$work/socket.h" "$socket"
+
+# What does not work here is marked where its header declares it, so that it is declared and marked under the same
+# conditions. The library was compiled without the marks: its own calls are not told.
 #
-# clang takes such an attribute on the first declaration of a function only, and for C it has declared the functions it
-# knows itself before any header does. Those are declared under another name that stands for the same symbol.
+# The mark is what clang makes of its attributes warning and error in the IR, as the name of a section, which rilica reads as
+# the same (ModuleLoader.MarkOfSection). The attributes themselves are an error on any declaration of a function but the first,
+# and a program may declare one by itself before it includes the header.
 unsupported="$here/unsupported.txt"
-known="vfork"
 headers="$(awk '/^[ \t]/ { print $1 }' "$unsupported" | sort -u)"
 for header in $headers; do
-    awk -v header="$header" -v known="$known" '
-        BEGIN {
-            count = split(known, names)
-            for (i = 1; i <= count; i++) renamed[names[i]] = 1
-        }
+    awk -v header="$header" '
         FNR == NR {
             if (match($0, /^(warning|error): /)) {
-                mark = "__attribute__((__" substr($0, 1, RLENGTH - 2) "__(\"" substr($0, RLENGTH + 1) "\"))) "
+                kind = /^warning/ ? "dontcall-warn" : "dontcall-error"
+                mark = "__attribute__((__section__(\"" kind " " substr($0, RLENGTH + 1) "\"))) "
             } else if (/^[ \t]/ && $1 == header) {
                 for (i = 2; i <= NF; i++) marks[$i] = mark
             }
@@ -176,15 +180,10 @@ for header in $headers; do
             name = substr($0, RSTART, RLENGTH)
             sub(/[ \t]*\($/, "", name)
             if (name in marks) {
-                if (name in renamed) {
-                    print "#define " name " __rilica_" name
-                    sub(/\)/, ") __asm__(\"" name "\")")
-                }
                 $0 = marks[name] $0
                 found[name] = 1
             }
         }
-        /^#define/ && $2 == $3 && ($2 in renamed) { next }
         { print }
         END {
             for (name in marks) {
@@ -198,7 +197,7 @@ for header in $headers; do
     cp "$work/marked.h" "$sysroot/include/$header"
 done
 
-# (a clang that knows more functions than those says so here, and not in a program)
+# (what clang does not take is told here, and not in a program)
 for header in $headers; do
     echo "#include <$header>"
 done | "$clang" --target=aarch64-unknown-linux-musl -D_GNU_SOURCE -nostdinc \

@@ -73,13 +73,15 @@ implementations:
 ([Calls that cannot work](compiler-packaging.md#calls-that-cannot-work)). `eng/musl/unsupported.txt` lists unsupported
 host operations as warnings: process forking, timers, user switching, system administration, and thread creation in
 single-threaded runs (`error:` entries mark functions undefined in the library; currently none). `build.sh` prepends the
-attribute to each declaration in the installed headers, preserving conditional guards (`_GNU_SOURCE`); the library
-itself compiles against the unmodified headers. Clang accepts the attribute only on a function's first declaration: a
-later redeclaration does not work, functions declared in two headers (`setgroups`) must be listed for each header or a
-program including both fails to compile, programs declaring a listed function themselves before including the header
-fail to compile with Clang, and `vfork` (predeclared by Clang in C mode) is declared under another name mapped via
-`__asm__` and a macro. Functions are removed from the list as the host implements them; a test calls every listed
-function to check which ones work.
+annotation to each declaration in the installed headers, preserving conditional guards (`_GNU_SOURCE`); the library
+itself compiles against the unmodified headers. The annotation is a section name (`dontcall-warn it cannot work, ...`)
+instead of Clang's `warning` attribute, because Clang rejects that attribute if the function was declared before, as some
+programs do (BusyBox: `klogctl`) and Clang itself does for `vfork`. Functions declared in two headers (`setgroups`) must
+be listed for each. Functions are removed from the list as the host implements them; a test calls every listed function
+to check which ones work.
+
+`build.sh` also adds a cast to `CMSG_NXTHDR` in `sys/socket.h`, whose comparison of a signed with an unsigned value
+stops programs that are compiled with `-Wextra -Werror` (nginx).
 
 Where musl has both C and assembly versions (`sqrt`, `fma`), the C version is compiled, except for `memcpy`, `memmove`,
 `memset`, and `memcmp`: the first three use .NET's block operations, just as Clang lowers calls in user code
