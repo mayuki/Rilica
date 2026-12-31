@@ -32,6 +32,17 @@ internal sealed class HostedRequest(HostedClass hosted)
         ExecutableRequest.AddReferences(options, [options.RuntimeAssemblyName, hosted.HostAssembly]);
     }
 
+    /// <summary>Sees to it that the assembly has not the name of one that it needs beside it.</summary>
+    /// <param name="output">The path of the assembly.</param>
+    public void Check(CompilerOptions options, string output)
+    {
+        if (Path.GetFileNameWithoutExtension(output) is var name &&
+            (name.Equals(options.RuntimeAssemblyName, StringComparison.OrdinalIgnoreCase) || name.Equals(hosted.HostAssembly, StringComparison.OrdinalIgnoreCase)))
+        {
+            throw new CompileException($"{output} is the name of an assembly that a program made by --hosted needs beside it: give it another name");
+        }
+    }
+
     /// <summary>Copies the assemblies that the class needs beside it, where a project that refers to it finds them.</summary>
     /// <param name="output">The path of the assembly.</param>
     /// <returns>The paths of the copies.</returns>

@@ -148,10 +148,28 @@ public sealed class BuildCommandsTests : IDisposable
         _commandLine.Rilica("strip", "-s", "hello", "-o", "stripped").Succeeded();
         Assert.Equal("hello\n", _commandLine.Run(At("stripped"), []).Succeeded().Output);
 
+        // The file that is written can be the one that is read, by another name
+        File.CreateSymbolicLink(At("alias.o"), "hello.o");
+        _commandLine.Rilica("strip", "-o", "hello.o", "alias.o").Succeeded();
+        Assert.Equal(before[2], File.ReadAllBytes(At("hello.o")));
+        Assert.Empty(Directory.GetFiles(_commandLine.Directory, "hello.o.*"));
+
+        // An object of an assembly file is not of the processor that the host's strip is for
+        File.WriteAllText(At("add.S"), ".globl add\nadd: add w0, w0, w1\n ret\n");
+        _commandLine.Rilica("cc", "-c", "add.S").Succeeded();
+        _commandLine.Rilica("strip", "-g", "add.o").Succeeded();
+
+        foreach (var (error, arguments) in ((string, string[])[])[("-o: there is more than one file to strip", ["-o", "out", "hello.o", "add.o"]), ("cannot write no/out: ", ["-o", "no/out", "hello.o"])])
+        {
+            var failed = _commandLine.Rilica(["strip", .. arguments]);
+            Assert.Equal((1, ""), (failed.ExitCode, failed.Output));
+            Assert.Matches($"^rilica strip: error: {error}.*\n$", failed.Error);
+        }
+
         // A program of the host is stripped by the host's
         Assert.SkipUnless(File.Exists("/usr/bin/strip"), "There is no strip.");
         File.Copy("/bin/sh", At("sh"));
-        _commandLine.Rilica("strip", "hello.o", "sh").Succeeded();
+        _commandLine.Rilica("strip", "-K", "hello.o", "hello.o", "sh").Succeeded();
         Assert.NotEqual(0, _commandLine.Rilica("strip", "hello.c").ExitCode);
     }
 

@@ -128,7 +128,7 @@ public sealed class GnuLdCommandTests : IDisposable
         Links(Begin + " -o <dir>/hello.exe Scrt1.o <dir>/hello.o -lc");
 
         Assert.Equal(["hello.c", "hello.exe", "hello.exe.dll", "hello.exe.runtimeconfig.json", "hello.o"], _commandLine.Files);
-        Assert.Equal("hello\n", Run("hello.exe.dll").Succeeded().Output);
+        Assert.Equal("hello\n", _commandLine.Run(At("hello.exe"), []).Succeeded().Output);
     }
 
     [Fact]

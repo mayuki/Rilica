@@ -57,6 +57,7 @@ internal static class CompileCommand
     {
         executable?.Complete(InputFiles.TargetOf(inputs), request, options);
         hosted?.Complete(InputFiles.TargetOf(inputs), request, options);
+        hosted?.Check(options, output);
         var program = request.Link(inputs, logger);
         using var stream = new MemoryStream();
 

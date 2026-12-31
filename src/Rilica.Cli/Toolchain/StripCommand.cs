@@ -1,3 +1,4 @@
+using Rilica.AArch64;
 using Rilica.Linker;
 using Rilica.Llvm;
 
@@ -23,7 +24,7 @@ internal static class StripCommand
     public static int Run(IReadOnlyList<string> commandLine) => BuildCommand.Run(Name, (_, logger) =>
     {
         string? output = null;
-        var files = new List<string>();
+        var files = new List<int>();
         for (int i = 0; i < commandLine.Count; i++)
         {
             string word = commandLine[i];
@@ -41,22 +42,25 @@ internal static class StripCommand
             }
             else if (word is not ['-', ..])
             {
-                files.Add(word);
+                files.Add(i);
             }
         }
 
-        string[] made = [.. files.Where(IsMadeHere)];
+        if (output is not null && files.Count > 1)
+        {
+            throw new ToolchainException("-o: there is more than one file to strip");
+        }
+
+        int[] made = [.. files.Where(index => IsMadeHere(commandLine[index]))];
         if (made.Length < files.Count || files.Count == 0)
         {
             string system = ClangLocator.FindProgram(Name, SystemPath) ?? throw new ToolchainException($"there is no strip of the system's in {SystemPath}");
-            return BuildCommand.Become(system, [.. commandLine.Where(word => !made.Contains(word))], [], logger);
+            return BuildCommand.Become(system, [.. commandLine.Where((_, index) => !made.Contains(index))], [], logger);
         }
 
-        if (output is not null && FileSystem.PathWithoutLinks(output) != FileSystem.PathWithoutLinks(made[0]))
+        if (output is not null)
         {
-            // (with the mode, by which a program can be run)
-            File.Delete(output);
-            File.Copy(made[0], output);
+            FileSystem.Replace(commandLine[made[0]], output);
         }
 
         return 0;
@@ -70,7 +74,10 @@ internal static class StripCommand
         }
 
         byte[] data = File.ReadAllBytes(path);
-        return Launcher.IsOne(data) || NamedInput.IsDotnetAssembly(data) || ModuleLoader.IsBitcode(data) ||
-            (Archive.IsArchive(data) && Archive.Read(data, path).Exists(static member => ModuleLoader.IsBitcode(member.Data.Span) || JoinedObjects.IsOne(member.Data.Span)));
+        return IsMadeHere(data) || (Archive.IsArchive(data) && Archive.Read(data, path).Exists(static member => IsMadeHere(member.Data) || JoinedObjects.IsOne(member.Data.Span)));
     }
+
+    /// <summary>Whether this is of the toolchain, also an object of an assembly file: the system's strip is for the host's processor.</summary>
+    private static bool IsMadeHere(ReadOnlyMemory<byte> data) =>
+        ElfObject.Identify(data.Span) is { IsAArch64Object: true } || Launcher.IsOne(data.Span) || NamedInput.IsDotnetAssembly(data) || ModuleLoader.IsBitcode(data.Span);
 }

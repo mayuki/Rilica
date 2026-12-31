@@ -176,6 +176,7 @@ rilica env meson setup build --cross-file rilica
 ninja -C build
 ```
 
+- **Versions:** CMake 3.23 or later. Older versions would find the host's libraries.
 - **Only configuring needs `rilica env`.** The build directory then contains the paths of the compilers.
 - **Test programs run**, both those of the configuration (`check_c_source_runs`, `cc.run`) and those of `ctest` and
   `meson test`.
@@ -613,13 +614,14 @@ The parameters and results of the functions have these types:
 | Pointers, arrays, and function pointers | `void*` |
 | `long`, `size_t`, `int64_t`, `uint64_t` | `long` |
 | `int`, `unsigned`, `enum` | `int` |
-| `char`, `short`, `bool` | `int`. The upper bits of a result have no defined value: read it as `(byte)result`, `(short)result`, or for `bool` as `(result & 1) != 0` |
+| `bool` | `int`, which is 0 or 1 in a result |
+| `char`, `short` | `int`. The upper bits of a result have no defined value: cast it to the type of the same size, such as `(byte)` or `(short)` |
 | `float`, `double` | `float`, `double` |
 | A structure by value | One to four `float` or `double` members of the same type: one parameter for each. Otherwise one or two `long` that contain its bytes, or `void*` to a copy if it is larger than 16 bytes. If a result does not fit in one value, the method returns `void` and has an additional first parameter `void*` for it |
 | `...` (variable arguments) | One `void*` |
 
-**Variable arguments** are passed as the address of an area with 8 bytes per argument. It must have at least 64 bytes,
-and be larger for more than eight arguments:
+**Variable arguments** are passed as the address of an area with 8 bytes per argument (16 bytes at a multiple of 16 for
+`long double` and `__int128`). It must have at least 64 bytes, and be larger for more than eight arguments:
 
 ```csharp
 // curl_easy_setopt(handle, CURLOPT_URL, url)
