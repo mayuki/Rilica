@@ -886,16 +886,16 @@ constraints.
 public and which types they have, or you name the functions yourself:
 
 ```sh
-clang --target=aarch64-unknown-linux-musl --sysroot="$(rilica sysroot)" -flto=full -O2 -c compress.c
-llvm-ar rcs libcompress.a compress.o
+clang --target=aarch64-unknown-linux-musl --sysroot="$(rilica sysroot)" -flto=full -O2 -g -c compress.c
 
-rilica library libcompress.a --header compress.h -o Library.dll   # all functions of the header, with its types
-rilica library libcompress.a --export compress -o Library.dll     # or only the named functions, without C types
-rilica library libcompress.a --list                               # the functions that can be named
+rilica library compress.o --header compress.h -o Library.dll   # the functions of the header, with its types
+rilica library compress.o --export compress -o Library.dll     # or only the named functions, without C types
+rilica library compress.o --list                               # the functions that can be named
 ```
 
 It links `crt1-reactor.o` and `libc.a` from the [sysroot](#where-the-sysroot-is-found) and sets the options for a
 library that C# calls. `-flto=full` makes clang write LLVM bitcode; `--list` does not show functions of machine code.
+With `-g`, the structures of the header are [compared](#types-from-c-headers) with those of the library.
 See [`rilica library`](#rilica-library) for all options. Pass `-v` to see the equivalent `rilica compile` command, which
 you need for other languages and options:
 
@@ -919,18 +919,20 @@ needs a reference to the `.dll` and `AllowUnsafeBlocks`:
 </ItemGroup>
 ```
 
+For `size_t compress(void *to, size_t to_size, const void *from, size_t from_size);` and the DLL made with `--header`:
+
 ```csharp
-static unsafe long Compress(ReadOnlySpan<byte> input, Span<byte> output)
+static unsafe int Compress(ReadOnlySpan<byte> input, Span<byte> output)
 {
     fixed (byte* from = input, to = output)
     {
-        return Library.Exports.compress(to, output.Length, from, input.Length);
+        return (int)Library.Exports.compress(to, (ulong)output.Length, from, (ulong)input.Length);
     }
 }
 ```
 
-- **Types:** with `--header`, the functions have the [types of C](#types-from-c-headers), and without it
-  [these](#types-of-exported-functions), as in the example above.
+- **Types:** with `--header`, the functions have the [types of C](#types-from-c-headers): `size_t` is `ulong`. Without
+  it, they have [these](#types-of-exported-functions): `size_t` is `long`, and the lengths above need no cast.
 - **Text:** a library that converts UTF-8 needs [`setlocale`](#text-that-is-not-ascii).
 - **Initialization:** `--start` makes the first call run `_initialize` automatically.
 - **Freestanding libraries** (no libc): `rilica compile sum.bc --export sum --address-model host -o Sum.dll`.
@@ -945,7 +947,8 @@ static unsafe long Compress(ReadOnlySpan<byte> input, Span<byte> output)
 If the library has a Makefile that builds a shared library, the Makefile can also build the `.dll`
 ([Shared libraries](#shared-libraries)).
 
-[samples/ZlibFromCSharp](../samples/ZlibFromCSharp) is a complete example: zlib 1.3.1 behind safe `Span` APIs.
+[samples/ZlibFromCSharp](../samples/ZlibFromCSharp) is a complete example: zlib 1.3.1 behind safe `Span` and `Stream`
+APIs, with the types of `zlib.h`.
 
 ### Types of exported functions
 
@@ -978,11 +981,17 @@ int code = libcurl.Exports.curl_easy_setopt(handle, 10002, arguments);
 
 Name the headers of the library, and its functions get the types that the headers declare. `rilica library` makes all
 functions public that the headers declare and the library defines (also hidden ones), unless you name some with
-`--export`:
+`--export`. For zlib, in its source directory ([other build systems](#building-existing-c-projects)):
 
 ```sh
+rilica env ./configure --static
+rilica env make libz.a
 rilica library libz.a --header zlib.h -o Zlib.dll
 ```
+
+`rilica env` needs Linux. On Windows and macOS, `rilica library` ([built in the repository](../README.md#building))
+takes a `libz.a` that was built on Linux, or the files that clang compiles there, as in
+[samples/ZlibFromCSharp](../samples/ZlibFromCSharp).
 
 If a Makefile builds the library ([Shared libraries](#shared-libraries)), name the headers in
 [`rilica.json`](#settings-for-an-output-rilicajson):
@@ -1012,8 +1021,10 @@ static unsafe int Compress(ReadOnlySpan<byte> input, Span<byte> output)
             next_out = to, avail_out = (uint)output.Length,
         };
         int error = deflateInit_(&stream, Z_BEST_COMPRESSION, zlibVersion(), sizeof(z_stream));
-        if (error != Z_OK) throw new InvalidOperationException($"zlib gave {error}");
-        ...
+        if (error == Z_OK) error = deflate(&stream, Z_FINISH);
+        deflateEnd(&stream);
+        if (error == Z_OK) throw new ArgumentException("the output is too small");
+        return error == Z_STREAM_END ? (int)stream.total_out : throw new InvalidDataException($"zlib gave {error}");
     }
 }
 ```
@@ -1026,7 +1037,7 @@ static unsafe int Compress(ReadOnlySpan<byte> input, Span<byte> output)
 | `bool`, `float`, `double` | `bool`, `float`, `double` |
 | Pointers, and arrays as parameters | A pointer to the type: `z_stream*`, `byte**` |
 | Function pointers | `void*` ([Callbacks](#callbacks-and-function-pointers)) |
-| `struct`, `union`, `enum` | A type in the library's namespace, named after its typedef, or its tag if it has none |
+| `struct` and `union` (also by value), `enum` | A type in the library's namespace, named after its typedef, or its tag if it has none |
 | An array in a structure | A structure that C# can index: `s.name[3]` |
 | Macros with a value (`#define Z_OK 0`), and enumerators without a type | Constants of the class `Constants` |
 | `...` (variable arguments) | `void* arguments`, an [area](#types-of-exported-functions) as without headers |
@@ -1037,31 +1048,35 @@ static unsafe int Compress(ReadOnlySpan<byte> input, Span<byte> output)
   with `--header-flag` (`"headerFlags"`): `-D` and `-I`, and also `-fsigned-char`, `-fshort-enums`, `-fpack-struct`,
   and `-fshort-wchar`. `-D_GNU_SOURCE` also changes structures of the C library, such as `struct tcphdr`.
 - **A header that does not match is an error** if it declares another number of parameters, a parameter or a result of
-  another size or kind (pointer, integer, or floating point), or a variable of another size. Some differences, such as
-  signs and the values of constants, [are never found](design/typed-exports.md#the-comparison-with-the-program).
+  another size or kind (pointer, integer, floating point, or structure), or a variable of another size. Some
+  differences, such as signs and the values of constants,
+  [are never found](design/typed-exports.md#the-comparison-with-the-program).
 - **Compile the library with `-g`** to have its structures compared too: a different size, or fields of other sizes or
-  offsets, are then an error. Without `-g`, such a difference is not found, and C can write past the end of a structure
-  that C# has created. Autoconf uses `-g` by default. Otherwise, set it before the first build, for example with
-  `CFLAGS="-g -O2" rilica env ./configure`. `-v` says how many structures were compared. `-g` alone does not change the
-  assembly.
+  offsets, are then an error. Without `-g`, such a difference is found only in some structures passed by value, and C
+  can write past the end of a structure that C# has created. Autoconf uses `-g` by default. Otherwise, set it before the
+  first build, for example with `CFLAGS="-g -O2" rilica env ./configure`. `-v` says how many structures were compared.
+  `-g` alone does not change the assembly.
 - **To build in spite of such an error,** name the function or the structure with `--untyped` (`"untyped"`). The
   function then keeps the types of the program. The structure has no fields, so C# can only use pointers to it that the
-  library returns. If a function and a structure have the same name, both are meant.
+  library returns, and functions that take or return it by value keep the types of the program too. If a function and a
+  structure have the same name, both are meant.
 - **A header that declares none of the public functions is an error too.** Therefore, pass header options to `make`, not
   to `configure`, which links test libraries. If a build links several shared libraries, use `rilica.json`: `LDFLAGS`
   would give all of them the same headers.
 - **Some functions keep the types of the [table above](#types-of-exported-functions):** those that the headers do not
-  declare, those with a type such as `long double`, and those that take or return a structure by value (a later version
-  of Rilica will change the signatures of these). `-v` (`RILICA_VERBOSE=1` in a build) lists all of them. `--untyped`
-  (`"untyped"`) adds others.
+  declare, those with a type that has no equivalent in C#, such as `long double`, and those with
+  [a few kinds of structures by value](design/typed-exports.md#structures-by-value), such as one of 16 bytes that is
+  aligned to 16 bytes. `-v` (`RILICA_VERBOSE=1` in a build) lists all of them. `--untyped` (`"untyped"`) adds others.
 - **Some fields are missing:** bit-fields, arrays without a length, and types that C# does not have
-  ([list](design/typed-exports.md#what-has-no-description)). They are zero if C# creates the structure.
+  ([list](design/typed-exports.md#what-has-no-description)). They are zero if C# creates the structure. A structure that
+  C# received from C keeps them.
 - **`NAME.types.json`** is written beside the `.dll`. It contains the types and constants, and the functions
   (`skipped`) and fields (`omitted`) that have no C# type. The next link replaces the file. To change a type, copy the
   file to another name, edit it, and use it as `--types` (`"types"`) instead of the headers.
 - **Arrays of pointers** in a structure need a cast, because C# cannot index them: `((byte**)&s.names)[i]`.
-- **Structures aligned to more than 8 bytes** (`_Alignas(64)`) need memory from `NativeMemory.AlignedAlloc`: .NET does
-  not guarantee more than 8 bytes for its arrays and local variables.
+- **Structures aligned to more than 8 bytes** (`_Alignas(64)`) need memory from `NativeMemory.AlignedAlloc` if C gets a
+  pointer to them: .NET does not guarantee more than 8 bytes for its arrays and local variables. By value, they can be
+  anywhere.
 - **If the namespace is the name of a type** (`cJSON`), C# takes `cJSON` for the namespace. Choose another one with
   `--namespace` (`"namespace"`).
 - **A macro is a constant** if it has no parameters and its value is an integer, a string literal, or a floating-point

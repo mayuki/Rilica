@@ -90,6 +90,23 @@
         { "name": "string", "type": "u8*", "c": "const char *" }
       ]
     },
+    "never_null": {
+      "returns": "void",
+      "parameters": [
+        { "name": "text", "type": "u8*", "c": "const char *" },
+        { "name": "texts", "type": "u8**", "c": "char **" },
+        { "name": "constant", "type": "u8*", "c": "Text const" }
+      ]
+    },
+    "snprintf": {
+      "returns": "i32",
+      "parameters": [
+        { "name": "text", "type": "u8*", "c": "char *restrict" },
+        { "name": "size", "type": "u64", "c": "size_t" },
+        { "name": "format", "type": "u8*", "c": "const char *restrict" }
+      ],
+      "variadic": true
+    },
     "with_more": {
       "returns": "i32",
       "parameters": [
