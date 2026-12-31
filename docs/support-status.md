@@ -83,7 +83,7 @@ intrinsic:
 | Vectors with a mask or a length | `masked.load`, `masked.store`, `masked.gather`, `masked.scatter`, `masked.expandload`, `masked.compressstore`, all `vp.*`, `get.active.lane.mask`, `vscale`, `stepvector` | The vectorizer, for processors that have such instructions; not for plain ARMv8 or WebAssembly |
 | Vector shuffles | `vector.reverse`, `vector.splice`, `vector.insert`, `vector.extract`, `vector.interleaveN`, `vector.deinterleaveN`, `vector.compress`, `matrix.*` | The same. For fixed-length vectors clang emits `shufflevector`, which is supported |
 | Integers | `sshl.sat`, `ushl.sat`, `*.fix`, `*.fix.sat`; `*.with.overflow` on vectors | `_Sat`, `_Accum`, and `_Fract` of embedded C |
-| Floating point | `frexp` (but the function `frexp()` works), `sincospi`; `canonicalize` on vectors; `modf` and `sincos` on `half` and on vectors; **`is.fpclass` on vectors**; `powi` with a 64-bit exponent | `__builtin_frexp`. The bold one comes from plain C: a vectorized loop with `__builtin_isnormal` or `__builtin_issubnormal`. `isnormal` of `<math.h>` works |
+| Floating point | `frexp` (but the function `frexp()` works), `sincospi`; `canonicalize` on vectors; `modf` and `sincos` on `half` and on vectors; `powi` with a 64-bit exponent | `__builtin_frexp` |
 | Floating-point environment | `get.rounding`, `set.rounding`, `get.fpenv`, `set.fpenv`, `get.fpmode`, `set.fpmode`, `arithmetic.fence` | `__builtin_flt_rounds`, `FLT_ROUNDS`, `-fprotect-parens` |
 | Exceptions | `eh.*`, except `eh.typeid.for` for `aarch64-*-linux-*` | C++ |
 | Counters | `readcyclecounter`, `readsteadycounter` | `__builtin_readcyclecounter`. In assembly `cntvct_el0` works |
@@ -371,7 +371,7 @@ Nothing here is decided. The order follows the counts above and the estimated ef
 3. **`dlopen` of modules that were compiled with the program**: a module in the same assembly, found by its name. This
    is enough for PostgreSQL's and Valkey's modules. Separately compiled modules are a larger question: their functions,
    their memory, and the symbols that they share with the program.
-4. **Small things**: `is.fpclass` on vectors, which plain C reaches; `sem_open` and `shm_open` on Windows and macOS.
+4. **Small things**: `sem_open` and `shm_open` on Windows and macOS.
 5. **On demand**: `inotify` and `timerfd`, starting other programs on Windows, and the rest of `arm_neon.h`.
 
 ## How this was found
