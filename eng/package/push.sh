@@ -42,10 +42,14 @@ version="${version#Rilica.}"
 commit="$(unzip -p "$tool" Rilica.nuspec | commit_of)"
 [ -n "$commit" ] || fail "$tool does not say which commit it was made of"
 
-# (A tag can be moved while a run waits for an approval. Of one with a message the last line has the commit)
-tagged="$(git -C "$root" ls-remote origin "refs/tags/$tag" "refs/tags/$tag^{}" | tail -1 | cut -f1)"
-[ "$tagged" = "$commit" ] || fail "the packages are of the commit $commit, and the tag $tag names ${tagged:-(none)}"
-git -C "$root" fetch --quiet --filter=tree:0 origin main
+# A tag can be moved while a run waits for an approval, or for the packages. (Of one with a message the last line has the
+# commit)
+check_tag() {
+    tagged="$(git -C "$root" ls-remote origin "refs/tags/$tag" "refs/tags/$tag^{}" | tail -1 | cut -f1)"
+    [ "$tagged" = "$commit" ] || fail "the packages are of the commit $commit, and the tag $tag names ${tagged:-(none)}"
+}
+check_tag
+git -C "$root" fetch --quiet origin refs/heads/main
 git -C "$root" merge-base --is-ancestor "$commit" FETCH_HEAD || fail "the commit $commit is not in main"
 
 # Those of the systems are the ones that it names
@@ -99,5 +103,6 @@ for name in $parts; do
     push "$name"
 done
 wait_for $parts
+check_tag
 push Rilica
 wait_for Rilica
