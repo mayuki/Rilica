@@ -1202,7 +1202,7 @@ rilica types include/foo.h -o foo.types.json -- -Iinclude -DFOO_WIDE=1
 | `--sysroot DIR` | The C library whose headers are used ([default](#where-the-sysroot-is-found)). |
 | `--clang PATH` | The clang that reads the headers, version 18 to 22. Default: `RILICA_CLANG`, or the one on `PATH`. |
 | `-v, --verbose` | Say which functions, variables, and fields are not described, and why. Also print the commands that start clang. |
-| `-- OPTION...` | Options for clang. Pass those with which the library is compiled if they change the header: `-D`, `-U`, `-I`, `-include`, `-std`, and options such as `-fshort-enums`. Options for what clang writes (`-c`, `-o`, `-MMD`, `-P`) have no effect. |
+| `-- OPTION...` | Options for clang. Pass those with which the library is compiled if they change the header: `-D`, `-U`, `-I`, `-include`, `-std`, and options such as `-fshort-enums`. Options for what clang writes (`-c`, `-o`, `-MMD`, `-P`) and for another target (`--target`, `--sysroot`) have no effect. A file with options (`@FILE`) is an error. |
 
 - **Functions** are described if they are declared in the headers that you name, or in files that these include and
   that are not system headers. Use `-isystem DIR` instead of `-I DIR` for the headers of other libraries. Files in the

@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
 using Microsoft.Extensions.Logging;
 using Rilica.Compiler.Types;
 
@@ -123,8 +124,12 @@ internal sealed class HeaderReader
         var described = _clang.Describe(_includes);
         await Task.WhenAll(preprocessed, described);
         ThrowForErrors([.. preprocessed.Result.Errors, .. described.Result.Errors]);
-        FindOwnFiles(preprocessed.Result.Output.Span);
-        _declarations = new ClangDeclarations(ClangAst.Read(described.Result.Output.Span));
+        if (!FindOwnFiles(preprocessed.Result.Output.Span))
+        {
+            throw DoesNotRead();
+        }
+
+        _declarations = DeclarationsOf(described.Result);
 
         var functions = FindFunctions();
         var variables = FindVariables();
@@ -268,10 +273,26 @@ internal sealed class HeaderReader
             _logger.LogInformation("{Error}", error);
         }
 
-        _declarations = new ClangDeclarations(ClangAst.Read(result.Output.Span));
+        _declarations = DeclarationsOf(result);
         _typesByExpression.Clear();
         return new Probe.Answers(_declarations.Nodes);
     }
+
+    private ClangDeclarations DeclarationsOf(ClangProcess.Result result)
+    {
+        try
+        {
+            return new ClangDeclarations(ClangAst.Read(result.Output.Span));
+        }
+        catch (JsonException)
+        {
+            throw DoesNotRead();
+        }
+    }
+
+    /// <summary>Why clang has ended without an error, and has written something else than what it was asked for.</summary>
+    private ToolchainException DoesNotRead() =>
+        new($"clang does something else than read the headers with one of these options: {Shell.Line(_request.Flags)}");
 
     private static void ThrowForErrors(IReadOnlyList<string> errors)
     {
@@ -291,7 +312,8 @@ internal sealed class HeaderReader
     /// Finds the files that are the library's in the marks of the preprocessor (<c># 12 "zlib.h" 1</c>). A <c>3</c> after the name marks a
     /// system header: one of the C library, of clang, or from a directory of <c>-isystem</c>.
     /// </summary>
-    private void FindOwnFiles(ReadOnlySpan<byte> preprocessed)
+    /// <returns>Whether there are any marks, without which the functions of all files but the ones that are named would be missing.</returns>
+    private bool FindOwnFiles(ReadOnlySpan<byte> preprocessed)
     {
         // (what is named is meant, also if another of the headers includes it by way of a directory of -isystem)
         foreach (string header in _request.Headers)
@@ -299,6 +321,7 @@ internal sealed class HeaderReader
             _ownFiles.TryAdd(FullPathOf(header), true);
         }
 
+        bool isMarked = false;
         foreach (var range in preprocessed.Split((byte)'\n'))
         {
             var line = preprocessed[range];
@@ -307,12 +330,15 @@ internal sealed class HeaderReader
                 continue;
             }
 
+            isMarked = true;
             string file = NameInMark(line[(open + 1)..close]);
             if (!file.StartsWith('<') && line[(close + 1)..].IndexOf((byte)'3') < 0)
             {
                 _ownFiles.TryAdd(FullPathOf(file), true);
             }
         }
+
+        return isMarked;
     }
 
     /// <summary>The name in a mark, in which bytes that are no letters are written as in a string of C.</summary>
