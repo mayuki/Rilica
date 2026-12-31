@@ -22,6 +22,9 @@ internal sealed class TypeDef
     /// </summary>
     public int LayoutPack { get; init; } = 1;
 
+    /// <summary>The constructor of an attribute that the type has, and the number that is its one argument; or null.</summary>
+    public (EntityHandle Constructor, int Argument)? Attribute { get; set; }
+
     public List<FieldDef> Fields { get; } = [];
     public List<MethodDef> Methods { get; } = [];
     public List<PropertyDef> Properties { get; } = [];
@@ -41,6 +44,9 @@ internal sealed class FieldDef
     public required string Name { get; init; }
     public required FieldAttributes Attributes { get; init; }
     public required byte[] Signature { get; init; }
+
+    /// <summary>Where the field is in a type of an explicit layout, or -1.</summary>
+    public int Offset { get; init; } = -1;
 
     /// <summary>The value of a literal field. It may be set until the assembly is written.</summary>
     public object? Constant { get; set; }
@@ -232,6 +238,14 @@ internal sealed class AssemblyWriter
         _assemblyMetadata.Add((MetadataTokens.EntityHandle(constructor), key, value));
     }
 
+    /// <summary>Makes a type with one field as many of it, one after another (<c>[InlineArray(count)]</c>).</summary>
+    /// <param name="framework">The reference to the assembly that has the attribute (<c>System.Runtime</c>).</param>
+    public void MakeInlineArray(AssemblyReferenceHandle framework, TypeDef type, int count)
+    {
+        var attribute = GetTypeReference(framework, "System.Runtime.CompilerServices", "InlineArrayAttribute");
+        type.Attribute = (MetadataTokens.EntityHandle(GetMemberReference(attribute, ".ctor", Signature.Method(SigType.Void, [SigType.Int32], hasThis: true))), count);
+    }
+
     /// <summary>Makes a static field one that each thread has for itself, zero at first (<see cref="ThreadStaticAttribute"/>).</summary>
     /// <param name="framework">The reference to the assembly that has the attribute (<c>System.Runtime</c>).</param>
     /// <param name="field">The field.</param>
@@ -400,6 +414,16 @@ internal sealed class AssemblyWriter
                 _metadata.AddTypeLayout(handle, (ushort)type.LayoutPack, (uint)type.LayoutSize);
             }
 
+            if (type.Attribute is var (typeAttribute, argument))
+            {
+                // A prolog, the number, and no named arguments
+                var blob = new BlobBuilder();
+                blob.WriteUInt16(1);
+                blob.WriteInt32(argument);
+                blob.WriteUInt16(0);
+                _metadata.AddCustomAttribute(handle, typeAttribute, _metadata.GetOrAddBlob(blob));
+            }
+
             foreach (var field in type.Fields)
             {
                 var fieldHandle = _metadata.AddFieldDefinition(field.Attributes, _metadata.GetOrAddString(field.Name), _metadata.GetOrAddBlob(field.Signature));
@@ -413,6 +437,11 @@ internal sealed class AssemblyWriter
                 {
                     // A prolog, and no named arguments either
                     _metadata.AddCustomAttribute(fieldHandle, field.Attribute, _metadata.GetOrAddBlob((byte[])[1, 0, 0, 0]));
+                }
+
+                if (field.Offset >= 0)
+                {
+                    _metadata.AddFieldLayout(fieldHandle, field.Offset);
                 }
 
                 if (field.Constant is not null)

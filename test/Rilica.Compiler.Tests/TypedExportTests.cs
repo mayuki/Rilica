@@ -1,8 +1,7 @@
 using System.Reflection;
-using System.Text;
-using Rilica.Compiler.Types;
 using Rilica.Linker;
 using Rilica.TestSupport;
+using static Rilica.Compiler.Tests.TypedLibrary;
 
 namespace Rilica.Compiler.Tests;
 
@@ -10,54 +9,8 @@ namespace Rilica.Compiler.Tests;
 /// The exports of a library that has a description of its headers (<see cref="CompilerOptions.Types"/>): their methods have the types
 /// of C, and what the description says that the program is not stops the compilation. The descriptions are written by hand here.
 /// </summary>
-public sealed unsafe class TypedExportTests
+public sealed class TypedExportTests
 {
-    private const string Head = """ "schema": 1, "target": "aarch64-unknown-linux-musl", "abi": { "pointer": 8, "long": 8, "charIsSigned": false } """;
-
-    private static TypeDescription Describe(string items) => TypeDescription.Read(Encoding.UTF8.GetBytes($"{{ {Head}, {items} }}"), "lib.types.json");
-
-    private static CompiledProgram Build(
-        string source, string? items, Action<CompilerOptions>? compile = null, string triple = Clang.TripleAArch64, AddressModel model = AddressModel.Host, Action<LinkOptions>? link = null) =>
-        CompiledProgram.Build(source, new CompiledProgram.Options
-        {
-            ClangOptions = ["-O1"],
-            Triple = triple,
-            Link = options =>
-            {
-                options.AddressModel = model;
-                link?.Invoke(options);
-            },
-            Compile = options =>
-            {
-                options.Types = items is null ? null : Describe(items);
-                compile?.Invoke(options);
-            },
-        });
-
-    private static string ErrorOf(string source, string items, Action<CompilerOptions>? compile = null) =>
-        Assert.Throws<CompileException>(() => Build(source, items, compile)).Message;
-
-    /// <summary>An export as C# shows it.</summary>
-    private static string SignatureOf(CompiledProgram program, string name)
-    {
-        var method = program.Type("Exports").GetMethod(name)!;
-        return $"{method.ReturnType.Name} {name}({string.Join(", ", method.GetParameters().Select(static p => $"{p.ParameterType.Name} {p.Name}"))})";
-    }
-
-    private static object? Use(CompiledProgram program, string body, string members = "") =>
-        program.LoadUser(
-            $$"""
-            using Rilica.Test.Program;
-            public static unsafe class User
-            {
-                {{members}}
-                public static object Run()
-                {
-                    {{body}}
-                }
-            }
-            """).GetType("User")!.GetMethod("Run")!.Invoke(null, null);
-
     private const string Compress =
         """
         typedef struct z_stream_s { const unsigned char *next_in; unsigned avail_in; struct internal_state *state; } z_stream;

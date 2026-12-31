@@ -74,9 +74,10 @@ them is an error.
 
 **Everything is checked before the program is compiled** (`TypeDescription.Read` and `Check`), because the file may
 have been written by hand and a mistake would otherwise appear as a `TypeLoadException` in the user's program. Unknown
-items are errors. So are unknown type names, fields outside their structure, a size that is not a multiple of the
-alignment, enumerators outside the range of their type, structures that contain themselves, and arrays without
-elements (omit such a field).
+items are errors. So are unknown type names, names that C cannot have, fields outside their structure, a size that is
+not a multiple of the alignment, enumerators outside the range of their type, structures that contain themselves, and
+arrays without elements (omit such a field: the runtime does not load an `InlineArray` of length 0). Fields have to end
+within the first 128 MiB (minus 8 bytes) of a structure, because the runtime does not load others.
 
 ## The types in the assembly
 
@@ -91,17 +92,33 @@ Structures, unions, and enumerations are defined directly in the library's names
 | `float`, `double` | `float`, `double` |
 | `_Bool` | `bool` |
 | Pointers | Pointers to the type |
-| Function pointers, pointers to arrays | `void*` |
-| Structures and unions | A structure of the same size |
+| Function pointers | `void*` |
+| Structures and unions | A structure with the same size, fields, and offsets |
 | A type without definition | An empty structure, so that C# distinguishes pointers to different types |
 | Enumerations | An `enum` with the same members and the integer type that the description gives |
+| Arrays in structures and behind pointers, `T[N]` | `InlineArray<N>_<element>`, a structure with `[InlineArray(N)]`. A pointer to an array whose elements have no size, or that is larger than 128 MiB, is `void*` |
+| Constants | `const` fields of the class `Constants` |
 
-- **Fields, constants, and the types of variables** are read and checked, but they are not in the assembly yet: a
-  structure has its size and no fields.
 - **Structures have an explicit layout** with the size that the description gives. The runtime does not compute any
   layout, because nothing guarantees that it follows C's rules for `packed`, `aligned`, and bit-fields. The packing
   size is the alignment in C, at most 128: with the default, the runtime would round a packed structure of 9 bytes up
   to 16.
+- **Fields that cannot be described are missing:** bit-fields, arrays without a fixed size at the end of a structure,
+  and fields of types such as `long double`. The size of the structure and the other offsets are still those of C. A
+  structure that C# creates passes zeros in their place.
+- **Arrays are `InlineArray` structures** because C# reads their elements without unsafe code (`image.message[0]`,
+  `Span<byte> text = image.message`), and the elements can be structures, enumerations, and other arrays. A `fixed`
+  buffer can contain only primitive types. C# allows no index on an array of pointers (error CS0306); a cast gives
+  access: `((void**)&handle.reserved)[0]`. These structures are the exception to the explicit layout: the attribute
+  does not allow a layout or a size.
+- **Alignments above 8 are not guaranteed** for local variables and arrays of C#. The size and offsets are correct,
+  but memory for such a type has to come from `NativeMemory.AlignedAlloc`.
+- **Constants are in a separate class**, so `using static Zlib.Constants;` makes `Z_OK` available without the
+  functions.
+- **The hash of the description** is in the attribute `AssemblyMetadata("Rilica.Types", "sha256:…")`. It covers the
+  description as `TypeDescription.ToJson` writes it, without `source`, so it does not reveal paths or options of the
+  build. The same hash means the same description. Different hashes do not prove different types: the hash also covers
+  the order of the entries and texts such as `c` and `skipped`.
 - **A name that the compiler uses gets a `_` at the end** (`Exports_`). The compiler's own names are listed in
   `ModuleCompiler.IsNameOfCompiler`. `F0` and `Frame64` are known only by their form, because these types are created
   while functions are compiled.
@@ -118,11 +135,13 @@ but not exported are ignored.
   `void* arguments`.
 - **`bool` arguments are normalized:** any non-zero byte is `true` in .NET, but only 1 is in C.
 - **Results are converted to their size.** The IR leaves the upper bits of a `char` or `short` result undefined.
+- **An exported variable** is a method that returns a pointer to its type: `int* verbose()`. For an array, it points
+  to the first element, as the name of the array does in C: `byte** names()` for `const char *names[10]`.
 
 ## The comparison with the program
 
 The description may not match the program, for example because it was written from a header with other macros. The
-compiler therefore compares each described export with the function's type in the IR, and stops at a difference:
+compiler therefore compares each described export with the function or variable in the IR, and stops at a difference:
 
 ```text
 the header and the compiled code disagree about 'compress2':
@@ -134,6 +153,7 @@ the header and the compiled code disagree about 'compress2':
 | Number of parameters, and whether there are variable arguments | What a pointer points to |
 | Width of integers and floating-point numbers | Sign of integers |
 | Pointer, integer, or floating point | Layout of structures |
+| Size of variables | Everything else about variables |
 
 An alias is compared with the function that it names. If none of the exported functions is in the description, that is
 an error too: the header belongs to another library, or its declarations depend on a macro.

@@ -71,6 +71,9 @@ public sealed record AddressExport(string Name, long Address)
 {
     /// <summary>Whether it is that of a thread-local variable (<see cref="LinkedValue.IsThreadLocal"/>).</summary>
     public bool IsThreadLocal { get; init; }
+
+    /// <summary>The bytes that the variable has, or null for a symbol that is no variable of a module: a linker script can define one.</summary>
+    public long? Size { get; init; }
 }
 
 /// <summary>

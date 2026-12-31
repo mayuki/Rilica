@@ -1705,7 +1705,7 @@ public sealed class Linker
             {
                 if (seen.Add(name))
                 {
-                    addresses.Add(new AddressExport(name, address) { IsThreadLocal = isThreadLocal });
+                    addresses.Add(new AddressExport(name, address) { IsThreadLocal = isThreadLocal, Size = (definition as GlobalVariable)?.ValueType.Size });
                 }
 
                 return true;
