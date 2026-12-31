@@ -136,7 +136,8 @@ if a build:
 
 - needs the options in `CC = gcc -std=gnu99`, which `rilica make` replaces together with the name, or calls `gcc`
   itself: `rilica env --shims make -j4`.
-- chooses sources or options by `uname -m`, which is `aarch64` then. If the project has an option for this, such as
+- chooses sources or options by `uname -m`, which is `aarch64` then. Many `configure` scripts without a `--host` option
+  do this, such as nginx's: `rilica env --shims ./configure`. If the project has an option for this, such as
   `make ARCH=aarch64`, you do not need `--shims`.
 
 Tools that a build compiles for the host then need the host's compiler by its path: `HOSTCC=/usr/bin/gcc`.
@@ -185,6 +186,26 @@ ninja -C build
 - **Build static libraries** (CMake: `-DBUILD_SHARED_LIBS=OFF`, Meson: `-Ddefault_library=static`) if programs of the
   project use them, and [shared libraries](#shared-libraries) for C#.
 
+### Libraries that use other libraries
+
+Install each library in the same directory, and name this directory when you configure the next one. This builds
+libarchive 3.8.1 with zlib 1.3.1 as one DLL for C#:
+
+```sh
+P="$PWD/prefix"
+(cd zlib-1.3.1 && rilica env ./configure --static --prefix="$P" && rilica env make install)
+
+rilica env cmake -S libarchive-3.8.1 -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$P" -DENABLE_TEST=OFF
+cmake --build build --target archive_static
+
+rilica library build/libarchive/libarchive.a "$P/lib/libz.a" --export-pattern 'archive_*' --export setlocale \
+    -o LibArchive.dll
+```
+
+- **Autoconf** needs the directory in two variables: `CPPFLAGS="-I$P/include" LDFLAGS="-L$P/lib"`.
+- **`rilica library`** links several archives into one DLL ([Calling libraries from C#](#calling-libraries-from-c)).
+  libarchive needs `setlocale` for [file names that are not ASCII](#text-that-is-not-ascii).
+
 ### Common changes to a build
 
 - **Linux kernel headers** (`linux/*.h`, `asm/*.h`) are not in the sysroot. On Ubuntu and Debian, install the package
@@ -195,8 +216,10 @@ ninja -C build
   rilica env ./configure --host=aarch64-unknown-linux-musl CFLAGS="-O2 -idirafter /usr/aarch64-linux-gnu/include"
   ```
 
-- **Servers that `fork`:** `fork` is not supported and returns an error (`ENOSYS`), and the compiler warns about calls
-  to it. Run a server in the foreground and in one process. For nginx, that is `-g 'daemon off; master_process off;'`.
+- **Servers that `fork`:** `fork` is not supported and returns an error (`ENOSYS`). Run a server in the foreground and
+  in one process. For nginx, that is `-g 'daemon off; master_process off;'`.
+- **Other calls of `fork` and `vfork`** fail too, such as those of `find -exec` in BusyBox. The linker warns about each
+  one, but some builds hide its output: BusyBox's writes it to `busybox_unstripped.out`.
 - **Programs that choose their command by the name of a link**, like BusyBox, need the command as an argument
   (`./busybox ls`), because `argv[0]` is the path of the `.dll`.
 
@@ -484,7 +507,7 @@ Defaults match `System.Diagnostics.Process` unless noted:
 |---|---|---|---|
 | `Arguments` | `IReadOnlyList<string>` | `[]` | Command-line arguments (excluding `argv[0]`). |
 | `ProgramName` | `string?` | `null` | Custom `argv[0]`; `null` uses `HostedProgram.Name`. |
-| `EnvironmentVariables` | `IDictionary<string, string>` | Host process copy (on Windows, `HOME` defaults to `USERPROFILE`) | Per-run environment variables; mutating it affects only this run. |
+| `EnvironmentVariables` | `IDictionary<string, string>` | Host process copy (on Windows, `HOME` defaults to `USERPROFILE`) | Per-run environment variables; mutating it affects only this run. If the host may run with `LC_ALL=C`, set `LC_ALL` to `C.UTF-8` for programs that process UTF-8 text. |
 | `WorkingDirectory` | `string?` | `null` | Initial working directory; `null` inherits the host process's current directory, or is `/` if `Mounts` has an entry for `/`. Throws `DirectoryNotFoundException` if missing. With `Mounts`, a path that starts with `/` is one of the program's. |
 | `Mounts` | `IDictionary<string, ProgramFileSystem>` | Empty | File systems by the path at which the program finds them (see [File systems](#file-systems-mounts)). |
 | `StandardInput` | `Stream` | `Stream.Null` | Async-read input stream; never closed by Rilica. |
@@ -639,6 +662,7 @@ static unsafe long Compress(ReadOnlySpan<byte> input, Span<byte> output)
 ```
 
 - **Types:** see [the types of exported functions](#types-of-exported-functions).
+- **Text:** a library that converts UTF-8 needs [`setlocale`](#text-that-is-not-ascii).
 - **Initialization:** `--start` makes the first call run `_initialize` automatically.
 - **Freestanding libraries** (no libc): `rilica compile sum.bc --export sum --address-model host -o Sum.dll`.
 - **Static link vs. shared host:** `--static-link` puts the used parts of `Rilica.Runtime` and `Rilica.LinuxSyscalls`
@@ -702,6 +726,19 @@ fixed (int* p = values)
 - [Callbacks](design/compiler-memory-and-calls.md#callbacks) describes state, small integer parameters, and exceptions.
   [Pointers to exported functions](design/compiler-memory-and-calls.md#pointers-to-exported-functions) describes which
   functions are available.
+
+### Text that is not ASCII
+
+A C library starts in the `C` locale, in which functions such as `mbstowcs` do not understand UTF-8. For example,
+libarchive then writes `*` instead of the Japanese characters of a file name. If the library converts text, also make
+`setlocale` public (`--export setlocale`) and call it first:
+
+```csharp
+fixed (byte* locale = "C.UTF-8\0"u8)
+{
+    Library.Exports.setlocale(6, locale); // LC_ALL
+}
+```
 
 ### Memory that a library allocates
 
