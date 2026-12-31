@@ -72,7 +72,7 @@
 
   <!-- The tool from NuGet has the sysroot with it -->
   <PropertyGroup Condition="'$(RilicaTool)' == 'true'">
-    <SysrootToPack>$(MSBuildThisFileDirectory)../../artifacts/musl-sysroot/aarch64/</SysrootToPack>
+    <SysrootToPack>$(MSBuildThisFileDirectory)../../artifacts/package/sysroot/aarch64/</SysrootToPack>
   </PropertyGroup>
   <ItemGroup Condition="'$(RilicaTool)' == 'true'">
     <Content Include="$(SysrootToPack)**/*" Link="sysroot/aarch64-linux-musl/%(RecursiveDir)%(Filename)%(Extension)" CopyToPublishDirectory="PreserveNewest" />
@@ -91,7 +91,7 @@
            Text="%(LicensedPackage.Identity) has no license to pack" />
   </Target>
   <Target Name="CheckSysroot" BeforeTargets="PrepareForBuild" Condition="'$(RilicaTool)' == 'true'">
-    <Error Condition="!Exists('$(SysrootToPack)sysroot.json')" Text="The package has the C library in it, which eng/musl/build.sh builds: use eng/package/pack.sh" />
+    <Error Condition="!Exists('$(SysrootToPack)sysroot.json')" Text="The package has the C library in it, which eng/package/pack.sh builds: use that script" />
   </Target>
 
   <!-- What the compile command puts into the assembly of an executable: files beside the tool, which refers to none of them -->

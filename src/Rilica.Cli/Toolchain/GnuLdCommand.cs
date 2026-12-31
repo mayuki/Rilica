@@ -104,7 +104,7 @@ internal static class GnuLdCommand
 
     private static void LinkProgram(GnuLdInputs inputs, LinkRequest request, CompilerOptions options, string output, ILogger logger)
     {
-        logger.LogInformation("This does the same as: {Command}", Shell.Line(CompileLine.Of(request, options, ["--executable"], output)));
+        CompileLine.Tell(request, options, ["--executable"], output, logger);
         var modules = request.Load(logger);
 
         // (a program may have a start of its own)
@@ -133,7 +133,7 @@ internal static class GnuLdCommand
             options.DebugInformation = DebugInformation.Embedded;
         }
 
-        logger.LogInformation("This does the same as: {Command}", Shell.Line(CompileLine.Of(request, options, LibraryRequest.OptionsOf(options), output.Assembly)));
+        CompileLine.Tell(request, options, LibraryRequest.OptionsOf(options), output.Assembly, logger);
         Compile(inputs, request, request.Load(logger), options, executable: null, output.Assembly, logger);
     }
 

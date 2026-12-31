@@ -139,6 +139,28 @@ public sealed class LibraryCommandTests : IDisposable
     }
 
     [Fact]
+    public void SaysWhereCompileHasAnotherOrder()
+    {
+        string archive = _commandLine.Archive("libw.a", _commandLine.Compile("inner.o", "__attribute__((weak)) int w(void) { return 2; }"));
+        string input = _commandLine.Compile("w.o", "__attribute__((weak)) int w(void) { return 1; }");
+
+        const string exception = "rilica: This does the same, except that it links the archives of --whole-archive before the other files: rilica compile ";
+        Assert.Contains(exception, _commandLine.Rilica("library", input, archive, "--whole-archive", "--export", "w", "-o", "W.dll", "-v").Succeeded().Error);
+        const string same = "rilica: This does the same as: rilica compile ";
+        Assert.Contains(same, _commandLine.Rilica("library", archive, input, "--whole-archive", "--export", "w", "-o", "W.dll", "-v").Succeeded().Error);
+    }
+
+    [Fact]
+    public void SaysWhatIsMissingOfAThinArchive()
+    {
+        File.WriteAllText(_commandLine.At("libthin.a"), $"!<thin>\n{"gone.o/",-16}{0,-12}{0,-6}{0,-6}{"100644",-8}{100,-10}`\n");
+
+        string error = _commandLine.Rilica("library", "libthin.a", "--list").Error;
+        Assert.StartsWith("rilica: error: cannot open a member of the thin archive libthin.a: ", error);
+        Assert.Contains("gone.o", error);
+    }
+
+    [Fact]
     public void WritesTheLinesOfTheSource()
     {
         string library = _commandLine.Compile("lines.o", "int one(void) { return 1; }", "-g");

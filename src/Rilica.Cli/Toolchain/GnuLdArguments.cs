@@ -130,9 +130,8 @@ internal sealed class GnuLdArguments
             : throw new ToolchainException($"--rilica-assembly-name takes a name, not '{value}'"), "rilica-assembly-name");
         Value(static (arguments, value) => arguments.Exports.Add(value!), "rilica-export");
         Value(static (arguments, value) => arguments.ExportFiles.Add(value!), "rilica-export-file");
-        Value(static (arguments, value) => arguments.Namespace = AssemblyNames.IsNamespace(value!)
-            ? value
-            : throw new ToolchainException($"--rilica-namespace takes names of C# with dots between them, not '{value}'"), "rilica-namespace");
+        Value(static (arguments, value) => arguments.Namespace = AssemblyNames.ReadNamespace(value!)
+            ?? throw new ToolchainException($"--rilica-namespace takes names of C# with dots between them, not '{value}'"), "rilica-namespace");
         Flag(static (arguments, _) => arguments.LinkTimeOptimization = true, "rilica-lto");
         Optional(
             static (arguments, value) =>

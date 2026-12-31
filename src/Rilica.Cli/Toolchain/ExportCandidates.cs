@@ -1,5 +1,6 @@
 using Rilica.AArch64;
 using Rilica.IR;
+using Rilica.Linker;
 using Rilica.Llvm;
 
 namespace Rilica.Cli.Toolchain;
@@ -12,18 +13,18 @@ internal sealed record ExportCandidate(string Name, string Origin, bool IsAlias)
 
 /// <summary>
 /// The functions that inputs define for others, which is what a linker makes known of a shared library: not those that
-/// are hidden or a file's own.
+/// are hidden or a file's own, nor those whose name C# cannot write.
 /// </summary>
 /// <remarks>
 /// They are looked for in the files as they are, apart from the link and before it. What a link reads does not tell them:
 /// with a link-time optimization the start of the library and all objects are one module, and the members of an archive
 /// that has an index are not read at all.
 /// </remarks>
-/// <param name="Names">The functions in the order of the inputs, each name once.</param>
+/// <param name="Names">The functions, each name once, in the order of the inputs; those of archives of which a link takes what it needs are the last.</param>
 /// <param name="LeftOut">How many definitions are none, by the reason.</param>
 internal sealed record ExportCandidates(IReadOnlyList<ExportCandidate> Names, IReadOnlyDictionary<string, int> LeftOut)
 {
-    public const string Hidden = "hidden", Local = "local to a file", Inline = "inline", Data = "data", MachineCode = "machine code";
+    public const string Hidden = "hidden", Local = "local to a file", Inline = "inline", Data = "data", MachineCode = "machine code", Unnameable = "with a name that C# cannot write";
 
     /// <inheritdoc cref="Of(IReadOnlyList{InputSource}, AssemblyOptions)"/>
     public static ExportCandidates Of(IReadOnlyList<InputSource> sources) => Of(sources, new AssemblyOptions(Compiler.Compiler.IsCompiled, HasModuleLevel: true));
@@ -35,23 +36,44 @@ internal sealed record ExportCandidates(IReadOnlyList<ExportCandidate> Names, IR
     /// </param>
     /// <param name="assembly">What becomes of the assembly in modules, as for the link.</param>
     /// <exception cref="ModuleLoadException">A member cannot be read.</exception>
-    /// <exception cref="Linker.LinkException">A member cannot be read.</exception>
+    /// <exception cref="LinkException">A member cannot be read.</exception>
+    /// <exception cref="ToolchainException">A member is for another processor or system.</exception>
     public static ExportCandidates Of(IReadOnlyList<InputSource> sources, AssemblyOptions assembly)
     {
         // (an index says neither what is hidden nor what is an alias)
         var inputs = InputFiles.Load([.. sources.Select(static source => source with { Index = null })], machineCode: MachineCodeMode.Lift, assembly: assembly);
-        var names = new List<ExportCandidate>();
-        var known = new HashSet<string>(StringComparer.Ordinal);
+        var definitions = new OrderedDictionary<string, Definition>(StringComparer.Ordinal);
         var leftOut = new SortedDictionary<string, int>(StringComparer.Ordinal);
         void LeaveOut(string reason, int count = 1) => leftOut[reason] = leftOut.GetValueOrDefault(reason) + count;
 
-        foreach (var module in inputs.SelectMany(static input => input.Modules))
+        // What is linked in any case defines a name before every archive, and of these the first that has it
+        foreach (var (module, isAlwaysLinked) in inputs
+            .Select(static input => (input.Modules, IsAlwaysLinked: input.Source is not { IsArchive: true, WholeArchive: false }))
+            .OrderByDescending(static input => input.IsAlwaysLinked)
+            .SelectMany(static input => input.Modules.Select(module => (module, input.IsAlwaysLinked))))
         {
-            // What a function of machine code takes is only known from C that calls it: it can be exported by its name
-            if ((module.MachineCode ?? module.AssemblyPart?.MachineCode) is MachineCodeObject code &&
-                code.Code.Functions.Count(static function => function.Binding != ElfBinding.Local) is > 0 and var count)
+            if (module.TargetTriple.Length > 0 && ProgramTargets.Of(module.TargetTriple) != ProgramTarget.AArch64Linux)
             {
-                LeaveOut(MachineCode, count);
+                throw new ToolchainException($"{module.Name} is for {module.TargetTriple}: this linker is for {Sysroot.Target}");
+            }
+
+            void Define(string name, Definition definition)
+            {
+                if (!definitions.TryAdd(name, definition) && isAlwaysLinked && definitions[name] is { Candidate: not null } other &&
+                    (definition.Candidate is null || (other.IsWeak && !definition.IsWeak)))
+                {
+                    definitions[name] = definition;
+                }
+            }
+
+            // What a function of machine code takes is only known from C that calls it: it can be exported by its name
+            if ((module.MachineCode ?? module.AssemblyPart?.MachineCode) is MachineCodeObject code)
+            {
+                foreach (var function in code.Code.Functions.Where(static function => function.Binding != ElfBinding.Local))
+                {
+                    LeaveOut(MachineCode);
+                    Define(function.Name, default);
+                }
             }
 
             if (module.MachineCode is not null)
@@ -67,10 +89,16 @@ internal sealed record ExportCandidates(IReadOnlyList<ExportCandidate> Names, IR
                     continue;
                 }
 
-                bool isFunction = IsFunction(value);
-                if (value.IsLocal || value.Visibility == Visibility.Hidden || !isFunction ||
-                    value.Linkage is Linkage.LinkOnceAny or Linkage.LinkOnceODR)
+                bool isFunction = IsFunction(value), isInline = value.Linkage is Linkage.LinkOnceAny or Linkage.LinkOnceODR;
+                bool isNameable = AssemblyNames.IsName(name);
+                if (value.IsLocal || value.Visibility == Visibility.Hidden || !isFunction || isInline || !isNameable)
                 {
+                    // (a copy of an inline function gives way to a definition)
+                    if (isFunction && !value.IsLocal && !isInline)
+                    {
+                        Define(name, default);
+                    }
+
                     // (the constants and the variables of a file alone are too many to be told)
                     if (isFunction || !value.IsLocal)
                     {
@@ -78,18 +106,22 @@ internal sealed record ExportCandidates(IReadOnlyList<ExportCandidate> Names, IR
                             !isFunction ? Data :
                             value.IsLocal ? Local :
                             value.Visibility == Visibility.Hidden ? Hidden :
-                            Inline);
+                            isInline ? Inline :
+                            Unnameable);
                     }
                 }
-                else if (known.Add(name))
+                else
                 {
-                    names.Add(new ExportCandidate(name, module.Name, value is GlobalAlias));
+                    Define(name, new Definition(new ExportCandidate(name, module.Name, value is GlobalAlias), value.IsWeakDefinition));
                 }
             }
         }
 
-        return new ExportCandidates(names, leftOut);
+        return new ExportCandidates([.. definitions.Values.Select(static definition => definition.Candidate).OfType<ExportCandidate>()], leftOut);
     }
+
+    /// <summary>What the link takes for a name: a function for others, or one that is not for them (null).</summary>
+    private readonly record struct Definition(ExportCandidate? Candidate, bool IsWeak);
 
     private static bool IsFunction(Constant value)
     {

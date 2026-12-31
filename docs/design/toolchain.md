@@ -137,8 +137,8 @@ With `-shared`, the functions on `Exports` should be those that the ELF file wou
 `LibraryExports` determines them before the link:
 
 1. `ExportCandidates`, which `rilica library --list` also uses, reads the functions and aliases that the objects on the
-   command line define, without `static` and hidden ones. Of the archives, it reads only those inside `--whole-archive`
-   that `--exclude-libs` does not name.
+   command line define, without `static` and hidden ones and names that C# cannot write. Of the archives, it reads only
+   those inside `--whole-archive` that `--exclude-libs` does not name.
 2. `VersionScript` removes the names that are `local` in the version script.
 
 `--rilica-export` replaces both steps.
