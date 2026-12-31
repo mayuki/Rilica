@@ -26,7 +26,7 @@ internal sealed class LibraryOutput : LinkOutput
         string nameOfFile = NameOf(Path.GetFileName(Requested));
         if (IsAssemblyRequested && name is not null && name != nameOfFile && Requested == requested)
         {
-            throw new ToolchainException($"--rilica-assembly-name={name}: the assembly in {requested} has the name {nameOfFile}");
+            throw new ToolchainException($"the library cannot have the name {name}: the assembly in {requested} has the name {nameOfFile}");
         }
 
         Name = name ?? nameOfFile;
@@ -37,8 +37,9 @@ internal sealed class LibraryOutput : LinkOutput
 
     public override string Name { get; }
 
-    /// <summary>The file with the lines of the source, where it is one of its own.</summary>
-    public string Symbols => Path.Combine(Path.GetDirectoryName(Requested) ?? "", Name + ".pdb");
+    public override string Symbols => Path.Combine(Path.GetDirectoryName(Requested) ?? "", Name + ".pdb");
+
+    protected override string? RuntimeConfiguration => null;
 
     protected override IEnumerable<string> Files => [Requested, .. _copy is null ? (string[])[] : [_copy], Symbols];
 
@@ -68,6 +69,12 @@ internal sealed class LibraryOutput : LinkOutput
     {
         base.Check(inputs, logger);
         _ = IsBesideItsProgram;
+
+        // .NET looks for the assembly that a program refers to by its name
+        if (CopyTo is not null && Path.GetFileNameWithoutExtension(CopyTo) != Name)
+        {
+            throw new ToolchainException($"cannot copy the assembly to {CopyTo}: its name is {Name}, so the file has to be {Name}.dll, or assemblyName has to be set");
+        }
     }
 
     public override void Remove()

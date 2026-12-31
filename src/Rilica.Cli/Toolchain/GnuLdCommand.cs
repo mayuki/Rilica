@@ -70,7 +70,15 @@ internal static class GnuLdCommand
             logger.LogInformation("These arguments have no effect on an assembly: {Arguments}", string.Join(' ', arguments.WithoutEffect));
         }
 
-        using LinkOutput output = arguments.IsShared ? new LibraryOutput(arguments.Output, arguments.AssemblyName) : new ProgramOutput(arguments.Output);
+        var settings = TargetSettings.Find(arguments.Output);
+        if (settings is not null)
+        {
+            Take(settings, arguments, logger);
+        }
+
+        using LinkOutput output = arguments.IsShared
+            ? new LibraryOutput(arguments.Output, arguments.AssemblyName) { CopyTo = settings?.CopyTo }
+            : new ProgramOutput(arguments.Output) { CopyTo = settings?.CopyTo };
         output.Check(arguments.Inputs.Where(static input => !input.IsLibrary).Select(static input => input.Name), logger);
         output.Remove();
         try
@@ -82,7 +90,7 @@ internal static class GnuLdCommand
             {
                 AssemblyName = output.Name,
                 Namespace = arguments.Namespace ?? AssemblyNames.NamespaceOf(output.Name),
-                DebugInformation = arguments.Debug,
+                DebugInformation = arguments.Debug ?? DebugInformation.None,
             };
             if (output is LibraryOutput library)
             {
@@ -94,12 +102,26 @@ internal static class GnuLdCommand
             }
 
             output.Finish(logger);
+            output.Copy(hasSymbols: options.DebugInformation == DebugInformation.Portable, logger);
         }
         catch
         {
             output.Remove();
             throw;
         }
+    }
+
+    private static void Take(TargetSettings settings, GnuLdArguments arguments, ILogger logger)
+    {
+        if (!arguments.IsShared && (settings.AssemblyName is not null || settings.Exports.Count > 0))
+        {
+            throw new ToolchainException($"{settings.File}: assemblyName and exports are for libraries, and {arguments.Output} is linked as a program (without -shared)");
+        }
+
+        logger.LogInformation(
+            settings.IsTarget ? "Using the settings of {Output} in {File}" : "Using the defaults of {File}, which has no target {Output}",
+            settings.IsTarget ? [arguments.Output, settings.File] : [settings.File, arguments.Output]);
+        arguments.Take(settings);
     }
 
     private static void LinkProgram(GnuLdInputs inputs, LinkRequest request, CompilerOptions options, string output, ILogger logger)

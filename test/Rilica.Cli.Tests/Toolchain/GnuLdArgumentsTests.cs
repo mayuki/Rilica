@@ -100,7 +100,7 @@ public sealed class GnuLdArgumentsTests : IDisposable
         Assert.True(arguments.LinkTimeOptimization);
         Assert.Equal((DebugInformation.Embedded, "My.App", "App"), (arguments.Debug, arguments.Namespace, arguments.AssemblyName));
         Assert.Equal(DebugInformation.Portable, Parse("--rilica-debug=portable").Debug);
-        Assert.Equal(DebugInformation.None, Parse().Debug);
+        Assert.Null(Parse().Debug);
     }
 
     [Fact]

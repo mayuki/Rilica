@@ -194,6 +194,19 @@ For `-shared -o libfoo.so.1.2`, `LibraryOutput` writes the assembly under that n
 - **A later link that names the library as an input is an error**, because an assembly has no ELF symbols to link
   against.
 
+### Settings of an output
+
+`TargetSettings` reads `rilica.json` ([usage](../usage.md#settings-for-an-output-rilicajson)) at the start of each link.
+`GnuLdArguments` takes its values for everything that the command line does not contain.
+
+- **An output is identified by its path, not by its file name**, because projects often have the same name in several
+  directories, such as `test/app` and `src/app`. Both paths are compared without symbolic links: `$PWD` in
+  `RILICA_SETTINGS` can contain one, but the working directory of a process does not.
+- **Every link checks the whole file.** A typing error then stops the build at the first link, instead of having no
+  effect.
+- **`copyTo` replaces any file**, unlike the outputs beside a program, because the user named the path. A failed link
+  leaves the previous copy, just as a failed build leaves installed files.
+
 ## `rilica` as a .NET tool
 
 `eng/package/pack.sh` makes [a tool with one package per system](https://learn.microsoft.com/dotnet/core/tools/rid-specific-tools):

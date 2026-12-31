@@ -34,7 +34,16 @@ internal abstract class LinkOutput : IDisposable
     /// <summary>The name of the assembly.</summary>
     public abstract string Name { get; }
 
-    /// <summary>All files that a link can write.</summary>
+    /// <summary>The path of a copy of the assembly that is not for the build, or null (<see cref="TargetSettings.CopyTo"/>).</summary>
+    public string? CopyTo { get; init; }
+
+    /// <summary>The path of the file with the lines of the source, where it is one of its own.</summary>
+    public abstract string Symbols { get; }
+
+    /// <summary>The path of what the runtime reads to start the assembly, or null if it is a library.</summary>
+    protected abstract string? RuntimeConfiguration { get; }
+
+    /// <summary>All files that a link can write beside what the build asks for, and that itself.</summary>
     protected abstract IEnumerable<string> Files { get; }
 
     /// <summary>Fails if the files cannot be written, or would take the place of others that no such link has made.</summary>
@@ -57,6 +66,11 @@ internal abstract class LinkOutput : IDisposable
         {
             throw new ToolchainException($"{same} is an input, and the output would take its place");
         }
+
+        if (Directory.Exists(CopyTo))
+        {
+            throw new ToolchainException($"cannot copy the assembly to {CopyTo}: Is a directory");
+        }
     }
 
     /// <summary>Removes what an earlier link has left, so that nothing is left if this one fails.</summary>
@@ -64,6 +78,39 @@ internal abstract class LinkOutput : IDisposable
 
     /// <summary>Writes the other files, once the assembly is there.</summary>
     public abstract void Finish(ILogger logger);
+
+    /// <summary>Copies the assembly, with the files that go with it, to where the settings of the build want it.</summary>
+    /// <param name="hasSymbols">Whether the link has written <see cref="Symbols"/>.</param>
+    public void Copy(bool hasSymbols, ILogger logger)
+    {
+        if (CopyTo is null || Files.Select(Path.GetFullPath).Contains(CopyTo, StringComparer.Ordinal))
+        {
+            return;
+        }
+
+        string directory = Path.GetDirectoryName(CopyTo)!;
+        Directory.CreateDirectory(directory);
+        Replace(CopyTo, Assembly);
+        if (RuntimeConfiguration is { } configuration)
+        {
+            Replace(Path.ChangeExtension(CopyTo, ".runtimeconfig.json"), configuration);
+        }
+
+        // (the assembly names the file of its symbols, which so keeps its name)
+        if (hasSymbols)
+        {
+            Replace(Path.Combine(directory, Path.GetFileName(Symbols)), Symbols);
+        }
+
+        logger.LogInformation("Copied the assembly to {Path}", CopyTo);
+
+        // A file of its own: a process that runs the earlier one has that mapped into its memory
+        static void Replace(string path, string source)
+        {
+            File.Delete(path);
+            File.Copy(source, path);
+        }
+    }
 
     public void Dispose() => _temporary?.Delete(recursive: true);
 

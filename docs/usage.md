@@ -116,7 +116,8 @@ rilica env make -j4
   added and `rilica make` would replace. Plain `make` does not find tools such as `aarch64-unknown-linux-musl-ar`.
 - **For a whole shell session,** run `eval "$(rilica env)"`. Without a command, `rilica env` prints the variables.
 - **Installed programs need two more files.** `make install` copies `app`, but not `app.dll` and
-  `app.runtimeconfig.json`. Copy them to the same directory yourself.
+  `app.runtimeconfig.json`. Copy them to the same directory yourself, or collect the assemblies with
+  [`copyTo`](#settings-for-an-output-rilicajson).
 
 With `rilica env --shims`, the names `gcc`, `cc`, and `uname` in `PATH` are Rilica's too. Use it if a build:
 
@@ -168,9 +169,49 @@ reference. C# calls its functions as `libz.Exports.compress2(...)` ([Calling lib
   - For the programs, use `./configure --disable-shared`.
 - **All functions that it uses must be linked into it**, except those of the C library, which is included. An undefined
   function is an error, so a plugin cannot call functions of the program that loads it.
-- **`make install` does not copy the `.dll`.** Copy it yourself.
+- **`make install` does not copy the `.dll`.** Copy it yourself, or with
+  [`copyTo`](#settings-for-an-output-rilicajson).
 - **A program and a library with the same name** (`foo` and `foo.so`) both need `foo.dll`. The program gets it, and the
   library is only in `foo.so`. `-Wl,--rilica-assembly-name=NAME` gives the library another name.
+
+### Settings for an output (`rilica.json`)
+
+A build needs no settings. To give one output another name, fewer public functions, or a copy outside the build
+directory without changing the Makefile, write a `rilica.json` in the project's directory:
+
+```json
+{
+  "defaults": { "lto": true },
+  "targets": {
+    "libz.so.1.3.1": {
+      "assemblyName": "ZLib",
+      "exports": ["compress2", "compressBound", "uncompress"],
+      "copyTo": "dist/ZLib.dll"
+    },
+    "src/app": { "copyTo": "dist/app.dll" }
+  }
+}
+```
+
+The names in `targets` are paths of outputs relative to `rilica.json`, as the linker gets them after `-o`. With libtool,
+that is `lib/.libs/libexpat.so.1.10.2`. `RILICA_VERBOSE=1` shows whether an output has settings.
+
+| Item | Effect |
+|---|---|
+| `copyTo` | After the link, copy the assembly to this path, relative to `rilica.json`, and create its directory. For a program, `.runtimeconfig.json` is copied too, so that `dotnet dist/app.dll` works. With `"debug": "portable"`, so is the `.pdb`. Must end in `.dll`, and for a library also be the name of the assembly |
+| `assemblyName` | As `--rilica-assembly-name` of [`rilica ld.lld`](#rilica-ldlld). Only for libraries |
+| `exports` | As `--rilica-export`, a list. Only for libraries |
+| `namespace` | As `--rilica-namespace` |
+| `lto` | `true` or `false`. As `--rilica-lto` |
+| `debug` | `"embedded"` (or `true`), `"portable"`, or `"none"` (or `false`). As `--rilica-debug`. Also needs `-g` in `CFLAGS` |
+
+- **`defaults`** applies to all outputs, also to the test programs of `configure`. It can contain `namespace`, `lto`, and
+  `debug`.
+- **Precedence:** options on the command line (`-Wl,--rilica-...`), then `targets`, then `defaults`.
+- **Which file:** the first `rilica.json` in the directory where the linker runs or in one above it, or the file that
+  `RILICA_SETTINGS` names. Use an absolute path there, because `make -C` changes the directory.
+- **Changes need a new link.** `make` does not know this file, so delete the output first.
+- **Comments and trailing commas are allowed.** An unknown item is an error.
 
 ### How options are handled
 
@@ -198,6 +239,7 @@ All options go to clang unchanged, except these:
 | `RILICA_MUSL_SYSROOT` | The [sysroot](#where-the-sysroot-is-found) |
 | `RILICA_HOME` | Where compilers for builds are created |
 | `RILICA_MAKE` | The `make` that `rilica make` runs |
+| `RILICA_SETTINGS` | The file to use instead of [`rilica.json`](#settings-for-an-output-rilicajson) |
 | `RILICA_VERBOSE=1` | Print the commands that run, ignored linker arguments, and progress logs |
 | `RILICA_LOG=FILE` | Append all of this, notes, and warnings to a file instead, also without `RILICA_VERBOSE`. Errors go to the file and to standard error. Useful if a `configure` script takes such a message for a failure |
 | `DOTNET_ROOT` | The .NET directory for the scripts that start programs, if `dotnet` is not on `PATH` |
@@ -707,6 +749,8 @@ With `-shared` only:
 | `-Wl,--rilica-export-file=FILE` | The same with names from a file, one per line. `#` begins a comment. |
 | `-Wl,--rilica-assembly-name=NAME` | Name of the assembly and of the `.dll`. Default: the file name up to `.so` (`libz.so.1.3.1` → `libz`). |
 
+- **For builds that you cannot change,** [`rilica.json`](#settings-for-an-output-rilicajson) sets the same for each
+  output.
 - **Not supported:** a `.so` as an input, linker scripts, and `-r`.
 - **An undefined function is an error** even if only unused functions call it. `--gc-sections` does not change that.
 - **`argv[0]` is the path of the `.dll`**, so a program that chooses its command by the name of a link (like BusyBox)
