@@ -13,6 +13,12 @@ if (args.Length > 0 && args[0] == "ld")
     return LdCommand.Run(args[1..]);
 }
 
+// Nor has the one that clang starts for Linux, which is that of GNU ld
+if (args.Length > 0 && args[0] == GnuLdCommand.Name)
+{
+    return GnuLdCommand.Run(args[1..]);
+}
+
 var root = new RootCommand("Rilica: LLVM IR to CIL");
 
 // ---- index ----

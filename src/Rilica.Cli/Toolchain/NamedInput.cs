@@ -57,7 +57,23 @@ internal static class NamedInput
             };
         }
 
-        return InputFiles.IsIR(data.Span) ? null : ": unknown file type";
+        // (before IR is looked for, whose text may begin in any way)
+        return
+            Launcher.IsOne(data.Span) ? " is a script that starts a program which rilica made, and no object" :
+            IsLinkerScript(data.Span) ? " is a linker script, which cannot be linked: give the libraries that it names as archives (libNAME.a)" :
+            InputFiles.IsIR(data.Span) ? null :
+            ": unknown file type";
+    }
+
+    /// <summary>
+    /// Whether a file is a script that stands for a library, as the <c>libc.so</c> of glibc's development files. The linkers for
+    /// ELF take every text for one: here it is what such a file has in it.
+    /// </summary>
+    private static bool IsLinkerScript(ReadOnlySpan<byte> data)
+    {
+        var text = data.TrimStart(" \t\r\n"u8);
+        return text.StartsWith("GROUP"u8) || text.StartsWith("INPUT"u8) || text.StartsWith("OUTPUT_FORMAT"u8) || text.StartsWith("SECTIONS"u8) ||
+            (text.StartsWith("/*"u8) && (text.IndexOf("GROUP"u8) >= 0 || text.IndexOf("INPUT"u8) >= 0));
     }
 
     /// <summary>Whether a file is an assembly of .NET, whatever its name is.</summary>

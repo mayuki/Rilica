@@ -174,7 +174,7 @@ internal static class LibraryCommand
             DebugInformation = debug,
         };
         LibraryRequest.Complete(request, options, isStarted: true);
-        logger.LogInformation("This does the same as: {Command}", Shell.Line(CompileLineOf(request, options, output)));
+        logger.LogInformation("This does the same as: {Command}", Shell.Line(CompileLine.Of(request, options, LibraryRequest.OptionsOf(options), output)));
         return CompileCommand.Run(request, options, executable: null, output, logger);
     }
 
@@ -198,16 +198,4 @@ internal static class LibraryCommand
 
         return names.Count > 0 ? names.Distinct(StringComparer.Ordinal) : throw new ToolchainException("--export-file names no function");
     }
-
-    private static IEnumerable<string> CompileLineOf(LinkRequest request, CompilerOptions options, string output) =>
-    [
-        "rilica", "compile",
-        .. request.Inputs.SelectMany(static input => input is { IsArchive: true, WholeArchive: true } ? (string[])["--whole-archive", input.Path] : [input.Path]),
-        .. request.Exports.SelectMany(static name => (string[])["--export", name]),
-        .. LibraryRequest.OptionsOf(options),
-        .. options.Namespace != options.AssemblyName ? ["--namespace", options.Namespace!] : (string[])[],
-        .. request.LinkedPasses is not null ? ["--lto"] : (string[])[],
-        .. options.DebugInformation != DebugInformation.None ? ["--debug", options.DebugInformation == DebugInformation.Portable ? "portable" : "embedded"] : (string[])[],
-        "-o", output,
-    ];
 }

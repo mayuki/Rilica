@@ -247,7 +247,8 @@ and therefore must run on that OS.
 **Why doesn't `rilica` emit native launchers itself?** For the first row it could — a launcher is an SDK template binary
 with the assembly name patched in — but on macOS it must be re-signed, on Windows it carries a subsystem type (console
 or window) and resources, each OS needs its own binary, and implementing it would duplicate what the SDK already does.
-All other publishing modes require the SDK anyway.
+All other publishing modes require the SDK anyway. The shell script that `rilica ld.lld` writes beside an assembly is not
+such a launcher: it only lets a build run the program that it has linked ([The script](toolchain.md#the-script)).
 
 ## `rilica` as a .NET tool
 

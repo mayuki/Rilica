@@ -536,9 +536,34 @@ code. Name at least one function, or use `--list`.
   C# namespace, each character other than a letter, a digit, or `_` becomes `_`, and a name that starts with a digit gets
   a `_` in front (`lua5.4.dll` → `lua5_4`, `7z.dll` → `_7z`).
 
+### `rilica ld.lld`
+
+`rilica ld.lld` is a linker for clang. It takes the command line of GNU ld and lld for AArch64 Linux, and writes
+a .NET assembly together with a shell script that starts it:
+
+```sh
+printf '#!/bin/sh\nexec rilica ld.lld "$@"\n' > ld.lld && chmod +x ld.lld    # the file must have this name
+clang --target=aarch64-unknown-linux-musl --sysroot="$(rilica sysroot)" -flto=full --ld-path="$PWD/ld.lld" hello.c -o hello
+./hello                                                                     # runs `dotnet hello.dll`
+```
+
+| Option | Summary |
+|---|---|
+| `-Wl,--rilica-namespace=NAME` | Namespace of the generated types. |
+| `-Wl,--rilica-lto` | As `--lto` of `rilica compile`. |
+| `-Wl,--rilica-debug[=embedded\|portable\|none]` | As `--debug` of `rilica compile`. Without a value: `embedded`. |
+
+- **Output:** `-o hello` writes `hello`, `hello.dll`, and `hello.runtimeconfig.json`. Keep them together. `-o hello.dll`
+  writes no script.
+- **Not supported:** shared libraries (`-shared`, or a `.so` as an input), linker scripts, and `-r`.
+- **Diagnostics:** with `RILICA_VERBOSE=1` in the environment, it prints the ignored arguments, progress logs, and the
+  equivalent `rilica compile` command.
+
+See [Building C projects](design/toolchain.md) for how arguments, start files, and libraries are handled.
+
 ### Where the sysroot is found
 
-`rilica library` and `rilica sysroot` use the first of these:
+`rilica library`, `rilica ld.lld`, and `rilica sysroot` use the first of these:
 
 1. `--sysroot DIR`
 2. The environment variable `RILICA_MUSL_SYSROOT`
@@ -548,7 +573,7 @@ code. Name at least one function, or use `--list`.
 `rilica sysroot` prints the directory, so that clang can use it: `clang --sysroot="$(rilica sysroot)"`. With `-v` it also
 prints, on standard error, which musl and clang the sysroot was built from.
 
-Both commands reject a sysroot in two cases:
+These commands reject a sysroot in two cases:
 
 - Its interface version differs from that of `rilica`: run the `eng/musl/build.sh` of the same version of Rilica.
 - Its clang is newer than Rilica's LLVM: set `RILICA_CLANG` to an older clang and run the script again.
