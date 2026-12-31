@@ -25,7 +25,7 @@ internal sealed partial class ElementSums
 
     /// <summary>Whether an instruction adds up four numbers that may be differences between bytes. (As numbers of 32 bits they fit in a vector.)</summary>
     private static bool IsSumOfFour(Instruction instruction) =>
-        instruction is CallInst { Operands: [Instruction { Op: Opcode.ZExt or Opcode.SExt, Type: VectorType { Element: IntType { Bits: 32 }, Count: 4 } }], IntrinsicName: { } name } && FunctionCompiler.BaseName(name) == Reduction;
+        instruction is CallInst { Operands: [Instruction { Op: Opcode.ZExt, Type: VectorType { Element: IntType { Bits: 32 }, Count: 4 } }], IntrinsicName: { } name } && FunctionCompiler.BaseName(name) == Reduction;
 
     private void AddUpRows()
     {
@@ -51,13 +51,11 @@ internal sealed partial class ElementSums
 
         // The rows that are added to each other, by the last addition
         var rowsOf = new Dictionary<Instruction, List<CallInst>>(ReferenceEqualityComparer.Instance);
-        var lastOf = new Dictionary<Instruction, Instruction?>(ReferenceEqualityComparer.Instance);
+        var lastOf = new Dictionary<Instruction, Instruction>(ReferenceEqualityComparer.Instance);
         foreach (var row in rows)
         {
-            if (LastOf(row) is { } last)
-            {
-                (rowsOf.TryGetValue(last, out var others) ? others : rowsOf[last] = []).Add(row);
-            }
+            var last = LastOf(row);
+            (rowsOf.TryGetValue(last, out var others) ? others : rowsOf[last] = []).Add(row);
         }
 
         foreach (var (last, parts) in rowsOf)
@@ -92,15 +90,14 @@ internal sealed partial class ElementSums
         // Whether a number is only there to be added to others in its block
         bool IsPart(Instruction number) => takers.GetValueOrDefault(number) is { Op: Opcode.Add } taker && taker.Parent == number.Parent;
 
-        // The last of the additions that a number is a part of; null where there is none, as they go round (where nothing leads to)
-        Instruction? LastOf(Instruction number)
+        // The last of the additions that a number is a part of, which is looked for once
+        Instruction LastOf(Instruction number)
         {
             var way = new List<Instruction>();
-            Instruction? last = number, known;
-            while (!lastOf.TryGetValue(last, out known))
+            Instruction last = number, known;
+            while (!lastOf.TryGetValue(last, out known!))
             {
                 way.Add(last);
-                lastOf[last] = null;
                 if (!IsPart(last))
                 {
                     known = last;

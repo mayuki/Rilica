@@ -394,22 +394,20 @@ public abstract unsafe class ElementSumTests(int widest)
         Assert.Single(methods, "VectorSumOfAll");
     }
 
-    /// <summary>Where nothing leads to, a number can be added to itself.</summary>
+    /// <summary>Many vectors that are added one after the other, with no loop.</summary>
     [Fact]
-    public void RowsThatAreNeverAddedUp()
+    public void ALongChainOfVectors()
     {
-        string row = $"%x = getelementptr inbounds i8, ptr %first, i64 0\n%a = load <16 x i8>, ptr %first, align 1\n%b = load <16 x i8>, ptr %second, align 1\n{Differences(16)}\n";
-        Run(
-            Rows(Differences(16), 8, 16, last: $$"""
-                ret i32 %s{{(Count / 16) - 1}}
-                lost:
-                {{row}}
-                %r = call i32 @llvm.vector.reduce.add.v16i32(<16 x i32> %v)
-                %t = add i32 %u, %r
-                %u = add i32 %t, 1
-                br label %lost
-                """),
-            8, static (a, b) => Math.Abs(a - b));
+        const int Turns = 5000;
+        var text = new StringBuilder($"define i32 @run(ptr %first, ptr %second, i32 %start) {{\n%a = load <16 x i8>, ptr %first, align 1\n%b = load <16 x i8>, ptr %second, align 1\n{Differences(16)}\n");
+        for (int i = 0; i < Turns; i++)
+        {
+            text.Append($"%s{i} = add <16 x i32> {(i == 0 ? "%v" : $"%s{i - 1}")}, %v\n");
+        }
+
+        text.Append($"%r = call i32 @llvm.vector.reduce.add.v16i32(<16 x i32> %s{Turns - 1})\n%t = add i32 %r, %start\nret i32 %t\n}}");
+        int turn = 0;
+        Run(text.ToString(), 8, (a, b) => turn++ % Count < 16 ? (Turns + 1) * Math.Abs(a - b) : 0);
     }
 
     /// <summary>What the sums cannot give, or what something else takes.</summary>

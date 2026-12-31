@@ -224,7 +224,7 @@ internal sealed partial class ElementSums : FunctionRewriting
             // (or computed in 16 bits, which hold any of them)
             case
             {
-                Op: Opcode.ZExt or Opcode.SExt,
+                Op: Opcode.ZExt,
                 Operands: [CallInst { Type: VectorType { Element: IntType { Bits: 16 } }, IntrinsicName: { } name, Operands: [var difference, _] }],
             } when FunctionCompiler.BaseName(name) == "abs" && DifferenceOf(difference) is { } far:
                 return new(Differences, far, IsSigned: false);
@@ -321,7 +321,12 @@ internal sealed partial class ElementSums : FunctionRewriting
             }
         }
 
-        // And all of them together
+        // And all of them together. (In a chain of many each addition after those that it takes, so that none waits for all of the others)
+        foreach (var addition in AdditionsOf(nodes))
+        {
+            SumsOf(addition, count, narrow);
+        }
+
         List<Instruction> code = [];
         var sums = IsMade(sum.Operands[0]) ? SumsOf(sum.Operands[0], count, narrow) : AddedTo(new Value?[count], sum.Operands[0], code);
         var all = sums.Aggregate((left, right) => Append(code, new Instruction { Type = narrow, Op = Opcode.Add, Operands = [left, right] }));
@@ -378,6 +383,39 @@ internal sealed partial class ElementSums : FunctionRewriting
             _made[addition] = code;
             return _sums[addition] = sums!;
         }
+    }
+
+    /// <summary>The additions of a sum, each after those that it takes itself.</summary>
+    private static List<Instruction> AdditionsOf(List<Instruction> nodes)
+    {
+        var order = new List<Instruction>();
+        var left = new HashSet<Value>(nodes.Where(static node => node.Op == Opcode.Add), ReferenceEqualityComparer.Instance);
+        var open = new Stack<Instruction>(nodes);
+        while (open.TryPeek(out var node))
+        {
+            int before = open.Count;
+            if (left.Contains(node))
+            {
+                foreach (var operand in node.Operands)
+                {
+                    if (left.Contains(operand) && operand != node)
+                    {
+                        open.Push((Instruction)operand);
+                    }
+                }
+            }
+
+            if (open.Count == before)
+            {
+                open.Pop();
+                if (left.Remove(node))
+                {
+                    order.Add(node);
+                }
+            }
+        }
+
+        return order;
     }
 
     /// <summary>What a loop starts with in fewer sums: those that are put together in one are in its first element.</summary>
