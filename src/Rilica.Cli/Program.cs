@@ -370,6 +370,12 @@ compile.SetAction(result =>
         : null;
 
     options.Untyped.UnionWith(result.GetValue(untyped) ?? []);
+    if (options.Untyped.Count > 0 && result.GetValue(types) is null)
+    {
+        Console.Error.WriteLine("rilica: error: --untyped is for --types: without it, every function keeps the types that it has");
+        return 2;
+    }
+
     try
     {
         if (result.GetValue(types) is { } typesPath)

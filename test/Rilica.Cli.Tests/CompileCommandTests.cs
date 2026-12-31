@@ -149,6 +149,9 @@ public sealed class CompileCommandTests : IDisposable
         Assert.Equal("UInt32 sum(Int32*, UInt64)", SumOf("typed.dll"));
         Assert.Equal("Int32 sum(Void*, Int64)", SumOf("untyped.dll"));
 
+        var alone = commandLine.Rilica(["compile", "sum.bc", "--export", "sum", "--untyped", "sum", "-o", "other.dll"]);
+        Assert.Equal((2, "rilica: error: --untyped is for --types: without it, every function keeps the types that it has"), (alone.ExitCode, alone.Error.Trim()));
+
         // What is wrong with the file is told with its name
         File.WriteAllText(commandLine.At("sum.types.json"), """{ "schema": 2 }""");
         var result = commandLine.Rilica([.. line, "-o", "other.dll"]);

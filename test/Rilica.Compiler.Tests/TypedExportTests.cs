@@ -243,6 +243,16 @@ public sealed class TypedExportTests
         ErrorOf("int f(int a) { return a; }", """ "functions": { "f": { "returns": "i32", "parameters": [{ "name": "a", "type": "i32" }], "variadic": true } } """));
 
     [Fact]
+    public void TellsOfANameThatIsNotInTheDescription()
+    {
+        const string Source = "int f(int a) { return a; }";
+        const string Items = """ "functions": { "f": { "returns": "i32", "parameters": [{ "name": "a", "type": "i32" }] } }, "skipped": { "g": "long double" } """;
+        Assert.Equal("--untyped: lib.types.json has no function or variable 'F'", ErrorOf(Source, Items, static options => options.Untyped.Add("F")));
+        using var program = Build(Source, Items, static options => options.Untyped.Add("g"));
+        Assert.Equal("Int32 f(Int32 a)", SignatureOf(program, "f"));
+    }
+
+    [Fact]
     public void TellsOfEveryFunctionThatIsAnother()
     {
         string error = ErrorOf(

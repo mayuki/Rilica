@@ -10,6 +10,13 @@ public sealed partial record TypeDescription
     /// <exception cref="CompileException">It is no JSON, or no description of <see cref="Schema"/>.</exception>
     public static TypeDescription Read(ReadOnlyMemory<byte> json, string name)
     {
+        // (editors of Windows can write it, and the reader takes none)
+        ReadOnlySpan<byte> mark = [0xEF, 0xBB, 0xBF];
+        if (json.Span.StartsWith(mark))
+        {
+            json = json[mark.Length..];
+        }
+
         try
         {
             using var document = JsonDocument.Parse(
