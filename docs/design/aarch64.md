@@ -310,10 +310,11 @@ both or neither.
   outlined function because LLVM does not accept runtime arguments for them. The call omits those arguments, and the same
   template with a different constant becomes a separate function.
 - **Short outlined functions** are compiled as part of their caller (`AssemblyInPlace`, before code generation), so
-  their results stay in registers. A call returns several values through memory, even when the JIT inlines it. Mbed
-  TLS's bignum multiplication uses one block per word, each returning a carry and two pointers, so every word waited
-  for three stores and loads. An RSA signature takes 0.56 times as long as with calls on an Apple M4. These blocks stay
-  functions:
+  their results stay in registers. A call returns several values through memory, even when the JIT inlines it, unless
+  they are [a pair of integers or
+  pointers](compiler-memory-and-calls.md#aggregates-and-the-calling-convention-of-aarch64). Mbed TLS's bignum
+  multiplication uses one block per word, each returning a carry and two pointers, so every word waited for three stores
+  and loads. An RSA signature takes 0.56 times as long as with calls on an Apple M4. These blocks stay functions:
   - Blocks that branch, call another function, or have more than 200 IR instructions, and further blocks once their
     caller would exceed 3,000.
   - Blocks that load but do not store, unless all their loads are volatile, which `WaitingLoops` ensures only for up to

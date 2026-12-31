@@ -101,6 +101,39 @@ public sealed class InlineAssemblyTests
             static local => local.LocalType.IsValueType && !local.LocalType.IsPrimitive);
     }
 
+    /// <summary>A function would return these two in registers as one number, which nothing has to put together and take apart here.</summary>
+    [Theory]
+    [MemberData(nameof(Models))]
+    public void SoIsAPieceThatGivesTwoNumbers(AddressModel model)
+    {
+        const string Source =
+            """
+            __attribute__((noinline)) static u64 folded(u64 a, u64 b, u64 n) {
+                for (u64 i = 0; i < n; i++) {
+                    u64 low, high;
+                    __asm__("mul %0, %2, %3\n\tumulh %1, %2, %3" : "=&r"(low), "=&r"(high) : "r"(a), "r"(b));
+                    a = low ^ high;
+                }
+                return a;
+            }
+            static u64 expected(u64 a, u64 b, u64 n) {
+                for (u64 i = 0; i < n; i++) { unsigned __int128 p = (unsigned __int128)a * b; a = (u64)p ^ (u64)(p >> 64); }
+                return a;
+            }
+            int check(void) {
+                for (u64 n = 0; n < 70; n++)
+                    CHECK(folded(0x123456789abcdef1, 0xfedcba9876543217, n) == expected(0x123456789abcdef1, 0xfedcba9876543217, n));
+                return 0;
+            }
+            """;
+        Check(Source, model);
+        using var program = Build([ReadC(Source)], model);
+        Assert.DoesNotContain(Functions(program), static name => name.Contains(".asm", StringComparison.Ordinal));
+        Assert.DoesNotContain(
+            program.Assembly.GetTypes().SelectMany(static type => type.GetMethods()).Where(static method => method.Name == "folded").SelectMany(static method => method.GetMethodBody()!.LocalVariables),
+            static local => local.LocalType.IsValueType && !local.LocalType.IsPrimitive);
+    }
+
     [Theory]
     [MemberData(nameof(Models))]
     public void SoIsAPieceThatGivesVectors(AddressModel model)

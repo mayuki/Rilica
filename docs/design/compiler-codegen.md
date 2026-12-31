@@ -146,17 +146,18 @@ zero or its sign, and operations with zero simplify away; multiplication uses `M
 and `umulh` on Arm64) plus only non-zero cross terms; a load becomes two loads. Unused halves (like the lower word of a
 product when only the upper word is needed) are dropped.
 
-Values are reassembled (`Ops.Create128`) for arguments, return values, and operations that remain helpers: division,
-floating-point conversions, intrinsics, and conversions to/from other integer widths; helper results are split again
-afterward. On Arm64, libsodium signatures and key exchange execute 0.5 to 0.6 of their previous instruction count (1.41
-to 1.49x native). Because CIL has no carry flag, a 128-bit addition takes five instructions vs. two natively (`adds` and
-`adc`). Most sums accumulate four or more numbers (partial products for one limb), so carries can be recovered in bulk
-at the end: alongside summing the lower words, subtract each lower word without its lowest *k* bits from 0 and add the
-lower-word sum without its lowest *k* bits. Dropped carries leave a multiple of 2^(64 - *k*) missing, while the omitted
-bits contribute less than 1 per summand, so the top *k* bits hold the negated carry count. This costs three instructions
-per summand (Arm64 folds the shift into subtraction). A limb-to-limb carry-in does not count toward the four-summand
-threshold because limbs wait sequentially on one another: with three products plus a carry-in, the longer critical path
-costs more than the instruction reduction saves (Poly1305: 2% slower on Apple M4).
+Values are reassembled by writing both words through the address of a local, which needs no inlining, for arguments,
+return values, and operations that remain helpers: division, floating-point conversions, intrinsics, and conversions
+to/from other integer widths; helper results are split again afterward. On Arm64, libsodium signatures and key exchange
+execute 0.5 to 0.6 of their previous instruction count (1.41 to 1.49x native). Because CIL has no carry flag, a 128-bit
+addition takes five instructions vs. two natively (`adds` and `adc`). Most sums accumulate four or more numbers (partial
+products for one limb), so carries can be recovered in bulk at the end: alongside summing the lower words, subtract each
+lower word without its lowest *k* bits from 0 and add the lower-word sum without its lowest *k* bits. Dropped carries
+leave a multiple of 2^(64 - *k*) missing, while the omitted bits contribute less than 1 per summand, so the top *k* bits
+hold the negated carry count. This costs three instructions per summand (Arm64 folds the shift into subtraction). A
+limb-to-limb carry-in does not count toward the four-summand threshold because limbs wait sequentially on one another:
+with three products plus a carry-in, the longer critical path costs more than the instruction reduction saves (Poly1305:
+2% slower on Apple M4).
 
 LLVM places all products in such functions before the first sum, relying on its backend to reschedule; the JIT preserves
 input order, spilling 24 words of the 25 products to memory. Moving each product to its first sum use brings Arm64
