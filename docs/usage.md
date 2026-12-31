@@ -58,8 +58,8 @@ dotnet app.dll arg1 arg2
 - Embeds the used parts of `Rilica.Runtime` and `Rilica.LinuxSyscalls` and writes `app.runtimeconfig.json` beside it.
 - Uses `--address-model host` by default on Arm64 Linux (pass `--address-model isolated` for isolated linear memory).
 - Runs on Linux, Windows, and macOS using the host process's arguments, environment, standard streams, files, and exit
-  code. On Windows, paths such as `C:\data` in arguments and environment variables are translated
-  ([Windows paths and console](design/linux-syscalls.md#windows-paths-and-console)).
+  code. On Windows, paths such as `C:\data` in arguments and environment variables are translated, and `HOME` defaults
+  to `USERPROFILE` ([Windows paths and console](design/linux-syscalls.md#windows-paths-and-console)).
 - Runs the program's signal handlers for signals sent to the process (Ctrl+C, `SIGTERM`, `SIGHUP`, `SIGCHLD`, ...);
   without a handler they have their usual effect. See
   [Signals of other processes](design/linux-syscalls.md#signals-of-other-processes) for differences from native behavior.

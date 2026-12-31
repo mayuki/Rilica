@@ -78,12 +78,21 @@ public sealed class ProgramOptions
     /// <summary>What is told of the system calls that are not here, once for each: a line of the process's standard error, unless it is set.</summary>
     public Action<string>? Log { get; init; }
 
-    private static Dictionary<string, string> VariablesOfProcess()
+    /// <summary>
+    /// The environment variables of the process, as programs for Linux look for them: on Windows the directory of the user,
+    /// where they have their settings, is <c>USERPROFILE</c>, and <c>HOME</c> is there only if somebody has set it.
+    /// </summary>
+    internal static Dictionary<string, string> VariablesOfProcess()
     {
         var variables = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (DictionaryEntry variable in Environment.GetEnvironmentVariables())
         {
             variables[(string)variable.Key] = (string?)variable.Value ?? "";
+        }
+
+        if (OperatingSystem.IsWindows() && Environment.GetEnvironmentVariable("USERPROFILE") is { Length: > 0 } directory)
+        {
+            variables.TryAdd("HOME", directory);
         }
 
         return variables;

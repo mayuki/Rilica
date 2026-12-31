@@ -1,5 +1,4 @@
 using System.Buffers.Binary;
-using System.Collections;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
@@ -288,9 +287,9 @@ public sealed partial class LinuxSyscallHost : IDisposable
     /// </summary>
     internal void TakeSurroundings()
     {
-        foreach (DictionaryEntry variable in Environment.GetEnvironmentVariables())
+        foreach (var (variable, value) in ProgramOptions.VariablesOfProcess())
         {
-            EnvironmentVariables[(string)variable.Key] = (string?)variable.Value ?? "";
+            EnvironmentVariables[variable] = value;
         }
 
         _processId = Environment.ProcessId;
