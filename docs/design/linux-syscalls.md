@@ -269,7 +269,8 @@ current thread, and `LinuxSyscallHost.Run` returning the exit code.
 - **Concurrency:** Multiple threads may issue syscalls on one host, since libraries share a host across arbitrary caller
   threads and programs spawn threads. Operations touching host state (descriptor tables, mappings) are serialized.
   Blocking calls run concurrently outside the host lock: sleeps, `sched_yield`, futexes, file locks, all reads and
-  writes, and all socket and pipe operations ([Sockets, and what waits for them](#sockets-and-what-waits-for-them)).
+  writes, `getrandom` (which has a lock of its own, because an application can replace its source), and all socket and
+  pipe operations ([Sockets, and what waits for them](#sockets-and-what-waits-for-them)).
   Clocks (queried frequently) and filesystem/path calls (`stat`, `open`, `close`, `unlink`, `fsync`) also run unlocked.
   On Windows those filesystem calls are slow and .NET locks are not fair: threads repeatedly issuing filesystem calls
   starved the host lock, delaying `getppid` by up to 1.8 s alongside six such threads. Only calls targeting a descriptor
@@ -531,14 +532,16 @@ current thread, and `LinuxSyscallHost.Run` returning the exit code.
   overwrites from offset 0.) `stat` reports the same metadata as `fstat`, and none of these entries can be created,
   renamed, or deleted. Other descriptors have no paths, since a descriptor may be someone else's connection and must not
   be reachable by path. There is no `/proc` (except `/proc/self/auxv`, see [Process information](#process-information)).
-- **`/dev/zero`, `full`, `random`, and `urandom` on Windows.** Windows has no counterpart of these devices, so the host
-  implements them (`DeviceFile`). Some programs need `/dev/urandom` even though the host has `getrandom`: Mbed TLS 3.6
-  calls `getrandom` only with glibc and reads `/dev/urandom` with musl. Both random devices use the source of
-  `getrandom` (`LinuxSyscallHost.Random`), never block, and discard what is written to them. On Linux and macOS,
-  `Random` has no effect on them, because they are the system's own. The devices answer as on Linux: `stat` reports a
-  character device with Linux's device number (some libraries check this before they trust `/dev/urandom`), the position
-  is always 0, and `mmap` of `/dev/zero` returns anonymous pages. One difference is that `epoll` refuses `/dev/random`
-  (`EPERM`).
+- **`/dev/null`, `zero`, `full`, `random`, and `urandom` on Windows.** Windows has no counterpart of these devices,
+  except `NUL`, which answers many calls differently (`lseek`, `fsync`, `mmap`), so the host implements them
+  (`DeviceFile`). Some programs need `/dev/urandom` even though the host has `getrandom`: Mbed TLS 3.6 calls `getrandom`
+  only with glibc and reads `/dev/urandom` with musl. Both random devices use the source of `getrandom`
+  (`LinuxSyscallHost.Random`), never block, and discard what is written to them. On Linux and macOS, `Random` has no
+  effect on them, because they are the system's own. The devices answer as on Linux: `stat` reports a character device
+  with Linux's device number (some libraries check this before they trust `/dev/urandom`), the position is always 0, and
+  `mmap` of `/dev/zero` returns anonymous pages. There are a few differences: `epoll` refuses `/dev/random` (`EPERM`),
+  `poll` always reports it as writable, its `ioctl` calls fail (`ENOTTY`), and `flock` on a device succeeds even if
+  another descriptor holds the lock.
 - **Windows-style paths** (`C:\data`, `..\x`) come from users and library callers, but untrusted input can carry the
   same text (a server appending a request path after checking for `..`, or `tar` extracting archive names). To a Linux
   program, `C:` and `..\x` are ordinary names. Windows syntax is therefore parsed only when its origin is known;

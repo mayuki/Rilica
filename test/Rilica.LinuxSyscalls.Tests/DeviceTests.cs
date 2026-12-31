@@ -97,6 +97,46 @@ public sealed class DeviceTests
         Assert.Equal((0, "2 7 7 0"), (program.Run(), program.Output));
     }
 
+    /// <summary>However long the application's source takes, the program's other threads go on.</summary>
+    [Fact]
+    public void NobodyWaitsForRandomBytesOfOthers()
+    {
+        using var directory = new TemporaryDirectory();
+        string made = Path.Combine(directory.FullName, "made");
+        using var program = LinuxProgram.BuildWithLibc(
+            """
+            #include <fcntl.h>
+            #include <pthread.h>
+            #include <stdio.h>
+            #include <sys/random.h>
+            #include <unistd.h>
+
+            static void *make(void *begun)
+            {
+                while (!__atomic_load_n((int *)begun, __ATOMIC_ACQUIRE)) usleep(1000);
+                close(open("/made", O_WRONLY | O_CREAT, 0600));
+                return NULL;
+            }
+
+            int main(void)
+            {
+                pthread_t thread;
+                int begun = 0;
+                unsigned char byte;
+                pthread_create(&thread, NULL, make, &begun);
+                __atomic_store_n(&begun, 1, __ATOMIC_RELEASE);
+                getrandom(&byte, 1, 0);
+                pthread_join(thread, NULL);
+                printf("%d", byte);
+                return 0;
+            }
+            """,
+            AddressModel.Host);
+        program.Host.RootDirectory = directory.FullName;
+        program.Host.Random = buffer => buffer.Fill((byte)(buffer.Length > 1 || SpinWait.SpinUntil(() => File.Exists(made), TimeSpan.FromSeconds(10)) ? 1 : 0));
+        Assert.Equal((0, "1"), (program.Run(), program.Output));
+    }
+
     [Theory]
     [InlineData(AddressModel.Host)]
     [InlineData(AddressModel.Isolated)]
@@ -153,8 +193,15 @@ public sealed class DeviceTests
                 printf(" %d", poll(&ready, 1, -1));
                 printf(" %d", ready.revents);
                 printf(" %d %d", access(path, R_OK | W_OK), fstatfs(file, &system));
+
+                /* it is no program, and nothing is in it */
+                char within[100];
+                sprintf(within, "%s/x", path);
+                TRY(access(path, X_OK));
+                TRY(access(within, F_OK));
+                TRY(open(within, O_RDWR | O_CREAT, 0600));
                 int another = dup(file);
-                printf(" %d\n", close(file) || read(another, bytes, 1) != 1 || close(another));
+                printf(" %d\n", close(file) || read(another, bytes, 1) != (strcmp(path, "/dev/null") != 0) || close(another));
             }
 
             static void map(const char *path)
@@ -181,16 +228,16 @@ public sealed class DeviceTests
 
             int main(void)
             {
-                const char *paths[] = { "/dev/zero", "/dev/full", "/dev/random", "/dev/urandom" };
-                for (int i = 0; i < 4; i++) show(paths[i]);
-                for (int i = 0; i < 4; i++) map(paths[i]);
+                const char *paths[] = { "/dev/null", "/dev/zero", "/dev/full", "/dev/random", "/dev/urandom" };
+                for (int i = 0; i < 5; i++) show(paths[i]);
+                for (int i = 0; i < 5; i++) map(paths[i]);
 
                 FILE *full = fopen("/dev/full", "w");
                 fputs("text", full);
                 printf("%d", fflush(full) ? errno : 0);
                 DIR *directory = opendir("/dev");
                 int found = 0;
-                for (struct dirent *entry; (entry = readdir(directory));) for (int i = 0; i < 4; i++) found += !strcmp(entry->d_name, paths[i] + 5);
+                for (struct dirent *entry; (entry = readdir(directory));) for (int i = 0; i < 5; i++) found += !strcmp(entry->d_name, paths[i] + 5) && entry->d_type == DT_CHR;
                 printf(" %d\n", found);
                 return 0;
             }
@@ -202,11 +249,12 @@ public sealed class DeviceTests
         int flushed = OperatingSystem.IsWindows() ? -22 : 0;
         Assert.Equal(
         [
-            $"/dev/zero 1 0 1 666 1:5 0 1 | 16 1 5 0 0 0 0 -9 3000 3000 | -22 {flushed} -19 -9 -29 -22 -22 -20 -17 -17 | 0 0 0 c02 1 1 0 0 0",
-            $"/dev/full 1 0 1 666 1:7 0 1 | 16 1 5 0 0 -28 -28 -9 3000 3000 | -22 {flushed} -19 -9 -29 -22 -22 -20 -17 -17 | 0 0 0 c02 1 1 0 0 0",
-            $"/dev/random 1 0 1 666 1:8 0 1 | 16 0 5 0 0 0 0 -9 3000 3000 | -22 {flushed} -19 -9 -29 -22 -22 -20 -17 -17 | 0 0 0 c02 1 1 0 0 0",
-            $"/dev/urandom 1 0 1 666 1:9 0 1 | 16 0 5 0 0 0 0 -9 3000 3000 | -22 {flushed} -19 -9 -29 -22 -22 -20 -17 -17 | 0 0 0 c02 1 1 0 0 0",
-            "/dev/zero 0 6 0 0 6 0", "/dev/full -19 -19", "/dev/random -19 -19", "/dev/urandom -19 -19", "28 4", "",
+            $"/dev/null 1 0 1 666 1:3 0 1 | 0 0 0 0 0 0 0 -9 0 0 | -22 {flushed} -19 -9 -29 -22 -22 -20 -17 -17 | 0 0 0 c02 1 1 0 0 -13 -20 -20 0",
+            $"/dev/zero 1 0 1 666 1:5 0 1 | 16 1 5 0 0 0 0 -9 3000 3000 | -22 {flushed} -19 -9 -29 -22 -22 -20 -17 -17 | 0 0 0 c02 1 1 0 0 -13 -20 -20 0",
+            $"/dev/full 1 0 1 666 1:7 0 1 | 16 1 5 0 0 -28 -28 -9 3000 3000 | -22 {flushed} -19 -9 -29 -22 -22 -20 -17 -17 | 0 0 0 c02 1 1 0 0 -13 -20 -20 0",
+            $"/dev/random 1 0 1 666 1:8 0 1 | 16 0 5 0 0 0 0 -9 3000 3000 | -22 {flushed} -19 -9 -29 -22 -22 -20 -17 -17 | 0 0 0 c02 1 1 0 0 -13 -20 -20 0",
+            $"/dev/urandom 1 0 1 666 1:9 0 1 | 16 0 5 0 0 0 0 -9 3000 3000 | -22 {flushed} -19 -9 -29 -22 -22 -20 -17 -17 | 0 0 0 c02 1 1 0 0 -13 -20 -20 0",
+            "/dev/null -19 -19", "/dev/zero 0 6 0 0 6 0", "/dev/full -19 -19", "/dev/random -19 -19", "/dev/urandom -19 -19", "28 5", "",
         ], program.Output.Split('\n'));
     }
 }

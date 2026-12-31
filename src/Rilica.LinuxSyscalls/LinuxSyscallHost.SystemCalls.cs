@@ -168,6 +168,8 @@ public sealed partial class LinuxSyscallHost
             case 267: // syncfs
                 return SynchronizeFileSystem(a);
 
+            case 278: // getrandom
+                return GetRandom(a, b);
             case 29: // ioctl
                 return ControlTerminal(a, (uint)b, c);
 
@@ -476,11 +478,9 @@ public sealed partial class LinuxSyscallHost
             case 261: // prlimit64
                 return Limits(a, b, c, d);
 
-            // Time and random bytes
+            // Time
             case 114: // clock_getres
                 return GetClockResolution(a, b);
-            case 278: // getrandom
-                return GetRandom(a, b);
 
             case ThreadArea:
                 return AllocateThreadArea(a);
