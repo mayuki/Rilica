@@ -945,7 +945,8 @@ static unsafe long Compress(ReadOnlySpan<byte> input, Span<byte> output)
 If the library has a Makefile that builds a shared library, the Makefile can also build the `.dll`
 ([Shared libraries](#shared-libraries)).
 
-[samples/ZlibFromCSharp](../samples/ZlibFromCSharp) is a complete example: zlib 1.3.1 behind safe `Span` APIs.
+[samples/ZlibFromCSharp](../samples/ZlibFromCSharp) is a complete example: zlib 1.3.1 behind safe `Span` and `Stream`
+APIs, with the types of `zlib.h`.
 
 ### Types of exported functions
 

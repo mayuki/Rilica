@@ -60,7 +60,9 @@ Full support matrix and limitations: [docs/support-status.md](docs/support-statu
   address space and .NET's `NativeMemory` heap
   ([docs/design/linux-syscalls.md](docs/design/linux-syscalls.md#a-malloc-that-is-nets)), supports multi-threaded calls
   and `_Thread_local`, accepts C# static methods via `Callbacks`, and exposes exported function pointers via
-  `FunctionPointers` ([samples/ZlibFromCSharp](samples/ZlibFromCSharp)). *(Experimental; CLI/API may change.)*
+  `FunctionPointers`. If you name the library's headers, its functions have the types of C, and C# can use its
+  structures, enumerations, and constants ([docs/usage.md](docs/usage.md#types-from-c-headers),
+  [samples/ZlibFromCSharp](samples/ZlibFromCSharp)). *(Experimental; CLI/API may change.)*
 - **AArch64 assembly and prebuilt static libraries.** `.S` files, inline `asm`/`asm goto`, and prebuilt AArch64 `.a`
   archives from gcc or clang are lifted to IR automatically—covering scalar, FP, NEON vector, CRC32, and AES/SHA cipher
   instructions (FFmpeg, dav1d, x264, OpenSSL, OpenBLAS, GMP, mbedTLS, PHP, and 26 of 39 Alpine static libraries tested).
@@ -279,7 +281,40 @@ static unsafe long Compress(ReadOnlySpan<byte> input, Span<byte> output)
 }
 ```
 
-Complete example wrapping zlib 1.3.1 behind safe `Span` APIs: [samples/ZlibFromCSharp](samples/ZlibFromCSharp).
+If you name a header instead of functions, all functions that it declares become public and have the types of C. Its
+structures, enumerations, and constants are in the DLL too ([Types from C
+headers](docs/usage.md#types-from-c-headers)). For zlib again:
+
+```sh
+rilica env ./configure --static
+rilica env make libz.a
+rilica library libz.a --header zlib.h -o Zlib.dll
+```
+
+```csharp
+using Zlib;
+using static Zlib.Constants;
+using static Zlib.Exports;
+
+static unsafe int Compress(ReadOnlySpan<byte> input, Span<byte> output)
+{
+    fixed (byte* from = input, to = output)
+    {
+        z_stream stream = new()
+        {
+            next_in = from, avail_in = (uint)input.Length,
+            next_out = to, avail_out = (uint)output.Length,
+        };
+        int error = deflateInit_(&stream, Z_BEST_COMPRESSION, zlibVersion(), sizeof(z_stream));
+        if (error == Z_OK) error = deflate(&stream, Z_FINISH);
+        deflateEnd(&stream);
+        return error == Z_STREAM_END ? (int)stream.total_out : throw new InvalidDataException($"zlib gave {error}");
+    }
+}
+```
+
+Complete example wrapping zlib 1.3.1 behind safe `Span` and `Stream` APIs, with the types of `zlib.h`:
+[samples/ZlibFromCSharp](samples/ZlibFromCSharp).
 
 - **Freestanding libraries** (no C library): `rilica compile sum.bc --export sum --address-model host -o Sum.dll`.
 - **C# callbacks.** Wrap a C# static method as a C function pointer with `Callbacks.Create` (256 slots by default;
