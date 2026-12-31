@@ -578,6 +578,12 @@ internal sealed partial class FunctionCompiler
         }
 
         EnterPart(0);
+        if (_marks is not null)
+        {
+            // (what a part calls has the line in the part's method, and here is only that of the function)
+            Mark(IsLine(_function.Location) ? _function.Location : null);
+        }
+
         var end = _il.DefineLabel();
         bool returns = false;
         foreach (int number in InlineParts())
@@ -697,12 +703,10 @@ internal sealed partial class FunctionCompiler
             EmitUnreachable();
         }
 
-        // What was kept for the hand-overs is for all locals. Nothing has the size of a frame on the thread's stack in it yet,
-        // and the JIT needs one more instruction on Arm64 for each variable of its own that lies more than 256 bytes away
-        if (_module.UsesHostAddresses)
-        {
-            _frameSize = AlignUp(_handedBase + _handedSize, 16);
-        }
+        // What was kept for the hand-overs is for all locals. No code has the size of the frame in it yet. A function that calls
+        // itself has a frame at each level, and the JIT needs one more instruction on Arm64 for each variable of its own that
+        // lies more than 256 bytes away
+        _frameSize = AlignUp(_handedBase + _handedSize, 16);
     }
 
     /// <summary>
@@ -757,7 +761,7 @@ internal sealed partial class FunctionCompiler
         {
             var whole = _il.Measure(_module.HelperTemporaries);
             int locals = method.LocalCount + _function.Arguments.Length;
-            if (MethodPlan.ShareOf(limits, whole, method.Body!.Code.Length, locals) <= 1)
+            if (MethodPlan.ShareOf(limits, whole, method.Body!.Code.Length, locals) <= 1 || SetsStackPointer())
             {
                 return;
             }
@@ -801,6 +805,15 @@ internal sealed partial class FunctionCompiler
         _module.Writer.DropLateMethods(_parts.Length - 1);
         double share = Math.Min(_plan.Share / most, _plan.Share - 0.05);
         NextPlan = (share > 0.25 ? MethodPlan.Make(_function, _plan.Measured, limits, share) : null) ?? WithoutHelpers(_plan.Measured) ?? MethodPlan.Whole;
+
+        // (a function without a frame may leave the stack pointer where it has set it, and one in parts has a frame, which it gives back)
+        bool SetsStackPointer() => !_module.UsesHostAddresses && !_function.TakesItsFrame &&
+            _function.Blocks.Exists(static block => block.Instructions.Exists(static instruction => instruction is CallInst { Callee: var callee } && callee switch
+            {
+                Function { Name: ModuleCompiler.GlobalSetPrefix + ModuleCompiler.StackPointerName } => true,
+                InlineAsm asm => InlineAssembly.TryParse(asm) is { Kind: InlineAssemblyKind.GlobalSet, Global: ModuleCompiler.StackPointerName },
+                _ => false,
+            }));
 
         // Where no parts have few enough helpers, a function that is past the other limits is still taken apart for those: helpers that are
         // calls cost less than a method that is not optimized

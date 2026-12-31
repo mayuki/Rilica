@@ -992,15 +992,17 @@ disables splitting):
   the root method without transfer. When more than three paths exit to the same block, the two hottest stay separate and
   the rest merge into one transferring the union of their written locals. The hottest exit code is tested first with a
   comparison, and the rest with a `switch`. Values touch memory only across method boundaries and stay in registers
-  inside each method. Transfer slots are packed without gaps in the frame. `__builtin_frame_address(0)` is also placed
-  in the root frame when split, because a part's own frame disappears on return.
+  inside each method. Transfer slots are packed without gaps, and the frame has room only for those in use.
+  `__builtin_frame_address(0)` is also placed in the root frame when split, because a part's own frame disappears on
+  return.
 - **Local liveness.** Live ranges are known precisely for value/shared locals (live-in values and phis) and cached
   pointer offsets (re-read by loads, atomics, `memset`, etc.). Other locals (frame address, temporaries) are transferred
   conservatively wherever written or potentially read, except single-instruction temporaries, which are never
   transferred.
 - **Measurement and naming.** Emitted methods are measured; if any still exceeds a limit, planning retries with
   proportionally smaller targets, then without the limit for helpers, and at last falls back to a whole function. Parts
-  are emitted in the assembly's last class, named with the function name, `$`, and a number.
+  are emitted in the assembly's last class, named with the function name, `$`, and a number. In a stack trace, the
+  part's frame has the line of the code, and the root method's frame that of the function.
 - **Re-inlining hot parts.** The JIT checks its optimization limits before inlining, so a method just under the limits
   can grow larger via inlining and still be fully optimized. The hottest parts—up to three times the method limits
   (`MethodLimits.InlinedParts`), but within the limit for helpers, where inlining itself stops—are marked
@@ -1015,7 +1017,8 @@ disables splitting):
   functions with 37 and 104 re-inlined parts, each recursion frame grew from 500 to 2,700 bytes, cutting a parser's
   maximum stack depth to one fifth. On the Apple M4, QuickJS calls took 1.10–1.13x as long with re-inlining (about 0.06
   of that is layout noise: adding dead stores at the start of `JS_CallInternal` yields 0.94–1.03x regardless of
-  splitting).
+  splitting). Even so, recursion through a part takes more stack, for a second frame at each level: a function with 400
+  vector helpers reached a depth of 510,000 to 820,000 instead of 980,000.
 
 Dynamic stack frames (VLAs, `alloca`) split normally in linear-memory programs, where parts can update the program's
 stack pointer. In host-addressed mode, the memory of dynamic-size locals belongs to the allocating method and ends with
@@ -1025,7 +1028,8 @@ native instructions on Arm64, dropping to 1.7x with splitting and
 [what is done for an interpreter's loop](#from-one-instruction-of-an-interpreter-to-the-next).
 
 Functions that [call `setjmp`](compiler-memory-and-calls.md#going-back-to-a-place-setjmp-and-longjmp) are never split,
-nor are any functions in an assembly for Rulidot's host (which declares its functions whole).
+nor are linear-memory functions that set `__stack_pointer` themselves (split, they would have a frame and restore the
+pointer on return), nor any functions in an assembly for Rulidot's host (which declares its functions whole).
 
 C-callable [machine code](aarch64.md#machine-code-for-aarch64-rilicaaarch64) functions split normally: the root method
 saves and restores the machine stack pointer while parts continue using it. Functions called only by machine code are

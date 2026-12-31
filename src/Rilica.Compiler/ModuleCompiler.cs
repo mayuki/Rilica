@@ -885,7 +885,7 @@ internal sealed partial class ModuleCompiler
                             if (compiler.Methods > 1)
                             {
                                 _logger.LogInformation(
-                                    "'{Name}' is compiled as {Methods} methods: as one it is more than the JIT optimizes",
+                                    "'{Name}' is compiled as {Methods} methods: as one it is more than the JIT optimizes, or has more helpers than it inlines",
                                     method.Name, compiler.Methods);
                             }
 

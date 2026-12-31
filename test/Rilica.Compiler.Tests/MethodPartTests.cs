@@ -728,6 +728,100 @@ public class MethodPartTests
         static int HelpersOf(MethodInfo method) => MethodCode.MethodsOf(method).Count(static called => called.Name is "VectorPopCount" or "VectorBitReverse");
     }
 
+    /// <summary>
+    /// The frame has what the parts hand over in it, and not a place for each local: a function that calls itself has it at each level.
+    /// </summary>
+    [Theory]
+    [InlineData(Linker.AddressModel.Host)]
+    [InlineData(Linker.AddressModel.Isolated)]
+    public void AFrameIsNotMuchLargerForTheParts(Linker.AddressModel model)
+    {
+        const int Ways = 8, Steps = 50, Values = 100;
+        string ways = string.Concat(Enumerable.Range(0, Ways).Select(static way =>
+            $"if (*flags & {1 << way}) {{ {string.Concat(Enumerable.Repeat($"a = vcntq_u8(veorq_u8(a, vrbitq_u8(b))); b = veorq_u8(b, a) + {way + 1};\n", Steps))} }}\n"));
+        string source = $$"""
+            #include <arm_neon.h>
+            static const volatile char *before;
+            __attribute__((noinline)) static long distance(void) { volatile char here = 1; return before - &here; }
+            __attribute__((noinline)) static long f(const volatile int *flags, uint8x16_t a, uint8x16_t b, long *result)
+            {
+                {{string.Concat(Enumerable.Range(0, Values).Select(static i => $"long v{i} = flags[{i % 2}] * {i + 3}L;\n"))}}
+                {{string.Concat(Enumerable.Range(0, Values).Select(static i => $"*result = *result * 31 + v{Values - 1 - i};\n"))}}
+                long far = distance();
+                {{ways}}
+                uint64x2_t sum = (uint64x2_t)(a ^ b);
+                *result ^= sum[0] ^ sum[1];
+                return far;
+            }
+            static long f_of(int flags, long *result)
+            {
+                volatile int set[2] = { flags, 7 };
+                uint8x16_t from = { 1, 2, 3, 40, 50, 60, 70, 80, 90, 100, 110, 120, 130, 140, 150, 160 };
+                volatile char here = 1;
+                before = &here;
+                return f(set, from, from + 77, result);
+            }
+            __attribute__((visibility("default"))) long long run(int flags) { long result = 0; f_of(flags, &result); return result; }
+            __attribute__((visibility("default"))) long long far(int flags) { long result = 0; return f_of(flags, &result); }
+            """;
+        CompiledProgram Build(int locals) => CompiledProgram.Build(source, new CompiledProgram.Options
+        {
+            ClangOptions = ["-O2", "-nostdlibinc", "-ffreestanding"],
+            Triple = Clang.TripleAArch64,
+            Link = options => options.AddressModel = model,
+            Compile = options => options.MethodLimits.Locals = locals,
+        });
+
+        using var whole = Build(1_000_000);
+        using var parted = Build(new MethodLimits().Locals);
+        Assert.NotEqual(0, Parts(parted));
+        for (int flags = 0; flags < 1 << Ways; flags += 15)
+        {
+            Assert.Equal((flags, whole.Call("run", flags)), (flags, parted.Call("run", flags)));
+        }
+
+        if (model == Linker.AddressModel.Isolated)
+        {
+            Assert.InRange(parted.Call<long>("far", 0) - whole.Call<long>("far", 0), 0, 160);
+        }
+    }
+
+    /// <summary>A function without a frame of its own may set the stack pointer for its caller. In parts it would have a frame, and give that back.</summary>
+    [Fact]
+    public void AFunctionThatSetsTheStackPointerStaysOneMethod()
+    {
+        string cases = string.Concat(Enumerable.Range(0, 24).Select(static k => $"case {k}: {string.Concat(Enumerable.Range(k, 6).Select(static i => $"x = x * {i + 3} ^ x >> {(i % 7) + 1};"))} break;\n"));
+        string Source(string at) => $$"""
+            static inline long get(void) { long v; __asm__ volatile("global.get __stack_pointer\n\tlocal.set %0" : "=r"(v)); return v; }
+            static inline void set(long v) { __asm__ volatile("local.get %0\n\tglobal.set __stack_pointer" : : "r"(v) : "memory"); }
+            __attribute__((noinline)) static unsigned f(int op, unsigned x, long at)
+            {
+                switch (op) { {{cases}} }
+                {{at}}
+                return x;
+            }
+            __attribute__((visibility("default"))) long long run(int op)
+            {
+                long before = get();
+                unsigned x = f(op, op * 77 + 1, before - 64);
+                long after = get();
+                set(before);
+                return x * 1000LL + (before - after);
+            }
+            """;
+        using var whole = Build(Source("set(at);"), ["-O1"], Clang.Triple, shareLocals: true, instructions: 20_000, Linker.AddressModel.Isolated);
+        using var limited = Build(Source("set(at);"), ["-O1"], Clang.Triple, shareLocals: true, instructions: 900, Linker.AddressModel.Isolated);
+        using var other = Build(Source(""), ["-O1"], Clang.Triple, shareLocals: true, instructions: 900, Linker.AddressModel.Isolated);
+        Assert.Equal(0, Parts(limited));
+        Assert.NotEqual(0, Parts(other));
+        for (int op = 0; op < 25; op++)
+        {
+            Assert.Equal((op, whole.Call("run", op)), (op, limited.Call("run", op)));
+        }
+
+        Assert.Equal(64, whole.Call<long>("run", 30) % 1000);
+    }
+
     /// <summary>A block has no parts, and a function that has so many locals of its own that there is no room for helpers in any case is not taken apart for a few.</summary>
     [Fact]
     public void AFunctionStaysOneMethodWhereNothingIsGainedForItsHelpers()
