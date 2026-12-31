@@ -1,3 +1,4 @@
+using Rilica.Cli.Toolchain;
 using Rilica.Compiler;
 using Rilica.Linker;
 
@@ -9,6 +10,17 @@ internal sealed class HostedRequest(HostedClass hosted)
 {
     /// <summary>The class that a value of the option names (<c>NAMESPACE.CLASS</c>), or null where C# has no such name.</summary>
     public static HostedClass? ClassOf(string value) => value.Split('.').All(IsName) ? new HostedClass(value) : null;
+
+    /// <summary>
+    /// The class of a program that the command line names none for: the name of its assembly, in the namespace that the command line
+    /// names. It is null for a name of Rilica's own, whose types a class of that name would hide.
+    /// </summary>
+    public static HostedClass? DefaultClassOf(CompilerOptions options)
+    {
+        string name = AssemblyNames.NamespaceOf(options.AssemblyName);
+        name = options.Namespace is { } @namespace ? $"{@namespace}.{name[(name.LastIndexOf('.') + 1)..]}" : name;
+        return name.Split('.')[0] == "Rilica" ? null : new HostedClass(name);
+    }
 
     private static bool IsName(string name) =>
         name.Length > 0 && !char.IsAsciiDigit(name[0]) && name.All(static c => char.IsLetterOrDigit(c) || c == '_');
