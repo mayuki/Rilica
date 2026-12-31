@@ -1087,6 +1087,12 @@ internal sealed partial class FunctionCompiler
 
         // An atomic load is one the JIT must not move or merge: a volatile one
         EmitAccessAddress(load);
+        if (PlainAccesses.Contains(load))
+        {
+            EmitLoadFromAddress(load.Type, 1, isVolatile: false);
+            return;
+        }
+
         EmitLoadFromAddress(load.Type, load.Align, load.IsVolatile || load.Ordering != AtomicOrdering.NotAtomic, VolatileAccesses.MayMissAlignment(_module, load));
     }
 
@@ -1183,6 +1189,12 @@ internal sealed partial class FunctionCompiler
         // An integer whose width is no whole number of bytes is stored with zeros above it
         bool isPartial = value.Type is IntType { Bits: var bits } && bits % 8 != 0;
         EmitTyped(value, isPartial ? Extension.Zero : Extension.Any);
+        if (PlainAccesses.Contains(store))
+        {
+            EmitStoreToAddress(value.Type, 1, isVolatile: false);
+            return;
+        }
+
         EmitStoreToAddress(value.Type, store.Align, store.IsVolatile || store.Ordering != AtomicOrdering.NotAtomic, VolatileAccesses.MayMissAlignment(_module, store));
         if (store.Ordering == AtomicOrdering.SequentiallyConsistent)
         {

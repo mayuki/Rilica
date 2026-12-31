@@ -834,7 +834,6 @@ internal sealed partial class ModuleCompiler
                     WaysToSwitches.Run(target.Function);
                     PhisApart.Run(target.Function);
                     ValuesKnownOnWays.Run(target.Function);
-                    VolatileAccesses.Run(this, flow);
                     SteppedProducts.Run(this, flow);
                     LateNumbersLast.Run(flow);
                     DigitsWithoutJumps.Run(this, flow);
@@ -851,6 +850,7 @@ internal sealed partial class ModuleCompiler
                     ValuesInBranches.Run(this, flow);
                     waysToPads?.Join();
                     JumpTargets.Run(this, target.Function);
+                    var plainAccesses = VolatileAccesses.FindPlain(this, flow);
 
                     // Again where the method has more locals than are good for it, and where it is past what the JIT
                     // optimizes: as several methods then
@@ -860,7 +860,7 @@ internal sealed partial class ModuleCompiler
                     {
                         _compiling.Calls.Clear();
                         _compiling.Helpers = 0;
-                        var compiler = new FunctionCompiler(this, target.Function, plan, sharesLocals);
+                        var compiler = new FunctionCompiler(this, target.Function, plan, sharesLocals) { PlainAccesses = plainAccesses };
                         compiler.Compile(method);
                         if (plan is null && !sharesLocals && !isToBeInlined)
                         {

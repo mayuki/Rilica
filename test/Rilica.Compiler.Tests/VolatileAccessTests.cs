@@ -209,6 +209,40 @@ public unsafe class VolatileAccessTests
             store volatile i32 1, ptr %p, align 4
             ret void
             }
+            define void @touch(ptr %from, i64 %n) {
+            entry:
+            br label %loop
+            loop:
+            %i = phi i64 [ 0, %entry ], [ %j, %loop ]
+            %p = getelementptr inbounds i8, ptr %from, i64 %i
+            %v = load volatile i32, ptr %p, align 4
+            %j = add i64 %i, 8
+            %c = icmp ult i64 %j, %n
+            br i1 %c, label %loop, label %end
+            end:
+            ret void
+            }
+            define i32 @seldom(ptr %from, i64 %n) {
+            entry:
+            br label %loop
+            loop:
+            %i = phi i64 [ 0, %entry ], [ %j, %next ]
+            %sum = phi i32 [ 0, %entry ], [ %sum2, %next ]
+            %p = getelementptr inbounds i8, ptr %from, i64 %i
+            %v = load volatile i32, ptr %p, align 4
+            %odd = icmp ugt i64 %i, 16
+            br i1 %odd, label %add, label %next
+            add:
+            %more = add i32 %sum, %v
+            br label %next
+            next:
+            %sum2 = phi i32 [ %sum, %loop ], [ %more, %add ]
+            %j = add i64 %i, 8
+            %c = icmp ult i64 %j, %n
+            br i1 %c, label %loop, label %end
+            end:
+            ret i32 %sum2
+            }
             define i64 @twice(ptr %from, i64 %n) {
             entry:
             br label %loop
@@ -234,6 +268,12 @@ public unsafe class VolatileAccessTests
         Assert.Equal(["StoreVolatile32"], HelpersOf(program, "tell"));
         Assert.Equal(["LoadVolatile64", "LoadVolatile64"], HelpersOf(program, "twice"));
 
+        // A load takes place too where its value is not used, or only on one way
+        Assert.Equal(["LoadVolatile32"], HelpersOf(program, "touch"));
+        Assert.Empty(HelpersOf(program, "seldom"));
+        var seldom = MethodCode.Of(program, "seldom");
+        Assert.InRange(Array.IndexOf(seldom, OpCodes.Ldind_I4), 0, Array.FindIndex(seldom, static op => op.FlowControl == FlowControl.Cond_Branch));
+
         byte[] from = [.. Enumerable.Range(1, 40).Select(static i => (byte)i)], to = new byte[40];
         fixed (byte* f = from, t = to)
         {
@@ -243,6 +283,8 @@ public unsafe class VolatileAccessTests
             Assert.Equal([0, 0, 0, .. from[1..33], 1, 0, 0, 0, 0], to);
             Assert.Equal(1, program.Call("wait", (nint)f, 5L));
             Assert.Equal(0L, program.Call("twice", (nint)f + 1, 32L));
+            program.Call("touch", (nint)f + 1, 32L);
+            Assert.Equal(BitConverter.ToInt32(from, 25), program.Call("seldom", (nint)f + 1, 32L));
         }
     }
 

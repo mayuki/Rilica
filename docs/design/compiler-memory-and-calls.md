@@ -15,11 +15,11 @@ programs. Everything else defaults to `isolated`.
 In `isolated` mode, a pointer is an offset into linear memory. Each memory access computes
 `Memory + (pointer & MemoryMask) + displacement` with no bounds check: `LinearMemory` reserves the entire reachable
 address space, so out-of-bounds accesses fault instead of reaching host memory. Constant layout addresses are not
-masked. `unaligned.` and `volatile.` prefixes are emitted whenever the IR requires them (and `volatile.` for some stores,
-see "Stores of values computed from the flags" below). Each function loads the memory base address and mask into locals
-once and caches masked pointer offsets for subsequent accesses
-([Displacements and masked pointers](#displacements-and-masked-pointers)). Programs whose memory never exceeds 4 GiB
-omit the mask ([The width of a pointer](#the-width-of-a-pointer)).
+masked. `unaligned.` and `volatile.` prefixes are emitted as the IR requires, except for some volatile accesses (see
+"Volatile accesses at unaligned addresses" below), and `volatile.` also for some other stores (see "Stores of values
+computed from the flags"). Each function loads the memory base address and mask into locals once and caches masked
+pointer offsets for subsequent accesses ([Displacements and masked pointers](#displacements-and-masked-pointers)).
+Programs whose memory never exceeds 4 GiB omit the mask ([The width of a pointer](#the-width-of-a-pointer)).
 
 **Data prefetch.** For `llvm.prefetch` with cache type 1, the compiler converts the pointer to a host address just like
 a load and calls `Ops.Prefetch`. The hint neither reads nor writes program memory, and even a hint past the end of
@@ -47,22 +47,25 @@ A 16- or 32-bit integer widened to a larger type is byte-swapped at full width a
 **Volatile accesses at unaligned addresses.** Some C code casts any pointer to `volatile uint64_t *` and dereferences
 it, as LZO does to copy 8 bytes at a time. This is undefined in C, and the IR claims that the address is aligned, but
 native code works because it uses an ordinary `ldr` or `str`. For a `volatile.` access the .NET JIT emits `ldapr` or
-`stlr` on Arm64, which fault on unaligned addresses (`DataMisalignedException`). `VolatileAccesses` therefore treats a
-volatile integer access whose address is not known to be aligned in one of two ways:
+`stlr` on Arm64, which fault on unaligned addresses (`DataMisalignedException`). `VolatileAccesses` therefore emits a
+volatile access of 2, 4, or 8 bytes whose address is not known to be aligned in one of two ways:
 
-- It becomes an ordinary `unaligned.` access if the function accesses that address only once and the innermost loop
-  around it changes the address, as in a copy loop. The JIT can neither reuse an earlier value there nor move the access
-  out of the loop, so the access still happens every time.
-- Otherwise, for example in a loop that polls a variable, the compiler calls `Ops.LoadVolatile32` and its siblings. On
+- As an ordinary `unaligned.` access, if the function accesses that address only once, the innermost loop around it
+  changes the address, and a loaded value is used, as in a copy loop. The JIT can neither reuse an earlier value there
+  nor move the access out of the loop, so the access still happens every time.
+- Otherwise, for example in a loop that polls a variable, as a call to `Ops.LoadVolatile32` or one of its siblings. On
   Arm64, these check the address and use an unaligned access plus a barrier if it is not aligned. On x64, they are
   ordinary volatile accesses.
 
-An address is known to be aligned if it is computed from a global or local variable in steps that are multiples of the
-access size. A constant offset from any other pointer is assumed to be a structure field and is not checked, unless the
-pointer itself moves through an array: Lua's interpreter reads such fields on every call, and checking them took 10%
-more instructions in a recursive Fibonacci function. Kernels, whose volatile accesses are all aligned, are not checked
-at all. With these rules LZO executes 1.17 times as many instructions as native code when compressing
-(`lzo1x_1_compress`) and decompressing, compared to 1.64 and 1.47 times if every access is checked.
+An address is known to be aligned if it is computed from an aligned global or local variable in steps that are multiples
+of the access size. A nonzero constant offset from any other pointer is assumed to be a structure field and is not
+checked, unless the pointer itself moves through an array. Programs for Rulidot's host are not checked at all, since all
+volatile accesses of a kernel are aligned.
+
+Instruction counts under an emulator show what these rules save. Lua's interpreter reads volatile fields on every call,
+and checking them too took 10% more instructions in a recursive Fibonacci function. LZO executes 1.16 times as many
+instructions as native code when compressing (`lzo1x_1_compress`) and 1.17 times when decompressing, compared to 1.64
+and 1.47 times if every access is checked.
 
 **Stores of values computed from the flags.** .NET 10's JIT for Arm64 pairs two stores to adjacent addresses into one
 `stp` by moving the computation of the second value ahead of the first store. If that computation reads the processor's

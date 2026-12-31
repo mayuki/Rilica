@@ -11,7 +11,7 @@ namespace Rilica.Compiler;
 /// (<c>Ops.LoadVolatile32</c>) wherever it is not known to be one.</para>
 /// <para>That and a barrier for each access took LZO's compression 1.64 times the instructions of native code. All that a program needs of a
 /// volatile access is that it takes place each time. The JIT leaves out a load where it has the value from another access to the address, and
-/// takes it out of a loop that does not change the address. Where neither can be, a plain access is as good (<see cref="Run"/>).</para>
+/// takes it out of a loop that does not change the address. Where neither can be, a plain access is as good (<see cref="FindPlain"/>).</para>
 /// <para>The fields of structures are taken to be aligned (<see cref="MayMissAlignment"/>): Lua's interpreter reads some in each call, and
 /// looking at their addresses took a tenth more instructions.</para>
 /// </remarks>
@@ -20,42 +20,36 @@ internal static class VolatileAccesses
     /// <summary>A place in memory: a pointer, what is added to it, and how many bytes are read or written there.</summary>
     private readonly record struct Place(Value Base, long Constant, (Value? Index, long Scale) First, (Value? Index, long Scale) Second, long Size);
 
-    /// <summary>Has those be plain accesses to whose address the function has no other, and that are in a loop that changes it.</summary>
-    public static void Run(ModuleCompiler module, FunctionControlFlow flow)
+    /// <summary>
+    /// Finds those for which a plain access is as good: to whose address the function has no other, and that are in a loop that changes it. Nothing
+    /// before the code is emitted knows of it, so that they are neither moved nor left out as other loads are.
+    /// </summary>
+    public static IReadOnlySet<Instruction> FindPlain(ModuleCompiler module, FunctionControlFlow flow)
     {
+        var plain = new HashSet<Instruction>();
         var instructions = flow.Function.Blocks.SelectMany(static block => block.Instructions);
         var accesses = instructions.Where(instruction => MayMissAlignment(module, instruction)).ToList();
         if (accesses.Count == 0)
         {
-            return;
+            return plain;
         }
 
-        // How often each place is read or written
+        // How often each place is read or written, and which values are used: the JIT does not load what is not
         var places = new Dictionary<Place, int>();
+        var used = new HashSet<Value>();
         foreach (var instruction in instructions)
         {
+            used.UnionWith(instruction.Operands);
             if (instruction is LoadInst or StoreInst && PlaceOf(instruction) is { } place)
             {
                 CollectionsMarshal.GetValueRefOrAddDefault(places, place, out _)++;
             }
         }
 
-        foreach (var access in accesses)
-        {
-            if (PlaceOf(access) is not { } place || places[place] > 1 || !IsChangedIn(flow.Dominators.InnermostLoopOf(access.Parent.Index), PointerOf(access), []))
-            {
-                continue;
-            }
-
-            if (access is LoadInst load)
-            {
-                (load.IsVolatile, load.Align) = (false, 1);
-            }
-            else if (access is StoreInst store)
-            {
-                (store.IsVolatile, store.Align) = (false, 1);
-            }
-        }
+        plain.UnionWith(accesses.Where(access =>
+            (access is StoreInst || used.Contains(access)) && PlaceOf(access) is { } place && places[place] == 1 &&
+            IsChangedIn(flow.Dominators.InnermostLoopOf(access.Parent.Index), PointerOf(access), [])));
+        return plain;
     }
 
     /// <summary>Whether a volatile access may be to an address that is not aligned, though it says so.</summary>

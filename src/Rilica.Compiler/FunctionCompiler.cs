@@ -69,6 +69,9 @@ internal sealed partial class FunctionCompiler
 
     /// <param name="plan">How the function is compiled as several methods; null: as one.</param>
     /// <param name="sharesLocals">Whether values whose lifetimes do not overlap share a local.</param>
+    /// <summary>The volatile accesses that are emitted as others (<see cref="VolatileAccesses.FindPlain"/>).</summary>
+    public required IReadOnlySet<Instruction> PlainAccesses { private get; init; }
+
     public FunctionCompiler(ModuleCompiler module, Function function, MethodPlan? plan = null, bool sharesLocals = true)
     {
         _plan = plan;
