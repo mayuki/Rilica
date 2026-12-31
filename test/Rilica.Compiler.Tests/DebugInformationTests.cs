@@ -109,11 +109,11 @@ public class DebugInformationTests
         options.ImportBindings["env"] = new ImportBinding(typeof(DebugHost).Assembly.GetName().Name!, typeof(DebugHost).FullName!);
     }
 
-    /// <summary>The frames of the program's own functions on a stack trace, innermost first.</summary>
+    /// <summary>The frames of the program's own functions on a stack trace, and of the parts of them, innermost first.</summary>
     private static (string Function, string? File, int Line)[] FramesOf(StackTrace trace) =>
     [
         .. trace.GetFrames()
-            .Where(frame => frame.GetMethod()?.DeclaringType?.Name == "F0")
+            .Where(frame => frame.GetMethod() is { DeclaringType.Name: "F0" } or { DeclaringType.Name: "Module", Name: not "Initialize" })
             .Select(frame => (frame.GetMethod()!.Name, Path.GetFileName(frame.GetFileName()), frame.GetFileLineNumber())),
     ];
 
@@ -160,6 +160,62 @@ public class DebugInformationTests
             [("inlining", "input.c", 23), ("middle", "input.c", 30), ("run", "input.c", 35)],
             FramesOf(new StackTrace(exception, fNeedFileInfo: true)));
         Assert.Contains("input.c:line 23", exception.StackTrace);
+    }
+
+    /// <summary>
+    /// A function that is several methods has two frames where one of the parts calls something. The part's names the line, and the function's
+    /// says the function and no more: it is not at the line that its code happens to end with.
+    /// </summary>
+    [Fact]
+    public void TheFrameOfAPartNamesTheLineItIsAt()
+    {
+        string cases = string.Concat(Enumerable.Range(0, 24).Select(static k => $"case {k}: APART host_log({k + 50}); PAD PAD PAD PAD\n APART host_trace();\n x += {k * k}; break;\n"));
+        using var program = CompiledProgram.Build(
+            $$"""
+            extern void host_log(long);
+            extern void host_trace(void);
+            #define PAD host_log(1); host_log(2); host_log(3); host_log(4); host_log(5); host_log(6); host_log(7); host_log(8);
+            #define APART __attribute__((nomerge))
+            __attribute__((noinline)) long several(long x) {
+                switch (x) {
+            {{cases}}
+                }
+                host_log(x);
+                return x + 1;
+            }
+            long run(long x) {
+                PAD PAD PAD PAD PAD
+                long y = several(x);
+                host_log(y);
+                return y;
+            }
+            """,
+            new CompiledProgram.Options
+            {
+                ClangOptions = ["-g"],
+                Compile = static options =>
+                {
+                    Configure(options, DebugInformation.Embedded);
+                    (options.MethodLimits.Instructions, options.MethodLimits.SmallestPart, options.MethodLimits.InlinedParts) = (1000, 12, 0);
+                },
+            });
+
+        int inParts = 0;
+        for (int way = 0; way < 24; way++)
+        {
+            var frames = FramesOf(Assert.Single(DebugHost.Record(() => Assert.Equal((way * way) + way + 1L, program.Call<long>("run", (long)way)))));
+            int line = 8 + (3 * way);
+            Assert.Equal((line, "input.c"), (frames[0].Line, frames[0].File));
+            Assert.Equal("run", frames[^1].Function);
+            if (frames[0].Function != "several")
+            {
+                Assert.StartsWith("several$", frames[0].Function, StringComparison.Ordinal);
+                Assert.Equal(("several", "input.c", 5), frames[1]);
+                inParts++;
+            }
+        }
+
+        Assert.NotEqual(0, inParts);
     }
 
     [Fact]

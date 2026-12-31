@@ -70,6 +70,9 @@ internal sealed class SigType
     /// <summary>The n-th type parameter of a generic method, in the method's own signature.</summary>
     public static SigType MethodParameter(int index) => new(0x1E, index: index);
 
+    /// <summary>Whether it is a generic value type with its arguments, as vectors are.</summary>
+    public bool IsGenericValueType => _isValueType && _arguments is not null;
+
     public void Write(List<byte> signature)
     {
         signature.Add(_code);

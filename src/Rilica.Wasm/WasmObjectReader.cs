@@ -450,7 +450,7 @@ public static partial class WasmObjectReader
                 }
 
                 var type = TypeOfFunction(symbol.Index);
-                var function = new Function { Type = _typesOf.Pointer, Name = symbol.Name, FunctionType = type, Linkage = symbol.Linkage };
+                var function = new Function { Type = _typesOf.Pointer, Name = symbol.Name, FunctionType = type, Linkage = symbol.Linkage, TakesItsFrame = true };
                 function.Arguments = [.. type.Params.Select((p, n) => new Argument { Type = p, Index = n })];
                 if (!symbol.IsDefined)
                 {

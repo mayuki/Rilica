@@ -603,8 +603,8 @@ the plan runs after all method bodies are compiled.
 Method local counts are estimated from JIT event traces (`MethodJitInliningFailed` with reason, under
 `DOTNET_EventPipeConfig=Microsoft-Windows-DotNETRuntime:0x1010:5`): the method's own locals and parameters, plus 3 per
 inlined helper, plus 0.4x the locals and parameters of each inlined function. The JIT stopped at 540 to 620 by this
-estimate (which omits JIT-generated temporaries). Methods are capped under 400 (`InliningOptions.RootLocals`): when a
-method would exceed this, the largest single-caller callees are left out first, affecting no other caller. Small
+estimate (which omits JIT-generated temporaries). Methods are capped under 400 (`InliningOptions.RootLocals`), or 800
+where each value has [its own local](#in-locals): when a method would exceed this, the largest single-caller callees are left out first, affecting no other caller. Small
 multi-caller functions are not dropped for a single caller; any method that still exceeds the cap produces a warning (in
 a kernel, one or two of ~23,000 functions, in a Bluetooth protocol).
 
@@ -929,14 +929,16 @@ depend on instruction contents, such as value liveness and block frequencies, st
   one variable with one weight and spills them on register eviction even in read-only loops. Single-definition locals
   are stored once at definition if not kept in a register all the time (`lvSingleDefRegCandidate` in `lsra.cpp`) and
   evicted for free afterward. A phi and its coalesced inputs count as one value here. This reduces Arm64 instructions by
-  up to 1.6%, libwebp lossless decode time by 9% on an Apple M4, and Zstandard decompression by 3 to 4%. Exceeding the
-  JIT's local capacity is worse than sharing, so functions exceeding 450 estimated locals
-  (`InliningOptions.RootLocalsNotShared`, using the estimate described under [Inlining](#inlining): `HasTooManyLocals`)
-  recompile with shared locals. Functions exceeding 32 dedicated locals that fit within 32 when shared
-  (`IsInlinedWithFewLocals`) also try shared locals, keeping them only if the resulting CIL fits the inlining threshold.
-  Directly recursive functions always share locals: until tier-1 optimization kicks in (taking several calls and a
-  moment), every local occupies stack frame space (368 bytes for 40 values vs. 64 bytes shared), which would bloat deep
-  initial recursion. Mutually recursive cycles are not detected and use larger frames until optimized.
+  up to 1.6%, libwebp lossless decode time by 9% on an Apple M4, and Zstandard decompression by 3 to 4%. Functions
+  exceeding 800 estimated locals (`InliningOptions.RootLocalsNotShared`, using the estimate described under
+  [Inlining](#inlining): `HasTooManyLocals`) recompile with shared locals. This is more than the 540 to 620 at which the
+  JIT stops inlining, so helpers can remain calls below it, but on the M4 sharing costs more: compared with a limit of
+  450, 82 benchmark paths take 0.994 of the time on average (yyjson's formatted output 0.88, Argon2id 0.92, X25519
+  1.01). Functions exceeding 32 dedicated locals that fit within 32 when shared (`IsInlinedWithFewLocals`) also try
+  shared locals, keeping them only if the resulting CIL fits the inlining threshold. Directly recursive functions always
+  share locals: until tier-1 optimization kicks in (taking several calls and a moment), every local occupies stack frame
+  space (368 bytes for 40 values vs. 64 bytes shared), which would bloat deep initial recursion. Mutually recursive
+  cycles are not detected and use larger frames until optimized.
 - **Copies of phis before loops.** A phi assigned along multiple paths before a loop and read inside the loop still has
   multiple definitions. `ValuesWrittenOnce` copies it once in its block so subsequent code uses a single-definition
   local. PCRE2 runs up to 2% fewer instructions on Arm64 and up to 2.5% faster on an Apple M4. Loop phis are not copied
@@ -968,6 +970,21 @@ locals. Interpreter loops hit these limits: SQLite's `sqlite3VdbeExec` is 65,014
 exceeding a limit is recompiled as multiple methods (`MethodPlan`, `CompilerOptions.MethodLimits`; `--whole-functions`
 disables splitting):
 
+- **Helpers as a limit.** A function is also split if it uses more runtime helpers than the JIT can inline into one
+  method. Past 922 locals the JIT stops inlining ([Inlining](#inlining)): the remaining helpers become calls, and no
+  register holds a vector across a call.
+  - **Estimate** (`MethodLimits.Locals`, 1,000): the method's locals and parameters, plus 4 per helper that takes or
+    returns a vector, 5 per `Math.BigMul`, and 2 per other helper. It is separate from the estimate under
+    [Inlining](#inlining), which counts 3 for every helper.
+  - **Few helpers:** they may always use 40% of the limit, so a function with many values of its own is not split for
+    them.
+  - **Planning:** because the estimate is rough, the root method is planned for 80% of the limit. A part may use 125%,
+    because an unrolled loop is a single block that cannot be split further.
+  - **Fallback:** if no split has few enough helpers, only the JIT's other limits count. A function within these stays
+    one method, and the helpers past the limit stay calls (`ge25519_elligator2` in libsodium, one long block).
+  - **Effect** (with the limit of 800 under [In locals](#in-locals)): on x64, decoding music with Opus takes 0.81 of the
+    time, signing with Ed25519 0.83, and compressing with Zstandard at level 3 1.02 to 1.04. On an Apple M4, splitting
+    gains only in Opus (0.98).
 - **Dominated regions as parts.** Each part consists of the blocks dominated by a single entry block, guaranteeing one
   entry point compiled as a method called by the root method. An interpreter retains its main loop and short or hot
   handlers in the root method while outlining long, cold handlers.
@@ -994,28 +1011,34 @@ disables splitting):
   the root method without transfer. When more than three paths exit to the same block, the two hottest stay separate and
   the rest merge into one transferring the union of their written locals. The hottest exit code is tested first with a
   comparison, and the rest with a `switch`. Values touch memory only across method boundaries and stay in registers
-  inside each method. Transfer slots are packed without gaps in the frame. `__builtin_frame_address(0)` is also placed
-  in the root frame when split, because a part's own frame disappears on return.
+  inside each method. Transfer slots are packed without gaps, and the frame has room only for those in use.
+  `__builtin_frame_address(0)` is also placed in the root frame when split, because a part's own frame disappears on
+  return.
 - **Local liveness.** Live ranges are known precisely for value/shared locals (live-in values and phis) and cached
   pointer offsets (re-read by loads, atomics, `memset`, etc.). Other locals (frame address, temporaries) are transferred
   conservatively wherever written or potentially read, except single-instruction temporaries, which are never
   transferred.
 - **Measurement and naming.** Emitted methods are measured; if any still exceeds a limit, planning retries with
-  proportionally smaller targets, falling back to a whole function if necessary. Parts are emitted in the assembly's
-  last class, named with the function name, `$`, and a number.
+  proportionally smaller targets, then without the limit for helpers, and at last falls back to a whole function. Parts
+  are emitted in the assembly's last class, named with the function name, `$`, and a number. In a stack trace, the
+  part's frame has the line of the code, and the root method's frame that of the function.
 - **Re-inlining hot parts.** The JIT checks its optimization limits before inlining, so a method just under the limits
   can grow larger via inlining and still be fully optimized. The hottest parts—up to three times the method limits
-  (`MethodLimits.InlinedParts`)—are marked `AggressiveInlining`, and the remaining parts `NoInlining`. Because the JIT
-  inlines in code order until a method reaches about 920 locals, calls to parts are ordered from hottest to coldest.
-  Inlined parts eliminate call overhead and transfer-frame traffic, at the cost of a slightly slower first JIT compile:
-  PCRE2's `match` (2.5x the limits) runs in 0.62–0.95x the time on x64 and 0.84–0.97x on an Apple M4, with first-call
-  time rising from 0.06 s to 0.12 s. Recursive functions (direct or mutual, detected by `ModuleCompiler.IsRecursive`;
-  indirect recursion through function pointers is not detected) use fewer, larger parts and re-inline none of them
-  (`MethodCostOfRecursive`): they are entered frequently, so every call would pay the prologue/register cost and stack
-  frame of all inlined parts—in two functions with 37 and 104 re-inlined parts, each recursion frame grew from 500 to
-  2,700 bytes, cutting a parser's maximum stack depth to one fifth. On the Apple M4, QuickJS calls took 1.10–1.13x as
-  long with re-inlining (about 0.06 of that is layout noise: adding dead stores at the start of `JS_CallInternal` yields
-  0.94–1.03x regardless of splitting).
+  (`MethodLimits.InlinedParts`), but within the limit for helpers, where inlining itself stops—are marked
+  `AggressiveInlining`, and the remaining parts `NoInlining`. Parts with more than 32 locals or parameters are never
+  marked, because the JIT does not inline them ([Inlining](#inlining)). Because the JIT inlines in code order until a
+  method reaches about 920 locals, calls to parts are ordered from hottest to coldest. Inlined parts eliminate call
+  overhead and transfer-frame traffic, at the cost of a slightly slower first JIT compile: PCRE2's `match` (2.5x the
+  limits) runs in 0.62–0.95x the time on x64 and 0.84–0.97x on an Apple M4, with first-call time rising from 0.06 s to
+  0.12 s. Recursive functions (direct or mutual, detected by `ModuleCompiler.IsRecursive`; indirect recursion through
+  function pointers is not detected) use fewer, larger parts and re-inline none of them (`MethodCostOfRecursive`): they
+  are entered frequently, so every call would pay the prologue/register cost and stack frame of all inlined parts—in two
+  functions with 37 and 104 re-inlined parts, each recursion frame grew from 500 to 2,700 bytes, cutting a parser's
+  maximum stack depth to one fifth. On the Apple M4, QuickJS calls took 1.10–1.13x as long with re-inlining (about 0.06
+  of that is layout noise: adding dead stores at the start of `JS_CallInternal` yields 0.94–1.03x regardless of
+  splitting). Even so, recursion through a part takes more stack, for a second frame at each level: a function with 400
+  vector helpers reached a depth of 510,000 to 820,000 instead of 980,000, and in `isolated` mode 176,000 instead of
+  930,000.
 
 Dynamic stack frames (VLAs, `alloca`) split normally in linear-memory programs, where parts can update the program's
 stack pointer. In host-addressed mode, the memory of dynamic-size locals belongs to the allocating method and ends with
@@ -1025,15 +1048,19 @@ native instructions on Arm64, dropping to 1.7x with splitting and
 [what is done for an interpreter's loop](#from-one-instruction-of-an-interpreter-to-the-next).
 
 Functions that [call `setjmp`](compiler-memory-and-calls.md#going-back-to-a-place-setjmp-and-longjmp) are never split,
-nor are any functions in an assembly for Rulidot's host (which declares its functions whole).
+nor are linear-memory functions that set `__stack_pointer` themselves (split, they would have a frame and restore the
+pointer on return), nor any functions in an assembly for Rulidot's host (which declares its functions whole).
 
 C-callable [machine code](aarch64.md#machine-code-for-aarch64-rilicaaarch64) functions split normally: the root method
 saves and restores the machine stack pointer while parts continue using it. Functions called only by machine code are
 not split in linear-memory programs because they have no transfer frame.
 
-These limits apply only to runtime JIT compilation; AOT compilers (Native AOT, crossgen2) ignore them. Assemblies
-compiled solely ahead of time benefit from `--whole-functions`: SQLite's paths run in 0.93 of their time
-([Compiled ahead](../programs-benchmark.md#compiled-ahead-native-aot)).
+The limits at which the JIT stops optimizing apply only at run time; AOT compilers (Native AOT, crossgen2) ignore them.
+Assemblies compiled solely ahead of time therefore benefit from `--whole-functions`: SQLite's paths run in 0.93 of their
+time ([Compiled ahead](../programs-benchmark.md#compiled-ahead-native-aot)). The limit for helpers also applies there,
+because AOT compilers stop inlining in the same way, but `--whole-functions` disables splitting for both. For
+cryptography this costs more than it gains: with Native AOT on x64, Ed25519 signs in 0.90 and verifies in 0.92 of the
+time without `--whole-functions`, while Opus takes as long with it as without it.
 
 ## The JIT's tiers
 
