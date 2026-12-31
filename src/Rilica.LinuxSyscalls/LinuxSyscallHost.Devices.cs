@@ -14,7 +14,7 @@ internal sealed record Device(string Name, uint Major, uint Minor)
         Terminal = new("tty", 5, 0);
 }
 
-// The devices that the host provides where the operating system has none (Windows): /dev/zero, /dev/full, /dev/random and /dev/urandom.
+// The devices that the host provides where the operating system has none (Windows): /dev/null, /dev/zero, /dev/full, /dev/random and /dev/urandom.
 public sealed partial class LinuxSyscallHost
 {
     /// <summary>What <c>stat</c> says of a device: anybody may read and write it.</summary>
@@ -26,7 +26,7 @@ public sealed partial class LinuxSyscallHost
     }
 
     /// <summary>
-    /// An open device whose bytes the host makes: zeros, or random ones. It answers as Linux's does: it is always at place 0, and what is
+    /// An open device whose bytes the host makes: none, zeros, or random ones. It answers as Linux's does: it is always at place 0, and what is
     /// done with the contents of a file is refused.
     /// </summary>
     private sealed class DeviceFile(LinuxSyscallHost host, Device device, FileAccess access, long flags) : FileDescriptor(access)
@@ -45,19 +45,21 @@ public sealed partial class LinuxSyscallHost
 
         public override unsafe long Read(ReadOnlySpan<HostKernel.Buffer> buffers)
         {
+            if (device == Device.Null)
+            {
+                return 0;
+            }
+
             foreach (var buffer in buffers)
             {
                 var bytes = new Span<byte>(buffer.Start, (int)buffer.Length);
-                if (!IsRandom)
+                if (IsRandom)
+                {
+                    host.FillWithRandom(bytes);
+                }
+                else
                 {
                     bytes.Clear();
-                    continue;
-                }
-
-                // (as for getrandom: two threads do not ask the application's source at the same time)
-                lock (host._lock)
-                {
-                    host.Random(bytes);
                 }
             }
 
