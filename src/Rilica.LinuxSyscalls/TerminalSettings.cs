@@ -44,6 +44,24 @@ internal struct TerminalSettings
     /// <summary>The character that does something, or 0 where none does.</summary>
     public readonly byte this[Key key] => _characters[(int)key];
 
+    /// <summary>Whether the characters that correct a line or end it are those of <see cref="OfConsole"/>.</summary>
+    public readonly bool HasUsualLineKeys
+    {
+        get
+        {
+            var usual = OfConsole;
+            foreach (var key in (ReadOnlySpan<Key>)[Key.Erase, Key.Kill, Key.End, Key.EndOfLine, Key.Reprint, Key.EraseWord, Key.TakeNext, Key.OtherEndOfLine])
+            {
+                if (this[key] != usual[key])
+                {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+    }
+
     /// <summary>How many bytes a read waits for that is given no lines (<c>VMIN</c>), and how long, in tenths of a second (<c>VTIME</c>).</summary>
     public readonly byte Minimum => _characters[6];
 

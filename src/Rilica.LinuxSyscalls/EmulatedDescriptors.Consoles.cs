@@ -8,7 +8,7 @@ namespace Rilica.LinuxSyscalls;
 // pressed, as is all of Windows' that nobody tells of.
 internal sealed unsafe partial class EmulatedDescriptors
 {
-    public override HostDescriptor OpenConsole() => new ConsoleFile(this, Console!.Value.Terminal);
+    public override HostDescriptor OpenConsole(int accessMode) => new ConsoleFile(this, Console!.Value.Terminal, accessMode);
 
     public override HostDescriptor FindConsole(int number)
     {
@@ -19,12 +19,13 @@ internal sealed unsafe partial class EmulatedDescriptors
     }
 
     /// <summary>A console as a program has it open.</summary>
-    private sealed class ConsoleFile(EmulatedDescriptors owner, ConsoleTerminal console) : OpenFile(owner, SystemKind.Terminal)
+    private sealed class ConsoleFile(EmulatedDescriptors owner, ConsoleTerminal console, int accessMode) : OpenFile(owner, SystemKind.Terminal)
     {
-        private const int LargestRead = 1 << 16;
+        private const int LargestRead = 1 << 16, OnlyReads = 0, OnlyWrites = 1;
 
         private readonly ConsoleStream _output = console.OpenOutput();
 
+        protected override int AccessMode => accessMode;
         public override bool TellsWhenAsked => true;
         public override bool IsUsedHereAlone => false;
 
@@ -32,6 +33,11 @@ internal sealed unsafe partial class EmulatedDescriptors
 
         public override long Write(ReadOnlySpan<HostKernel.Buffer> buffers)
         {
+            if (accessMode == OnlyReads)
+            {
+                return -(long)LinuxErrno.BadDescriptor;
+            }
+
             lock (_output)
             {
                 foreach (var buffer in buffers)
@@ -45,10 +51,11 @@ internal sealed unsafe partial class EmulatedDescriptors
 
         // ---- Reading ----
 
-        public override long Read(ReadOnlySpan<HostKernel.Buffer> buffers) => Read(buffers, static (file, to) => file.Read(to))!.Value;
+        public override long Read(ReadOnlySpan<HostKernel.Buffer> buffers) =>
+            accessMode == OnlyWrites ? -(long)LinuxErrno.BadDescriptor : Read(buffers, static (file, to) => file.Read(to))!.Value;
 
         public override long? ReadLine(ReadOnlySpan<HostKernel.Buffer> buffers) =>
-            IsNonBlocking ? null : Read(buffers, static (file, to) => file.Console.ReadLine(to));
+            IsNonBlocking || accessMode == OnlyWrites ? null : Read(buffers, static (file, to) => file.Console.ReadLine(to));
 
         private ConsoleTerminal Console => console;
 
@@ -122,7 +129,11 @@ internal sealed unsafe partial class EmulatedDescriptors
             }
         }
 
-        private LinuxErrno WaitFor(int count, TimeSpan? time) => Owner.WaitFor(this, HostKernel.PollInput, time, () => console.Has(count));
+        /// <remarks>
+        /// This asks for what a console always has, and looks for the bytes itself: that it can be read is said of <c>VMIN</c> of them, and
+        /// a read may be for fewer.
+        /// </remarks>
+        private LinuxErrno WaitFor(int count, TimeSpan? time) => Owner.WaitFor(this, HostKernel.PollOutput, time, () => console.Has(count));
 
         // ---- Settings ----
 

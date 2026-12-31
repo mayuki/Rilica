@@ -97,6 +97,11 @@ public sealed partial class ExecutableTests
                 write(tty, "[four]", 6), fprintf(found, "%d %d ", has(tty, -1), has(0, 0)), take(2);
                 fprintf(found, "%d %d ", has(tty, 0), isatty(tty)), show(tty);
 
+                /* A read for fewer bytes than the settings have one wait for */
+                char one = 0;
+                now.c_cc[VMIN] = 5, tcsetattr(tty, TCSANOW, &now);
+                write(1, "[five]", 6), fprintf(found, "%d ", (int)read(0, &one, 1)), fprintf(found, "%c\n", one);
+
                 /* A line feed only goes down, or to the beginning */
                 write(1, "\r\nab\ncd", 7);
                 tcsetattr(tty, TCSADRAIN, &before);
@@ -108,7 +113,7 @@ public sealed partial class ExecutableTests
         if (OperatingSystem.IsWindows())
         {
             using var console = new PseudoConsole();
-            var (found, shown) = RunInConsole(console, "", ("[one]", "a"), ("[two]", "\r\u007f\u0003\u001a\u0004\u001b[A"), ("[three]", "é😀\u001bx"), ("[four]", "q"));
+            var (found, shown) = RunInConsole(console, "", ("[one]", "a"), ("[two]", "\r\u007f\u0003\u001a\u0004\u001b[A"), ("[three]", "é😀\u001bx"), ("[four]", "q"), ("[five]", "s"));
             Assert.Equal(
                 """
                 0 1 1 1 1
@@ -119,6 +124,7 @@ public sealed partial class ExecutableTests
                 8:<c3><a9><f0><9f><98><80><1b>x
                 1 1 1:q
                 0 1 0 0 0 0 0
+                1 s
                 0 1 1 1 1
                 0
                 """, found);
@@ -138,6 +144,15 @@ public sealed partial class ExecutableTests
                 write(1, "[two]", 5), take(0), take(0);
                 write(1, "[three]", 7), take(0);
                 write(1, "[four]", 6), fprintf(found, "%d ", has(0, -1)), take(0);
+
+                /* Other keys to correct and end a line, which the console itself does not know */
+                tcgetattr(0, &before);
+                now = before;
+                now.c_cc[VEOF] = '!', now.c_cc[VERASE] = '#';
+                tcsetattr(0, TCSANOW, &now);
+                write(1, "[keys]", 6), take(0);
+                tcsetattr(0, TCSANOW, &before);
+
                 handle(SIGINT);
                 write(1, "[five]", 6), take(0), take(0);
                 write(1, "[six]", 5), take(0);
@@ -161,7 +176,7 @@ public sealed partial class ExecutableTests
             using var console = new PseudoConsole();
             var (found, shown) = RunInConsole(
                 console, "",
-                ("[one]", "ab\u007f\u001b[Dcé\r"), ("[two]", "ab\u0004"), ("b", "\u0004"), ("[three]", "\u001a\r"), ("[four]", "lin\u007fke\r"),
+                ("[one]", "ab\u007f\u001b[Dcé\r"), ("[two]", "ab\u0004"), ("b", "\u0004"), ("[three]", "\u001a\r"), ("[four]", "lin\u007fke\r"), ("[keys]", "ab#c!"),
                 ("[five]", "ab\u0004"), ("b", "\u0004"), ("[six]", "あx\u007f\u007fend\r"), ("[seven]", "secrex\u007ft\r"), ("[eight]", "gone"), ("gone", "\u0003"),
                 ("[nine]", "last\r"));
             Assert.Equal(
@@ -171,6 +186,7 @@ public sealed partial class ExecutableTests
                 0:
                 0:
                 1 5:like<a>
+                2:ac
                 2:ab
                 0:
                 4:end<a>
@@ -220,6 +236,11 @@ public sealed partial class ExecutableTests
                 struct stat status;
                 fprintf(found, "%d %d %d\n", isatty(0), isatty(1), isatty(tty));
                 fprintf(found, "%d ", stat("/dev/tty", &status)), fprintf(found, "%d\n", S_ISCHR(status.st_mode));
+
+                /* It is open for what the program has asked for */
+                int reads = open("/dev/tty", O_RDONLY), writes = open("/dev/tty", O_WRONLY);
+                fprintf(found, "%d %d %d ", fcntl(reads, F_GETFL) & O_ACCMODE, fcntl(writes, F_GETFL) & O_ACCMODE, fcntl(tty, F_GETFL) & O_ACCMODE);
+                fprintf(found, "%d %d ", (int)write(writes, "all", 3), (int)write(reads, "none", 4)), fprintf(found, "%d ", errno), take(writes);
                 take(0), take(0);
                 raw(tty), write(tty, "[one]", 5), take(tty);
 
@@ -232,7 +253,7 @@ public sealed partial class ExecutableTests
         {
             using var console = new PseudoConsole();
             int code = console.Run($"cmd /c \"echo piped| \"{Dotnet}\" program.dll\"", _directory, ("[one]", "a"), ("[two]", "b"));
-            Assert.Equal("0 1 1\n0 1\n7:piped<d><a>\n0:\n1:a\n1:b\n0", $"{File.ReadAllText(At("found.txt")).ReplaceLineEndings("\n")}{code}");
+            Assert.Equal("0 1 1\n0 1\n0 1 2 3 -1 9 -9:\n7:piped<d><a>\n0:\n1:a\n1:b\n0", $"{File.ReadAllText(At("found.txt")).ReplaceLineEndings("\n")}{code}");
         }
     }
 

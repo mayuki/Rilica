@@ -118,7 +118,7 @@ public sealed partial class LinuxSyscallHost
     }
 
     /// <summary>Opens the console that the process is in, whatever its standard streams are (<c>/dev/tty</c>).</summary>
-    private long OpenConsole(bool nonBlocking, out Descriptor? opened)
+    private long OpenConsole(int accessMode, bool nonBlocking, out Descriptor? opened)
     {
         opened = null;
         if (SystemDescriptors.Console is null && ConsoleTerminal.OfProcess is { } terminal)
@@ -131,7 +131,7 @@ public sealed partial class LinuxSyscallHost
             return Error(LinuxErrno.NoDeviceOrAddress);
         }
 
-        var console = SystemDescriptors.OpenConsole();
+        var console = SystemDescriptors.OpenConsole(accessMode);
         console.SetNonBlocking(nonBlocking);
         opened = new SystemDescriptor(console);
         return 0;

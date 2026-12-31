@@ -231,6 +231,41 @@ public sealed class ConsoleTerminalTests
         Assert.Equal("a\n", ReadLine());
     }
 
+    [Theory]
+    [InlineData((int)TerminalSettings.Key.Erase, "abc!!d\r", "ad\n")]
+    [InlineData((int)TerminalSettings.Key.Kill, "ab!c\r", "c\n")]
+    [InlineData((int)TerminalSettings.Key.End, "ab!!", "ab|")]
+    [InlineData((int)TerminalSettings.Key.EndOfLine, "ab!c\r", "ab!|c\n")]
+    [InlineData((int)TerminalSettings.Key.EraseWord, "a b!c\r", "a c\n")]
+    [InlineData((int)TerminalSettings.Key.TakeNext, "a!\u007f\r", "a\u007f\n")]
+    public void TheConsoleReadsNoLineWithOtherKeysThanItsOwn(int number, string typed, string read)
+    {
+        var key = (TerminalSettings.Key)number;
+        var before = _terminal.Settings;
+        var settings = before;
+        Set(ref settings, key, '!');
+        _terminal.Change(in settings, drops: false);
+        Assert.Null(ReadLine());
+        _console.Type(typed);
+        Assert.Equal(read, ReadAll());
+
+        // (nor where there is no such key)
+        Set(ref settings, key, '\0');
+        _terminal.Change(in settings, drops: false);
+        _console.LinesOfItsOwn.Enqueue("a\r\n");
+        Assert.Equal(before[key] == 0 ? "a\n" : null, ReadLine());
+
+        _terminal.Change(in before, drops: false);
+        _console.LinesOfItsOwn.Enqueue("a\r\n");
+        Assert.Equal("a\n", ReadLine());
+
+        static void Set(ref TerminalSettings settings, TerminalSettings.Key key, char character)
+        {
+            const int Characters = 17;
+            MemoryMarshal.AsBytes(new Span<TerminalSettings>(ref settings))[Characters + (int)key] = (byte)character;
+        }
+    }
+
     [Fact]
     public void ControlCEndsTheReadOfTheConsole()
     {
@@ -324,6 +359,47 @@ public sealed class ConsoleTerminalTests
         // (a thread that is still there changes nothing any more)
         _terminal.Change(in raw, drops: false);
         Assert.Equal((FakeConsole.AtFirst | 0x400, 1u), (_console.InputMode, _console.OutputMode));
+    }
+
+    /// <summary>Escape sequences and settings change the same mode, one after the other, and are put back so as well.</summary>
+    [Theory]
+    [InlineData(3u, true, true)]
+    [InlineData(3u, true, false)]
+    [InlineData(3u, false, true)]
+    [InlineData(3u, false, false)]
+    [InlineData(1u, true, true)]
+    [InlineData(7u, true, true)]
+    [InlineData(0xfu, true, true)]
+    [InlineData(0xfu, false, false)]
+    public void TheConsoleIsPutBackWithWhatElseChangesIt(uint mode, bool beginsWithEscapes, bool endsWithEscapes)
+    {
+        _console.OutputMode = mode;
+        var escapes = new ConsoleEscapes(_ => _console.OutputMode, (_, changed) => _console.SetOutputMode(changed));
+        var before = _terminal.Settings;
+        var raw = before;
+        raw.Output = 0;
+        if (beginsWithEscapes)
+        {
+            escapes.Prepare(1, "\u001b[m");
+        }
+
+        _terminal.Change(in raw, drops: false);
+        Assert.Equal(0xfu, _console.OutputMode | 2);
+        escapes.Prepare(1, "\u001b[m");
+        before.Output = TerminalSettings.Processes | TerminalSettings.LineFeedReturns;
+        _terminal.Change(in before, drops: false);
+        Assert.Equal(7u, _console.OutputMode | 2);
+        if (mode != 0xf)
+        {
+            _terminal.Change(in raw, drops: false);
+        }
+
+        foreach (bool isOfEscapes in new[] { endsWithEscapes, !endsWithEscapes })
+        {
+            (isOfEscapes ? (Action)escapes.PutBack : _terminal.PutBack)();
+        }
+
+        Assert.Equal(mode, _console.OutputMode);
     }
 
     [Fact]
@@ -439,6 +515,11 @@ public sealed class ConsoleTerminalTests
                 type('3'), printf(" %d", has(-1)), ioctl(0, FIONREAD, &count), printf(" %d", count), take(2);
                 printf(" %d", has(0)), type('4'), take(10);
 
+                /* Fewer than that, if the read is for no more */
+                type('6'), take(1);
+                type('7'), take(2);
+                type('4'), take(2), printf(" %d", has(0)), take(1);
+
                 /* What there is, if anything */
                 set(TCSANOW, 0, 0);
                 take(10), type('5'), has(-1), take(10);
@@ -469,6 +550,10 @@ public sealed class ConsoleTerminalTests
             1 2<13><127>
             2 03 1 3 2bc
             4 0 4defg
+            6 1i
+            7 2jk
+            4 2ef
+             0 1g
              0
             5 1h
              0

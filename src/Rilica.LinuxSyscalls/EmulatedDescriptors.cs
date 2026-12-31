@@ -26,7 +26,7 @@ internal sealed unsafe partial class EmulatedDescriptors(SystemSockets? sockets,
     /// <summary>What descriptors are of: all that are of the same (<c>dup</c>) are one object.</summary>
     private abstract class OpenFile(EmulatedDescriptors owner, SystemKind kind) : HostDescriptor(kind)
     {
-        private const int ReadWrite = 2;
+        public const int ReadWrite = 2;
 
         private static long s_lastNumber;
 
@@ -259,7 +259,7 @@ internal sealed unsafe partial class EmulatedDescriptors(SystemSockets? sockets,
     /// <summary>The object of a descriptor, or of a standard stream of the process's.</summary>
     private OpenFile FileOf(HostDescriptor? descriptor, int standard) =>
         descriptor as OpenFile ?? (_standardStreams[standard] ??= Console is var (terminal, streams) && (streams >> standard & 1) != 0
-            ? new ConsoleFile(this, terminal) : new StandardStream(this, standard));
+            ? new ConsoleFile(this, terminal, OpenFile.ReadWrite) : new StandardStream(this, standard));
 
     // ---- What a program makes ----
 

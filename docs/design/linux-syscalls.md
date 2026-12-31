@@ -705,17 +705,22 @@ This list describes Linux and macOS:
 ### The Windows console
 
 The host makes a console behave like a Linux terminal (`ConsoleTerminal.cs`). It sets the console's own modes where they
-match a setting: Ctrl+C as a signal (`ISIG`), escape sequences for arrow and function keys, and line feeds that return to
-the first column (`ONLCR`). It does the rest itself, as the Linux kernel does between the keyboard and a program
+match a setting: Ctrl+C as a signal (`ISIG`), escape sequences for arrow and function keys, and line feeds that return
+to the first column (`ONLCR`). It does the rest itself, as the Linux kernel does between the keyboard and a program
 (`TerminalInput.cs`): lines, echo, editing keys, and the number of bytes or the time that a read waits for (`VMIN`,
 `VTIME`). `less`, nano, and vim show the same screens as native builds on Linux, including after a resize.
 
 - **Who edits a line.** With default settings, the console reads and edits the line itself (`ReadConsoleW`), because it
   offers more than Linux does (cursor keys, history). Only Ctrl+C can interrupt such a read, and it does not show
-  whether a line is ready. If the program has a signal handler, uses `O_NONBLOCK`, or has changed how lines work, the
-  host therefore edits the line, with the keys that Linux has (Backspace, Ctrl+U, Ctrl+W, Ctrl+V, Ctrl+R). It also does
-  so for a line that is typed while the program waits in `poll`. Both ways end the input at Ctrl+D, as on Linux, and at
-  Ctrl+Z at the start of a line followed by Enter, as usual on Windows.
+  whether a line is ready. If the program has a signal handler, uses `O_NONBLOCK`, or has changed how lines work or
+  which keys edit or end them (`VERASE`, `VEOF`), the host therefore edits the line, with the keys that the settings
+  name (by default those of Linux: Backspace, Ctrl+U, Ctrl+W, Ctrl+V, Ctrl+R). It also does so for a line that is typed
+  while the program waits in `poll`. By default, both ways end the input at Ctrl+D, as on Linux, and at Ctrl+Z at the
+  start of a line followed by Enter, as usual on Windows. In a line that the console edits, Ctrl+U and Ctrl+W type a
+  character.
+- **When keys take effect.** The console keeps typed keys until the program reads or polls. Only then does the host echo
+  and edit them, with the settings of that moment, whereas Linux does so as they are typed. For example, a Backspace
+  that was typed before a program switched to raw mode reaches that program as a character.
 - **Modes are restored at the end.** All programs in a console window share its modes. If another program changes them,
   `tcgetattr` reports it, and modes that a program leaves changed also affect the shell and later programs. A standalone
   executable therefore restores them when it ends, at the same times as for [escape
@@ -729,8 +734,10 @@ the first column (`ONLCR`). It does the rest itself, as the Linux kernel does be
 - **No job control.** The program is always in the foreground: `tcgetpgrp` and `tcgetsid` return its own process ID, and
   so do `getpgid` and `getsid` for itself. Ctrl+Z does not stop the program, and Ctrl+\\ does not send `SIGQUIT`
   (Ctrl+Break does), so `VSUSP` and `VQUIT` are unset and have no effect.
-- **Limits.** Only Ctrl+C can be the interrupt key. `tcflow` succeeds but does not pause output, and no keys are set for
-  that (`VSTOP`, `VSTART`). `openpty` is not available.
+- **Limits.** Only Ctrl+C can be the interrupt key, and Ctrl+V before it does not make it a character. Of the input and
+  output flags, only `ICRNL`, `INLCR`, `IGNCR`, `OPOST`, and `ONLCR` have an effect. `tcflow` succeeds but does not
+  pause output, and no keys are set for that (`VSTOP`, `VSTART`). A line may be longer than the 4,095 bytes that Linux
+  allows. `openpty` is not available.
 - **Hosted programs and libraries** use the application's console if they have one of the process's standard streams
   (hosted programs have `stdout` and `stderr` by default) or open `/dev/tty`. They change its modes in the same way, but
   nothing restores these at their end.
@@ -1014,6 +1021,8 @@ Differences from native behavior:
   would have merged the two signals into one.
 - **`SIGCHLD` sent by another process** via `kill` is dropped once the program has started any children, because it
   reports nothing about them. `SA_NOCLDWAIT` has no effect; the program must reap its children.
+- **Characters typed before Ctrl+C** in a Windows console remain in the input if the program was not reading or polling
+  at that time ([when keys take effect](#the-windows-console)). Linux discards them.
 - **Signals in quick succession may coalesce.** Linux also coalesces `SIGCHLD`, so programs reap in a loop (`waitpid`
   with `WNOHANG`). State changes of a child that has since exited (stopped, continued) may go unreported.
 - **Signals within a millisecond of each other may be reordered**, because .NET reports each on a separate thread. A

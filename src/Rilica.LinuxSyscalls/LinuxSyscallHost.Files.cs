@@ -936,7 +936,7 @@ public sealed partial class LinuxSyscallHost
 
             if (HasDrives && WindowsPaths.IsTerminal(hostPath))
             {
-                return OpenConsole((flags & OpenNonBlocking) != 0, out opened);
+                return OpenConsole((int)(flags & OpenAccessMode), (flags & OpenNonBlocking) != 0, out opened);
             }
 
             // (it is neither made nor emptied)

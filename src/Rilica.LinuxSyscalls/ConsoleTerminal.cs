@@ -29,7 +29,7 @@ internal sealed class ConsoleTerminal
     private const uint HasSignals = 1, GivesLines = 2, Echoes = 4, GivesSequences = 0x200, UsedOfInput = HasSignals | GivesLines | Echoes | GivesSequences;
 
     // Of its output: ENABLE_PROCESSED_OUTPUT, ENABLE_VIRTUAL_TERMINAL_PROCESSING and DISABLE_NEWLINE_AUTO_RETURN
-    private const uint TakesControls = 1, TakesSequences = 4, OnlyGoesDown = 8, UsedOfOutput = TakesControls | TakesSequences | OnlyGoesDown;
+    private const uint TakesControls = 1, TakesSequences = 4, OnlyGoesDown = 8;
 
     private const char Interrupts = '\u0003';
 
@@ -42,8 +42,14 @@ internal sealed class ConsoleTerminal
     /// <summary>What the settings have made of the console's input, or null as long as nobody has asked.</summary>
     private uint? _inputMode;
 
-    /// <summary>The console's modes before the program changed them, if it did.</summary>
-    private (uint Input, uint Output)? _before;
+    /// <summary>The mode of the console's input before the program changed it, if it did.</summary>
+    private uint? _inputBefore;
+
+    /// <summary>
+    /// What was changed here of the mode of its output, and how that was before. The rest is for others to put back, who may have changed
+    /// it earlier: that the console takes sequences is so from the first one on that the program writes (<see cref="ConsoleEscapes"/>).
+    /// </summary>
+    private (uint Changed, uint Before) _output;
 
     /// <summary>Whether a thread has the console read a line, and the keys are for that.</summary>
     private bool _isReadingLine;
@@ -142,7 +148,7 @@ internal sealed class ConsoleTerminal
             if (!_isOver)
             {
                 uint input = _console.InputMode, output = _console.OutputMode;
-                _before ??= (input, output);
+                _inputBefore ??= input;
                 uint wanted = (input & ~UsedOfInput) | InputModeOf(in settings);
                 if (!_console.SetInputMode(wanted))
                 {
@@ -156,7 +162,12 @@ internal sealed class ConsoleTerminal
                 if (returns != ((output & OnlyGoesDown) == 0))
                 {
                     // (it goes only down where it takes sequences)
-                    _console.SetOutputMode(returns ? output & ~OnlyGoesDown : output | TakesControls | TakesSequences | OnlyGoesDown);
+                    uint made = returns ? output & ~OnlyGoesDown : output | TakesControls | TakesSequences | OnlyGoesDown;
+                    if (_console.SetOutputMode(made))
+                    {
+                        uint first = (output ^ made) & ~_output.Changed;
+                        _output = (_output.Changed | first, _output.Before | (output & first));
+                    }
                 }
             }
 
@@ -171,7 +182,7 @@ internal sealed class ConsoleTerminal
     {
         uint signals = (settings.Local & TerminalSettings.Signals) != 0 && settings[TerminalSettings.Key.Interrupt] == Interrupts ? HasSignals : 0;
         return signals | ((settings.Local & TerminalSettings.Lines) == 0 ? GivesSequences
-            : GivesLines | ((settings.Local & TerminalSettings.Echo) != 0 ? Echoes : 0) | (_before!.Value.Input & GivesSequences));
+            : GivesLines | ((settings.Local & TerminalSettings.Echo) != 0 ? Echoes : 0) | (_inputBefore!.Value & GivesSequences));
     }
 
     /// <summary>Has the settings say what the console does, if that is not what they have made of it.</summary>
@@ -204,11 +215,16 @@ internal sealed class ConsoleTerminal
         lock (_lock)
         {
             _isOver = true;
-            if (_before is var (input, output))
+            if (_inputBefore is { } input)
             {
                 _console.SetInputMode((_console.InputMode & ~UsedOfInput) | (input & UsedOfInput));
-                _console.SetOutputMode((_console.OutputMode & ~UsedOfOutput) | (output & UsedOfOutput));
-                _before = null;
+                _inputBefore = null;
+            }
+
+            if (_output is ( > 0, _))
+            {
+                _console.SetOutputMode((_console.OutputMode & ~_output.Changed) | _output.Before);
+                _output = default;
             }
         }
     }
@@ -280,7 +296,7 @@ internal sealed class ConsoleTerminal
             }
 
             _isReadingLine = true;
-            ends = _input.Settings[TerminalSettings.Key.End] is > 0 and < 32 and var end ? 1u << end : 0;
+            ends = 1u << _input.Settings[TerminalSettings.Key.End];
         }
 
         var line = new List<char>();
@@ -327,13 +343,12 @@ internal sealed class ConsoleTerminal
         bool IsEnd(char character) => character < 32 && (ends >> character & 1) != 0;
     }
 
-    /// <summary>Whether the console itself gives lines as the settings want them.</summary>
+    /// <summary>Whether the console itself gives lines as the settings want them: it has keys of its own to correct a line, whatever the program sets.</summary>
     private static bool IsOfTheConsole(in TerminalSettings settings)
     {
         const uint Local = TerminalSettings.Signals | TerminalSettings.Lines | TerminalSettings.Echo;
         const uint Input = TerminalSettings.ReturnIsLineFeed | TerminalSettings.NoReturn | TerminalSettings.LineFeedIsReturn;
-        return (settings.Local & Local) == Local && (settings.Input & Input) == TerminalSettings.ReturnIsLineFeed
-            && settings[TerminalSettings.Key.EndOfLine] == 0 && settings[TerminalSettings.Key.OtherEndOfLine] == 0;
+        return (settings.Local & Local) == Local && (settings.Input & Input) == TerminalSettings.ReturnIsLineFeed && settings.HasUsualLineKeys;
     }
 
     /// <summary>Forgets what was typed and not read (<c>tcflush</c>).</summary>

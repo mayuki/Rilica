@@ -165,7 +165,7 @@ internal abstract class HostDescriptors : IDisposable
     public (ConsoleTerminal Terminal, int Streams)? Console { get; set; }
 
     /// <summary>What the program has of the console that it has opened by a path (<c>/dev/tty</c>).</summary>
-    public virtual HostDescriptor OpenConsole() => throw new UnreachableException();
+    public virtual HostDescriptor OpenConsole(int accessMode) => throw new UnreachableException();
 
     /// <summary>The same of a standard stream, which is there for as long as this is.</summary>
     public virtual HostDescriptor FindConsole(int number) => throw new UnreachableException();
