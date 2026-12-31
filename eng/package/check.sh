@@ -197,8 +197,8 @@ unsafe
     }
 }
 END
-output="$(dotnet run --project caller | text)"
-[ "$output" = abab ] || fail "the library gave: $output"
+dotnet build caller -o called
+expect 0 abab dotnet called/caller.dll
 
 "$rilica" compile program.o "$sysroot/lib/crt1.o" "$sysroot/lib/libc.a" --executable -o compiled.dll
 expect 7 "it has 2 arguments" dotnet compiled.dll it

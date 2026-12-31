@@ -52,10 +52,12 @@ git -C "$root" merge-base --is-ancestor "$commit" FETCH_HEAD || fail "the commit
 parts="$(unzip -p "$tool" '*/DotnetToolSettings.xml' | sed -n 's/.*<RuntimeIdentifierPackage [^>]*Id="\([^"]*\)".*/\1/p')"
 [ -n "$parts" ] || fail "$tool names no package of a system"
 for name in $parts; do
-    [ -f "$packages/$name.$version.nupkg" ] || fail "$tool names $name, and there is no $packages/$name.$version.nupkg"
+    package="$packages/$name.$version.nupkg"
+    [ -f "$package" ] || fail "$tool names $name, and there is no $package"
+    [ "$(unzip -p "$package" "$name.nuspec" | commit_of)" = "$commit" ] || fail "$package is not of the commit $commit, as $tool is"
 done
 
-content="$(curl --fail --silent --show-error --retry 3 "$source" |
+content="$(curl --fail --silent --show-error --retry 3 --max-time 60 "$source" |
     jq -r '[.resources[] | select(."@type" == "PackageBaseAddress/3.0.0")."@id"][0] // empty')"
 [ -n "$content" ] || fail "$source does not say where its packages are"
 
@@ -68,8 +70,8 @@ is_there() {
     id="$(lower "$1")"
     number="$(lower "$version")"
     directory="${content%/}/$id/$number"
-    curl --fail --silent --retry 3 --head --output /dev/null "$directory/$id.$number.nupkg" || return 1
-    manifest="$(curl --fail --silent --retry 3 "$directory/$id.nuspec")" || return 1
+    curl --fail --silent --retry 3 --max-time 60 --head --output /dev/null "$directory/$id.$number.nupkg" || return 1
+    manifest="$(curl --fail --silent --retry 3 --max-time 60 "$directory/$id.nuspec")" || return 1
     published="$(echo "$manifest" | commit_of)"
     [ "$published" = "$commit" ] ||
         fail "$1 $version is published already, made of the commit ${published:-(none)}, and the one here is of $commit: publish another version"

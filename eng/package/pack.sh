@@ -19,12 +19,19 @@ set -eu
 root="$(cd "$(dirname "$0")/../.." && pwd)"
 packages="$root/artifacts/packages"
 project="$root/src/Rilica.Cli/Rilica.Cli.csproj"
+
+# What MSBuild says of the project: property NAME
+property() {
+    value="$(dotnet msbuild "$project" -getProperty:"$1")" || exit 1
+    echo "$value" | tr -d '\r'
+}
+
 sysroot=
 version=
 while [ $# -gt 0 ]; do
     case "$1" in
         --tag)
-            number="$(dotnet msbuild "$project" -getProperty:VersionPrefix | tr -d '\r')"
+            number="$(property VersionPrefix)"
             case "${2:?--tag needs a tag}" in
                 "v$number") ;;
                 *[!0-9A-Za-z.-]* | "v$number-")
@@ -52,7 +59,7 @@ mkdir -p "$packages"
 rm -f "$packages"/Rilica.*.nupkg
 cd "$root"
 
-system="$(dotnet msbuild "$project" -getProperty:NETCoreSdkRuntimeIdentifier | tr -d '\r')"
+system="$(property NETCoreSdkRuntimeIdentifier)"
 if [ -z "$sysroot" ]; then
     # The sysroot has an index of libc.a in it, which the CLI writes. It is not the one of the tests, whose libc++ is of the
     # version of the clang that is there. This one is for all of clang 18 to 22, which take the headers of libc++ 20

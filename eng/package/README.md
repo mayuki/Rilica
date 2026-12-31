@@ -17,7 +17,8 @@ compiles runs on Linux, Windows, and macOS with .NET 10 or later.
 - On Linux, libraries for LLVM: `apt-get install libz3-4 libxml2 libedit2`, or `apt-get install libllvm22` on systems
   without `libxml2.so.2`, such as Ubuntu 26.04
 
-The commands that build existing projects (`rilica cc`, `make`, and `env`) need Linux, for example in WSL.
+The commands that build existing projects (`rilica cc`, `c++`, `make`, `env`, and `strip`) need Linux, for
+example in WSL.
 
 The C library (musl) and the C++ standard library (LLVM's libc++) come with the tool. Rust programs need files from the
 [repository](https://github.com/mayuki/Rilica) as well.
