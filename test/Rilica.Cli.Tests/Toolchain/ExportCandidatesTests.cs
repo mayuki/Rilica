@@ -90,6 +90,44 @@ public sealed class ExportCandidatesTests : IDisposable
     }
 
     [Fact]
+    public void AreThoseThatTheLinkTakes()
+    {
+        const string hidden = "__attribute__((visibility(\"hidden\"))) ";
+        string first = _commandLine.Archive("libfirst.a", _commandLine.Compile("first.o", hidden + "int foo(void) { return 1; } int bar(void) { return 1; }"));
+        string second = _commandLine.Archive("libsecond.a", _commandLine.Compile("second.o", "int foo(void) { return 2; } int bar(void) { return 2; }"));
+        string[] NamesOf(params string[] files) => [.. Of(files).Names.Select(static candidate => $"{candidate.Name} {candidate.Origin.Split('/', '\\')[^1]}").Order()];
+
+        Assert.Equal(["bar libfirst.a(first.o)"], NamesOf(first, second));
+        Assert.Equal(["bar libsecond.a(second.o)", "foo libsecond.a(second.o)"], NamesOf(second, first));
+
+        // An object goes before every archive, and of two objects a definition that is not weak
+        Assert.Equal(["bar second.o", "foo second.o"], NamesOf(first, "second.o"));
+        Assert.Equal(["bar second.o"], NamesOf(_commandLine.Compile("weak.o", hidden + "__attribute__((weak)) int foo(void) { return 3; } __attribute__((weak)) int bar(void) { return 3; }"), "second.o"));
+        Assert.Equal(["bar second.o"], NamesOf("second.o", "weak.o"));
+
+        _commandLine.Rilica("library", first, second, "--export-pattern", "*", "-o", "Two.dll").Succeeded();
+        _commandLine.Rilica("library", first, second, "--export", "foo", "-o", "Two.dll").Succeeded();
+        Assert.Contains("matches 'foo'", _commandLine.Rilica("library", first, second, "--export-pattern", "foo", "-o", "Two.dll").Error);
+    }
+
+    [Fact]
+    public void HaveNamesOfCSharp()
+    {
+        string input = _commandLine.Compile("names.o", "int dollar(void) __asm__(\"d$x\"); int dollar(void) { return 1; } int part(void) __asm__(\"foo.bar\"); int part(void) { return 2; } int plain(void) { return 3; }");
+        var candidates = Of(input);
+        Assert.Equal(["plain"], candidates.Names.Select(static candidate => candidate.Name));
+        Assert.Equal(2, candidates.LeftOut[ExportCandidates.Unnameable]);
+    }
+
+    [Fact]
+    public void AreForThisTarget()
+    {
+        File.WriteAllBytes(_commandLine.At("other.o"), Clang.Run("int f(void) { return 1; }", "other.c", ["-flto=full"], "x86_64-unknown-linux-gnu"));
+        var result = _commandLine.Rilica("library", "other.o", "--list");
+        Assert.Equal((1, "", "rilica: error: other.o is for x86_64-unknown-linux-gnu: this linker is for aarch64-unknown-linux-musl"), (result.ExitCode, result.Output, result.Error.TrimEnd()));
+    }
+
+    [Fact]
     public void AreListedInTheSameWayHoweverTheLibraryIsLinked()
     {
         string archive = _commandLine.Archive("libtwo.a",

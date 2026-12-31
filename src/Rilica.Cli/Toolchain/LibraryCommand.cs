@@ -123,7 +123,7 @@ internal static class LibraryCommand
             arguments.Output is null ? "no output file (-o NAME.dll)" :
             Path.GetExtension(arguments.Output) != ".dll" || Path.GetFileNameWithoutExtension(arguments.Output).Length == 0
                 ? $"a class library is a file named NAME.dll, and not '{arguments.Output}'" :
-            arguments.Namespace is { } name && !AssemblyNames.IsNamespace(name) ? $"--namespace takes names of C# with dots between them, not '{name}'" :
+            arguments.Namespace is { } name && AssemblyNames.ReadNamespace(name) is null ? $"--namespace takes names of C# with dots between them, not '{name}'" :
             arguments.Malloc is not (null or "host" or "musl") ? "--malloc takes host or musl" :
             !CompileCommand.TryParseDebug(arguments.Debug, out _) ? CompileCommand.DebugValues :
             null;
@@ -170,11 +170,16 @@ internal static class LibraryCommand
         var options = new CompilerOptions
         {
             AssemblyName = assemblyName,
-            Namespace = arguments.Namespace ?? AssemblyNames.NamespaceOf(assemblyName),
+            Namespace = arguments.Namespace is { } name ? AssemblyNames.ReadNamespace(name) : AssemblyNames.NamespaceOf(assemblyName),
             DebugInformation = debug,
         };
         LibraryRequest.Complete(request, options, isStarted: true);
-        logger.LogInformation("This does the same as: {Command}", Shell.Line(CompileLineOf(request, options, output)));
+
+        // Of definitions that may replace each other (weak ones), the first counts
+        logger.LogInformation(
+            "This does the same{Exception}: {Command}",
+            IsOrderOfCompile(request) ? " as" : ", except that it links the archives of --whole-archive before the other files",
+            Shell.Line(CompileLineOf(request, options, output)));
         return CompileCommand.Run(request, options, executable: null, output, logger);
     }
 
@@ -199,10 +204,17 @@ internal static class LibraryCommand
         return names.Count > 0 ? names.Distinct(StringComparer.Ordinal) : throw new ToolchainException("--export-file names no function");
     }
 
+    /// <summary>Whether <c>rilica compile</c> takes the inputs in the order that they have here. It takes whole archives first.</summary>
+    /// <remarks>The place of the start file does not matter: it defines nothing that another file does.</remarks>
+    private static bool IsOrderOfCompile(LinkRequest request) =>
+        !request.Inputs.SkipWhile(static input => IsWholeArchive(input) || Path.GetFileName(input.Path).StartsWith("crt1", StringComparison.Ordinal)).Any(IsWholeArchive);
+
+    private static bool IsWholeArchive(InputSource input) => input is { IsArchive: true, WholeArchive: true };
+
     private static IEnumerable<string> CompileLineOf(LinkRequest request, CompilerOptions options, string output) =>
     [
         "rilica", "compile",
-        .. request.Inputs.SelectMany(static input => input is { IsArchive: true, WholeArchive: true } ? (string[])["--whole-archive", input.Path] : [input.Path]),
+        .. request.Inputs.SelectMany(static input => IsWholeArchive(input) ? (string[])["--whole-archive", input.Path] : [input.Path]),
         .. request.Exports.SelectMany(static name => (string[])["--export", name]),
         .. LibraryRequest.OptionsOf(options),
         .. options.Namespace != options.AssemblyName ? ["--namespace", options.Namespace!] : (string[])[],

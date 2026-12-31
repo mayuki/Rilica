@@ -512,10 +512,15 @@ code. Name at least one function, or use `--list`.
 | `-v, --verbose` | Print progress logs and the equivalent `rilica compile` command. |
 
 - **Listed functions:** `--list` omits functions that are `static`, hidden (`-fvisibility=hidden`), inline, or machine
-  code. `--export` accepts hidden functions, and machine code that the library's C code declares and uses.
+  code, and names that C# cannot write (`foo.bar`). `--export` accepts hidden functions, and machine code that the
+  library's C code declares and uses. For a variable, it makes a method that returns the variable's address.
+- **Functions defined twice:** as in other linkers, the first archive that defines a function supplies it. If it is hidden
+  there, `--list` omits it.
 - **Namespace:** the default is the file name without `.dll` (`My.Lib.dll` → `My.Lib`). If that is not a valid
-  C# namespace, each character other than a letter, a digit, or `_` becomes `_`, and a name that starts with a digit gets
-  a `_` in front (`lua5.4.dll` → `lua5_4`, `7z.dll` → `_7z`).
+  C# namespace, each character that a C# name cannot contain, including `.`, becomes `_`, and a name that starts with a
+  digit gets a `_` in front (`lua5.4.dll` → `lua5_4`, `7z.dll` → `_7z`).
+- **The command that `-v` prints** makes the same assembly, unless it contains `--whole-archive`: `rilica compile` links
+  these archives before all other files, which can select another definition of a weak function.
 
 ### Where the sysroot is found
 
