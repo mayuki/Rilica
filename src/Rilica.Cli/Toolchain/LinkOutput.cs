@@ -1,6 +1,7 @@
 using System.Reflection.Metadata;
 using System.Reflection.PortableExecutable;
 using Microsoft.Extensions.Logging;
+using Rilica.Cli.Toolchain.Types;
 
 namespace Rilica.Cli.Toolchain;
 
@@ -46,6 +47,9 @@ internal abstract class LinkOutput : IDisposable
     /// <summary>The path of what the runtime reads to start the assembly, or null if it is a library.</summary>
     protected abstract string? RuntimeConfiguration { get; }
 
+    /// <summary>The path of the description of the types that the link writes, or null if it writes none.</summary>
+    protected virtual string? WrittenTypes => null;
+
     /// <summary>All files that a link can write beside what the build asks for, and that itself.</summary>
     protected abstract IEnumerable<string> Files { get; }
 
@@ -77,6 +81,11 @@ internal abstract class LinkOutput : IDisposable
 
         if (CopyTo is not null)
         {
+            if (WrittenTypes is not null)
+            {
+                DescriptionFile.CheckRoom(CopyOfTypes, Name);
+            }
+
             var copies = FilesToCopy(hasSymbols: true).Select(static file => FileSystem.PathWithoutLinks(file.To)).ToHashSet(StringComparer.Ordinal);
             if (inputs.FirstOrDefault(input => copies.Contains(FileSystem.PathWithoutLinks(input))) is { } replaced)
             {
@@ -147,6 +156,11 @@ internal abstract class LinkOutput : IDisposable
             throw;
         }
 
+        if (WrittenTypes is null)
+        {
+            RemoveTypes(CopyOfTypes);
+        }
+
         if (copies.Count > 0)
         {
             logger.LogInformation("Copied the assembly to {Path}", CopyTo);
@@ -166,6 +180,18 @@ internal abstract class LinkOutput : IDisposable
         {
             yield return (Symbols, Path.Combine(Path.GetDirectoryName(CopyTo!)!, Path.GetFileName(Symbols)));
         }
+
+        if (WrittenTypes is { } types)
+        {
+            yield return (types, CopyOfTypes);
+        }
+    }
+
+    private string CopyOfTypes => DescriptionFile.PathOf(CopyTo!, Name);
+
+    /// <summary>Removes a description of the types that an earlier link has written.</summary>
+    protected virtual void RemoveTypes(string path)
+    {
     }
 
     public void Dispose() => _temporary?.Delete(recursive: true);

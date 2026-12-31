@@ -1,0 +1,185 @@
+{
+  "schema": 1,
+  "target": "aarch64-unknown-linux-musl",
+  "abi": { "pointer": 8, "long": 8, "charIsSigned": false },
+  "functions": {
+    "numbers": {
+      "returns": "bool",
+      "parameters": [
+        { "name": "plain", "type": "u8", "c": "char" },
+        { "name": "least", "type": "i8", "c": "signed char" },
+        { "name": "byte", "type": "u8", "c": "unsigned char" },
+        { "name": "s", "type": "i16", "c": "short" },
+        { "name": "us", "type": "u16", "c": "unsigned short" },
+        { "name": "i", "type": "i32", "c": "int" },
+        { "name": "u", "type": "u32", "c": "unsigned int" },
+        { "name": "f", "type": "f32", "c": "float" }
+      ]
+    },
+    "wide": {
+      "returns": "f64",
+      "parameters": [
+        { "name": "l", "type": "i64", "c": "long" },
+        { "name": "ul", "type": "u64", "c": "unsigned long" },
+        { "name": "ll", "type": "i64", "c": "long long" },
+        { "name": "ull", "type": "u64", "c": "unsigned long long" },
+        { "name": "size", "type": "u64", "c": "size_t" },
+        { "name": "difference", "type": "i64", "c": "ptrdiff_t" },
+        { "name": "d", "type": "f64", "c": "double" }
+      ]
+    },
+    "with_sizes": {
+      "returns": "i8",
+      "parameters": [
+        { "name": "a", "type": "u8", "c": "uint8_t" },
+        { "name": "b", "type": "i16", "c": "int16_t" },
+        { "name": "c", "type": "u32", "c": "uint32_t" },
+        { "name": "d", "type": "i64", "c": "int64_t" },
+        { "name": "e", "type": "u64", "c": "uintptr_t" },
+        { "name": "f", "type": "u32", "c": "wchar_t" }
+      ]
+    },
+    "names": {
+      "returns": "void*",
+      "parameters": [
+        { "name": "text", "type": "u8*", "c": "Text" },
+        { "name": "bytes", "type": "u8*", "c": "const volatile Bytef *restrict" },
+        { "name": "out", "type": "u8**", "c": "Bytef **" },
+        { "name": "any", "type": "void**", "c": "Any *" }
+      ]
+    },
+    "arrays": {
+      "returns": "void",
+      "parameters": [
+        { "name": "whole", "type": "i32*", "c": "int *" },
+        { "name": "names", "type": "u8**", "c": "const char *const *" },
+        { "name": "rows", "type": "i32[3]*", "c": "int (*)[3]" },
+        { "name": "row", "type": "i32[3]*", "c": "int (*)[3]" },
+        { "name": "callback", "type": "func*", "c": "int (*)(void *)" },
+        { "name": "callbacks", "type": "func**", "c": "void (*const *)(int)" }
+      ]
+    },
+    "unnamed": {
+      "returns": "i32",
+      "parameters": [
+        { "name": "arg1", "type": "i32", "c": "int" },
+        { "name": "arg2", "type": "u8*", "c": "const char *" },
+        { "name": "count", "type": "i32", "c": "int" }
+      ]
+    },
+    "named_twice": {
+      "returns": "i32",
+      "parameters": [
+        { "name": "first", "type": "i32", "c": "int" },
+        { "name": "second", "type": "i32", "c": "int" }
+      ]
+    },
+    "named_like_another": {
+      "returns": "i32",
+      "parameters": [
+        { "name": "arg1_", "type": "i32", "c": "int" },
+        { "name": "arg1", "type": "i32", "c": "int" }
+      ]
+    },
+    "keywords": {
+      "returns": "void",
+      "parameters": [
+        { "name": "in", "type": "i32", "c": "int" },
+        { "name": "out", "type": "i32", "c": "int" },
+        { "name": "object", "type": "void*", "c": "void *" },
+        { "name": "string", "type": "u8*", "c": "const char *" }
+      ]
+    },
+    "with_more": {
+      "returns": "i32",
+      "parameters": [
+        { "name": "format", "type": "u8*", "c": "const char *" }
+      ],
+      "variadic": true
+    },
+    "with_list": {
+      "returns": "i32",
+      "parameters": [
+        { "name": "format", "type": "u8*", "c": "const char *" },
+        { "name": "list", "type": "void*", "c": "va_list" }
+      ]
+    },
+    "with_pointer_to_list": {
+      "returns": "i32",
+      "parameters": [
+        { "name": "list", "type": "void*", "c": "va_list *" }
+      ]
+    },
+    "nothing": {
+      "returns": "void",
+      "parameters": []
+    },
+    "renamed": {
+      "returns": "i32",
+      "parameters": [
+        { "name": "value", "type": "i32", "c": "int" }
+      ]
+    },
+    "again": {
+      "returns": "i64",
+      "parameters": [
+        { "name": "value", "type": "i64", "c": "long" }
+      ]
+    },
+    "name_in_object": {
+      "returns": "i32",
+      "parameters": [
+        { "name": "value", "type": "i32", "c": "int" }
+      ]
+    },
+    "inline_and_not": {
+      "returns": "i32",
+      "parameters": [
+        { "name": "value", "type": "i32", "c": "int" }
+      ]
+    },
+    "takes_atomic": {
+      "returns": "void",
+      "parameters": [
+        { "name": "value", "type": "void*", "c": "_Atomic(int) *" }
+      ]
+    },
+    "takes_vector": {
+      "returns": "void",
+      "parameters": [
+        { "name": "value", "type": "void*", "c": "four *" }
+      ]
+    },
+    "takes_extended": {
+      "returns": "void",
+      "parameters": [
+        { "name": "value", "type": "void*", "c": "long double *" }
+      ]
+    }
+  },
+  "variables": {
+    "variable_in_object": "i32",
+    "count": "i32",
+    "version": "u8[]",
+    "messages": "u8*[10]",
+    "instances": "hidden*",
+    "defined_here": "i32"
+  },
+  "types": {
+    "hidden": {
+      "kind": "opaque",
+      "tag": "hidden"
+    }
+  },
+  "constants": {},
+  "skipped": {
+    "without_prototype": "it has no prototype",
+    "extended": "the result is long double",
+    "of_128_bits": "the result is __int128",
+    "takes_128_bits": "parameter 2 'value' is unsigned __int128",
+    "atomic": "parameter 1 'value' is atomic",
+    "complex": "parameter 1 'value' is a complex number",
+    "vector": "the result is a vector",
+    "takes_unnamed": "parameter 1 'value' is a structure without a name"
+  }
+}

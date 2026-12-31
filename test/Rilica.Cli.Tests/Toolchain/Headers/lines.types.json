@@ -1,0 +1,35 @@
+{
+  "schema": 1,
+  "target": "aarch64-unknown-linux-musl",
+  "abi": { "pointer": 8, "long": 8, "charIsSigned": false },
+  "functions": {
+    "parse": {
+      "returns": "i32",
+      "parameters": [
+        { "name": "value", "type": "VALUE*", "c": "VALUE *" }
+      ]
+    },
+    "configured": {
+      "returns": "i32",
+      "parameters": []
+    }
+  },
+  "variables": {},
+  "types": {
+    "VALUE": {
+      "kind": "union",
+      "typedef": "VALUE",
+      "size": 8,
+      "align": 8,
+      "fields": [
+        { "name": "number", "offset": 0, "type": "i32" },
+        { "name": "text", "offset": 0, "type": "u8*" }
+      ]
+    }
+  },
+  "constants": {
+    "FIRST_CONFIG": { "type": "i32", "value": 1 },
+    "SECOND_CONFIG": { "type": "i32", "value": 2 }
+  },
+  "skipped": {}
+}

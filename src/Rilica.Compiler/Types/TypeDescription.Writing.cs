@@ -19,6 +19,26 @@ public sealed partial record TypeDescription
             text.Item("schema", $"{Schema}");
             text.Item("target", Quoted(Target));
             text.Item("abi", Line(("pointer", $"{Abi.Pointer}"), ("long", $"{Abi.Long}"), ("charIsSigned", Truth(Abi.CharIsSigned))));
+            if (Source is { } source)
+            {
+                text.Object("source", () =>
+                {
+                    if (source.Library is not null)
+                    {
+                        text.Item("library", Quoted(source.Library));
+                    }
+
+                    text.Item("headers", List(source.Headers));
+                    text.Item("flags", List(source.Flags));
+                    if (source.Clang is not null)
+                    {
+                        text.Item("clang", Quoted(source.Clang));
+                    }
+
+                    text.List("files", source.Files.Select(static file => Line(("path", Quoted(file.Path)), ("sha256", file.Hash is { } hash ? Quoted(hash) : null))));
+                });
+            }
+
             text.Entries("functions", Functions, Write);
             text.Entries("variables", Variables, (name, type) => text.Item(name, Quoted(type)));
             text.Entries("types", Types, Write);
@@ -75,6 +95,8 @@ public sealed partial record TypeDescription
                 }
             }
         }
+
+        static string List(IReadOnlyList<string> texts) => $"[{string.Join(", ", texts.Select(static text => Quoted(text)))}]";
 
         static string TypeOf(object value) => Quoted(value switch
         {
