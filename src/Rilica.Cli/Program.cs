@@ -7,13 +7,32 @@ using Rilica.Compiler;
 using Rilica.Compiler.Rulidot;
 using Rilica.Linker;
 
-// The linker as a build calls it has the command line of wasm-ld, which is not this tool's own
-if (args.Length > 0 && args[0] == "ld")
+// The command lines of these are those of other tools, whose options are not this tool's own (`rilica cc --version` is clang's)
+switch (args)
 {
-    return LdCommand.Run(args[1..]);
+    case ["ld", .. var rest]:
+        return LdCommand.Run(rest);
+    case [GnuLdCommand.Name, .. var rest]:
+        return GnuLdCommand.Run(rest);
+    case [CcCommand.Name, .. var rest]:
+        return CcCommand.Run(rest);
+    case [EnvCommand.Name, .. var rest]:
+        return EnvCommand.Run(rest);
+    case [MakeCommand.Name, .. var rest]:
+        return MakeCommand.Run(rest);
+    case ["c++", ..]:
+        Console.Error.WriteLine("rilica c++: error: C++ is not set up yet");
+        return 1;
 }
 
 var root = new RootCommand("Rilica: LLVM IR to CIL");
+
+// (those of above, for the list of the commands alone)
+root.Add(new Command(CcCommand.Name, "Compile and link C as a compiler of a build does: clang, for the C library that programs are linked with"));
+root.Add(new Command(EnvCommand.Name, "Run a command, such as ./configure, with that compiler in CC and PATH, or print the variables for a shell: rilica env [--shims] [--] [COMMAND...]"));
+root.Add(new Command(MakeCommand.Name, "Run make with that compiler, whatever the Makefile says that CC is"));
+root.Add(new Command(GnuLdCommand.Name, "Link as the linker that clang starts for Linux on AArch64"));
+root.Add(new Command("ld", "Link as wasm-ld does, for the kernel's build"));
 
 // ---- index ----
 var archivePath = new Argument<string>("archive") { Description = "A regular archive of AArch64 Linux bitcode" };
@@ -68,7 +87,7 @@ var baseAddress = new Option<long?>("--base") { Description = "The first address
 var stackSize = new Option<long?>("--stack-size") { Description = "The size of the stack of the default layout, which is before the data (default: 1 MiB, and 8 MiB with --executable). A program that needs more ends with an access outside its memory. Not with --address-model host, where a program's variables are on the stack of the thread that runs it" };
 var unusedLowMemory = new Option<long?>("--unused-low-memory") { Description = "How many bytes at the start of its memory the program never accesses: a constant offset below this is added to a masked address instead of to the pointer (default: the lowest address the link placed anything at, 65536 at most; 0: every address is masked whole)" };
 var wholeFunctions = new Option<bool>("--whole-functions") { Description = "Compile every function as one method, also one that is then more than the JIT optimizes" };
-var noInlining = new Option<bool>("--no-inlining") { Description = "Leave it to the JIT which functions it inlines: no function's method says to inline it or not to (those of the parts of a function that is too large for one do)" };
+var noInlining = new Option<bool>("--no-inlining") { Description = "Leave it to the JIT which functions it inlines: no function's method says to inline it or not to (but for those that work only in a method of their own, and the parts of a function that is too large for one)" };
 var maxMemory = new Option<long?>("--max-memory") { Description = "The most memory the program may be given, in bytes (default: what the link said, or any amount). With 4294967296 (4 GiB) or less, a program of 64-bit pointers takes the low 32 bits of a pointer for the address and applies no mask: it is faster, and refuses a memory of more" };
 var noArchiveIndex = new Option<bool>("--no-archive-index") { Description = "Ignore adjacent .rilica-index files and parse every archive member" };
 var lto = new Option<bool>("--lto") { Description = "Link-time optimization: LLVM links the modules that are certainly of the program (the objects, and the archives given whole) into one and runs the passes of -O2 over it before the program is compiled, so that a function is inlined into its callers in other modules. Fewer instructions run; the compilation takes longer and makes more code" };

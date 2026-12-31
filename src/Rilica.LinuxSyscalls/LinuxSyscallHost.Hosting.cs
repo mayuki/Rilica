@@ -55,7 +55,11 @@ public sealed unsafe partial class LinuxSyscallHost
             EnvironmentVariables[variable] = value;
         }
 
-        if (options.WorkingDirectory is { } directory)
+        if (options.Mounts.Count > 0)
+        {
+            Mount(options.Mounts, options.WorkingDirectory);
+        }
+        else if (options.WorkingDirectory is { } directory)
         {
             CurrentDirectory = Path.GetFullPath(directory);
         }

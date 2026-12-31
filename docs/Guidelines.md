@@ -26,6 +26,7 @@ The projects are in `src` and `test` under the repository root.
     its assembly, and the list of unsupported functions that its headers warn about
 		- package: the scripts that make the NuGet packages of the `rilica` tool (`pack.sh`) and try them (`check.sh`)
 		- rust: the linker wrapper script for rustc, which calls `rilica compile`
+		- toolchain: the script that builds real C projects with `rilica make` and `rilica env` (`check.sh`)
 		- wasi: the script that fetches wasi-sdk's sysroot
 		- kernel: the script that builds a kernel
 			- rulidot: the build of the kernels that Rulidot's host starts, and the C code added to them for it
@@ -46,7 +47,8 @@ The projects are in `src` and `test` under the repository root.
 		- Rilica.LinuxSyscalls: the Linux system calls of AArch64 Linux programs (musl's)
 		- Rilica.Wasi: the WASI host (files, clocks, and arguments for wasi-libc)
 		- Rilica.Cli: the `rilica` command
-			- Toolchain: the commands that build C programs and libraries with a sysroot (`rilica library`, `rilica sysroot`)
+			- Toolchain: the commands that build C programs and libraries with a sysroot (`rilica cc`, `rilica env`,
+    `rilica make`, `rilica ld.lld`, `rilica library`, `rilica sysroot`)
 	- test
 		- Rilica.*.Tests
 		- Rilica.TestSupport: code shared by the tests (clang, a compiled program, a program started as Rulidot's host starts
@@ -78,7 +80,7 @@ The projects are in `src` and `test` under the repository root.
   | Document | Content |
   |---|---|
   | [README.md](../README.md) | What Rilica is and what it can do, with a short example of each use. It repeats parts of `usage.md` on purpose: a reader should see at a glance what is possible, so do not reduce its "Usage" section to links |
-  | [usage.md](usage.md) | How to use the CLI and the hosting APIs (`--executable`, `--hosted`, `ProgramOptions`, `ProgramNetwork`, and C# library calls) |
+  | [usage.md](usage.md) | How to use the CLI and the hosting APIs (`--executable`, `--hosted`, `ProgramOptions`, `Mounts`, `ProgramNetwork`, and C# library calls) |
   | [support-status.md](support-status.md) | What is supported and what is not. A change that adds or removes a feature updates its row there |
   | [design.md](design.md) and `docs/design/` | How the toolkit is built and why |
   | [kernel.md](kernel.md) | How to build a kernel, and what was measured |
@@ -158,7 +160,7 @@ change that could affect a C library.
   regressions. A sysroot built with `RILICA_MUSL_SOURCE` is not checked.
 - **`eng/musl/INTERFACE`** is the version of the interface between the musl sysroot and `Rilica.LinuxSyscalls`. Increase
   it when a change makes older sysroots incompatible with the current `rilica`, or the other way around.
-  `rilica library` and `rilica sysroot` reject a sysroot with another version.
+  Commands that use a sysroot reject one with another version.
 - **Requiring clang and musl:** with `RILICA_TESTS_REQUIRE_TOOLCHAIN=1`, tests fail instead of skipping when clang or the
   musl sysroot is missing.
 - **libc++** is built from the version of the clang in use (18 to 22). The script downloads all of LLVM's sources for
@@ -208,6 +210,7 @@ artifact of the run.
   found when the job is stopped after 20 minutes.
 - **Toolchain:** clang is the one in GitHub's Windows image (20.1.8 in December 2026). For the Windows tests, musl and
   libc++ are built once, on Linux, by the same version. The Linux tests also use clang 20 and build their own musl.
-  The packages are made and tried on Ubuntu 24.04 with clang 18.
+  The packages are made and tried on Ubuntu 24.04 with clang 18, also by building Lua and zlib
+  (`eng/toolchain/check.sh`).
 - **Speed:** the machines are shared, have four processors of varying models, and do not all support the same vector
   instructions. Do not use them for benchmarks.

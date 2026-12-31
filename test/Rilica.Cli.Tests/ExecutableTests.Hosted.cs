@@ -98,10 +98,13 @@ public sealed partial class ExecutableTests
     {
         Assert.Equal(0, Compile(Library.Musl, SurroundingsOfThread, "--executable", "--hosted", "Media.Tool"));
         File.WriteAllText(At("a file.txt"), "read");
-        Assert.Equal(
-            ["a file.txt", "program.dll", "program.o", "program.runtimeconfig.json"],
-            Directory.GetFileSystemEntries(_directory).Select(static path => Path.GetFileName(path)).Order(StringComparer.Ordinal));
-        var (exitCode, output, error) = Run("typed", "a file.txt", "ない");
+        Directory.CreateDirectory(At("alone"));
+        foreach (string file in (string[])["program.dll", "program.runtimeconfig.json"])
+        {
+            File.Copy(At(file), At($"alone/{file}"));
+        }
+
+        var (exitCode, output, error) = RunCommand(Dotnet, "typed", At("alone/program.dll"), "a file.txt", "ない");
         Assert.Equal((7, "told"), (exitCode, error));
         Assert.EndsWith(";a file.txt;ない;of the process;typed;read;none", output);
 

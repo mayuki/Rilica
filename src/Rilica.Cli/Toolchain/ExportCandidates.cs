@@ -26,6 +26,9 @@ internal sealed record ExportCandidates(IReadOnlyList<ExportCandidate> Names, IR
 {
     public const string Hidden = "hidden", Local = "local to a file", Inline = "inline", Data = "data", MachineCode = "machine code", Unnameable = "with a name that C# cannot write";
 
+    /// <inheritdoc cref="Of(IReadOnlyList{InputSource}, AssemblyOptions)"/>
+    public static ExportCandidates Of(IReadOnlyList<InputSource> sources) => Of(sources, new AssemblyOptions(Compiler.Compiler.IsCompiled, HasModuleLevel: true));
+
     /// <summary>Looks for them.</summary>
     /// <param name="sources">
     /// The inputs whose functions are meant: neither the start of the library nor the C library. All members of an archive
@@ -41,6 +44,15 @@ internal sealed record ExportCandidates(IReadOnlyList<ExportCandidate> Names, IR
         var inputs = InputFiles.Load([.. sources.Select(static source => source with { Index = null })], machineCode: MachineCodeMode.Lift, assembly: assembly);
         var definitions = new OrderedDictionary<string, Definition>(StringComparer.Ordinal);
         var leftOut = new SortedDictionary<string, int>(StringComparer.Ordinal);
+
+        // One file's declaration hides a function that another defines, as if both said it
+        var hidden = inputs
+            .SelectMany(static input => input.Modules)
+            .SelectMany(static module => module.Functions)
+            .Where(static function => function is { IsDeclaration: true, Visibility: Visibility.Hidden })
+            .Select(static function => function.Name)
+            .ToHashSet(StringComparer.Ordinal);
+        bool IsHidden(GlobalValue value) => value.Visibility == Visibility.Hidden || hidden.Contains(value.Name);
         void LeaveOut(string reason, int count = 1) => leftOut[reason] = leftOut.GetValueOrDefault(reason) + count;
 
         // What is linked in any case defines a name before every archive, and of these the first that has it
@@ -88,7 +100,7 @@ internal sealed record ExportCandidates(IReadOnlyList<ExportCandidate> Names, IR
 
                 bool isFunction = IsFunction(value), isInline = value.Linkage is Linkage.LinkOnceAny or Linkage.LinkOnceODR;
                 bool isNameable = AssemblyNames.IsName(name);
-                if (value.IsLocal || value.Visibility == Visibility.Hidden || !isFunction || isInline || !isNameable)
+                if (value.IsLocal || IsHidden(value) || !isFunction || isInline || !isNameable)
                 {
                     // (a copy of an inline function gives way to a definition)
                     if (isFunction && !value.IsLocal && !isInline)
@@ -102,7 +114,7 @@ internal sealed record ExportCandidates(IReadOnlyList<ExportCandidate> Names, IR
                         LeaveOut(
                             !isFunction ? Data :
                             value.IsLocal ? Local :
-                            value.Visibility == Visibility.Hidden ? Hidden :
+                            IsHidden(value) ? Hidden :
                             isInline ? Inline :
                             Unnameable);
                     }

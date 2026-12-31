@@ -114,7 +114,7 @@ internal sealed partial class ModuleCompiler
     }
 
     /// <summary>What <see cref="CheckImports"/> found, for each import module that has something missing.</summary>
-    private readonly List<string> _missingImports = [];
+    private readonly List<string> _missingImports = [], _undefinedFunctions = [];
 
     /// <summary>
     /// Looks for every import that is bound to a type in that type, where its assembly was given
@@ -136,12 +136,13 @@ internal sealed partial class ModuleCompiler
                 continue;
             }
 
-            var missing = imports.Where(import => !functions.Contains(import.ImportName)).ToList();
-            if (missing.Count > 0)
+            string[] missing = [.. imports.Where(import => !functions.Contains(import.ImportName)).Select(import => $"{import.ImportName} (referenced by {ReferrersOf(import)})")];
+            if (missing.Length > 0)
             {
+                _undefinedFunctions.AddRange(missing);
                 _missingImports.Add(
                     $"{binding.TypeName} ({binding.AssemblyName}) has no public static method for these imports of the module '{imports.Key}':" +
-                    string.Concat(missing.Select(import => $"\n  {import.ImportName} (referenced by {ReferrersOf(import)})")));
+                    string.Concat(missing.Select(static import => $"\n  {import}")));
             }
         }
     }
