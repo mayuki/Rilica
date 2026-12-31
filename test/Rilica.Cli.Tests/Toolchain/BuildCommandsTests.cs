@@ -174,6 +174,36 @@ public sealed class BuildCommandsTests : IDisposable
     }
 
     /// <summary>
+    /// The <c>configure</c> of FFmpeg does not read <c>STRIP</c> and writes <c>strip</c> into its Makefiles, and <c>install -s</c> runs
+    /// the <c>strip</c> of the path.
+    /// </summary>
+    [Fact]
+    public void StripsNothingWithoutTheVariable()
+    {
+        File.WriteAllText(At("hello.c"), "#include <stdio.h>\nint main(void) { puts(\"hello\"); return 0; }\n");
+        File.WriteAllText(At("Makefile"), "STRIPS = strip\nhello: hello_g\n\t$(STRIPS) -o $@ $<\nhello_g: hello.c\n\t$(CC) -o $@ $<\n");
+        _commandLine.Rilica("env", "make").Succeeded();
+        Assert.Equal("hello\n", _commandLine.Run(At("hello"), []).Succeeded().Output);
+        File.Delete(At("hello"));
+        _commandLine.Rilica("make").Succeeded();
+        Assert.Equal("hello\n", _commandLine.Run(At("hello"), []).Succeeded().Output);
+
+        _commandLine.Rilica("env", "install", "-s", "hello", "installed").Succeeded();
+        Assert.Equal("hello\n", _commandLine.Run(At("installed"), []).Succeeded().Output);
+
+        // A program of the host is given to the strip that the build finds without this one
+        _commandLine.Script("path/strip", "echo \"mine $*\"");
+        (string, string?)[] path = [("PATH", $"{At("path")}:{Environment.GetEnvironmentVariable("PATH")}")];
+        File.Copy("/bin/sh", At("sh"));
+        Assert.Equal("mine -s sh\n", _commandLine.RilicaWith(path, "env", "strip", "-s", "hello", "sh").Succeeded().Output);
+
+        // (which can be a script that calls this one)
+        Assert.SkipUnless(File.Exists("/usr/bin/strip"), "There is no strip.");
+        _commandLine.Script("path/strip", $"echo again; exec '{CommandLine.Dotnet}' '{CommandLine.Tool}' strip \"$@\"");
+        Assert.Equal("again\n", _commandLine.RilicaWith(path, "env", "strip", "sh").Succeeded().Output);
+    }
+
+    /// <summary>
     /// CMake and Meson are told that the target is another than this machine. Otherwise they compile what is for x64, and find the
     /// headers and the libraries of the host.
     /// </summary>

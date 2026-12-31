@@ -57,10 +57,10 @@ creates one with scripts that call `rilica` with the clang and the sysroot that 
 |---|---|
 | `bin/aarch64-unknown-linux-musl-clang`, `-cc` | `rilica cc` |
 | `bin/aarch64-unknown-linux-musl-clang++`, `-c++` | `rilica c++` |
-| `bin/aarch64-unknown-linux-musl-strip` | `rilica strip`, which leaves Rilica's files unchanged and runs the system's `strip` for others |
+| `bin/aarch64-unknown-linux-musl-strip`, `bin/strip` | `rilica strip`, which leaves Rilica's files unchanged and runs the system's `strip` for others |
 | `bin/aarch64-unknown-linux-musl-ld` | `rilica ld.lld` with the sysroot, for a build that links without the compiler |
 | `bin/aarch64-unknown-linux-musl-ar`, `-ranlib`, `-nm` | Links to LLVM's tools, if they are installed. Tools older than clang are not used, because they may not read its bitcode |
-| `shims/gcc`, `cc`, `g++`, `c++`, `strip` | The same commands under the names that a Makefile may contain |
+| `shims/gcc`, `cc`, `g++`, `c++` | The same commands under the names that a Makefile may contain |
 | `shims/uname` | The system's `uname`, with `aarch64` in place of `x86_64` in its output |
 | `libexec/ld.lld` | `rilica ld.lld`, which clang gets as `--ld-path` |
 | `libexec/no-c++` | A header for each header of the C++ standard library. All contain only an error message |
@@ -70,6 +70,9 @@ creates one with scripts that call `rilica` with the clang and the sysroot that 
 - **The names have the target as a prefix**, so that adding `bin` to `PATH` does not hide the host's tools. With
   `--host=aarch64-unknown-linux-musl`, Autoconf finds `ar`, `ranlib`, and `nm` by these names. The compiler must be
   given as `CC`, because Autoconf prefers the host's `gcc` to a prefixed `cc` or `clang`.
+- **`strip` is the exception**, because builds also call it without a variable: FFmpeg's `configure` ignores `STRIP`,
+  and `install -s` runs the `strip` of `PATH`. The host's fails for Rilica's files. Hiding it is safe, because
+  `rilica strip` passes other files to the `strip` that `PATH` has without the toolchain.
 - **The directory name contains a hash of everything it depends on**: the scripts, the version of `rilica`, clang's
   path, size, and date, and the sysroot's description. A different clang gets a different directory, and an existing
   directory never changes, so old build trees keep working as long as that `rilica` exists. The exception is a link to a

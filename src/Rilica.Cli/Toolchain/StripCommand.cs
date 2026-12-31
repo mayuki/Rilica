@@ -12,8 +12,11 @@ internal static class StripCommand
 {
     public const string Name = "strip";
 
-    /// <summary>Where the system's is looked for: not on the path, where this one may be under that name.</summary>
+    /// <summary>Where the system's is looked for if the path has none, or one that has called this one.</summary>
     private const string SystemPath = "/usr/local/bin:/usr/bin:/bin";
+
+    /// <summary>A variable that the strip has which is run in place of this one. If that runs this one again, neither would end.</summary>
+    private const string Mark = "RILICA_RUNS_STRIP";
 
     /// <summary>The options whose value is the next argument.</summary>
     private static readonly HashSet<string> s_withValue = new(StringComparer.Ordinal)
@@ -54,8 +57,10 @@ internal static class StripCommand
         int[] made = [.. files.Where(index => IsMadeHere(commandLine[index]))];
         if (made.Length < files.Count || files.Count == 0)
         {
-            string system = ClangLocator.FindProgram(Name, SystemPath) ?? throw new ToolchainException($"there is no strip of the system's in {SystemPath}");
-            return BuildCommand.Become(system, [.. commandLine.Where((_, index) => !made.Contains(index))], [], logger);
+            string? path = Environment.GetEnvironmentVariable(Mark) is null ? ToolchainDirectory.WithoutToolchains(ToolchainDirectory.SearchPath) : null;
+            string system = ClangLocator.FindProgram(Name, path) ?? ClangLocator.FindProgram(Name, SystemPath)
+                ?? throw new ToolchainException($"there is no strip of the system's in PATH or {SystemPath}");
+            return BuildCommand.Become(system, [.. commandLine.Where((_, index) => !made.Contains(index))], [(Mark, "1")], logger);
         }
 
         if (output is not null)
