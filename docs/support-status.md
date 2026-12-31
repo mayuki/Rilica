@@ -249,7 +249,7 @@ one of each family.
 | Starting other programs | Yes | Yes | No | No: `ENOSYS` |
 | [Signals from other processes](design/linux-syscalls.md#signals-of-other-processes), in standalone executables | Yes | Yes, except `SIGUSR1` | No | Console events only: Ctrl+C (`SIGINT`), Ctrl+Break (`SIGQUIT`), closing the window (`SIGHUP`), shutdown (`SIGTERM`) |
 | [File-backed mappings](design/linux-syscalls.md#memory) (`mmap` of a descriptor), and file locks between processes | Yes | Yes | No: mapping a file fails (`ENODEV`), and with it SQLite's `PRAGMA journal_mode=WAL` fails with an I/O error. Every requested lock is granted, which is safe only while no other process has the file open | Yes; file-backed mappings only in host-addressed programs |
-| [Named semaphores and shared memory](design/linux-syscalls.md#memory) (`sem_open`, `shm_open`) | Yes; semaphores only within the process | The same (not run yet) | No: mapping them fails (`ENODEV`) | The same as Linux, but only in host-addressed programs |
+| [Named semaphores and shared memory](design/linux-syscalls.md#memory) (`sem_open`, `shm_open`) | Yes; semaphores only within the process | The same (not run yet) | No: `ENOENT` | The same as Linux, but only in host-addressed programs |
 | Shared memory segments with a key (`shmget`) | The system's | Within the process | Within the process | Within the process |
 | Sockets, `epoll` | The system's | [Through `poll`](design/linux-syscalls.md#where-the-system-is-not-linux) | Through `poll` | Through `WSAPoll` |
 | Network interfaces, `AF_NETLINK`, `AF_PACKET`, `cmsg` | Yes, except in a program with a `ProgramNetwork` | No | No | No |

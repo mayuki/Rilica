@@ -266,7 +266,7 @@ public sealed partial class LinuxSyscallHost
     /// (<see cref="HostKernel.MakeDirectoryOfNamedMemory"/>) where the program has all files: macOS has none. Windows has none either,
     /// and there it always is.
     /// </summary>
-    internal bool HasOwnNamedMemory { get; set; } = OperatingSystem.IsMacOS();
+    internal bool HasOwnNamedMemory { get; set; } = OperatingSystem.IsMacOS() && HostKernel.HasStatus;
 
     private bool IsOfNamedMemory(string[] parts) =>
         parts is [WindowsPaths.Devices, WindowsPaths.NamedMemory, ..] && (HasDrives || (HasOwnNamedMemory && _root == FileSystemRoot));
