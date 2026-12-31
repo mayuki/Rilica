@@ -1243,12 +1243,32 @@ internal sealed partial class FunctionCompiler
             int width = CilTypes.WidthOf(type);
             var lane = CilTypes.LaneOf(type);
             var mask = CilTypes.Vector(width, CilTypes.IntegerOf(CilTypes.BitsOf(lane)));
-            EmitVector(condition, mask);
-            EmitAs(width, CilTypes.LaneOf(mask), false, lane, false);
+            if (whenTrue is ConstantZero)
+            {
+                // (what is left of the other where the mask is clear, with no register for the zeros)
+                EmitVector(whenFalse, type);
+                EmitMask();
+                VecCall(type, "AndNot", 2);
+                return;
+            }
+
+            EmitMask();
             EmitVector(whenTrue, type);
+            if (whenFalse is ConstantZero)
+            {
+                VecCall(type, "BitwiseAnd", 2);
+                return;
+            }
+
             EmitVector(whenFalse, type);
             VecCall(type, "ConditionalSelect", 3);
             return;
+
+            void EmitMask()
+            {
+                EmitVector(condition, mask);
+                EmitAs(width, CilTypes.LaneOf(mask), false, lane, false);
+            }
         }
 
         // One of two vectors as a whole

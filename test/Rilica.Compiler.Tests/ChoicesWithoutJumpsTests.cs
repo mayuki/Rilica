@@ -1,3 +1,4 @@
+using System.Numerics;
 using System.Reflection.Emit;
 using System.Text;
 using Rilica.Linker;
@@ -274,6 +275,103 @@ public unsafe class ChoicesWithoutJumpsTests
             """, model);
         Assert.Contains(MethodCode.Of(program, "run"), static code => code.FlowControl == FlowControl.Cond_Branch);
         Assert.Equal((5, 0), (program.Call<long>("run", 1, 2, 5L), program.Call<long>("run", 2, 1, 5L)));
+    }
+
+    public static TheoryData<string> FloatPredicates => ["oeq", "ogt", "oge", "olt", "ole", "one", "ord", "uno", "ueq", "ugt", "uge", "ult", "ule", "une"];
+
+    /// <summary>One of two floating-point numbers or a constant, by how two compare: the bits of the one or the other, in a loop and outside of it.</summary>
+    [Theory]
+    [MemberData(nameof(FloatPredicates))]
+    public void FloatsAreChosenByAnyCondition(string predicate)
+    {
+        Check<float>("float", "%w = bitcast float %s to i32\n%v = zext i32 %w to i64", static number => BitConverter.SingleToUInt32Bits(number));
+        Check<double>("double", "%v = bitcast double %s to i64", BitConverter.DoubleToInt64Bits);
+
+        void Check<T>(string type, string toBits, Func<T, long> bitsOf) where T : unmanaged, IBinaryFloatingPointIeee754<T>
+        {
+            T[] numbers = [T.Zero, T.NegativeZero, T.One, T.NegativeOne, T.CreateChecked(1.5), T.CreateChecked(0.1), T.Epsilon, -T.Epsilon, T.CreateChecked(1e30), T.PositiveInfinity, T.NegativeInfinity, T.NaN, -T.NaN];
+            T[] left = [.. numbers.SelectMany(a => numbers.Select(_ => a))], right = [.. numbers.SelectMany(_ => numbers)];
+            (string Then, string Otherwise, Func<bool, T, T, T> Value)[] kinds =
+            [
+                ("%a", "%b", static (holds, a, b) => holds ? a : b),
+                ("%b", "%a", static (holds, a, b) => holds ? b : a),
+                ("%b", "0.0", static (holds, _, b) => holds ? b : T.Zero),
+                ("0.0", "%b", static (holds, _, b) => holds ? T.Zero : b),
+                ("-0.0", "%b", static (holds, _, b) => holds ? T.NegativeZero : b),
+                ("%a", "-2.5", static (holds, a, _) => holds ? a : T.CreateChecked(-2.5)),
+                ("1.0", "0.0", static (holds, _, _) => holds ? T.One : T.Zero),
+            ];
+            foreach (var (then, otherwise, value) in kinds)
+            {
+                string choice = $"%c = fcmp {predicate} {type} %a, %b\n%s = select i1 %c, {type} {then}, {type} {otherwise}\n{toBits}";
+                using var program = Build(Loop(choice, number: type) + $"\ndefine i64 @once({type} %a, {type} %b) {{\n{choice}\nret i64 %v\n}}");
+                Assert.Equal(0, Jumps(program));
+                Assert.DoesNotContain(MethodCode.Of(program, "once"), static code => code.FlowControl == FlowControl.Cond_Branch);
+                long[] expected = [.. left.Zip(right, (a, b) => bitsOf(value(IsMet(a, b), a, b)))];
+                Assert.Equal(expected, Run(program, left, right));
+                Assert.Equal(expected, left.Zip(right, (a, b) => program.Call<long>("once", a, b)));
+            }
+        }
+
+        bool IsMet<T>(T a, T b) where T : IBinaryFloatingPointIeee754<T> => T.IsNaN(a) || T.IsNaN(b)
+            ? predicate[0] == 'u'
+            : predicate switch
+            {
+                "oeq" or "ueq" => a == b,
+                "ogt" or "ugt" => a > b,
+                "oge" or "uge" => a >= b,
+                "olt" or "ult" => a < b,
+                "ole" or "ule" => a <= b,
+                "one" or "une" => a != b,
+                _ => predicate == "ord",
+            };
+    }
+
+    /// <summary>What an integer or a number of another size decides stays a jump: the condition would have to be moved to a register of vectors.</summary>
+    [Theory]
+    [InlineData("%c = icmp slt i32 %a, %b")]
+    [InlineData("%da = sitofp i32 %a to double\n%db = sitofp i32 %b to double\n%c = fcmp olt double %da, %db")]
+    public void FloatsAreChosenByOthersWithAJump(string condition)
+    {
+        using var program = Build(Loop($"{condition}\n%x1 = sitofp i32 %a to float\n%x2 = sitofp i32 %b to float\n%s = select i1 %c, float %x1, float %x2\n%v = fptosi float %s to i64"));
+        Assert.Equal(1, Jumps(program));
+        Assert.Equal([3, -7], Run(program, [3, 8], [5, -7]));
+    }
+
+    /// <summary>The elements of a vector or zeros: what the condition's bits leave of it.</summary>
+    [Theory]
+    [InlineData("<4 x i32>", "icmp slt")]
+    [InlineData("<8 x i32>", "icmp slt")]
+    [InlineData("<4 x float>", "fcmp olt")]
+    public void ElementsOrZerosAreTakenByTheMaskAlone(string type, string comparison)
+    {
+        string Function(string name, string then, string otherwise) => $$"""
+
+            define void @{{name}}(ptr %pa, ptr %pb, ptr %to) {
+              %a = load {{type}}, ptr %pa, align 4
+              %b = load {{type}}, ptr %pb, align 4
+              %c = {{comparison}} {{type}} %a, %b
+              %n = select <{{type[1]}} x i1> %c, {{type}} {{then}}, {{type}} {{otherwise}}
+              store {{type}} %n, ptr %to, align 4
+              ret void
+            }
+            """;
+
+        // (positive floating-point numbers compare like their bits)
+        int[] left = [0x3F800000, 0x40000000, 5, 0, 0x7F800000, 1, 0x3F800001, 9], right = [0x40000000, 0x3F800000, 5, 1, 0, 0x7F800000, 0x3F800002, 8];
+        using var program = Build(Function("one", "%b", "zeroinitializer") + Function("other", "zeroinitializer", "%b"));
+        foreach (string name in (string[])["one", "other"])
+        {
+            Assert.DoesNotContain("ConditionalSelect", MethodCode.CallsOf(program, name));
+            var result = new int[left.Length];
+            fixed (int* a = left, b = right, to = result)
+            {
+                program.Call(name, (nint)a, (nint)b, (nint)to);
+            }
+
+            int count = type[1] - '0';
+            Assert.Equal(left.Zip(right, (a, b) => a < b == (name == "one") ? b : 0).Take(count), result.Take(count));
+        }
     }
 
     [Fact]

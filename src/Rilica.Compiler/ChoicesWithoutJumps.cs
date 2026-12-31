@@ -82,13 +82,10 @@ internal sealed class ChoicesWithoutJumps : FunctionRewriting
     public static void Run(ModuleCompiler module, FunctionControlFlow flow)
     {
         var function = flow.Function;
-        if (module.UsesHostAddresses && function.Blocks.Any(static block => block.Instructions.Any(IsOfAKind)))
+        if (module.UsesHostAddresses && function.Blocks.Any(static block => block.Instructions.Any(static instruction => IsOfAKind(instruction) || IsOfFloats(instruction))))
         {
             var choices = new ChoicesWithoutJumps(function, flow.Dominators);
-            if (choices._loops.Count > 0)
-            {
-                choices.ReplaceEach(choices.Replace);
-            }
+            choices.ReplaceEach(choices.Replace);
         }
     }
 
@@ -105,8 +102,36 @@ internal sealed class ChoicesWithoutJumps : FunctionRewriting
         _ => false,
     };
 
+    /// <summary>Whether an instruction chooses between two floating-point numbers by how two of the same type compare.</summary>
+    private static bool IsOfFloats(Instruction instruction) => instruction is { Op: Opcode.Select, Type: FloatType { Bits: (32 or 64) and var bits }, Operands: [FCmpInst comparison, ..] } &&
+        comparison.Operands[0].Type is FloatType { Bits: var compared } && compared == bits;
+
+    /// <summary>
+    /// A choice between two numbers as one between the first elements of two vectors: they lie in the same registers, and there the JIT takes
+    /// the bits of the one or the other by what a comparison has set, in a loop as well.
+    /// </summary>
+    private static Instruction ChooseFloat(Instruction choice, List<Instruction> code)
+    {
+        var comparison = (FCmpInst)choice.Operands[0];
+        var type = Aggregates.VectorOf(choice.Type, 128 / ((FloatType)choice.Type).Bits);
+        var mask = Aggregates.VectorOf(FunctionLowering.IntegerOf(1), type.Count);
+        var chosen = Make(code, Opcode.Select, type,
+            Append(code, new FCmpInst { Type = mask, Op = Opcode.FCmp, Operands = [First(comparison.Operands[0]), First(comparison.Operands[1])], Predicate = comparison.Predicate }),
+            First(choice.Operands[1]), First(choice.Operands[2]));
+        return Make(code, Opcode.ExtractElement, choice.Type, chosen, Of(0, s_long));
+
+        Value First(Value number) => number is ConstantFloat constant
+            ? constant.IsZeroBits ? new ConstantZero { Type = type } : new ConstantAggregate { Type = type, Elements = [.. Enumerable.Repeat(constant, type.Count)] }
+            : Make(code, Opcode.InsertElement, type, new ConstantUndef { Type = type, IsPoison = true }, number, Of(0, s_long));
+    }
+
     private Value? Replace(Instruction instruction, List<Instruction> code)
     {
+        if (IsOfFloats(instruction))
+        {
+            return ChooseFloat(instruction, code);
+        }
+
         // The place in the other is computed beside the choice, and not after it: one addition fewer waits for another
         if (_parts.TryGetValue(instruction, out var parts))
         {
