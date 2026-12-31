@@ -107,7 +107,7 @@ internal sealed record Sysroot(string Directory, SysrootDescription? Description
         {
             description = JsonSerializer.Deserialize(File.ReadAllBytes(path), SysrootJson.Default.SysrootDescription);
         }
-        catch (JsonException e)
+        catch (Exception e) when (e is JsonException or IOException or UnauthorizedAccessException)
         {
             throw new ToolchainException($"{path} cannot be read: {e.Message}");
         }

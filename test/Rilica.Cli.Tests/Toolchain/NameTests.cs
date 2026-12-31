@@ -1,4 +1,6 @@
+using Microsoft.CodeAnalysis.CSharp;
 using Rilica.Cli.Toolchain;
+using Rilica.TestSupport;
 
 namespace Rilica.Cli.Tests.Toolchain;
 
@@ -47,7 +49,37 @@ public sealed class NameTests
     [InlineData("My.Lib-2", "My_Lib_2")]
     [InlineData("a..b", "a__b")]
     [InlineData("圧縮", "圧縮")]
-    public void MakesANamespaceOfTheNameOfAFile(string assembly, string @namespace) => Assert.Equal(@namespace, AssemblyNames.NamespaceOf(assembly));
+    [InlineData("Lib\u2163", "Lib\u2163")]
+    [InlineData("\u2163.a", "\u2163.a")]
+    [InlineData("\u304B\u3099", "\u304B\u3099")]
+    [InlineData("\u3099a", "_\u3099a")]
+    [InlineData("हिन्दी", "हिन्दी")]
+    [InlineData("क्\u200Dष", "क्ष")]
+    [InlineData("a\u203Fb", "a\u203Fb")]
+    [InlineData("\u0663", "_\u0663")]
+    [InlineData("x²", "x_")]
+    [InlineData("a😀", "a__")]
+    public void MakesANamespaceOfTheNameOfAFile(string assembly, string @namespace)
+    {
+        Assert.Equal(@namespace, AssemblyNames.NamespaceOf(assembly));
+        Assert.Equal(@namespace, AssemblyNames.ReadNamespace(@namespace));
+
+        // The name of the file, where it is one of C#, finds the namespace
+        byte[] library = CSharp.CompileLibrary("library", $"namespace {@namespace} {{ public class Exports; }}");
+        CSharp.CompileLibrary("user", $"class User : {(AssemblyNames.ReadNamespace(assembly) is null ? @namespace : assembly)}.Exports;", library);
+    }
+
+    [Fact]
+    public void HasTheLettersOfCSharp()
+    {
+        for (int i = 0; i <= char.MaxValue; i++)
+        {
+            char c = (char)i;
+            bool isLeftOut = char.GetUnicodeCategory(c) == System.Globalization.UnicodeCategory.Format;
+            Assert.True(AssemblyNames.IsName($"{c}") == SyntaxFacts.IsIdentifierStartCharacter(c), $"U+{i:X4} at the start");
+            Assert.True(AssemblyNames.IsName($"a{c}") == (SyntaxFacts.IsIdentifierPartCharacter(c) && !isLeftOut), $"U+{i:X4}");
+        }
+    }
 
     [Theory]
     [InlineData("a-b/c.d", "a-b/c.d")]
