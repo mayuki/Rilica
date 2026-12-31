@@ -19,6 +19,7 @@ internal sealed unsafe class RecordReader
     private const ushort Structure = 0x13;
     private const ushort Typedef = 0x16;
     private const ushort Union = 0x17;
+    private const ushort Inheritance = 0x1c;
     private const ushort Const = 0x26;
     private const ushort Volatile = 0x35;
     private const ushort Restrict = 0x37;
@@ -81,10 +82,10 @@ internal sealed unsafe class RecordReader
             var operands = OperandsOf(node);
             bool isTypedef = KindOf(node) == LLVMMetadataKind.LLVMDIDerivedTypeMetadataKind && LLVM.GetDINodeTag(node) == Typedef;
             var type = isTypedef ? WithoutNames(node) : node;
-            if (IsRecord(type) && NameOf(node) is { Length: > 0 } name && IsOfTheFile(node, operands))
+            if (IsRecord(type) && NameOf(node) is { Length: > 0 } name && IsOfTheFile(node, operands) && !HasBase(type))
             {
                 var (size, members) = LayoutOf(type);
-                records.Add(new RecordLayout(name, isTypedef, LLVM.GetDINodeTag(type) == Union, size, members));
+                records.Add(new RecordLayout(name, isTypedef, LLVM.GetDINodeTag(type) == Union, size, members, PlaceOf(node)));
             }
 
             foreach (var operand in operands)
@@ -115,19 +116,46 @@ internal sealed unsafe class RecordReader
     /// <summary>Whether a type is one of the file, and not of a function, a namespace or a class of C++: no header of C has one of the others.</summary>
     private static bool IsOfTheFile(LLVMOpaqueMetadata* type, List<IntPtr> operands)
     {
-        bool isComposite = KindOf(type) == LLVMMetadataKind.LLVMDICompositeTypeMetadataKind;
-        return !operands.Exists(operand =>
-            KindOf((LLVMOpaqueMetadata*)operand) switch
-            {
+        // (a typedef has the type that it names, and in a class that one too, which can be the same)
+        int typesOfItself = KindOf(type) == LLVMMetadataKind.LLVMDICompositeTypeMetadataKind ? 0 : 1;
+        return operands.Count(static operand => IsType((LLVMOpaqueMetadata*)operand)) <= typesOfItself &&
+            !operands.Exists(static operand => KindOf((LLVMOpaqueMetadata*)operand) is
                 LLVMMetadataKind.LLVMDISubprogramMetadataKind or
                 LLVMMetadataKind.LLVMDILexicalBlockMetadataKind or
                 LLVMMetadataKind.LLVMDILexicalBlockFileMetadataKind or
-                LLVMMetadataKind.LLVMDINamespaceMetadataKind => true,
+                LLVMMetadataKind.LLVMDINamespaceMetadataKind);
+    }
 
-                // (a typedef has one that it names)
-                LLVMMetadataKind.LLVMDICompositeTypeMetadataKind => isComposite,
-                _ => false,
-            });
+    private static bool IsType(LLVMOpaqueMetadata* node) => KindOf(node) is
+        LLVMMetadataKind.LLVMDICompositeTypeMetadataKind or
+        LLVMMetadataKind.LLVMDIDerivedTypeMetadataKind or
+        LLVMMetadataKind.LLVMDIBasicTypeMetadataKind or
+        LLVMMetadataKind.LLVMDISubroutineTypeMetadataKind;
+
+    /// <summary>
+    /// Whether a type is one of C++ that is made of another one (<c>struct derived : base</c>). A header has it for C with the members of
+    /// both, or with the other as a member, which is no difference.
+    /// </summary>
+    private bool HasBase(LLVMOpaqueMetadata* record) =>
+        MembersOf(record).Exists(static member => KindOf((LLVMOpaqueMetadata*)member) == LLVMMetadataKind.LLVMDIDerivedTypeMetadataKind && LLVM.GetDINodeTag((LLVMOpaqueMetadata*)member) == Inheritance);
+
+    /// <summary>The nodes that a structure or a union has for its members, and for what else is declared in it.</summary>
+    private List<IntPtr> MembersOf(LLVMOpaqueMetadata* record) =>
+
+        // (the tuple that has some: another can be there for attributes)
+        [.. OperandsOf(record).Where(static operand => KindOf((LLVMOpaqueMetadata*)operand) == LLVMMetadataKind.LLVMMDTupleMetadataKind).SelectMany(tuple => OperandsOf((LLVMOpaqueMetadata*)tuple))];
+
+    private static string? PlaceOf(LLVMOpaqueMetadata* type)
+    {
+        var file = LLVM.DIScopeGetFile(type);
+        if (file is null)
+        {
+            return null;
+        }
+
+        uint length;
+        sbyte* name = LLVM.DIFileGetFilename(file, &length);
+        return name is null || length == 0 ? null : $"{new string(name, 0, (int)length, Encoding.UTF8)}:{LLVM.DITypeGetLine(type)}";
     }
 
     /// <summary>Whether a type is a structure or a union that the unit defines.</summary>
@@ -156,11 +184,7 @@ internal sealed unsafe class RecordReader
     {
         foreach (var operand in operands)
         {
-            if (operand != (IntPtr)owner && KindOf((LLVMOpaqueMetadata*)operand) is
-                LLVMMetadataKind.LLVMDICompositeTypeMetadataKind or
-                LLVMMetadataKind.LLVMDIDerivedTypeMetadataKind or
-                LLVMMetadataKind.LLVMDIBasicTypeMetadataKind or
-                LLVMMetadataKind.LLVMDISubroutineTypeMetadataKind)
+            if (operand != (IntPtr)owner && IsType((LLVMOpaqueMetadata*)operand))
             {
                 return (LLVMOpaqueMetadata*)operand;
             }
@@ -185,27 +209,24 @@ internal sealed unsafe class RecordReader
 
     private void AddMembers(LLVMOpaqueMetadata* record, long at, List<RecordMember> members, int level)
     {
-        // The list of the members is the tuple that has some: another can be there for attributes
-        foreach (var tuple in OperandsOf(record).Where(static operand => KindOf((LLVMOpaqueMetadata*)operand) == LLVMMetadataKind.LLVMMDTupleMetadataKind))
+        foreach (var operand in MembersOf(record))
         {
-            foreach (var operand in OperandsOf((LLVMOpaqueMetadata*)tuple))
+            // (one that is static has no place in the structure: DWARF 4 has it among the others)
+            var member = (LLVMOpaqueMetadata*)operand;
+            if (KindOf(member) != LLVMMetadataKind.LLVMDIDerivedTypeMetadataKind || LLVM.GetDINodeTag(member) != Member ||
+                (LLVM.DITypeGetFlags(member) & (LLVMDIFlags.LLVMDIFlagBitField | LLVMDIFlags.LLVMDIFlagStaticMember)) != 0)
             {
-                var member = (LLVMOpaqueMetadata*)operand;
-                if (KindOf(member) != LLVMMetadataKind.LLVMDIDerivedTypeMetadataKind || LLVM.GetDINodeTag(member) != Member ||
-                    (LLVM.DITypeGetFlags(member) & LLVMDIFlags.LLVMDIFlagBitField) != 0)
-                {
-                    continue;
-                }
+                continue;
+            }
 
-                long offset = at + InBytes(LLVM.DITypeGetOffsetInBits(member));
-                if (NameOf(member) is { Length: > 0 } name)
-                {
-                    members.Add(new RecordMember(name, offset));
-                }
-                else if (WithoutNames(TypeIn(OperandsOf(member), owner: record)) is var inner && IsRecord(inner) && level < MostLevels)
-                {
-                    AddMembers(inner, offset, members, level + 1);
-                }
+            long offset = at + InBytes(LLVM.DITypeGetOffsetInBits(member));
+            if (NameOf(member) is { Length: > 0 } name)
+            {
+                members.Add(new RecordMember(name, offset, InBytes(LLVM.DITypeGetSizeInBits(member))));
+            }
+            else if (WithoutNames(TypeIn(OperandsOf(member), owner: record)) is var inner && IsRecord(inner) && level < MostLevels)
+            {
+                AddMembers(inner, offset, members, level + 1);
             }
         }
     }

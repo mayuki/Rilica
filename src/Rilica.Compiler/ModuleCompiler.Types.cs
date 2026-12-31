@@ -372,7 +372,7 @@ internal sealed partial class ModuleCompiler
             return [];
         }
 
-        var layouts = Program.Modules.SelectMany(static module => module.Records ?? []).ToLookup(static layout => (layout.Name, layout.IsTypedef, layout.IsUnion));
+        var layouts = Program.Modules.SelectMany(static module => module.Records ?? []).ToLookup(static layout => (layout.Name, layout.IsTypedef));
         int found = 0;
         var disagreements = new List<string>();
         foreach (var (name, record) in records)
@@ -380,8 +380,8 @@ internal sealed partial class ModuleCompiler
             // (a type without either name can only be compared as a part of the one that has it)
             List<RecordLayout> named =
             [
-                .. record.Tag is { } tag ? layouts[(tag, false, record.IsUnion)] : [],
-                .. record.Typedef is { } typedef ? layouts[(typedef, true, record.IsUnion)] : [],
+                .. record.Tag is { } tag ? layouts[(tag, false)] : [],
+                .. record.Typedef is { } typedef ? layouts[(typedef, true)] : [],
             ];
             if (named.Count == 0)
             {
@@ -389,7 +389,7 @@ internal sealed partial class ModuleCompiler
             }
 
             found++;
-            if (RecordComparison.DifferenceOf(record, named, types.Name) is { } difference)
+            if (RecordComparison.DifferenceOf(record, named, types) is { } difference)
             {
                 string declared = record.Tag is null || record.Tag == name ? "" : $" ({(record.IsUnion ? "union" : "struct")} {record.Tag})";
                 disagreements.Add($"the header and the compiled code disagree about '{name}'{declared}:{difference}");

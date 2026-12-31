@@ -239,6 +239,8 @@ public sealed class TypeDescriptionTests
     [InlineData(""" "constants": { "": { "type": "i32", "value": 1 } } """, "constants: '': it has to have a name")]
     [InlineData(""" "types": { "s": { "kind": "struct", "size": 4, "align": 4, "fields": [{ "name": "a", "offset": 4, "type": "e" }] }, "e": { "kind": "struct", "size": 0, "align": 1, "fields": [] } } """, "types: s: field 'a': 'e' has no size, which a field of .NET always has: leave the field out")]
     [InlineData(""" "types": { "s": { "kind": "struct", "size": 4, "align": 4, "fields": [{ "name": "a", "offset": 0, "type": "t[1]" }] }, "t": { "kind": "struct", "size": 4, "align": 4, "fields": [{ "name": "b", "offset": 0, "type": "s" }] } } """, "types: s: the type contains itself")]
+    [InlineData(""" "types": { "s": { "kind": "struct", "size": 4, "align": 4, "fields": [{ "name": "a", "offset": 0, "type": "i32" }], "omitted": { "a": "a bit-field" } } } """, "types: s: field 'a': it is in 'omitted' too")]
+    [InlineData(""" "functions": { "f": { "returns": "void", "parameters": [] } }, "skipped": { "f": "the result is long double" } """, "functions: f: it is in 'skipped' too")]
     public void TellsWhatDoesNotFitTogether(string items, string message) => Assert.Equal("a.types.json: " + message, ErrorOf(items));
 
     [Fact]

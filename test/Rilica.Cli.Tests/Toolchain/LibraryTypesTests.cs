@@ -301,6 +301,7 @@ public sealed class LibraryTypesTests : IDisposable
               its size is 4 in wide.h, and 16 in the program
               'value' is at 0 in wide.h, and at 8 in the program
               only the program has 'extra'
+              the program has it in ./wide.h:1
               note: 
             """.ReplaceLineEndings("\n"),
             ErrorOf(Link(line)));

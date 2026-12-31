@@ -104,7 +104,9 @@ public sealed class DebugLocation
 /// <param name="Members">
 /// The members without the bit-fields, in the order of the source. The place of a member without a name is taken by its own members.
 /// </param>
-public sealed record RecordLayout(string Name, bool IsTypedef, bool IsUnion, long Size, IReadOnlyList<RecordMember> Members);
+/// <param name="Place">The file and the line of the declaration, or null if nothing says them.</param>
+public sealed record RecordLayout(string Name, bool IsTypedef, bool IsUnion, long Size, IReadOnlyList<RecordMember> Members, string? Place);
 
 /// <param name="Offset">Where the member is in the type, in bytes.</param>
-public readonly record struct RecordMember(string Name, long Offset);
+/// <param name="Size">How many bytes it has.</param>
+public readonly record struct RecordMember(string Name, long Offset, long Size);
