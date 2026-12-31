@@ -70,6 +70,11 @@ public sealed partial class LinuxSyscallHost
         public ulong Deliverable => IsHeld ? 0 : (Pending.Set | Group.Pending.Set) & ~Mask;
 
         public override bool EndsWait() => Group.HasEnded || host.TakeHandler(this, endsWait: true);
+
+        /// <summary>The terminal that the thread uses just now, for which the system may send the process a signal, or null.</summary>
+        public TerminalUse? Terminal { get; set; }
+
+        protected override bool RaiseForCall() => Terminal?.Raise() == true;
     }
 
     private const long NoStack = 2;
@@ -509,14 +514,15 @@ public sealed partial class LinuxSyscallHost
 
         var call = thread.Call!;
         call.Result = result;
-        call.Repeats |= call.Restarts && result == Error(LinuxErrno.Interrupted) && IsMadeAgain(number, a, d);
+        call.Repeats |= call.Restarts && result == Error(LinuxErrno.Interrupted) && IsMadeAgain(number, a, b, d);
         return SignalAnswer;
     }
 
     /// <summary>Whether Linux makes a call once more that a signal has interrupted, where the handler is of that kind (<c>SA_RESTART</c>).</summary>
-    private bool IsMadeAgain(long number, long a, long d) => number switch
+    private bool IsMadeAgain(long number, long a, long b, long d) => number switch
     {
         25 or 32 or 56 or 95 or 260 => true, // fcntl, flock, openat, waitid, wait4
+        29 => (uint)b is not (HostKernel.SendBreak or HostKernel.SendLongBreak), // ioctl, of a terminal
         98 => d == 0, // futex, without a time (its argument after the value)
         63 or 65 or 202 or 207 or 212 or 242 or 243 => !HasTimeLimit(a, ofSending: false), // read, readv, accept, recvfrom, recvmsg, accept4, recvmmsg
         64 or 66 or 71 or 203 or 206 or 211 => !HasTimeLimit(a, ofSending: true), // write, writev, sendfile, connect, sendto, sendmsg

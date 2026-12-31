@@ -1,3 +1,5 @@
+using System.Diagnostics;
+
 namespace Rilica.LinuxSyscalls;
 
 // The table of system calls, by the numbers of AArch64 (those of asm-generic, which every newer architecture has).
@@ -102,6 +104,7 @@ public sealed partial class LinuxSyscallHost
 
         if ((AnswerOfTheSystem(number, a, b, c, d, e, f) ?? AnswerOfFiles(number, a, b, c, d, e)) is { } answer)
         {
+            Debug.Assert(!_lock.IsHeldByCurrentThread, $"System call {number} has kept the host's lock.");
             return answer;
         }
 
@@ -165,6 +168,9 @@ public sealed partial class LinuxSyscallHost
             case 267: // syncfs
                 return SynchronizeFileSystem(a);
 
+            case 29: // ioctl
+                return ControlTerminal(a, (uint)b, c);
+
             case 25 when b is SetLockAndWait or SetOpenFileLockAndWait: // fcntl
             case 32 or 71 or 202 or 203 or 206 or 207 or 211 or 212 or 242 or 243:
                 return WaitInSystem(number, a, b, c, d, e, f);
@@ -173,6 +179,16 @@ public sealed partial class LinuxSyscallHost
                 return MakeSignalDescriptor(a, b, c, d);
             case 19: // eventfd2
                 return MakeCounter(a, b);
+            case 85: // timerfd_create
+                return MakeTimer(a, b);
+            case 86: // timerfd_settime
+                return SetTimerDescriptor(a, b, c, d);
+            case 87: // timerfd_gettime
+                return GetTimerDescriptor(a, b);
+            case 26 when SystemDescriptors.HasFileWatchers: // inotify_init1
+                return MakeFileWatcher(a);
+            case 28: // inotify_rm_watch
+                return NoLongerWatchFile(a, b);
             case 20: // epoll_create1
                 return MakeEpoll(a);
             case 21: // epoll_ctl
@@ -277,6 +293,8 @@ public sealed partial class LinuxSyscallHost
         {
             switch (number)
             {
+                case 27: // inotify_add_watch
+                    return WatchFile(a, b, c);
                 case 33: // mknodat
                     return MakeNode(a, b, c);
                 case 34: // mkdirat
@@ -424,6 +442,9 @@ public sealed partial class LinuxSyscallHost
                 return Of(a, HostKernel.GetGroup);
             case 156 when HostKernel.HasProcesses: // getsid
                 return Of(a, HostKernel.GetSession);
+            case 155 or 156 when OperatingSystem.IsWindows():
+                // (which has neither: a program is alone in its own)
+                return (int)a == 0 || (int)a == _processId ? _processId : Error(LinuxErrno.NoProcess);
             case 148: // getresuid
                 return WriteIdentity(a, b, c, _user.User, _user.EffectiveUser);
             case 150: // getresgid
