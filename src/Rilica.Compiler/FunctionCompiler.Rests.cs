@@ -99,6 +99,13 @@ internal sealed partial class FunctionCompiler
                 NoteRead(OperandOf(instruction, i));
             }
 
+            if (instruction is BranchInst { IsOfLanding: true })
+            {
+                // Where an exception came out of the call before it, nothing after that call has run
+                calling.Add(at);
+                callingWithin.Add(at);
+            }
+
             if (instruction is CallInst call && (IsRealCall(call) || (EffectsOf(call) & Effects.Writes) != 0))
             {
                 calling.Add(at);

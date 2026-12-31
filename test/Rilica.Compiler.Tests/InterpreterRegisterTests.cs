@@ -348,18 +348,46 @@ public class InterpreterRegisterTests
                 ClangOptions = [level, "-fwrapv"],
                 Triple = triple,
                 Link = options => options.AddressModel = seed % 2 == 0 ? AddressModel.Host : AddressModel.Isolated,
-                Compile = options =>
-                {
-                    options.MethodLimits.Instructions = limit;
-                    options.MethodLimits.LocalReferences = limit;
-                    options.MethodLimits.Blocks = limit / 5;
-                    options.MethodLimits.CodeSize = limit * 4;
-                    options.MethodLimits.SmallestPart = 40;
-                },
+                Compile = options => LimitMethods(options, limit),
             });
         }
 
         Assert.True(atRest >= 20 && parted >= 10, $"{atRest} have something at rest, {parted} have parts");
+    }
+
+    /// <summary>
+    /// The same where calls throw what an instruction catches: what is read after such a call is not in a register where the exception came out of it.
+    /// </summary>
+    [Fact]
+    public void RandomInterpretersThatCatchRunTheSameAsWithoutIt()
+    {
+        int atRest = 0;
+        for (int seed = 0; seed < 30; seed++)
+        {
+            string source = new RandomInterpreter(seed, throws: true).Source();
+            using var plain = Build("-O0", limit: 100_000);
+            using var program = Build(seed % 4 == 0 ? "-O2" : "-O1", limit: seed % 5 < 2 ? 1500 : 100_000);
+            atRest += MethodCode.LocalsOf(program, "f").Addressed.Distinct().Count() >= Constants ? 1 : 0;
+            Assert.Equal((seed, string.Join(' ', Enumerable.Range(0, 20).Select(round => plain.Call("run", round)))), (seed, string.Join(' ', Enumerable.Range(0, 20).Select(round => program.Call("run", round)))));
+            Assert.Equal(0, program.Call<int>("exceptions_alive"));
+
+            CompiledProgram Build(string level, int limit) => CompiledProgram.Build(ExceptionRuntime.Modules(source, level, options: "-fwrapv"), new CompiledProgram.Options
+            {
+                Link = options => options.AddressModel = seed % 2 == 0 ? AddressModel.Host : AddressModel.Isolated,
+                Compile = options => LimitMethods(options, limit),
+            });
+        }
+
+        Assert.True(atRest >= 25, $"{atRest} have something at rest");
+    }
+
+    private static void LimitMethods(CompilerOptions options, int limit)
+    {
+        options.MethodLimits.Instructions = limit;
+        options.MethodLimits.LocalReferences = limit;
+        options.MethodLimits.Blocks = limit / 5;
+        options.MethodLimits.CodeSize = limit * 4;
+        options.MethodLimits.SmallestPart = 40;
     }
 
     /// <summary>

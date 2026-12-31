@@ -6,7 +6,9 @@ namespace Rilica.Compiler.Tests;
 /// An interpreter whose instructions are random statements, with branches, loops and calls among each other. Its loop holds more values than there are
 /// registers that calls keep, which are computed before it, some from others, and are read anywhere: once or several times, before calls and after them.
 /// </summary>
-internal sealed class RandomInterpreter(int seed)
+/// <param name="seed">What the interpreter is made of.</param>
+/// <param name="throws">Whether some calls throw what an instruction catches. The source is C++ then, and otherwise C.</param>
+internal sealed class RandomInterpreter(int seed, bool throws = false)
 {
     private const int Constants = 12, Instructions = 20;
     private readonly Random _random = new(seed);
@@ -47,8 +49,9 @@ internal sealed class RandomInterpreter(int seed)
 
     private string Block(int depth, int statements) => $"{{ {string.Concat(Enumerable.Range(0, statements).Select(_ => Statement(depth) + "\n"))} }}";
 
-    private string Statement(int depth) => _random.Next(depth > 0 ? 14 : 9) switch
+    private string Statement(int depth) => _random.Next(depth > 0 ? throws ? 20 : 14 : 9) switch
     {
+        >= 14 => $"try {Trying(depth - 1)} catch (int e) {{ t1 ^= e; {Block(depth - 1, _random.Next(1, 3))} }}",
         <= 3 => $"t{_random.Next(2)} {(_random.Next(2) == 0 ? "=" : "+=")} {Expression()};",
         4 => $"x = {Expression()};",
         5 => $"y ^= {Expression()};",
@@ -58,6 +61,10 @@ internal sealed class RandomInterpreter(int seed)
         <= 11 => $"if ({Condition()}) {Block(depth - 1, _random.Next(1, 4))} else {Block(depth - 1, _random.Next(0, 4))}",
         _ => $"for (long i{++_loops} = 0; i{_loops} < ({Number()} & 7); i{_loops}++) {Block(depth - 1, _random.Next(1, 4))}",
     };
+
+    // (what has been read before the call that throws, and after it, is read again by what catches)
+    private string Trying(int depth) =>
+        $"{{ {(_random.Next(2) == 0 ? "" : Statement(0))} t{_random.Next(2)} += thrower({Expression()}) + {Number()}; {Block(depth, _random.Next(0, 3))} {(_random.Next(2) == 0 ? "" : $"thrower({Constant(3)} + x);")} }}";
 
     public string Source()
     {
@@ -79,7 +86,8 @@ internal sealed class RandomInterpreter(int seed)
         return $$"""
             static long count, memory[16];
             __attribute__((noinline)) static long work(long value) { return value * 7 + ++count; }
-            __attribute__((noinline)) static long f(const unsigned char *code, long x, long *heap)
+            {{(throws ? "__attribute__((noinline)) static long thrower(long value) { if ((value & 3) == 1) throw (int)(value >> 2 & 255); return work(value); }" : "")}}
+            {{(throws ? "extern \"C\"" : "static")}} __attribute__((noinline)) long f(const unsigned char *code, long x, long *heap)
             {
                 long cells[3] = { x, 5, 7 }, y = 0;
                 {{before}}
@@ -96,7 +104,7 @@ internal sealed class RandomInterpreter(int seed)
                 end:
                 return (x ^ y * 31 ^ cells[0] ^ cells[1] * 3 ^ cells[2] * 5) {{string.Concat(Enumerable.Range(0, Constants).Select(static i => $" + k{i} * {i}"))}};
             }
-            __attribute__((visibility("default"))) long long run(int round)
+            {{(throws ? "extern \"C\"" : "")}} __attribute__((visibility("default"))) long long run(int round)
             {
                 unsigned char code[64];
                 unsigned long x = round * 0x9E3779B97F4A7C15ul + 1, hash = 0;
