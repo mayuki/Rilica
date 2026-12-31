@@ -211,7 +211,7 @@ public sealed partial class LinuxSyscallHost
     {
         (descriptor, isOfThisProcess) = (number, _closedOnExecute.Contains(number));
         var open = Get(number);
-        if (open is not FileDescriptor file)
+        if (open is not SystemFile file)
         {
             return Error(open is null ? LinuxErrno.BadDescriptor : LinuxErrno.Access);
         }
@@ -515,8 +515,9 @@ public sealed partial class LinuxSyscallHost
         switch (open)
         {
             case FileDescriptor file:
-                handle = file.Handle;
-                return 0;
+                result = file.GetHandleForOthers(out var own);
+                handle = own;
+                return result;
 
             case StreamDescriptor { IsOfTheSystem: true } standard:
                 handle = new SafeFileHandle(standard.Number, ownsHandle: false);
