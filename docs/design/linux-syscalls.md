@@ -642,8 +642,8 @@ is a terminal and, on Windows, ask for the window size.
   (`StandardInput`, etc.) are never terminals.
 - **Settings belong to the terminal, not to the program.** As in a native program, they stay as the program left them
   when it ends, and other programs using the same terminal see them. The host restores nothing. For [hosted
-  programs](#a-program-inside-of-an-application) and libraries, the terminal belongs to the application, which decides
-  whether the program gets its standard streams or can open `/dev/tty` (through `RootDirectory`).
+  programs](#a-program-inside-of-an-application) and libraries, the terminal belongs to the application. A hosted
+  program can always open it as `/dev/tty`; for a library, the caller's `RootDirectory` decides.
 - **.NET must not touch the terminal.** The host bypasses `Console`, which changes the settings itself when it is first
   used for input. From the first `PosixSignalRegistration` on, .NET also restores the settings that it found at that
   point whenever the process continues after Ctrl+Z. The program would lose its own settings, or find them changed a
