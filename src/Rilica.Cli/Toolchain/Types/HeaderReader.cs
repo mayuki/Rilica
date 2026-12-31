@@ -15,6 +15,9 @@ internal sealed record HeaderRequest
     /// <summary>What a build gives the C compiler to read them: <c>-DNAME</c>, <c>-Iinclude</c>.</summary>
     public IReadOnlyList<string> Flags { get; init; } = [];
 
+    /// <summary>How the user gives <see cref="Flags"/>, for the message of headers that need some.</summary>
+    public required string WayOfFlags { get; init; }
+
     /// <summary>The directory from which the paths are.</summary>
     public required string Directory { get; init; }
 
@@ -294,7 +297,7 @@ internal sealed class HeaderReader
     private ToolchainException DoesNotRead() =>
         new($"clang does something else than read the headers with one of these options: {Shell.Line(_request.Flags)}");
 
-    private static void ThrowForErrors(IReadOnlyList<string> errors)
+    private void ThrowForErrors(IReadOnlyList<string> errors)
     {
         if (errors.Count > 0)
         {
@@ -302,7 +305,7 @@ internal sealed class HeaderReader
             var told = errors.Distinct().ToList();
             throw new ToolchainException(
                 $"clang cannot read the headers:\n  {string.Join("\n  ", told.Take(Told))}{(told.Count > Told ? $"\n  and {told.Count - Told} more errors" : "")}\n" +
-                "  note: they may need options of the build, such as -I or -D");
+                $"  note: they may need options of the build, such as -I or -D: {_request.WayOfFlags} gives them to clang");
         }
     }
 

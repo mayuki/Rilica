@@ -14,7 +14,8 @@ enumerations of the header are types of the assembly.
 - **The compiler does not know C.** It reads only the description, which contains facts: names, types, sizes, and
   offsets. How they were obtained does not matter to it, so its tests need no headers, and a description can be
   corrected or written by hand.
-- **clang reads the headers** ([`rilica types`](#reading-the-headers)), with the sysroot and the options of the build.
+- **clang reads the headers** ([Reading the headers](#reading-the-headers)): for `rilica types`, or as part of a link
+  by `rilica library --header` and `rilica ld.lld --rilica-header` ([usage](../usage.md#types-from-c-headers)).
 - **Only for libraries that C# calls:** AArch64 Linux, `--address-model host`, and static state. A linear-memory
   program has no pointers that C# could use, and a hosted or standalone program is started instead of called.
 
@@ -61,7 +62,7 @@ A JSON file with this content (comments and trailing commas are allowed):
 | `schema` | The version of the format. Any other number is an error |
 | `target` | The triple. It has to name the target of the program |
 | `abi` | Facts about the target, from clang. `pointer` has to be 8 |
-| `source` | How the description was made: `headers`, `flags`, the version of `clang`, and the hashes of the library's `files`. The compiler ignores it |
+| `source` | How the description was made: `headers`, `flags`, the version of `clang`, and the hashes of the library's `files`. `library` marks a file that [a link writes and replaces](toolchain.md#the-files-of-a-library). The compiler ignores all of it |
 | `functions` | By symbol name. `c` is the type as the header writes it, for messages |
 | `variables` | By symbol name |
 | `types` | By name. `kind` is `struct`, `union`, `enum`, or `opaque` (declared but not defined). `tag` and `typedef` are the names in C. `omitted` names fields that cannot be described, with the reason: the size and the other offsets are correct without them |
@@ -88,9 +89,9 @@ within the first 128 MiB (minus 8 bytes) of a structure, because the runtime doe
 
 ## Reading the headers
 
-`HeaderReader` starts the clang that compiles the library, with the same target and sysroot, and gives it C that
-includes the headers. Rilica contains no C parser and does not use libclang: the types come from clang's syntax tree as
-JSON (`-ast-dump=json`), and clang computes every number. The questions are not compiled to code or run.
+`HeaderReader` starts clang with the target and the sysroot of the library, and gives it C that includes the headers.
+Rilica contains no C parser and does not use libclang: the types come from clang's syntax tree as JSON
+(`-ast-dump=json`), and clang computes every number. The questions are not compiled to code or run.
 
 1. **The preprocessor** (`-E`) says which files belong to the library: the headers that are named, and every file that
    clang does not treat as a system header. A directory given with `-isystem` is therefore not part of the library.
@@ -103,6 +104,13 @@ JSON (`-ast-dump=json`), and clang computes every number. The questions are not 
 4. **Further syntax trees** are only needed if an answer leads to types that were not known before, such as
    `struct timeval` of the C library or a structure without a name. They ask until nothing new appears.
 
+- **In a build, the clang is the one that compiles:** the scripts of [the toolchain
+  directory](toolchain.md#the-directory-of-a-toolchain) pass its path to `rilica ld.lld` (`--rilica-clang`). The other
+  commands use the one that `ClangLocator` finds.
+- **The options of the build are not used.** clang does not pass them on to the linker, and the ones that a build
+  system repeats at the link differ from project to project. The user names those that matter (`--header-flag`).
+  [The comparison](#the-comparison-with-the-program) finds mistakes that change the number or the size of parameters,
+  but not those that only change the fields of a structure.
 - **Names are undefined before they are used in a question** (`#undef`), because they are names after preprocessing.
   musl, for example, has a field `sa_handler` and a macro of the same name. The same goes for the words of C in the
   questions, such as `char`.
@@ -156,21 +164,14 @@ A variable of such a type is not in the description at all. Only `-v` names it, 
 Structures, unions, and enumerations are defined directly in the library's namespace under their C names
 (`Zlib.z_stream`), so `using Zlib;` is enough to write them as in C.
 
-| C | C# |
-|---|---|
-| `char`, `unsigned char` | `byte` (a plain `char` is unsigned on AArch64) |
-| `signed char`, `short`, `int`, `long` | `sbyte`, `short`, `int`, `long` |
-| Unsigned integers | `ushort`, `uint`, `ulong`. `size_t` is `ulong` and not `nuint`: the compiled code always reads 64 bits |
-| `float`, `double` | `float`, `double` |
-| `_Bool` | `bool` |
-| Pointers | Pointers to the type |
-| Function pointers | `void*` |
-| Structures and unions | A structure with the same size, fields, and offsets |
-| A type without definition | An empty structure, so that C# distinguishes pointers to different types |
-| Enumerations | An `enum` with the same members and the integer type that the description gives |
-| Arrays in structures and behind pointers, `T[N]` | `InlineArray<N>_<element>`, a structure with `[InlineArray(N)]`. A pointer to an array whose elements have no size, or that is larger than 128 MiB, is `void*` |
-| Constants | `const` fields of the class `Constants` |
+[The usage guide](../usage.md#types-from-c-headers) lists which C# type each C type becomes. These have a reason that
+the guide does not give:
 
+- **`size_t` is `ulong`**, not `nuint`: the compiled code always reads 64 bits.
+- **A plain `char` is `byte`**, because it is unsigned on AArch64.
+- **A type without a definition is an empty structure**, so that C# distinguishes pointers to different types.
+- **`T[N]` in structures and behind pointers is `InlineArray<N>_<element>`**, a structure with `[InlineArray(N)]`. A
+  pointer to an array whose elements have no size, or that is larger than 128 MiB, is `void*`.
 - **Structures have an explicit layout** with the size that the description gives. The runtime does not compute any
   layout, because nothing guarantees that it follows C's rules for `packed`, `aligned`, and bit-fields. The packing
   size is the alignment in C, at most 128: with the default, the runtime would round a packed structure of 9 bytes up
@@ -227,6 +228,9 @@ the header and the compiled code disagree about 'compress2':
 | Width of integers and floating-point numbers | Sign of integers |
 | Pointer, integer, or floating point | Layout of structures |
 | Size of variables | Everything else about variables |
+
+The compiler does not know how the user can correct this. `CompileException.TypesError` tells the command line, which
+names its option (`LibraryTypes.AdviceFor`).
 
 An alias is compared with the function that it names. If none of the exported functions is in the description, that is
 an error too: the header belongs to another library, or its declarations depend on a macro.

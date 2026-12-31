@@ -392,6 +392,7 @@ compile.SetAction(result =>
     {
         if (result.GetValue(types) is { } typesPath)
         {
+            request.Types = new LibraryTypes { File = typesPath, Directory = Directory.GetCurrentDirectory(), Ways = new("", "--untyped NAME", "--namespace NAME") };
             options.Types = TypeDescription.Read(File.ReadAllBytes(typesPath), Path.GetFileName(typesPath));
         }
 

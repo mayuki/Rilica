@@ -176,11 +176,15 @@ public sealed class CommandLine : IDisposable
     /// Runs <c>rilica ld.lld</c> in this process. The words are those of a line that clang wrote, in which <c>&lt;sysroot></c> and
     /// <c>&lt;dir></c> stand for the directories.
     /// </summary>
-    public (int ExitCode, string Output, string Error) Link(string line)
+    public (int ExitCode, string Output, string Error) Link(string line) => Link(line.Split(' '));
+
+    /// <summary>The same with words that can have spaces, as the path of a clang in <c>Program Files</c>.</summary>
+    /// <inheritdoc cref="Link(string)"/>
+    public (int ExitCode, string Output, string Error) Link(IEnumerable<string> words)
     {
         Assert.SkipWhen(MuslSysroot.Path is null, NoSysroot);
         var (output, error) = (new StringWriter(), new StringWriter());
-        string[] arguments = [.. line.Split(' ').Select(word => word.Replace("<sysroot>", MuslSysroot.Path).Replace("<dir>", Directory))];
+        string[] arguments = [.. words.Select(word => word.Replace("<sysroot>", MuslSysroot.Path).Replace("<dir>", Directory))];
         return (GnuLdCommand.Run(arguments, output, error), output.ToString(), error.ToString());
     }
 

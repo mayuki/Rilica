@@ -41,6 +41,15 @@ internal static partial class ClangLocator
             .Select(name => FindProgram(name, searchPath)).OfType<string>();
     }
 
+    /// <summary>The clang that a command line names, or that every command takes.</summary>
+    /// <param name="given">The one of the command line, or null.</param>
+    /// <param name="givenBy">The option that names it, for a message.</param>
+    /// <exception cref="ToolchainException">It is not there, or cannot be used.</exception>
+    public static (string Path, string Version) Find(string? given, string givenBy) => Find(
+        given is not null
+            ? Candidates(given, ToolchainDirectory.SearchPath, givenBy)
+            : Candidates(Environment.GetEnvironmentVariable(Variable), ToolchainDirectory.SearchPath));
+
     /// <summary>Finds a compiler that can be used, with its version.</summary>
     /// <param name="compilers">The compilers to look at.</param>
     /// <exception cref="ToolchainException">There is none.</exception>

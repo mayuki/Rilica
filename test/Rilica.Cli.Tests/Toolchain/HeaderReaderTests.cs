@@ -87,7 +87,7 @@ public sealed class HeaderReaderTests : IDisposable
             clang cannot read the headers:
               library.h:2:2: error: "define SIZE"
               library.h:4:28: error: use of undeclared identifier 'SIZE'
-              note: they may need options of the build, such as -I or -D
+              note: they may need options of the build, such as -I or -D: an option gives them to clang
             """,
             ProblemOf(["library.h"]).Replace(Path.Combine(_directory.FullName, "library.h").Replace('\\', '/'), "library.h"));
     }
@@ -239,7 +239,7 @@ public sealed class HeaderReaderTests : IDisposable
         Assert.SkipWhen(Clang.Path is null, "clang was not found (PATH, or RILICA_CLANG).");
         Assert.SkipWhen(MuslSysroot.Path is null, CommandLine.NoSysroot);
         return HeaderReader.Read(
-            new HeaderRequest { Headers = headers, Flags = flags ?? [], Directory = directory, Clang = Clang.Path!, ClangVersion = "a version", Sysroot = MuslSysroot.Path! },
+            new HeaderRequest { Headers = headers, Flags = flags ?? [], WayOfFlags = "an option", Directory = directory, Clang = Clang.Path!, ClangVersion = "a version", Sysroot = MuslSysroot.Path! },
             logger ?? NullLogger.Instance);
     }
 
