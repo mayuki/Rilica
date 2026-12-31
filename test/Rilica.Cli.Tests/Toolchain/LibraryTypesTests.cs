@@ -320,10 +320,12 @@ public sealed class LibraryTypesTests : IDisposable
             struct vector { float x, y, z; };
             struct range { const char *text; int length; };
             struct matrix { struct vector rows[3]; };
+            struct names { const char *first[1]; union { const char *text; void *any; } second; };
             struct vector scaled(struct vector v, double by);
             struct range without_first(struct range r);
             struct matrix diagonal(struct vector v);
             float sum(struct matrix m, struct range unused, struct vector v);
+            struct names swapped(struct names n);
             """);
         _commandLine.Compile("vector.o", """
             #include "vector.h"
@@ -331,17 +333,21 @@ public sealed class LibraryTypesTests : IDisposable
             struct range without_first(struct range r) { return (struct range){ r.text + 1, r.length - 1 }; }
             struct matrix diagonal(struct vector v) { return (struct matrix){ { { v.x }, { 0, v.y }, { 0, 0, v.z } } }; }
             float sum(struct matrix m, struct range unused, struct vector v) { return m.rows[0].x + m.rows[1].y + m.rows[2].z + v.x; }
+            struct names swapped(struct names n) { return (struct names){ { n.second.text }, { n.first[0] } }; }
             """, "-I.", "-g");
         Assert.Equal((0, "", ""), Link("-shared", "-o", "<dir>/libvector.so", "--rilica-header=<dir>/vector.h", "crti.o", "<dir>/vector.o", "-lc", "crtn.o"));
 
-        Assert.Equal("(2, 4, 6) bc 12.5 0", _commandLine.Use("libvector.dll", """
+        Assert.Equal("(2, 4, 6) bc 12.5 0 True", _commandLine.Use("libvector.dll", """
             var twice = Exports.scaled(new vector { x = 1, y = 2, z = 3 }, 2);
             var diagonal = Exports.diagonal(twice);
             fixed (byte* text = "abc"u8)
             {
                 var rest = Exports.without_first(new range { text = text, length = 3 });
+                names names = default;
+                names.second.text = text;
+                names = Exports.swapped(names);
                 return System.FormattableString.Invariant(
-                    $"({twice.x}, {twice.y}, {twice.z}) {System.Text.Encoding.ASCII.GetString(rest.text, rest.length)} {Exports.sum(diagonal, rest, new vector { x = 0.5f })} {diagonal.rows[0].y}");
+                    $"({twice.x}, {twice.y}, {twice.z}) {System.Text.Encoding.ASCII.GetString(rest.text, rest.length)} {Exports.sum(diagonal, rest, new vector { x = 0.5f })} {diagonal.rows[0].y} {*(byte**)&names == text && names.second.any == null}");
             }
             """));
     }

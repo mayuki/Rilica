@@ -29,17 +29,19 @@ internal sealed partial class ModuleCompiler
         Address,
     }
 
-    /// <summary>How the IR has a structure of a size as an argument.</summary>
-    private static StructureForm FormOfArgument(IRType type, long size)
+    /// <summary>How the IR has a structure as an argument.</summary>
+    private StructureForm FormOfArgument(IRType type, CType structure)
     {
+        long size = _description!.SizeOf(structure);
         bool? agrees = type switch
         {
             ArrayType { Element: FloatType { Bits: 32 or 64 }, Count: >= 1 and <= 4 } => type.Size == size,
             IntType { Bits: 64 } or ArrayType { Element: IntType { Bits: 64 }, Count: 2 } => type.Size == (size + 7) / 8 * 8,
 
-            // (one of pointers alone is pointers from clang 21 on, and a larger one the address of a copy)
+            // (one of pointers alone is pointers from clang 21 on, and a larger one the address of a copy. If the one of the program is larger
+            // than that of the header, the address would be taken for the only field)
             IR.PointerType when size > 16 => true,
-            IR.PointerType or ArrayType { Element: IR.PointerType, Count: 2 } => type.Size == size,
+            IR.PointerType or ArrayType { Element: IR.PointerType, Count: 2 } => type.Size == size && IsOfPointers(structure),
             _ => null,
         };
         return agrees switch
@@ -51,6 +53,15 @@ internal sealed partial class ModuleCompiler
             true => StructureForm.Words,
         };
     }
+
+    /// <summary>Whether all fields that the description has of a type are pointers.</summary>
+    private bool IsOfPointers(CType type) => type switch
+    {
+        CType.Pointer => true,
+        CType.Array { Element: var element } => IsOfPointers(element),
+        CType.Named { Name: var name } => _description!.Types[name] is DescribedRecord record && record.Fields.All(field => IsOfPointers(field.Type)),
+        _ => false,
+    };
 
     /// <summary>How the IR has a structure of a size as a result.</summary>
     private StructureForm FormOfResult(FunctionTarget target, long size)
@@ -100,7 +111,7 @@ internal sealed partial class ModuleCompiler
         for (int i = 0; i < function.Parameters.Count && first + i < target.Type.Params.Length; i++)
         {
             var (parameter, compiled) = (function.Parameters[i], target.Type.Params[first + i]);
-            if (IsStructure(parameter.Type) && FormOfArgument(compiled, _description!.SizeOf(parameter.Type)) == StructureForm.Unknown)
+            if (IsStructure(parameter.Type) && FormOfArgument(compiled, parameter.Type) == StructureForm.Unknown)
             {
                 return $"its parameter '{parameter.Name}' is a structure as {compiled}";
             }
@@ -247,7 +258,7 @@ internal sealed partial class ModuleCompiler
 
         long size = _description!.SizeOf(type);
         int align = AlignOf(type);
-        switch (FormOfArgument(compiled, size))
+        switch (FormOfArgument(compiled, type))
         {
             case StructureForm.FloatingPoints:
                 var leaves = Aggregates.LeavesOf(compiled);

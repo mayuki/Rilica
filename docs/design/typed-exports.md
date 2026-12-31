@@ -268,7 +268,9 @@ converts between the two. The first row that applies gives the form:
 
 - **The IR and the size decide** (`FormOfArgument`, `FormOfResult`), not the members. The compiler therefore does not
   repeat clang's classification, whose rules for unions, arrays, and `packed` are extensive. A form that belongs to
-  another size is a [difference from the program](#the-comparison-with-the-program).
+  another size is a [difference from the program](#the-comparison-with-the-program). There is one exception: `ptr` for
+  a structure of up to 16 bytes is also a difference if one of its fields is not a pointer. It is then the address of a
+  copy, because the program's structure is larger.
 - **A form that is not in the table leaves the function untyped,** and `-v` says why:
   - `i128`: a structure of 16 bytes that is aligned to 16 bytes, for example because of an `__int128`.
   - Arrays of other types: a structure of only one to four `long double`, `_Float16`, or vectors of the same type. If it

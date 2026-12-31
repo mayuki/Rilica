@@ -450,7 +450,7 @@ internal sealed partial class ModuleCompiler
         for (int i = 0; i < parameters.Length; i++)
         {
             var parameter = function.Parameters[i];
-            if (IsStructure(parameter.Type) ? FormOfArgument(parameters[i], _description.SizeOf(parameter.Type)) == StructureForm.Contradiction : !Agree(parameter.Type, parameters[i]))
+            if (IsStructure(parameter.Type) ? FormOfArgument(parameters[i], parameter.Type) == StructureForm.Contradiction : !Agree(parameter.Type, parameters[i]))
             {
                 string type = parameter.Declared is not { } declared ? Written(parameter.Type) :
                     IsStructure(parameter.Type) ? $"'{declared}' ({_description.SizeOf(parameter.Type)} bytes)" :
