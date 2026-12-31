@@ -14,9 +14,9 @@ public static class ExceptionRuntime
     public static string[] ClangOptions => ["-x", "c++", "-std=c++14", "-fexceptions", "-fcxx-exceptions", "-Wno-dynamic-exception-spec"];
 
     /// <summary>The runtime and a C++ program that is linked with it, as modules.</summary>
-    public static Module[] Modules(string program, string optimization = "-O1", string triple = Clang.TripleAArch64) =>
+    public static Module[] Modules(string program, string optimization = "-O1", string triple = Clang.TripleAArch64, params string[] options) =>
     [
-        Clang.CompileToModule(program, triple, [optimization, .. ClangOptions]),
+        Clang.CompileToModule(program, triple, [optimization, .. ClangOptions, .. options]),
         Clang.CompileToModule(Source, triple, ["-O1"]),
     ];
 

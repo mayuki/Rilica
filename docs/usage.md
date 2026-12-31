@@ -333,7 +333,8 @@ Defaults match `System.Diagnostics.Process` unless noted:
 | `Arguments` | `IReadOnlyList<string>` | `[]` | Command-line arguments (excluding `argv[0]`). |
 | `ProgramName` | `string?` | `null` | Custom `argv[0]`; `null` uses `HostedProgram.Name`. |
 | `EnvironmentVariables` | `IDictionary<string, string>` | Host process copy (on Windows, `HOME` defaults to `USERPROFILE`) | Per-run environment variables; mutating it affects only this run. |
-| `WorkingDirectory` | `string?` | `null` | Initial working directory; `null` inherits the host process's current directory. Throws `DirectoryNotFoundException` if missing. |
+| `WorkingDirectory` | `string?` | `null` | Initial working directory; `null` inherits the host process's current directory, or is `/` if `Mounts` has an entry for `/`. Throws `DirectoryNotFoundException` if missing. With `Mounts`, a path that starts with `/` is one of the program's. |
+| `Mounts` | `IDictionary<string, ProgramFileSystem>` | Empty | File systems by the path at which the program finds them (see [File systems](#file-systems-mounts)). |
 | `StandardInput` | `Stream` | `Stream.Null` | Async-read input stream; never closed by Rilica. |
 | `StandardOutput` | `Stream?` | `null` | Async-written stdout stream; `null` uses the host process's stdout. Never closed by Rilica. |
 | `StandardError` | `Stream?` | `null` | Async-written stderr stream (may be the same instance as `StandardOutput`); `null` uses the host process's stderr. |
@@ -360,6 +361,55 @@ Defaults match `System.Diagnostics.Process` unless noted:
 
 `RunAsync` throws `OperationCanceledException` when stopped via `cancellationToken`, `ProgramFailedException` on fatal
 runtime traps or stream errors, and `TimeoutException` if the program cannot be stopped.
+
+### File systems (`Mounts`)
+
+By default, a hosted program uses the files of the OS. `ProgramOptions.Mounts` places other file systems at paths of your
+choice. Paths outside of them still lead to the files of the OS:
+
+```csharp
+using Rilica.LinuxSyscalls;
+
+var work = new MemoryFileSystem();
+work.WriteAllBytes("/in.wav", wave);
+
+int exitCode = await Tools.Ffmpeg.RunAsync(new ProgramOptions
+{
+    Arguments = ["-i", "/work/in.wav", "/work/out.mp3"],
+    Mounts =
+    {
+        ["/work"] = work,
+        ["/presets"] = new DirectoryFileSystem("/srv/presets", isReadOnly: true),
+    },
+});
+
+byte[] mp3 = work.ReadAllBytes("/out.mp3");
+```
+
+| Type | Content |
+|---|---|
+| `MemoryFileSystem()` | Files in memory, empty at first. They exist until nothing refers to the object. |
+| `DirectoryFileSystem(string directory, bool isReadOnly = false)` | An existing directory of the OS. With `isReadOnly`, changes fail (`EROFS`). |
+
+- **Where to mount:** The path must start with `/`. The directory does not have to exist, and missing parent directories
+  appear as empty, read-only directories. A mount hides what the OS has at that path. An invalid path, a second mount at
+  the same place, or a path at or below a file throws `ArgumentException`.
+- **Replacing all files:** A mount at `/` hides all files of the OS. The program then finds only the mounts,
+  `/proc/self/fd`, and these entries of `/dev`: `null`, `zero`, `full`, `random`, `urandom`, `tty`, `ptmx`, `pts`, `fd`,
+  `stdin`, `stdout`, `stderr`, and an empty `shm`. It starts in `/` unless `WorkingDirectory` is set.
+- **Sharing:** Several programs can use the same file system, at the same time and at different paths.
+- **Access from the application:** Both types have `OpenRead`, `Open`, `ReadAllBytes`, `WriteAllBytes`, `FileExists`,
+  `DirectoryExists`, `CreateDirectory`, `Delete`, and `EnumerateFiles`. Their paths start at the root of the file
+  system: `/work/out.mp3` of the program above is `/out.mp3` of `work`. You can call them while programs run. `Delete`
+  removes a file or an empty directory. Changes to a read-only file system throw `UnauthorizedAccessException`. Links
+  are followed inside the file system, so a link to `/work/a` that a program made leads nowhere here.
+- **Memory:** A `MemoryFileSystem` has no size limit, so a program can use up your application's memory.
+- **Not a sandbox:** Mounts select what a program finds by a path. A hosted program still runs with the rights of your
+  process ([limitations](design/linux-syscalls.md#a-program-inside-of-an-application)).
+
+Child processes (`StartsProcesses`) do not see mounts. See
+[design/linux-syscalls.md](design/linux-syscalls.md#file-systems-that-an-application-provides) for details and
+constraints.
 
 ### In-process networking (`ProgramNetwork`)
 

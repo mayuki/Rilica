@@ -31,7 +31,7 @@ Program.dll  →  Rilica.Runtime (memory, function table, helpers), or embedded 
 | [Compiler: values, vectors, optimization, and debug info](design/compiler-codegen.md) | Value lowering, SIMD vectors, inlining, atomics, register/loop/interpreter/branch optimizations, JIT tiers, and source line PDBs |
 | [Building C projects](design/toolchain.md) | `Rilica.Cli/Toolchain`: `rilica cc` (clang as a cross compiler), `rilica ld.lld` (its linker), and `rilica env` and `rilica make` (builds with them): arguments, start files, output files, the directory that builds call, and the .NET tool |
 | [Runtime and WASI host](design/runtime-and-wasi.md) | `Rilica.Runtime` helpers and `Rilica.Wasi` preview 1 host |
-| [musl and Linux system calls](design/linux-syscalls.md) | `eng/musl` (including .NET-backed `malloc`), `eng/libcxx` (LLVM `libc++`/`libc++abi`), `eng/rust` (rustc's linker), and `Rilica.LinuxSyscalls` (signals, sockets, process spawning, hosted runs, `ProgramNetwork`, and non-Linux hosts) |
+| [musl and Linux system calls](design/linux-syscalls.md) | `eng/musl` (including .NET-backed `malloc`), `eng/libcxx` (LLVM `libc++`/`libc++abi`), `eng/rust` (rustc's linker), and `Rilica.LinuxSyscalls` (signals, sockets, process spawning, hosted runs, `ProgramNetwork`, `Mounts`, and non-Linux hosts) |
 
 ## What is not there yet
 
