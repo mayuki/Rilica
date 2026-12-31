@@ -28,6 +28,9 @@ internal sealed record HeaderRequest
 
     /// <summary>The directory of the C library.</summary>
     public required string Sysroot { get; init; }
+
+    /// <summary>What clang may take for the values of the macros (OpenSSL's 10,000 need 2 seconds and 64 MB), which is no reason to have no types.</summary>
+    public ClangProcess.Limit LimitOfMacros { get; init; } = new(TimeSpan.FromMinutes(1), 1L << 29);
 }
 
 /// <summary>
@@ -137,7 +140,7 @@ internal sealed class HeaderReader
 
         // (the values of the macros need nothing of what follows, and so no time of their own)
         var macros = _macros.FindCandidates(IsOwn);
-        var values = MacroProbe.AskAsync(_clang, _includes, macros);
+        var values = ValuesOf(macros);
         _declarations = DeclarationsOf(described.Result);
 
         var functions = FindFunctions();
@@ -244,7 +247,12 @@ internal sealed class HeaderReader
             constants.Remove(member);
         }
 
-        // (one with the name of an enumerator is what C has after the headers)
+        // (a macro with the name of an enumerator is what C has after the headers, also where it is no constant)
+        foreach (string member in constants.Keys.Where(_macros.IsReplaced).ToList())
+        {
+            constants.Remove(member);
+        }
+
         int constantMacros = 0;
         foreach (var macro in await values)
         {
@@ -925,6 +933,19 @@ internal sealed class HeaderReader
         value >= 0 && value <= uint.MaxValue ? (uint)value :
         value >= long.MinValue && value <= long.MaxValue ? (long)value :
         (ulong)value;
+
+    private async Task<List<MacroProbe.Answer>> ValuesOf(List<string> macros)
+    {
+        try
+        {
+            return await MacroProbe.AskAsync(_clang, _includes, macros, _request.LimitOfMacros);
+        }
+        catch (Exception problem) when (problem is ToolchainException or JsonException)
+        {
+            _logger.LogWarning("The macros of the headers do not become constants: {Problem}", problem.Message);
+            return [];
+        }
+    }
 
     /// <summary>
     /// The constant for a macro, or null for one that stands for something else. An integer has the type that it has in C, which computes with

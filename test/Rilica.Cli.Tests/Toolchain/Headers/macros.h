@@ -86,6 +86,32 @@ enum { SAME = 1, OTHER = 3 };
 #define INDIRECT_BEGIN BEGIN
 #define INDIRECT_OPEN OPEN
 #define INDIRECT_HALF HALF
+#define INDIRECT_BOTH 1 CLOSE + OPEN 2
+#define DIGRAPH <%
+
+/* What clang does not end at in C */
+#define OF_CPP ::name
+#define INDIRECT_OF_CPP OF_CPP
+
+/* The name of a parameter is no macro's */
+#define line __LINE__
+#define ADD(line, second) ((line) + (second))
+#define ADDED ADD(3, 4)
+
+/* An enumerator that is hidden, and one that is not */
+enum { HIDDEN = 1, HIDDEN_BY_NOTHING = 2, CALLED = 3 };
+#define HIDDEN ((void *)0)
+#define HIDDEN_BY_NOTHING
+#define CALLED(a) a
+
+#define KEPT 1
+#pragma push_macro("KEPT")
+#undef KEPT
+#define KEPT 2
+#pragma pop_macro("KEPT")
+#pragma push_macro("NOT_THERE")
+#define NOT_THERE 1
+#pragma pop_macro("NOT_THERE")
 
 #undef Z_AGAIN
 #define Z_AGAIN 1

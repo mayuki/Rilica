@@ -19,9 +19,17 @@ internal sealed class ClangProcess(string clang, string sysroot, IReadOnlyList<s
     public Task<Result> Preprocess(string source) => Run(["-E", "-dD"], source);
 
     /// <summary>Lets clang describe the declarations of a file. No code is made.</summary>
-    /// <param name="only">If not null, what is in the names of the declarations that are described, each by itself (<see cref="ClangAst.ReadSeveral"/>).</param>
-    public Task<Result> Describe(string source, string? only = null) =>
-        Run(["-fsyntax-only", "-Xclang", "-ast-dump=json", .. only is null ? (string[])[] : ["-Xclang", $"-ast-dump-filter={only}"]], source);
+    public Task<Result> Describe(string source) => Run(s_describe, source);
+
+    /// <summary>Lets clang describe some of the declarations of a file, each by itself (<see cref="ClangAst.ReadSeveral"/>).</summary>
+    /// <param name="only">What is in their names.</param>
+    /// <exception cref="ToolchainException">clang takes longer than the limit, or writes more.</exception>
+    public Task<Result> Describe(string source, string only, Limit limit) => Run([.. s_describe, "-Xclang", $"-ast-dump-filter={only}"], source, limit);
+
+    private static readonly string[] s_describe = ["-fsyntax-only", "-Xclang", "-ast-dump=json"];
+
+    /// <summary>How long clang may take, and how many bytes it may write.</summary>
+    public sealed record Limit(TimeSpan Time, long Bytes);
 
     /// <summary>
     /// The options without those that say what clang writes and where, which a build has among its others: this reads what clang writes, and
@@ -66,7 +74,7 @@ internal sealed class ClangProcess(string clang, string sysroot, IReadOnlyList<s
     /// <summary>What other options begin with that say what clang writes: the names of headers for make, and macros in the place of the text.</summary>
     private static readonly string[] s_outputs = ["-o", "--output=", "-M", "-dM", "-dD", "-dN", "-dI", "-dU", "-save-temps", "--save-temps"];
 
-    private async Task<Result> Run(string[] mode, string source)
+    private async Task<Result> Run(string[] mode, string source, Limit? limit = null)
     {
         // (as `rilica cc` compiles, so that the types are those of the build. The last of two options counts: none of the flags
         // makes the headers those of another processor)
@@ -75,7 +83,7 @@ internal sealed class ClangProcess(string clang, string sysroot, IReadOnlyList<s
             "--no-default-config",
             .. WithoutOutputs(flags),
             $"--target={Sysroot.Target}", $"--sysroot={sysroot}", $"--gcc-toolchain={sysroot}", "-x", "c",
-            "-w", "-ferror-limit=0", "-fno-color-diagnostics", "-fno-caret-diagnostics", .. mode, "-",
+            "-w", "-ferror-limit=0", "-fno-color-diagnostics", "-fno-caret-diagnostics", "-fdiagnostics-format=clang", "-fshow-source-location", .. mode, "-",
         ];
         logger.LogInformation("{Command}", Shell.Line([clang, .. arguments]));
         var start = new ProcessStartInfo(clang, arguments)
@@ -95,8 +103,9 @@ internal sealed class ClangProcess(string clang, string sysroot, IReadOnlyList<s
 
         using var process = Process.Start(start)!;
         var errors = process.StandardError.ReadToEndAsync();
+        using var end = new CancellationTokenSource(limit?.Time ?? Timeout.InfiniteTimeSpan);
         var output = new MemoryStream();
-        var copy = process.StandardOutput.BaseStream.CopyToAsync(output);
+        var copy = CopyAsync(process.StandardOutput.BaseStream, output, limit?.Bytes ?? Array.MaxLength, end.Token);
         try
         {
             await process.StandardInput.WriteAsync(source);
@@ -107,7 +116,16 @@ internal sealed class ClangProcess(string clang, string sysroot, IReadOnlyList<s
             // (it has ended before it read everything, and says why)
         }
 
-        await copy;
+        try
+        {
+            await copy;
+        }
+        catch (Exception exception) when (exception is OperationCanceledException or ToolchainException)
+        {
+            process.Kill(entireProcessTree: true);
+            throw new ToolchainException($"{clang} {(exception is ToolchainException ? exception.Message : $"has not ended after {limit!.Time.TotalSeconds} seconds")}");
+        }
+
         string[] lines = (await errors).Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries);
         await process.WaitForExitAsync();
         string[] told = [.. lines.Where(static line => line.Contains("error: ", StringComparison.Ordinal))];
@@ -117,5 +135,19 @@ internal sealed class ClangProcess(string clang, string sysroot, IReadOnlyList<s
         }
 
         return new Result(output.GetBuffer().AsMemory(0, (int)output.Length), told);
+    }
+
+    private static async Task CopyAsync(Stream from, MemoryStream to, long most, CancellationToken cancellation)
+    {
+        byte[] buffer = new byte[1 << 16];
+        while (await from.ReadAsync(buffer, cancellation) is > 0 and var read)
+        {
+            if (to.Length + read > most)
+            {
+                throw new ToolchainException($"writes more than {most >> 20} MB");
+            }
+
+            to.Write(buffer, 0, read);
+        }
     }
 }

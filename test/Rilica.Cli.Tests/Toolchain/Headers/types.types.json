@@ -281,13 +281,13 @@
     }
   },
   "constants": {
-    "ALONE": { "type": "i32", "value": 1 },
     "NEGATIVE": { "type": "i32", "value": -7 },
     "OF_64_BITS": { "type": "i64", "value": 1099511627776 },
     "WITHOUT_SIGN": { "type": "u32", "value": 4294967295 },
     "ALL": { "type": "u64", "value": 18446744073709551615 },
     "SECOND": { "type": "i32", "value": 100 },
-    "tag": { "type": "i32", "value": -5 }
+    "tag": { "type": "i32", "value": -5 },
+    "ALONE": { "type": "i32", "value": 1 }
   },
   "skipped": {}
 }

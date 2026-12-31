@@ -18,8 +18,12 @@ internal static class MacroProbe
 
     /// <summary>Asks for the values of macros.</summary>
     /// <param name="headers">The C that includes the headers.</param>
-    /// <exception cref="ToolchainException">The headers have an error.</exception>
-    public static async Task<List<Answer>> AskAsync(ClangProcess clang, string headers, IReadOnlyList<string> macros)
+    /// <param name="limit">
+    /// What clang may take for them. Most of these texts were never meant to be expressions, and clang does not end for all of them, or a
+    /// short one stands for very much.
+    /// </param>
+    /// <exception cref="ToolchainException">There is no answer.</exception>
+    public static async Task<List<Answer>> AskAsync(ClangProcess clang, string headers, IReadOnlyList<string> macros, ClangProcess.Limit limit)
     {
         var asked = new List<string>(macros);
         while (asked.Count > 0)
@@ -33,7 +37,7 @@ internal static class MacroProbe
             }
 
             text.Append(CultureInfo.InvariantCulture, $"enum {{ {Probe.Prefix}{End} = 1 }};\n");
-            var result = await clang.Describe(text.ToString(), Probe.Prefix);
+            var result = await clang.Describe(text.ToString(), Probe.Prefix, limit);
             var answers = ClangAst.ReadSeveral(result.Output.Span).Where(static node => node.Name is not null).ToLookup(static node => node.Name![Probe.Prefix.Length..], StringComparer.Ordinal);
 
             // A macro can take all that follows into its question, by way of another one (#define BEGIN { and #define START BEGIN). It is the last

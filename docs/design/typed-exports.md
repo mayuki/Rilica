@@ -143,19 +143,25 @@ typedef __typeof__((Z_OK)) rilica_probe_type_0;
 ```
 
 - **Not asked for** are macros with parameters, empty ones, names that C reserves (`_A`, `__a`), and those that use
-  `__LINE__`, `__COUNTER__`, `__DATE__`, or `_Pragma`, also through other macros.
+  `__LINE__`, `__COUNTER__`, `__DATE__`, `_Pragma`, or `::`, also through other macros. In C, clang does not finish
+  reading `(::name)`.
 - **A macro can take the questions after it into its own** (`#define BEGIN {`). Macros whose brackets are not properly
-  nested are therefore not asked for. If a bracket comes from another macro, the values of all later macros are missing
-  in the answer. The reader then leaves out the last macro that has one, and asks again.
+  nested are therefore not asked for, and neither are those that use one. If a macro still does it (`#define BEGIN <%`),
+  the values of all later macros are missing in the answer. The reader then leaves out the last macro that has one, and
+  asks again.
+- **clang has a limit of one minute and 512 MB of output** for the values, because it was never meant to read many of
+  these texts as expressions. If it fails, a warning says so, and the headers have types but no macros.
 - **A macro with an error in one of its lines has no value,** even if clang gives one: it repairs `( 1` to 1. For a
   string or a floating-point number, an error in the line of the value alone is normal.
 - **An integer has the type that it has in C:** `int`, `unsigned`, `long`, or `unsigned long`. Smaller types become
-  `int`, as in every expression of C.
+  `int`, as in every expression of C. A value that was cast to an enumeration gets the smallest of these types that can
+  hold it.
 - **Strings and floating-point numbers are constants only as literals.** Strings of wide characters and those that are
   not valid UTF-8 are left out. A `float` literal becomes `f64` with the value that it has as a `float`.
 - **`#define PARTS 1, 2` is not a constant.** In the parentheses of the question it has the value 2, but it is meant as
   a list.
-- **A macro with the name of an enumerator** (`#define SAME SAME`) replaces it in `Constants`, as it does in C.
+- **A macro with the name of an enumerator** (`#define SAME SAME`) replaces it in `Constants`, as it does in C. If the
+  macro is not a constant, neither is the name.
 
 ### Names of types
 

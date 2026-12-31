@@ -10,25 +10,29 @@ namespace Rilica.Cli.Toolchain.Types;
 internal sealed class MacroList
 {
     /// <summary>
-    /// What has another value in each place or on each day, which would be that of the question; and <c>_Pragma</c>, which has an effect on all
-    /// questions that follow.
+    /// What has another value in each place or on each day, which would be that of the question; <c>_Pragma</c>, which has an effect on all
+    /// questions that follow; and <c>::</c> of C++, at which clang does not end (all versions from 18 to 22).
     /// </summary>
-    private static readonly string[] s_changing =
+    private static readonly string[] s_unfit =
     [
         "__LINE__", "__FILE__", "__FILE_NAME__", "__BASE_FILE__", "__INCLUDE_LEVEL__", "__COUNTER__", "__DATE__", "__TIME__", "__TIMESTAMP__",
-        "__func__", "__FUNCTION__", "__PRETTY_FUNCTION__", "_Pragma", "__pragma",
+        "__func__", "__FUNCTION__", "__PRETTY_FUNCTION__", "_Pragma", "__pragma", "::",
     ];
 
+    private readonly Dictionary<string, Stack<Macro?>> _kept = new(StringComparer.Ordinal);
     private readonly Dictionary<string, Macro> _macros = new(StringComparer.Ordinal);
     private int _count;
 
-    /// <param name="Text">What it stands for, or null for one with parameters.</param>
-    /// <param name="Uses">The names in its text, which can be those of macros.</param>
+    /// <param name="Text">What it stands for, with the parameters before it if it has some.</param>
+    /// <param name="Uses">The names in its text, which can be those of macros, and <c>::</c>.</param>
     /// <param name="File">The file that defines it, as clang has it.</param>
     /// <param name="Order">Its place among all.</param>
-    private sealed record Macro(string? Text, List<string> Uses, string File, int Order);
+    private sealed record Macro(string Text, bool HasParameters, List<string> Uses, string File, int Order);
 
-    /// <summary>Reads a line of the preprocessor's: <c>#define NAME text</c> or <c>#undef NAME</c>.</summary>
+    /// <summary>
+    /// Reads a line of the preprocessor's: <c>#define NAME text</c>, <c>#undef NAME</c>, or <c>#pragma push_macro("NAME")</c> and <c>pop_macro</c>,
+    /// after which it writes no definition.
+    /// </summary>
     /// <returns>Whether it is one of these.</returns>
     public bool TryRead(ReadOnlySpan<byte> line, string file)
     {
@@ -37,6 +41,11 @@ internal sealed class MacroList
         {
             _macros.Remove(Encoding.UTF8.GetString(line[undefine.Length..]).Trim());
             return true;
+        }
+
+        if (line.StartsWith("#pragma p"u8))
+        {
+            return TryReadPragma(Encoding.UTF8.GetString(line));
         }
 
         if (!line.StartsWith(define))
@@ -50,27 +59,69 @@ internal sealed class MacroList
         string name = end < 0 ? definition : definition[..end];
         string text = end < 0 ? "" : definition[end..].Trim();
         bool hasParameters = end >= 0 && definition[end] == '(';
-        _macros[name] = new Macro(hasParameters ? null : text, [.. WordsOf(text)], file, _count++);
+        var uses = WordsOf(text);
+        if (hasParameters && text.IndexOf(')') is > 0 and var close)
+        {
+            // (the name of a parameter is no macro's in the text)
+            uses = WordsOf(text[close..]).Except(WordsOf(text[..close]), StringComparer.Ordinal);
+        }
+
+        _macros[name] = new Macro(text, hasParameters, [.. uses], file, _count++);
         return true;
     }
+
+    private bool TryReadPragma(string line)
+    {
+        const string Push = "#pragma push_macro(\"", Pop = "#pragma pop_macro(\"";
+        bool isPush = line.StartsWith(Push, StringComparison.Ordinal);
+        if (!isPush && !line.StartsWith(Pop, StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        string name = line[(isPush ? Push : Pop).Length..].Split('"')[0];
+        if (isPush)
+        {
+            if (!_kept.TryGetValue(name, out var kept))
+            {
+                _kept[name] = kept = [];
+            }
+
+            kept.Push(_macros.GetValueOrDefault(name));
+        }
+        else if (_kept.GetValueOrDefault(name)?.TryPop(out var before) == true)
+        {
+            _macros.Remove(name);
+            if (before is not null)
+            {
+                _macros[name] = before;
+            }
+        }
+
+        return true;
+    }
+
+    /// <summary>Whether a name stands for something else after the headers: one with parameters does only where some follow it.</summary>
+    public bool IsReplaced(string name) => _macros.TryGetValue(name, out var macro) && !macro.HasParameters;
 
     /// <summary>The macros that can be constants, in the order of their definitions.</summary>
     /// <param name="isOwn">Whether a file is one of the library's.</param>
     public List<string> FindCandidates(Func<string, bool> isOwn)
     {
-        var changing = FindUsersOf(s_changing);
+        // (a bracket that is in another macro can still have its other half here: `1 RP + LP 2` would be two expressions in the question)
+        var unfit = FindUsersOf([.. s_unfit, .. _macros.Where(static macro => !IsNested(macro.Value.Text)).Select(static macro => macro.Key)]);
         return
         [
-            .. _macros.Where(macro => macro.Value.Text is { Length: > 0 } text && !IsReserved(macro.Key) && CType.IsName(macro.Key) && !changing.Contains(macro.Key) && IsNested(text) && isOwn(macro.Value.File))
+            .. _macros.Where(macro => macro.Value is { HasParameters: false, Text.Length: > 0 } && !IsReserved(macro.Key) && CType.IsName(macro.Key) && !unfit.Contains(macro.Key) && isOwn(macro.Value.File))
                 .OrderBy(static macro => macro.Value.Order).Select(static macro => macro.Key),
         ];
     }
 
-    /// <summary>Finds the macros whose text has one of the names once all macros in it are replaced.</summary>
+    /// <summary>Finds the macros of the names, and those whose text has one of these once all macros in it are replaced.</summary>
     private HashSet<string> FindUsersOf(string[] names)
     {
         var users = _macros.SelectMany(static macro => macro.Value.Uses.Select(used => (Used: used, By: macro.Key))).ToLookup(static use => use.Used, static use => use.By, StringComparer.Ordinal);
-        var found = new HashSet<string>(StringComparer.Ordinal);
+        var found = new HashSet<string>(names, StringComparer.Ordinal);
         var open = new Stack<string>(names);
         while (open.TryPop(out string? name))
         {
@@ -122,6 +173,10 @@ internal sealed class MacroList
             if (IsPartOfName(text[i]) && !char.IsAsciiDigit(text[i]))
             {
                 yield return text[i..end];
+            }
+            else if (text[i] == ':' && end < text.Length && text[end] == ':')
+            {
+                yield return "::";
             }
 
             i = end;
