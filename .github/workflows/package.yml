@@ -4,10 +4,6 @@ name: Package
 
 on:
   workflow_call:
-    outputs:
-      artifact:
-        description: The name of the artifact with the packages
-        value: ${{ jobs.package.outputs.artifact }}
 
 permissions:
   contents: read
@@ -15,6 +11,8 @@ permissions:
 env:
   DOTNET_NOLOGO: 'true'
   DOTNET_CLI_TELEMETRY_OPTOUT: 'true'
+  # A tag names the version. All other runs are of a pull request or of main
+  VERSION: ${{ github.ref_type == 'tag' && format('--tag {0}', github.ref_name) || format('--version-suffix ci.{0}', github.run_number) }}
 
 # Named, bash has `-o pipefail`: a script that fails before a `| tee` fails the step
 defaults:
@@ -24,12 +22,10 @@ defaults:
 jobs:
   # On an older system than the tests: Native AOT writes a program for systems as old as the one that it is made on, and
   # libLLVM is content with glibc 2.38
-  package:
+  linux-x64:
     name: linux-x64
     runs-on: ubuntu-24.04
     timeout-minutes: 20
-    outputs:
-      artifact: ${{ steps.name.outputs.artifact }}
     env:
       # (the oldest clang that Rilica is used with)
       RILICA_CLANG: clang-18
@@ -45,14 +41,8 @@ jobs:
       - name: Install what libLLVM needs
         run: sudo apt-get update -qq && sudo apt-get install -qq -y libz3-4
 
-      # A tag names the version. All others are of a pull request or of main
       - name: Pack
-        run: |
-          if [ "$GITHUB_REF_TYPE" = tag ]; then
-            eng/package/pack.sh --tag "$GITHUB_REF_NAME"
-          else
-            eng/package/pack.sh --version-suffix "ci.$GITHUB_RUN_NUMBER"
-          fi
+        run: eng/package/pack.sh $VERSION
 
       - name: Install and use it
         run: eng/package/check.sh "$RUNNER_TEMP/tool" | tee -a "$GITHUB_STEP_SUMMARY"
@@ -60,15 +50,57 @@ jobs:
       - name: Build C projects with it
         run: RILICA="$RUNNER_TEMP/tool/bin/rilica" eng/toolchain/check.sh | tee -a "$GITHUB_STEP_SUMMARY"
 
-      # (publish.yml may be run again from its last job on: the packages are those of the earlier attempt then)
-      - name: Name the artifact
-        id: name
-        run: echo "artifact=packages-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
-
+      # (the names are the same when a job is run again, for whoever takes the packages of all systems)
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: ${{ steps.name.outputs.artifact }}
+          name: packages-linux-x64
           path: artifacts/packages
           compression-level: 0
           if-no-files-found: error
+          overwrite: true
+          retention-days: 14
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: package-sysroot
+          path: artifacts/package/sysroot/aarch64
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 14
+
+  # Native AOT writes programs for the system that it runs on. The sysroot is the one of the other package: it has nothing
+  # that depends on the system
+  win-x64:
+    name: win-x64
+    needs: linux-x64
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: 10.0.x
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: package-sysroot
+          path: artifacts/package/sysroot/aarch64
+
+      - name: Pack
+        run: eng/package/pack.sh --sysroot artifacts/package/sysroot/aarch64 $VERSION
+
+      - name: Install and use it
+        run: eng/package/check.sh "$RUNNER_TEMP/tool" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      # (without the one that names all systems, which is in the other artifact)
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: packages-win-x64
+          path: artifacts/packages/Rilica.win-x64.*.nupkg
+          compression-level: 0
+          if-no-files-found: error
+          overwrite: true
           retention-days: 14
