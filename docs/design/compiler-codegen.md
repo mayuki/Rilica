@@ -798,11 +798,14 @@ depend on instruction contents, such as value liveness and block frequencies, st
   code that runs once, so the loop's own variables end up on the stack. LLVM's backends do recognize such loops. In
   host-addressed mode, `EntriesOfLoops` copies the blocks between the additional entries and the loop's header, and
   redirects those entries to the copy, which continues at the header; phis merge the values of the original and the
-  copy after the loop. The header is the entry that is reached other than by a `switch`. The passes for loops listed
+  copy after the loop. The header is the entry that is reached other than from a `switch`. The passes for loops listed
   here then apply as well. Up to 1,000 instructions are copied per loop, and only while the function stays below three
   quarters of the JIT's limit for local references and half of that for blocks. Loops with allocations, landing pads,
-  or blocks whose address is taken are left alone. `BZ2_decompress` runs 0.85x as many instructions on Arm64
-  (LLVM's code: 0.79x).
+  or blocks whose address is taken are left alone. So are loops whose middle is reached only by a `goto` that skips
+  part of the first iteration, because that is no gain in itself: with one entry, the bit reader of FLAC
+  (`FLAC__bitreader_read_rice_signed_block`) got one more jump per iteration, and decoding took 1.03x the time on the
+  M4. `BZ2_decompress` runs 0.85x as many instructions on Arm64 (LLVM's code: 0.79x), and bzip2 decompresses in 0.87x
+  the time on the M4.
 - **Loop-latch duplication.** LLVM loops share one latch (step and compare) targeted by every `continue`. Native
   compilers place the latch before the loop header so each iteration takes one jump (to the latch or back to the
   header). The JIT assumes 50/50 branch probability (`ThreeOptLayout`), placing the latch after one predecessor and

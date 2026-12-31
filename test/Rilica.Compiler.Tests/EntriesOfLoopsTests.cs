@@ -21,14 +21,11 @@ public class EntriesOfLoopsTests
         return divided;
     }
 
-    /// <summary>
-    /// How many ways lead back to a block that not every way leads through, at least one for each loop with several entries, among so many of the
-    /// function's blocks: the copies come after those that it had.
-    /// </summary>
-    private static int WaysAroundEntries(Function function, int blocks = int.MaxValue)
+    /// <summary>How many ways lead back to a block that not every way leads through: at least one for each loop with several entries.</summary>
+    private static int WaysAroundEntries(Function function)
     {
         var dominators = new Dominators(function);
-        return dominators.Order.Where(block => block < blocks).Sum(block => dominators.Successors[block].Count(to => !dominators.IsBefore(block, to) && !dominators.IsDominatedBy(block, to)));
+        return dominators.Order.Sum(block => dominators.Successors[block].Count(to => !dominators.IsBefore(block, to) && !dominators.IsDominatedBy(block, to)));
     }
 
     private static CompiledProgram Build(string source, string level = "-O1") => CompiledProgram.Build(source, new CompiledProgram.Options
@@ -189,12 +186,16 @@ public class EntriesOfLoopsTests
             long run(long n)
             {
                 long sum = 0;
-                if (n & 1) goto middle;
+                switch (n & 3) { case 1: goto first; case 2: goto second; case 3: goto third; }
                 do
                 {
                     sum = sum * 3 + n;
-                    middle:
+                    first:
                     if (setjmp(buffer) == 0) { leave(n); sum += 1; } else { sum += 100; }
+                    second:
+                    sum = sum * 5 + 1;
+                    third:
+                    sum ^= n;
                 }
                 while (--n > 0);
                 return sum;
@@ -205,18 +206,67 @@ public class EntriesOfLoopsTests
         for (long n = 1; n < 20; n++)
         {
             long expected = 0;
-            for (long left = n; left > 0; left--)
+            for (long left = n, skipped = n & 3; left > 0; left--, skipped = 0)
             {
-                expected = (left == n && left % 2 == 1 ? expected : (expected * 3) + left) + (left % 3 == 0 ? 100 : 1);
+                expected = skipped > 0 ? expected : (expected * 3) + left;
+                expected = skipped > 1 ? expected : expected + (left % 3 == 0 ? 100 : 1);
+                expected = (skipped > 2 ? expected : (expected * 5) + 1) ^ left;
             }
 
             Assert.Equal(expected, program.Call<long>("run", n));
         }
     }
 
+    [Fact]
+    public void ATestMayStandBetweenTheSwitchAndTheLoop()
+    {
+        const string Source = """
+            long run(int at, long n)
+            {
+                long s = at;
+                switch (at)
+                {
+                    case 1: s += 40; if (n > 7) goto middle; return s;
+                    case 2: s *= 3; break;
+                    case 3: return n;
+                }
+                do
+                {
+                    s = s * 3 + n;
+                    middle:
+                    s ^= n * n;
+                }
+                while (--n > 0);
+                return s;
+            }
+            """;
+        var function = Load(Source);
+        Assert.NotEqual(0, WaysAroundEntries(function));
+        Assert.Equal(1, Divide(function));
+        Assert.Equal(0, WaysAroundEntries(function));
+
+        using var program = Build(Source);
+        for (int at = 0; at < 5; at++)
+        {
+            for (long n = 1; n < 12; n++)
+            {
+                long expected = at == 1 ? 41 : at == 2 ? 6 : at == 3 ? n : at;
+                bool isInMiddle = at == 1;
+                for (long left = at == 3 || (at == 1 && n <= 7) ? 0 : n; left > 0; left--, isInMiddle = false)
+                {
+                    expected = (isInMiddle ? expected : (expected * 3) + left) ^ (left * left);
+                }
+
+                Assert.Equal((at, n, expected), (at, n, program.Call<long>("run", at, n)));
+            }
+        }
+    }
+
     [Theory]
     // A loop with one entry
     [InlineData("long run(long n) { long s = 0; for (long i = 0; i < n; i++) { switch (i & 3) { case 0: s += work(i); break; case 1: s ^= i; } } return s; }")]
+    // A condition that leads into the loop
+    [InlineData("long run(long n) { long s = 0; if (n & 1) goto a; do { s += work(n); a: s = work(s) ^ n; } while (--n > 0); switch (n) { case 5: s++; case 6: s = work(s); case 7: s ^= 9; } return s; }")]
     // A way into the loop by the address of a block
     [InlineData("long run(long n) { static void *const to[] = { &&a, &&b }; long s = 0; if (n > 9) goto *to[n & 1]; do { a: s = work(s) + 1; b: s = work(s) ^ n; } while (--n > 0); return s; }")]
     public void OtherLoopsStayAsTheyAre(string source)
@@ -235,11 +285,15 @@ public class EntriesOfLoopsTests
             long run(long n)
             {
                 long s = 0;
-                if (n & 1) goto middle;
+                switch (n & 3) { case 1: goto first; case 2: goto second; case 3: goto third; }
                 do
                 {
                     s += work(n);
-                    middle:
+                    first:
+                    s = work(s);
+                    second:
+                    s += 5;
+                    third:
                     {{string.Concat(Enumerable.Repeat("s = work(s) ^ n;", 60))}}
                 }
                 while (--n > 0);
@@ -338,12 +392,10 @@ public class EntriesOfLoopsTests
         for (int seed = 0; seed < 120; seed++)
         {
             var function = Load(new RandomGraph(seed).Source(), level: seed % 2 == 0 ? "-O1" : "-O2");
-            int blocks = function.Blocks.Count;
             divided += Divide(function);
-            Assert.Equal((seed, 0), (seed, WaysAroundEntries(function, blocks)));
         }
 
-        Assert.InRange(divided, 30, int.MaxValue);
+        Assert.InRange(divided, 20, int.MaxValue);
         for (int seed = 0; seed < 50; seed++)
         {
             var graph = new RandomGraph(seed);

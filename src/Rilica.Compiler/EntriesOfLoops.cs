@@ -3,8 +3,8 @@ using Rilica.IR;
 namespace Rilica.Compiler;
 
 /// <summary>
-/// Gives a loop that is entered in the middle as well one entry, before a function is compiled: the ways into its middle lead through a copy of its
-/// blocks, which goes on at the loop's start.
+/// Gives a loop into whose middle a <c>switch</c> leads as well one entry, before a function is compiled: the ways into its middle lead through a copy of
+/// its blocks, which goes on at the loop's start.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -15,7 +15,9 @@ namespace Rilica.Compiler;
 /// for loops go by the same as the JIT (<see cref="Dominators.Loops"/>).
 /// </para>
 /// <para>
-/// The copy runs from where the loop is entered up to its next turn: no more is done than before. What it costs is code.
+/// The copy runs from where the loop is entered up to its next turn: no more is done than before. What it costs is code. A loop into which a
+/// condition leads that skips a part of the first turn stays as it is: FLAC's reader of numbers (<c>goto process_tail</c>) made FLAC's decoder take
+/// 1.026 of its time on an Apple M4 with one entry, for a jump more in each turn, and nothing was found that gained by it.
 /// </para>
 /// </remarks>
 internal sealed class EntriesOfLoops
@@ -42,7 +44,8 @@ internal sealed class EntriesOfLoops
     {
         // A way back to a block that not every way leads through is one around such a loop
         var dominators = flow.Dominators;
-        if (!dominators.Order.Any(block => dominators.Successors[block].Any(to => !dominators.IsBefore(block, to) && !dominators.IsDominatedBy(block, to))))
+        if (!flow.Function.Blocks.Exists(static block => block.Terminator is SwitchInst) ||
+            !dominators.Order.Any(block => dominators.Successors[block].Any(to => !dominators.IsBefore(block, to) && !dominators.IsDominatedBy(block, to))))
         {
             return 0;
         }
@@ -57,7 +60,7 @@ internal sealed class EntriesOfLoops
         return divided;
     }
 
-    /// <summary>Finds a loop with several entries, one that is in no other such loop, and leaves it one.</summary>
+    /// <summary>Finds a loop with several entries, one of them from a <c>switch</c>, that is in no other such loop, and leaves it one.</summary>
     private bool DivideOne()
     {
         var blocks = _function.Blocks;
@@ -89,13 +92,14 @@ internal sealed class EntriesOfLoops
         {
             foreach (var loop in LoopsAmong(region, successors))
             {
-                // It starts where the program comes to it on its way; a `switch` goes to all of its entries. (The first of the program's blocks if it goes to
-                // all alike: what encloses the others is before them)
+                // It starts where the program comes to it on its way, and not from a `switch`. (If there are several such places or none it is the first of the
+                // program's blocks: what encloses the others is before them)
                 var inside = loop.ToHashSet();
                 var entries = loop.FindAll(block => predecessors[block].Exists(from => !inside.Contains(from)));
-                int start = entries.Find(block => predecessors[block].Exists(from => !inside.Contains(from) && blocks[from].Terminator is not SwitchInst)) is > 0 and var found
+                int start = entries.Find(block => predecessors[block].Exists(from => !inside.Contains(from) && !IsFromSwitch(from))) is > 0 and var found
                     ? found : entries.FirstOrDefault();
-                if (entries.Remove(start) && entries.Count > 0 && _left.Add(blocks[start]) && Divide(inside, start, entries, successors))
+                if (entries.Remove(start) && entries.Exists(block => predecessors[block].Exists(from => !inside.Contains(from) && IsFromSwitch(from))) &&
+                    _left.Add(blocks[start]) && Divide(inside, start, entries, successors))
                 {
                     return true;
                 }
@@ -107,6 +111,17 @@ internal sealed class EntriesOfLoops
         }
 
         return false;
+
+        // (also by way of blocks that nothing else leads to, such as a test in front of the loop)
+        bool IsFromSwitch(int block)
+        {
+            while (blocks[block].Terminator is not SwitchInst && predecessors[block] is [var from])
+            {
+                block = from;
+            }
+
+            return blocks[block].Terminator is SwitchInst;
+        }
     }
 
     /// <summary>The largest sets of some blocks in which every block leads to every other without leaving the set (Tarjan's algorithm).</summary>
