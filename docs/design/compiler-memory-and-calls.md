@@ -46,17 +46,18 @@ A 16- or 32-bit integer widened to a larger type is byte-swapped at full width a
 
 **Volatile accesses at unaligned addresses.** Some C code casts any pointer to `volatile uint64_t *` and dereferences
 it, as LZO does to copy 8 bytes at a time. This is undefined in C, and the IR claims that the address is aligned, but
-native code works because it uses an ordinary `ldr` or `str`. For a `volatile.` access the .NET JIT emits `ldapr` or
-`stlr` on Arm64, which fault on unaligned addresses (`DataMisalignedException`). A volatile access of 2, 4, or 8 bytes
-whose address is not known to be aligned (`VolatileAccesses`) is therefore a call to `Ops.LoadVolatile32`,
-`Ops.StoreVolatile32`, or one of their siblings. On Arm64, these check the address and use an unaligned access plus a
-barrier if it is not aligned. On x64, they are ordinary volatile accesses.
+native code works because it uses an ordinary `ldr` or `str`. For a `volatile.` access to an integer or pointer, the
+.NET JIT emits `ldapr` or `stlr` on Arm64, which fault on unaligned addresses (`DataMisalignedException`). Such an
+access of 2, 4, or 8 bytes whose address is not known to be aligned (`VolatileAccesses`) is therefore a call to
+`Ops.LoadVolatile32`, `Ops.StoreVolatile32`, or one of their siblings. On Arm64, these check the address and use an
+unaligned access plus a barrier if it is not aligned. On x64, they are ordinary volatile accesses. Floating-point
+accesses need no check: the JIT uses `ldr` or `str` with a barrier for them.
 
 An address is known to be aligned if it differs by multiples of the access size from an aligned global or local
-variable, or from a pointer through which the same function also makes a sufficiently aligned access that is not
-volatile. The latter covers the volatile fields of structures that Lua's interpreter reads on every call: checking these
-too took 10% more instructions in a recursive Fibonacci function (counted under an emulator). Programs for Rulidot's
-host are not checked at all, since all volatile accesses of a kernel are aligned.
+variable, or from a pointer that is also used for a sufficiently aligned access that is not volatile, in the same block
+or one that dominates it. The latter covers the volatile fields of structures that Lua's interpreter reads on every
+call: checking these too took 10% more instructions in a recursive Fibonacci function (counted under an emulator).
+Programs for Rulidot's host are not checked at all, since all volatile accesses of a kernel are aligned.
 
 **Stores of values computed from the flags.** .NET 10's JIT for Arm64 pairs two stores to adjacent addresses into one
 `stp` by moving the computation of the second value ahead of the first store. If that computation reads the processor's

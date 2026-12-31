@@ -8,14 +8,18 @@ namespace Rilica.Compiler;
 /// <para>C leaves such an access undefined, and machine code has an ordinary load or store for it, which takes any address: LZO copies 4
 /// and 8 bytes from anywhere to anywhere so. The JIT has an instruction for Arm64 that also orders accesses between threads, and that
 /// one faults where the address is no multiple of the size. So the runtime looks at the address (<c>Ops.LoadVolatile32</c>).</para>
-/// <para>It need not where the address is known to be one: from a variable's, or because the function also has an access through the same pointer that is not
-/// volatile and says how it is aligned. Lua's interpreter reads volatile fields of structures in each call, and looking at their addresses took a tenth
-/// more instructions.</para>
+/// <para>It need not where the address is known to be one: from a variable's, or because there is also an access through the same pointer, in the same
+/// block or on every way to it, that is not volatile and says how it is aligned. Lua's interpreter reads volatile fields of structures in each call,
+/// and looking at their addresses took a tenth more instructions.</para>
 /// </remarks>
 internal sealed class VolatileAccesses(LinkedProgram program, Function function)
 {
-    /// <summary>What pointers are multiples of, by the accesses that are not volatile.</summary>
-    private Dictionary<Value, long>? _alignments;
+    /// <summary>From how many steps an address is seen to be computed at most. (Where nothing leads to, one can be computed from itself.)</summary>
+    private const int MostSteps = 16;
+
+    /// <summary>What pointers are multiples of by the accesses that are not volatile, and the block of each.</summary>
+    private ILookup<Value, (int Block, long Multiple)>? _alignments;
+    private Dominators? _dominators;
 
     /// <summary>Whether an access is volatile, says that it is aligned, and may not be.</summary>
     public bool MayMissAlignment(Instruction access)
@@ -29,25 +33,25 @@ internal sealed class VolatileAccesses(LinkedProgram program, Function function)
         var (pointer, step) = PlaceOf(access);
         return step < size || size > pointer switch
         {
-            Constant variable => program.TryEvaluate(variable, out var place) ? Multiple((long)place.Number) : 1,
+            Constant variable => program.TryEvaluate(variable, out var place) && !place.IsThreadLocal ? Multiple((long)place.Number) : 1,
+            TableAddress table => Multiple(table.Offset),
             AllocaInst local => local.Align,
-            _ => (_alignments ??= FindAlignments()).GetValueOrDefault(pointer, 1),
+            _ => AlignmentOf(pointer, size, access.Parent!.Index),
         };
     }
 
-    private Dictionary<Value, long> FindAlignments()
+    /// <summary>What a pointer is a multiple of in a block: a size, or 1 where that is not known.</summary>
+    private long AlignmentOf(Value pointer, long size, int block)
     {
-        var alignments = new Dictionary<Value, long>(ReferenceEqualityComparer.Instance);
-        foreach (var access in function.Blocks.SelectMany(static block => block.Instructions))
-        {
-            if (access is LoadInst or StoreInst && !IsVolatile(access))
-            {
-                var (pointer, step) = PlaceOf(access);
-                alignments[pointer] = Math.Max(alignments.GetValueOrDefault(pointer, 1), Math.Min(step, AlignOf(access)));
-            }
-        }
-
-        return alignments;
+        _dominators ??= new Dominators(function);
+        _alignments ??= (
+            from other in _dominators.Order
+            from access in function.Blocks[other].Instructions
+            where access is LoadInst or StoreInst && !IsVolatile(access)
+            let place = PlaceOf(access)
+            select (place.Pointer, other, Math.Min(place.Step, AlignOf(access))))
+            .ToLookup(static each => each.Pointer, static each => (each.other, each.Item3), (IEqualityComparer<Value>)ReferenceEqualityComparer.Instance);
+        return _alignments[pointer].Any(each => each.Multiple >= size && _dominators.IsDominatedBy(block, each.Block)) ? size : 1;
     }
 
     /// <summary>The pointer that an address is computed from, and what all that is added to it is a multiple of.</summary>
@@ -56,7 +60,7 @@ internal sealed class VolatileAccesses(LinkedProgram program, Function function)
         var pointer = access.Operands[access is StoreInst ? 1 : 0];
         var indices = new List<(Value Index, long Size)>();
         long offsets = 0;
-        while (pointer is GetElementPtrInst { Type: PointerType } address)
+        for (int i = 0; i < MostSteps && pointer is GetElementPtrInst { Type: PointerType } address; i++)
         {
             offsets |= FunctionCompiler.OffsetOf(address, indices).Constant;
             pointer = address.Operands[0];

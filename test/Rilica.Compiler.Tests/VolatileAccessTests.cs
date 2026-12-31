@@ -71,13 +71,14 @@ public unsafe class VolatileAccessTests
 
     /// <summary>
     /// What needs no look at the address: a variable's, one that the program says is not aligned, an atomic one, which has to be aligned, and one
-    /// through a pointer that the function has another access through, which is not volatile and says how it is aligned.
+    /// through a pointer that there is another access through on every way, which is not volatile and says how it is aligned.
     /// </summary>
     [Fact]
     public void AnAddressThatIsKnownIsNotLookedAt()
     {
         using var program = Build("""
             @flag = global i32 7, align 4
+            @own = thread_local global i32 9, align 4
             @bytes = global [16 x i8] c"abcdefghijklmnop", align 1
             @numbers = global [8 x { i32, i32 }] zeroinitializer, align 8
 
@@ -147,17 +148,65 @@ public unsafe class VolatileAccessTests
             %z = zext i16 %w to i32
             ret i32 %z
             }
+            define i32 @otherWay(ptr %s, i1 %c) {
+            br i1 %c, label %plain, label %copy
+            plain:
+            %v = load i32, ptr %s, align 4
+            ret i32 %v
+            copy:
+            %w = load volatile i32, ptr %s, align 4
+            ret i32 %w
+            }
+            define i32 @table(i64 %n) {
+            entry:
+            br label %loop
+            loop:
+            %i = phi i64 [ 0, %entry ], [ %j, %loop ]
+            %s = phi i32 [ 0, %entry ], [ %t, %loop ]
+            %k = urem i64 %i, 7
+            %p = getelementptr inbounds [8 x { i32, i32 }], ptr @numbers, i64 0, i64 %k, i32 0
+            %v = load volatile i32, ptr %p, align 4
+            store volatile i32 %s, ptr %p, align 4
+            %t = add i32 %s, %v
+            %j = add i64 %i, 1
+            %c = icmp ult i64 %j, %n
+            br i1 %c, label %loop, label %end
+            end:
+            ret i32 %t
+            }
+            define i32 @eachWay(ptr %s, i1 %c) {
+            %v = load i32, ptr %s, align 4
+            br i1 %c, label %plain, label %copy
+            plain:
+            ret i32 %v
+            copy:
+            %w = load volatile i32, ptr %s, align 4
+            %r = add i32 %v, %w
+            ret i32 %r
+            }
+            define i32 @ofThread() {
+            %v = load volatile i32, ptr @own, align 4
+            ret i32 %v
+            }
+            define i32 @nowhere(ptr %s, i64 %i) {
+            ret i32 1
+            lost:
+            %p = getelementptr inbounds i32, ptr %p, i64 %i
+            %v = load volatile i32, ptr %p, align 4
+            store i32 %v, ptr %p, align 4
+            br label %lost
+            }
             define i32 @ofBytes() {
             %v = load volatile i32, ptr @bytes, align 4
             ret i32 %v
             }
             """);
-        foreach (string function in (string[])["variable", "element", "local", "packed", "atomic", "plain", "field"])
+        foreach (string function in (string[])["variable", "element", "local", "packed", "atomic", "plain", "field", "eachWay", "table"])
         {
             Assert.Empty(HelpersOf(program, function));
         }
 
-        foreach (string function in (string[])["among", "past", "second", "lessKnown"])
+        foreach (string function in (string[])["among", "past", "second", "lessKnown", "otherWay", "ofThread"])
         {
             Assert.Equal(["LoadVolatile32"], HelpersOf(program, function));
         }
@@ -168,6 +217,8 @@ public unsafe class VolatileAccessTests
         Assert.Equal(6, program.Call("among", 28L));
         Assert.Equal(6 << 24, program.Call("among", 25L));
         Assert.Equal(0x64636261, program.Call("ofBytes"));
+        Assert.Equal(9, program.Call("ofThread"));
+        Assert.Equal(1, program.Call("nowhere", (nint)0, 0L));
     }
 
     /// <summary>
