@@ -90,12 +90,15 @@ public sealed class ProgramOptions
             variables[(string)variable.Key] = (string?)variable.Value ?? "";
         }
 
-        if (OperatingSystem.IsWindows() && Environment.GetEnvironmentVariable("USERPROFILE") is { Length: > 0 } directory)
+        // (to Windows "Home" is the same name, which somebody may have set it by)
+        if (OperatingSystem.IsWindows() && (Find("HOME") ?? Find("USERPROFILE")) is { } directory)
         {
             variables.TryAdd("HOME", directory);
         }
 
         return variables;
+
+        string? Find(string name) => variables.FirstOrDefault(variable => variable.Key.Equals(name, StringComparison.OrdinalIgnoreCase)).Value;
     }
 }
 

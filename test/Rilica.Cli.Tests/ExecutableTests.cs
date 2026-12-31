@@ -77,7 +77,11 @@ public sealed partial class ExecutableTests : IDisposable
 
         foreach (var (variable, value) in _variables)
         {
-            start.Environment[variable] = value;
+            start.Environment.Remove(variable);
+            if (value is not null)
+            {
+                start.Environment[variable] = value;
+            }
         }
 
         using var process = Process.Start(start)!;
@@ -160,7 +164,10 @@ public sealed partial class ExecutableTests : IDisposable
         (_variables["USERPROFILE"], _variables["HOME"]) = (Path.GetFullPath(At("user")), null);
         Assert.Equal((0, OperatingSystem.IsWindows() ? "of the user\n" : "none\n", ""), Run());
 
-        // What somebody has set stands
+        // What somebody has set stands, on Windows by any case
+        _variables["Home"] = Path.GetFullPath(At("home"));
+        Assert.Equal((0, OperatingSystem.IsWindows() ? "of the home\n" : "none\n", ""), Run());
+        _variables.Remove("Home");
         _variables["HOME"] = Path.GetFullPath(At("home"));
         Assert.Equal((0, "of the home\n", ""), Run());
     }
