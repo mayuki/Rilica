@@ -654,7 +654,9 @@ supplied there.
   tool. They remain missing. CA certificates (`/etc/ssl/certs`) are not supplied either: a program that checks TLS
   certificates must be given a file with them (such as with `curl --cacert`).
 - **Users on macOS.** The system's `/etc/passwd` lists only service accounts, and the others are in a directory service
-  that musl does not query. When a program reads the file, the host appends the line of the program's user.
+  that musl does not query. When a program opens the file to read it, it gets a temporary copy with the line of the
+  program's user added. `fstat` therefore reports another size, inode number, owner, and link count (0) than `stat`. If
+  the copy cannot be made (`TMPDIR` is not writable), the program gets the system's file.
 - **Time zones.** The files are generated from .NET's `TimeZoneInfo` (`TimeZoneFile`), so local times from 1970 on are
   the same as in .NET.
   - The names for `TZ` (`Asia/Tokyo`) come from Windows's ICU library (`icu.dll`, since Windows 10 version 1903 and
