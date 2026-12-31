@@ -22,6 +22,9 @@ public sealed partial class OverlayFileSystem : ProgramFileSystem
     /// <summary>What a copy is called until it is complete. A program that ends before leaves only what nobody sees.</summary>
     private const string Unfinished = ".wh..wh.copy.";
 
+    /// <summary>The rights that its owner needs to change the names in a directory (<c>0300</c>).</summary>
+    private const int ChangesDirectory = 0xc0;
+
     private const int ModeKind = 0xf000, ModeRegularFile = 0x8000, ModeSymbolicLink = 0xa000, ModePermissions = 0xfff;
 
     /// <summary>The first is the upper one.</summary>
@@ -401,6 +404,11 @@ public sealed partial class OverlayFileSystem : ProgramFileSystem
 
         string[] made = [.. directory, Unfinished + Path.GetRandomFileName()];
         bool isDone = false, isDated = upper.GetStatus(directory, out var above) == 0;
+
+        // (what is in a directory may be the program's to change although it may add nothing there. The system asks for the right to add
+        // the copy, and Linux's own overlayfs does not ask by the program's rights)
+        bool isOpened = isDated && !OperatingSystem.IsWindows() && upper is DirectoryFileSystem && (above.Mode & ChangesDirectory) != ChangesDirectory
+            && TrySetMode(directory, above.Mode & ModePermissions | ChangesDirectory);
         try
         {
             result = status.IsDirectory ? upper.MakeDirectory(made, 0x1c0)
@@ -423,6 +431,11 @@ public sealed partial class OverlayFileSystem : ProgramFileSystem
             {
                 _ = upper.Remove(made, status.IsDirectory);
             }
+
+            if (isOpened)
+            {
+                TrySetMode(directory, above.Mode & ModePermissions);
+            }
         }
 
         if (isDone)
@@ -436,6 +449,18 @@ public sealed partial class OverlayFileSystem : ProgramFileSystem
         return result;
 
         static HostKernel.NewTime TimeOf(HostKernel.Time time) => new() { Seconds = (nint)time.Seconds, Nanoseconds = (nint)time.Nanoseconds };
+
+        bool TrySetMode(string[] names, int mode)
+        {
+            try
+            {
+                return upper.SetMode(names, mode) == 0;
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+            {
+                return false;
+            }
+        }
     }
 
     /// <summary>
@@ -729,7 +754,9 @@ public sealed partial class OverlayFileSystem : ProgramFileSystem
             return Error(errno);
         }
 
-        if (!isReplaced && HasOtherLetters(newPath) && !string.Equals(path[^1], newPath[^1], StringComparison.OrdinalIgnoreCase))
+        // (the upper layer may have a file of other letters although there is one of the name below. It may be the one that gets the name)
+        bool isItself = from[..^1].SequenceEqual(to[..^1]) && string.Equals(path[^1], newPath[^1], StringComparison.OrdinalIgnoreCase);
+        if (!(isReplaced && replaced.Layer == 0) && !isItself && HasOtherLetters(newPath))
         {
             return Error(LinuxErrno.Exists);
         }
@@ -739,10 +766,22 @@ public sealed partial class OverlayFileSystem : ProgramFileSystem
             || (result = CopyUp(path, in found)) != 0
             || (result = FindDirectory(path[..^1], out var source)) != 0
             || (result = Hide(source, path)) != 0
-            || (result = isDirectory ? Hide(parent, newPath) : 0) != 0
-            || (result = isReplaced && isDirectory && replaced.Layer == 0 ? RemoveMarks(newPath) : 0) != 0
+            || (result = isDirectory ? Hide(parent, newPath) : 0) != 0)
+        {
+            return result;
+        }
+
+        if ((result = isReplaced && isDirectory && replaced.Layer == 0 ? RemoveMarks(newPath) : 0) != 0
             || (result = _layers[0].Rename(from, to, replaces: true)) != 0)
         {
+            if (isDirectory && isReplaced && replaced.Layer != 0)
+            {
+                // (the mark was made just now, and nothing has come into the place of the directory that it hides)
+                string[] mark = MarkOf(newPath);
+                _ = _layers[0].Remove(mark, isDirectory: false);
+                parent.Change(mark[^1], isThere: false);
+            }
+
             return result;
         }
 

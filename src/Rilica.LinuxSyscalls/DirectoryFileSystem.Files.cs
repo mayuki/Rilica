@@ -203,8 +203,22 @@ public sealed partial class DirectoryFileSystem
 
             // (only Linux opens a file once more that may have another name by now)
             long result = OperatingSystem.IsLinux() ? HostKernel.OpenAgain(Handle, asked, append: false, out var handle) : OpenHandle(path, FileMode.Open, asked, 0, out handle);
-            another = result == 0 ? new OpenedHandle(new SharedHandle(handle), asked, path) : null;
-            return result;
+            if (result != 0)
+            {
+                return result;
+            }
+
+            another = new OpenedHandle(new SharedHandle(handle), asked, path);
+            if (!OperatingSystem.IsLinux() && !(GetStatus(out var own) == 0 && another.GetStatus(out var found) == 0
+                && (own.DeviceMajor, own.DeviceMinor, own.Number) == (found.DeviceMajor, found.DeviceMinor, found.Number)))
+            {
+                // (another file has the name by now)
+                another.Dispose();
+                another = null;
+                return -(long)LinuxErrno.NoEntry;
+            }
+
+            return 0;
         }
 
         public override void Dispose()

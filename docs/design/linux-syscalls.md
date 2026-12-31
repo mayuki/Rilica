@@ -1479,7 +1479,8 @@ in the usage guide has the API and an example. There are three types, all derive
 - **Copying up.** A file, or a directory without its contents, is copied to a temporary name (`.wh..wh.copy.*`), gets
   its mode, owner, and times, and is then renamed. If the process ends in between, programs cannot see what is left. The
   copy skips blocks of zeros. Meanwhile, calls that look up, open, or change names in the overlay wait. Reading and
-  writing open files does not.
+  writing open files does not. If the owner may not write to the parent directory, its copy in the upper layer is made
+  writable for that moment, because a program can change such a file on Linux too.
 - **Open files.** `FileState` belongs to all descriptors of a file, whichever layer it came from. After a copy,
   descriptors that were opened before read from the copy, as on Linux since 4.19. Mappings made before keep the old
   contents. Locks and inode numbers stay the same. A new overlay with the same layers gives copied files other inode
@@ -1492,8 +1493,12 @@ in the usage guide has the API and an example. There are three types, all derive
   between never brings back a deleted file, and never loses a renamed one.
 - **Names that differ only in case** are different files to a program. On Windows and macOS, the overlay therefore
   compares names with the list of each directory. If the upper layer is a directory there and already has such a name,
-  creating or copying the other file fails with `EEXIST`. If the upper layer has the mark of such a name, deleting or
-  renaming the other file fails in the same way.
+  creating the other file, copying it, or renaming a file to its name fails with `EEXIST`. If the upper layer has the
+  mark of such a name, deleting or renaming the other file fails in the same way.
+- **Long names.** A mark adds four bytes to a name, and names are limited to 255 bytes. A file of a lower layer whose
+  name has more than 251 bytes therefore cannot be deleted or renamed (`ENAMETOOLONG`).
+- **Access times** of files in a lower directory change when a program reads them, as without an overlay. `overlayfs`
+  leaves them unchanged.
 - **Not available:** the same as in memory. A named pipe, socket, or device in a layer is visible, but opening it fails
   with `ENXIO`.
 
