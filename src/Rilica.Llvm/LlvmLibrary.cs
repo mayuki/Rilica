@@ -44,8 +44,10 @@ internal static partial class LlvmLibrary
         string path = Path.Combine(AppContext.BaseDirectory, "libLLVM.so");
         _ = dlerror(); // (the runtime looks the function up at its first call, which would take the place of the error)
         string? reason = File.Exists(path) && dlopen(path, now) == 0 ? Marshal.PtrToStringUTF8(dlerror()) : null;
+
+        // (the binding looks for the LLVM of the system first. It is the only one where libxml2 is a later one, libxml2.so.16)
         return $"libLLVM cannot be loaded: {reason ?? exception.Message}. It needs glibc 2.38 or later and other libraries; " +
-            "on Debian and Ubuntu: apt-get install libz3-4 libxml2 libedit2";
+            $"on Debian and Ubuntu: apt-get install libz3-4 libxml2 libedit2, or libllvm{ModuleLoader.LlvmMajorVersion} where the system has it";
     }
 
     [LibraryImport("libc", StringMarshalling = StringMarshalling.Utf8)]

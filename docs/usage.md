@@ -60,8 +60,10 @@ MUSL="$(rilica sysroot)"
 
 - **Systems:** x64 Linux with glibc 2.38 or later, such as Ubuntu 24.04 and Debian 13. Ubuntu 22.04, Debian 12, and Alpine
   cannot run it.
-- **Required software:** clang 18 to 22, .NET 10 or later to run the compiled programs, and libraries that LLVM needs
-  (`apt-get install libz3-4 libxml2 libedit2`).
+- **Required software:** clang 18 to 22, .NET 10 or later to run the compiled programs, and one of these for LLVM:
+  - Ubuntu 24.04 and Debian 13: `apt-get install libz3-4 libxml2 libedit2`.
+  - Systems with `libxml2.so.16` instead of `libxml2.so.2`, such as Ubuntu 26.04: `apt-get install libllvm22`. The tool
+    uses the system's LLVM 22 whenever it is installed.
 
 ## Standalone executables (`--executable`)
 

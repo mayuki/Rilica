@@ -129,7 +129,8 @@ dotnet test
   [runtime bug](design/compiler-memory-and-calls.md#addresses-of-the-host).
 - **clang:** the tests compile C with the host's clang (`clang` on `PATH`, or `RILICA_CLANG`) for the targets
   `wasm64-unknown-unknown`, `wasm32-unknown-unknown`, and `aarch64-unknown-linux-musl`.
-- **Linux:** NuGet's libLLVM needs `libz3.so.4` (`apt-get install libz3-4`).
+- **Linux:** NuGet's libLLVM needs `libz3.so.4` (`apt-get install libz3-4`) and `libxml2.so.2`. A system with only a later
+  libxml2, such as Ubuntu 26.04, needs its own LLVM instead (`apt-get install libllvm22`), which is used when installed.
 - **macOS:** NuGet's libLLVM does not load, and Apple's clang has no WebAssembly target. Homebrew's LLVM provides both
   (`brew install llvm@22`, the major version that `Directory.Packages.props` pins). It is not on `PATH`, so set
   `RILICA_CLANG=/opt/homebrew/opt/llvm@22/bin/clang`. Xcode or its command line tools are also required, for the headers
