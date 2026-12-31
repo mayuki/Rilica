@@ -100,7 +100,7 @@ are errors that name the intrinsic:
 
 | Feature | Supported | Result | Notes |
 |---|---|---|---|
-| C++ without exceptions | Yes | | With LLVM's libc++ as bitcode: `eng/libcxx` builds it for Linux, and wasi-sdk's sysroot contains it. Missing: `std::execution::par`, the time zones of `<chrono>`, `std::osyncstream`, `import std`, and with clang 18 and 19 `std::jthread` ([why](design/linux-syscalls.md#the-library-of-c-englibcxx)) |
+| C++ without exceptions | Yes | | With LLVM's libc++ as bitcode: the [.NET tool](usage.md#installing-rilica-as-a-net-tool) contains it, `eng/libcxx` builds it for Linux, and wasi-sdk's sysroot contains it for WebAssembly. Missing: `std::execution::par`, the time zones of `<chrono>`, `std::osyncstream`, `import std`, and with clang 18 and 19 `std::jthread` ([why](design/linux-syscalls.md#the-library-of-c-englibcxx)) |
 | **C++ exceptions**, including destructors during unwinding | Partly | For WebAssembly: error (`landingpad`, `resume`) | For AArch64 Linux, [as .NET exceptions](design/compiler-memory-and-calls.md#exceptions-of-the-programs-language). An uncaught exception runs the destructors on its way before `std::terminate`. C# receives an `UnwindException` |
 | **Rust** with `panic=unwind` (`catch_unwind`) or `panic=abort` | Yes | | For AArch64 Linux, with [`eng/rust`](design/linux-syscalls.md#rust-programs-engrust) as the linker, the standard library built as bitcode (`-Zbuild-std`), and a rustc whose LLVM is not newer than Rilica's (up to 1.98) |
 | Rust backtraces (`RUST_BACKTRACE`, `std::backtrace`) | No | Empty, or `unsupported backtrace` | The unwinder reports no frames |
