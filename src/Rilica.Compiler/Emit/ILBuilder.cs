@@ -40,7 +40,7 @@ internal readonly record struct ExceptionRegion(int Try, int Filter, int Handler
 /// Collects the instructions of one method and assembles them: it picks the short form of a branch where the
 /// target is near, and computes the depth of the evaluation stack that the method's header has to state.
 /// </summary>
-internal sealed class ILBuilder
+internal sealed partial class ILBuilder
 {
     private enum Kind : byte
     {

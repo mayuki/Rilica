@@ -539,6 +539,7 @@ internal sealed partial class FunctionCompiler
             else if (value.Type.StoreSize < 4)
             {
                 EmitArgument(call, i, CilType.I4, ref copies);
+                KeepFromStoreBefore(CilType.I4);
                 _il.Emit(ILOpCode.Stind_i4);
             }
             else
