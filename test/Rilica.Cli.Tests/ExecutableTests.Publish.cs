@@ -103,6 +103,19 @@ public sealed partial class ExecutableTests
         Assert.Equal("made", File.ReadAllText(At("made.txt")));
     }
 
+    /// <summary>.NET's host looks into the current directory to find out whether it is the command `dotnet`, if the runtime is beside it.</summary>
+    [Fact]
+    public void StartsWithItsRuntimeInTheDirectoryWhereItIs()
+    {
+        Assert.Equal(0, Compile(Library.Musl, "#include <stdio.h>\nint main(int argc, char **argv) { puts(argv[argc - 1]); return argc; }", "--executable"));
+        PublishProgram("--self-contained");
+        var start = new ProcessStartInfo(At("out/" + NameOf("program")), "said") { WorkingDirectory = At("out"), RedirectStandardOutput = true };
+        using var process = Process.Start(start)!;
+        string output = process.StandardOutput.ReadToEnd();
+        process.WaitForExit();
+        Assert.Equal((2, "said\n"), (process.ExitCode, output));
+    }
+
     /// <summary>Exceptions of C++: what is made ahead of a function that catches, and of the one that nothing does.</summary>
     [Theory]
     [InlineData]

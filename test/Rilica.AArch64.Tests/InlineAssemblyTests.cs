@@ -5,6 +5,7 @@ using Rilica.IR;
 using Rilica.Linker;
 using Rilica.Llvm;
 using Rilica.TestSupport;
+using BindingFlags = System.Reflection.BindingFlags;
 
 namespace Rilica.AArch64.Tests;
 
@@ -50,6 +51,142 @@ public sealed class InlineAssemblyTests
             using var program = Build([ReadC(source, optimization: optimization)], model);
             Assert.Equal(0, program.Call<int>("check"));
         }
+    }
+
+    // ---- In the place of the call ----
+
+    private const string Product =
+        """
+        // d += s * b: a piece for each word, which hands the carry and the pointers on
+        __attribute__((noinline)) u64 multiply(u64 *d, const u64 *s, int n, u64 b) {
+            u64 c = 0;
+            while (n-- > 0)
+                __asm__("ldr x4, [%1], #8\n\tldr x5, [%2]\n\tmul x6, x4, %3\n\tumulh x7, x4, %3\n\tadds x5, x5, x6\n\tadc x7, x7, xzr\n\t"
+                        "adds x5, x5, %0\n\tadc %0, x7, xzr\n\tstr x5, [%2], #8"
+                        : "+r"(c), "+r"(s), "+r"(d) : "r"(b) : "x4", "x5", "x6", "x7", "cc", "memory");
+            return c;
+        }
+
+        int check(void) {
+            u64 d[5] = { ~0ull, 5, ~0ull, 0, 7 }, s[5] = { ~0ull, ~0ull, 0, 0x123456789abcdefull, ~0ull }, c[5];
+            for (int n = 0; n <= 5; n++)
+                for (u64 b = 0; b < 3; b++) {
+                    unsigned __int128 t = 0;
+                    u64 e[5];
+                    for (int i = 0; i < 5; i++) c[i] = d[i];
+                    for (int i = 0; i < n; i++) { t += (unsigned __int128)s[i] * (b - 1) + d[i]; e[i] = (u64)t; t >>= 64; }
+                    CHECK(multiply(c, s, n, b - 1) == (u64)t);
+                    for (int i = 0; i < 5; i++) CHECK(c[i] == (i < n ? e[i] : d[i]));
+                }
+            return 0;
+        }
+        """;
+
+    /// <summary>The names of the methods that a program's functions are.</summary>
+    private static string[] Functions(CompiledProgram program) =>
+        [.. program.Assembly.GetTypes().SelectMany(static type => type.GetMethods(BindingFlags.Public | BindingFlags.Static | BindingFlags.DeclaredOnly)).Select(static method => method.Name)];
+
+    [Theory]
+    [MemberData(nameof(Models))]
+    public void AShortPieceIsAPartOfTheFunctionThatItIsIn(AddressModel model)
+    {
+        Check(Product, model);
+        using var program = Build([ReadC(Product)], model);
+        Assert.Contains("multiply", Functions(program));
+        Assert.DoesNotContain(Functions(program), static name => name.Contains(".asm", StringComparison.Ordinal));
+
+        // Its results are in no memory of the function's
+        Assert.DoesNotContain(
+            program.Assembly.GetTypes().SelectMany(static type => type.GetMethods()).Where(static method => method.Name == "multiply").SelectMany(static method => method.GetMethodBody()!.LocalVariables),
+            static local => local.LocalType.IsValueType && !local.LocalType.IsPrimitive);
+    }
+
+    [Theory]
+    [MemberData(nameof(Models))]
+    public void SoIsAPieceThatGivesVectors(AddressModel model)
+    {
+        const string Source =
+            """
+            typedef u64 v2 __attribute__((vector_size(16)));
+            __attribute__((noinline)) static u64 mixed(v2 a, v2 b, u64 n) {
+                u64 rounds = 0;
+                for (u64 i = 0; i < n; i++)
+                    __asm__("add v5.2d, %0.2d, %1.2d\n\teor %1.16b, %0.16b, v5.16b\n\tmov %0.16b, v5.16b\n\tadd %2, %2, #1" : "+w"(a), "+w"(b), "+r"(rounds) : : "v5");
+                return a[0] ^ b[1] ^ rounds;
+            }
+            static u64 expected(u64 a0, u64 a1, u64 b0, u64 b1, u64 n) {
+                for (u64 i = 0; i < n; i++) { u64 s0 = a0 + b0, s1 = a1 + b1; b0 = a0 ^ s0; b1 = a1 ^ s1; a0 = s0; a1 = s1; }
+                return a0 ^ b1 ^ n;
+            }
+            int check(void) {
+                for (u64 n = 0; n < 70; n++) {
+                    v2 a = {3, 5}, b = {0x8000000000000001, 11};
+                    CHECK(mixed(a, b, n) == expected(3, 5, 0x8000000000000001, 11, n));
+                }
+                return 0;
+            }
+            """;
+        Check(Source, model);
+        using var program = Build([ReadC(Source)], model);
+        Assert.DoesNotContain(Functions(program), static name => name.Contains(".asm", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void APieceThatFollowsManyPointersIsAFunctionSinceALoopMayWaitByIt()
+    {
+        const string Source =
+            """
+            static u64 followed(u64 p) { __asm__ volatile("ldr %0, [%0]\n\tldr %0, [%0]\n\tldr %0, [%0]\n\tldr %0, [%0]\n\tldr %0, [%0]" : "+r"(p) : : "memory"); return p; }
+            static u64 flag(u64* p) { u64 v; __asm__ volatile("ldr %0, [%1]" : "=r"(v) : "r"(p) : "memory"); return v; }
+            int check(void) {
+                u64 last = 42, d = (u64)&last, c = (u64)&d, b = (u64)&c, a = (u64)&b;
+                CHECK(followed((u64)&a) == 42);
+                CHECK(flag(&last) == 42);
+                return 0;
+            }
+            """;
+        Check(Source);
+        using var program = Build([ReadC(Source)]);
+        Assert.Single(Functions(program), static name => name.Contains(".asm", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void ALongPieceAndOneWithLoopsAreFunctions()
+    {
+        string source = $$"""
+            u64 turns(u64 n) { u64 r = 0; __asm__("1: add %0, %0, %1\n\tsubs %1, %1, #1\n\tb.ne 1b" : "+r"(r), "+r"(n) : : "cc"); return r; }
+            u64 many(u64 v) { __asm__("{{string.Concat(Enumerable.Repeat("add %0, %0, %0, lsl #1\\n\\t", 201))}}" : "+r"(v)); return v; }
+            void stay(void) { __asm__("1: b 1b"); }
+            int check(void) {
+                CHECK(turns(5) == 15);
+                u64 e = 7;
+                for (int i = 0; i < 201; i++) e *= 3;
+                CHECK(many(7) == e);
+                return 0;
+            }
+            """;
+        Check(source);
+        using var program = Build([ReadC(source)]);
+        Assert.Equal(3, Functions(program).Count(static name => name.Contains(".asm", StringComparison.Ordinal)));
+    }
+
+    [Fact]
+    public void AFunctionDoesNotGrowWithoutEndByPieces()
+    {
+        // Three hundred calls of a piece with twenty instructions: some of them stay calls
+        string source = $$"""
+            #define MIX(v) __asm__("{{string.Concat(Enumerable.Repeat("eor %0, %0, %0, lsr #7\\n\\tadd %0, %0, #3\\n\\t", 10))}}" : "+r"(v))
+            u64 many(u64 v) { {{string.Concat(Enumerable.Repeat("MIX(v); ", 300))}} return v; }
+            int check(void) {
+                u64 e = 9;
+                for (int i = 0; i < 3000; i++) { e ^= e >> 7; e += 3; }
+                CHECK(many(9) == e);
+                return 0;
+            }
+            """;
+        Check(source);
+        using var program = Build([ReadC(source)]);
+        Assert.Single(Functions(program), static name => name.Contains(".asm", StringComparison.Ordinal));
     }
 
     // ---- Operands ----

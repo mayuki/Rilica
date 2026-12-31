@@ -33,7 +33,6 @@
     <RollForward>Major</RollForward>
     <InvariantGlobalization>true</InvariantGlobalization>
     <ConcurrentGarbageCollection>false</ConcurrentGarbageCollection>
-    <GenerateDependencyFile>false</GenerateDependencyFile>
 
     <!-- The lines of the source, where rilica wrote them beside the assembly (its option "debug") -->
     <_ProgramSymbols>$([System.IO.Path]::ChangeExtension('$(_ProgramAssembly)', '.pdb'))</_ProgramSymbols>
@@ -50,6 +49,13 @@
   </ItemGroup>
 
   <Import Project="Sdk.targets" Sdk="Microsoft.NET.Sdk" />
+
+  <!-- program.deps.json says nothing of a program that is one assembly. But with the runtime in its directory, a program that is
+       started there without this file takes itself for the command `dotnet`, and its first argument for the program to run. (Whether
+       it has the runtime is known only here, since options such as PublishTrimmed imply it.) -->
+  <PropertyGroup Condition="'$(SelfContained)' != 'true' Or '$(PublishSingleFile)' == 'true' Or '$(PublishAot)' == 'true'">
+    <GenerateDependencyFile>false</GenerateDependencyFile>
+  </PropertyGroup>
 
   <Target Name="CheckProgram" BeforeTargets="_CheckForInvalidConfigurationAndPlatform;Restore;CollectPackageReferences">
     <Error Condition="'$(RilicaAssembly)' == ''" Text="Name the assembly that `rilica compile --executable` wrote: -p:RilicaAssembly=/path/to/program.dll" />
