@@ -270,7 +270,7 @@ public sealed class GnuLdCommandTests : IDisposable
         File.WriteAllText(At("hello.c"), Hello);
         _commandLine.Script("ld.lld", $"exec '{CommandLine.Dotnet}' '{CommandLine.Tool}' ld.lld \"$@\"");
         CommandLine.Result Compile((string, string?)[] environment, params string[] arguments) => _commandLine.Run(
-            Clang.Path!, environment, [$"--target={Clang.TripleAArch64}", $"--sysroot={MuslSysroot.Path}", "-flto=full", $"--ld-path={At("ld.lld")}", .. arguments]);
+            Clang.Path!, environment, [$"--target={Clang.TripleAArch64}", $"--sysroot={MuslSysroot.Path}", $"--gcc-toolchain={MuslSysroot.Path}", "-flto=full", $"--ld-path={At("ld.lld")}", .. arguments]);
 
         var result = Compile([("RILICA_VERBOSE", "1")], "-O2", "hello.c", "-o", "hello").Succeeded();
         Assert.Contains("rilica ld.lld: These arguments have no effect on an assembly: -EL -z relro ", result.Error);

@@ -68,7 +68,7 @@ int main(int count, char **arguments)
     return 7;
 }
 END
-"$clang" --target=aarch64-unknown-linux-musl --sysroot="$sysroot" -flto=full -O2 -c library.c program.c
+"$clang" --target=aarch64-unknown-linux-musl --sysroot="$sysroot" --gcc-toolchain="$sysroot" -flto=full -O2 -c library.c program.c
 
 "$rilica" library library.o --export twice -o Library.dll
 mkdir caller
