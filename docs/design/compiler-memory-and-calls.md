@@ -85,11 +85,11 @@ emits two `str` in place of the wrong `stp`, as .NET 11 does without this. On em
 `BitConverter.Int32BitsToSingle` with the load of its operand without comparing their sizes
 ([dotnet/runtime#133580](https://github.com/dotnet/runtime/issues/133580), fixed for .NET 12). An 8- or 16-bit integer
 in memory whose value becomes the bits of a `float` is then loaded as 4 bytes, and the bytes behind it end up in the
-upper bits. The compiler cannot tell where this may happen, because the JIT finds the load through locals, inlined
-calls, and operations that cancel each other out. `Ops.Int32BitsToSingle` therefore always goes through the first
-element of a vector, whose load the JIT does size correctly. For a value in a register, that is the same instruction on
-x64 (`vmovd`), and `dup` instead of `fmov` on Arm64. Conversions of 64 bits are not affected: the JIT does not merge
-across the widening to 64 bits.
+upper bits. The compiler cannot tell where this may happen, because the JIT also narrows the load of `x & 0xffff`, and
+finds a load through locals, inlined calls, and operations that cancel each other out. `Ops.Int32BitsToSingle` therefore
+always goes through the first element of a vector, whose load the JIT does size correctly. For a value in a register,
+that is the same instruction on x64 (`vmovd`), and `dup` instead of `fmov` on Arm64. Conversions of 64 bits are not
+affected: the JIT does not merge across the widening to 64 bits.
 
 **Short comparisons.** Calls to `memcmp` or `bcmp` with a constant length are lowered to inline integer comparisons
 (`ShortComparisons`), matching what LLVM backends do after the last IR pass. For equality-only checks, up to 32 bytes
