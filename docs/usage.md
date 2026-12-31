@@ -273,8 +273,7 @@ byte[] mp3 = work.ReadAllBytes("/out.mp3");
   system: `/work/out.mp3` of the program above is `/out.mp3` of `work`. You can call them while programs run. `Delete`
   removes a file or an empty directory. Changes to a read-only file system throw `UnauthorizedAccessException`. Links
   are followed inside the file system, so a link to `/work/a` that a program made leads nowhere here.
-- **Memory:** A `MemoryFileSystem` has no size limit, so a program can use up your application's memory. A single file
-  is limited to 4 TiB.
+- **Memory:** A `MemoryFileSystem` has no size limit, so a program can use up your application's memory.
 - **Not a sandbox:** Mounts select what a program finds by a path. A hosted program still runs with the rights of your
   process ([limitations](design/linux-syscalls.md#a-program-inside-of-an-application)).
 

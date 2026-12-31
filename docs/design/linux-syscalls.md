@@ -1384,8 +1384,8 @@ in the usage guide has the API and an example. There are two types, both derived
   application that mounts its own `/dev` or `/proc` gets only what it provides there, except that paths of the program's
   descriptors (`/dev/fd/N`, `/proc/self/fd/N`) keep working.
 - **Links of descriptors.** `readlink` on `/proc/self/fd/N` returns the program's path. For a file in memory it is the
-  path that the file was opened with, followed by ` (deleted)` if the path no longer leads to this file. This is also
-  the result after a `rename`, where Linux returns the new path.
+  absolute path that the file had when it was opened, followed by ` (deleted)` if the path no longer leads to this file.
+  This is also the result after a `rename`, where Linux returns the new path.
 - **Between mounts,** also between two mounts of the same file system, `rename` and `link` fail with `EXDEV`. Renaming
   or removing a mount point fails with `EBUSY`.
 - **Read-only directories.** The OS does not know that a mounted directory is read-only, so the host checks before each
