@@ -105,8 +105,10 @@ jobs:
           $sysroot = rilica sysroot
           clang --target=aarch64-unknown-linux-musl "--sysroot=$sysroot" -flto=full -O2 -c library.c
           rilica library library.o --header library.h -o FromPowerShell.dll
-          Set-Content hello.c "#include <stdio.h>`nint main(int count, char **arguments) { printf('Hello %s\n', arguments[1]); }"
-          (Get-Content -Raw hello.c).Replace("'", '"') | Set-Content hello.c
+          @'
+          #include <stdio.h>
+          int main(int count, char **arguments) { printf("Hello %s\n", arguments[1]); }
+          '@ | Set-Content hello.c
           clang --target=aarch64-unknown-linux-musl "--sysroot=$sysroot" -flto=full -O2 -c hello.c
           rilica compile hello.o "$sysroot/lib/crt1.o" "$sysroot/lib/libc.a" --executable -o hello.dll
           if ((dotnet hello.dll world) -ne 'Hello world') { throw 'hello.dll says something else' }
