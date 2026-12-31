@@ -141,6 +141,11 @@ done
 
 # The sysroot: the public headers (AArch64's of bits/ over the generic ones), the starts of a program and of a library
 # without main, musl's malloc for a program that would have the host's, and libc.a
+# (RILICA_MUSL_OUTPUT may name a directory with other things in it)
+if [ -e "$sysroot" ] && [ ! -f "$sysroot/sysroot.json" ]; then
+    echo "$sysroot is there and is no sysroot that this script has made: remove it, or name another directory" >&2
+    exit 1
+fi
 rm -rf "$sysroot"
 mkdir -p "$sysroot/include" "$sysroot/lib"
 cp -R "$musl/include/." "$sysroot/include/"
