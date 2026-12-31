@@ -1078,11 +1078,12 @@ internal sealed partial class FunctionCompiler
     }
 
     /// <summary>
-    /// What the address of a load or store is a multiple of: 1 for a volatile one that may not be aligned, whatever the program says.
-    /// (A kernel has thousands of them, and all are aligned.)
+    /// What an address is a multiple of, as the program says; 1 for a volatile access of C, which may not keep to that: LZO copies 4 and 8 bytes from
+    /// anywhere to anywhere so. The JIT has an instruction for Arm64 that also orders accesses between threads, which faults at such an address, where machine
+    /// code has an ordinary load or store. For an address that may be anything it has an ordinary one and a barrier. (All of a kernel's are aligned.)
     /// </summary>
-    private int AlignOf(Instruction access, int align) =>
-        _module.Options.Host != HostKind.Rulidot && (_volatileAccesses ??= new VolatileAccesses(_program, _function)).MayMissAlignment(access) ? 1 : align;
+    private int AlignOf(int align, bool isVolatile, AtomicOrdering ordering) =>
+        isVolatile && ordering == AtomicOrdering.NotAtomic && _module.Options.Host != HostKind.Rulidot ? 1 : align;
 
     private void EmitLoad(LoadInst load)
     {
@@ -1094,7 +1095,7 @@ internal sealed partial class FunctionCompiler
 
         // An atomic load is one the JIT must not move or merge: a volatile one
         EmitAccessAddress(load);
-        EmitLoadFromAddress(load.Type, AlignOf(load, load.Align), load.IsVolatile || load.Ordering != AtomicOrdering.NotAtomic);
+        EmitLoadFromAddress(load.Type, AlignOf(load.Align, load.IsVolatile, load.Ordering), load.IsVolatile || load.Ordering != AtomicOrdering.NotAtomic);
     }
 
     /// <summary>Loads a value of a type from the host address on the stack, zero-extended to its CIL type.</summary>
@@ -1187,7 +1188,7 @@ internal sealed partial class FunctionCompiler
         // An integer whose width is no whole number of bytes is stored with zeros above it
         bool isPartial = value.Type is IntType { Bits: var bits } && bits % 8 != 0;
         EmitTyped(value, isPartial ? Extension.Zero : Extension.Any);
-        EmitStoreToAddress(value.Type, AlignOf(store, store.Align), store.IsVolatile || store.Ordering != AtomicOrdering.NotAtomic);
+        EmitStoreToAddress(value.Type, AlignOf(store.Align, store.IsVolatile, store.Ordering), store.IsVolatile || store.Ordering != AtomicOrdering.NotAtomic);
         if (store.Ordering == AtomicOrdering.SequentiallyConsistent)
         {
             EmitFence();

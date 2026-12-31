@@ -15,11 +15,12 @@ programs. Everything else defaults to `isolated`.
 In `isolated` mode, a pointer is an offset into linear memory. Each memory access computes
 `Memory + (pointer & MemoryMask) + displacement` with no bounds check: `LinearMemory` reserves the entire reachable
 address space, so out-of-bounds accesses fault instead of reaching host memory. Constant layout addresses are not
-masked. `unaligned.` and `volatile.` prefixes are emitted as the IR requires, except for some volatile accesses (see
-"Volatile accesses at unaligned addresses" below), and `volatile.` also for some other stores (see "Stores of values
-computed from the flags"). Each function loads the memory base address and mask into locals once and caches masked
-pointer offsets for subsequent accesses ([Displacements and masked pointers](#displacements-and-masked-pointers)).
-Programs whose memory never exceeds 4 GiB omit the mask ([The width of a pointer](#the-width-of-a-pointer)).
+masked. `unaligned.` and `volatile.` prefixes are emitted as the IR requires, `unaligned.` also for volatile accesses
+(see "Volatile accesses at unaligned addresses" below), and `volatile.` also for some other stores (see "Stores of
+values computed from the flags"). Each function loads the memory base address and mask into locals once and caches
+masked pointer offsets for subsequent accesses
+([Displacements and masked pointers](#displacements-and-masked-pointers)). Programs whose memory never exceeds 4 GiB
+omit the mask ([The width of a pointer](#the-width-of-a-pointer)).
 
 **Data prefetch.** For `llvm.prefetch` with cache type 1, the compiler converts the pointer to a host address just like
 a load and calls `Ops.Prefetch`. The hint neither reads nor writes program memory, and even a hint past the end of
@@ -47,18 +48,15 @@ A 16- or 32-bit integer widened to a larger type is byte-swapped at full width a
 **Volatile accesses at unaligned addresses.** Some C code casts any pointer to `volatile uint64_t *` and dereferences
 it, as LZO does to copy 8 bytes at a time. This is undefined in C, and the IR claims that the address is aligned, but
 native code works because it uses an ordinary `ldr` or `str`. For a `volatile.` access to an integer or pointer, the
-.NET JIT emits `ldapr` or `stlr` on Arm64, which fault on unaligned addresses (`DataMisalignedException`). Such an
-access of 2, 4, or 8 bytes whose address is not known to be aligned (`VolatileAccesses`) therefore has the prefix
-`unaligned. 1`, with which the JIT emits `ldr` or `str` and a barrier (`dmb`). On x64, the prefix changes nothing.
-Checking the address at run time and using `ldapr` where it is aligned was slower: LZO decompresses in 0.84 of that time
-on an Apple M4. Volatile floating-point accesses always have the prefix. The JIT emits `ldr` and `str` for these without
-it as well, but only in optimized code; tier-0 code has `ldapr` or `stlr`.
+.NET JIT emits `ldapr` or `stlr` on Arm64, which fault on unaligned addresses (`DataMisalignedException`). Volatile
+accesses therefore have the prefix `unaligned. 1`, with which the JIT emits `ldr` or `str` and a barrier (`dmb`). On
+x64, the prefix changes nothing. Floating-point accesses need it too: without it, optimized code has `ldr` and `str`,
+but tier-0 code has `ldapr` or `stlr`.
 
-An address is known to be aligned if it differs by multiples of the access size from an aligned global or local
-variable, or from a pointer that is also used for a sufficiently aligned access that is not volatile, in the same block
-or one that dominates it. The latter covers the volatile fields of structures that Lua's interpreter reads on every
-call. No access has the prefix for this reason in programs for Rulidot's host, since all volatile accesses of a kernel
-are aligned.
+The two instructions take no longer than the one: with the prefix on every volatile access, Lua ran in 1.00 of its
+previous time on an Apple M4, and Mbed TLS in 1.01. Checking the address at run time and choosing between the two was
+slower: LZO decompresses in 0.84 of that time. Atomic accesses, which must be aligned, and programs for Rulidot's host,
+where all volatile accesses are, keep `ldapr` and `stlr`.
 
 **Stores of values computed from the flags.** .NET 10's JIT for Arm64 pairs two stores to adjacent addresses into one
 `stp` by moving the computation of the second value ahead of the first store. If that computation reads the processor's
