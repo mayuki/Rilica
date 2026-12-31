@@ -911,10 +911,12 @@ depend on instruction contents, such as value liveness and block frequencies, st
   are stored once at definition if not kept in a register all the time (`lvSingleDefRegCandidate` in `lsra.cpp`) and
   evicted for free afterward. A phi and its coalesced inputs count as one value here. This reduces Arm64 instructions by
   up to 1.6%, libwebp lossless decode time by 9% on an Apple M4, and Zstandard decompression by 3 to 4%. Exceeding the
-  JIT's local capacity is worse than sharing, so functions exceeding 450 estimated locals
+  JIT's local capacity is worse than sharing, so functions exceeding 800 estimated locals
   (`InliningOptions.RootLocalsNotShared`, using the estimate described under [Inlining](#inlining): `HasTooManyLocals`)
-  recompile with shared locals. Functions exceeding 32 dedicated locals that fit within 32 when shared
-  (`IsInlinedWithFewLocals`) also try shared locals, keeping them only if the resulting CIL fits the inlining threshold.
+  recompile with shared locals. A limit of 450 was slower on the M4: with 800, 82 benchmark paths take 0.994 of the time
+  on average (yyjson's formatted output 0.88, Argon2id 0.92, X25519 1.01). Functions exceeding 32 dedicated locals that
+  fit within 32 when shared (`IsInlinedWithFewLocals`) also try shared locals, keeping them only if the resulting CIL
+  fits the inlining threshold.
   Directly recursive functions always share locals: until tier-1 optimization kicks in (taking several calls and a
   moment), every local occupies stack frame space (368 bytes for 40 values vs. 64 bytes shared), which would bloat deep
   initial recursion. Mutually recursive cycles are not detected and use larger frames until optimized.
@@ -949,6 +951,14 @@ locals. Interpreter loops hit these limits: SQLite's `sqlite3VdbeExec` is 65,014
 exceeding a limit is recompiled as multiple methods (`MethodPlan`, `CompilerOptions.MethodLimits`; `--whole-functions`
 disables splitting):
 
+- **Helpers as a limit.** A function is also split if it uses more runtime helpers than the JIT can inline into one
+  method (`MethodLimits.Locals`). Each inlined helper adds 2 to 5 JIT locals, and past 922 locals the JIT stops inlining
+  ([Inlining](#inlining)): the remaining helpers become calls, and no register holds a vector across a call. The
+  estimate is the method's locals and parameters, plus 4 per helper that takes or returns a vector, 5 per `Math.BigMul`,
+  and 2 per other helper; the limit is 1,000. Helpers may always use 40% of it, so a function with many values of its
+  own is not split for a few helpers. Because the estimate is rough, the root method is planned for 80% of the limit. A
+  part may use 125%, because an unrolled loop is a single block that cannot be split further. This affects unrolled
+  vector code and long products: on x64, decoding music with Opus takes 0.81 of the time and signing with Ed25519 0.83.
 - **Dominated regions as parts.** Each part consists of the blocks dominated by a single entry block, guaranteeing one
   entry point compiled as a method called by the root method. An interpreter retains its main loop and short or hot
   handlers in the root method while outlining long, cold handlers.
@@ -986,17 +996,18 @@ disables splitting):
   last class, named with the function name, `$`, and a number.
 - **Re-inlining hot parts.** The JIT checks its optimization limits before inlining, so a method just under the limits
   can grow larger via inlining and still be fully optimized. The hottest parts—up to three times the method limits
-  (`MethodLimits.InlinedParts`)—are marked `AggressiveInlining`, and the remaining parts `NoInlining`. Because the JIT
-  inlines in code order until a method reaches about 920 locals, calls to parts are ordered from hottest to coldest.
-  Inlined parts eliminate call overhead and transfer-frame traffic, at the cost of a slightly slower first JIT compile:
-  PCRE2's `match` (2.5x the limits) runs in 0.62–0.95x the time on x64 and 0.84–0.97x on an Apple M4, with first-call
-  time rising from 0.06 s to 0.12 s. Recursive functions (direct or mutual, detected by `ModuleCompiler.IsRecursive`;
-  indirect recursion through function pointers is not detected) use fewer, larger parts and re-inline none of them
-  (`MethodCostOfRecursive`): they are entered frequently, so every call would pay the prologue/register cost and stack
-  frame of all inlined parts—in two functions with 37 and 104 re-inlined parts, each recursion frame grew from 500 to
-  2,700 bytes, cutting a parser's maximum stack depth to one fifth. On the Apple M4, QuickJS calls took 1.10–1.13x as
-  long with re-inlining (about 0.06 of that is layout noise: adding dead stores at the start of `JS_CallInternal` yields
-  0.94–1.03x regardless of splitting).
+  (`MethodLimits.InlinedParts`), but within the limit for helpers, where inlining itself stops—are marked
+  `AggressiveInlining`, and the remaining parts `NoInlining`. Because the JIT inlines in code order until a method
+  reaches about 920 locals, calls to parts are ordered from hottest to coldest. Inlined parts eliminate call overhead
+  and transfer-frame traffic, at the cost of a slightly slower first JIT compile: PCRE2's `match` (2.5x the limits) runs
+  in 0.62–0.95x the time on x64 and 0.84–0.97x on an Apple M4, with first-call time rising from 0.06 s to 0.12 s.
+  Recursive functions (direct or mutual, detected by `ModuleCompiler.IsRecursive`; indirect recursion through function
+  pointers is not detected) use fewer, larger parts and re-inline none of them (`MethodCostOfRecursive`): they are
+  entered frequently, so every call would pay the prologue/register cost and stack frame of all inlined parts—in two
+  functions with 37 and 104 re-inlined parts, each recursion frame grew from 500 to 2,700 bytes, cutting a parser's
+  maximum stack depth to one fifth. On the Apple M4, QuickJS calls took 1.10–1.13x as long with re-inlining (about 0.06
+  of that is layout noise: adding dead stores at the start of `JS_CallInternal` yields 0.94–1.03x regardless of
+  splitting).
 
 Dynamic stack frames (VLAs, `alloca`) split normally in linear-memory programs, where parts can update the program's
 stack pointer. In host-addressed mode, the memory of dynamic-size locals belongs to the allocating method and ends with

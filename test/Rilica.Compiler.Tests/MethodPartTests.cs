@@ -61,6 +61,9 @@ public class MethodPartTests
                 options.MethodLimits.CodeSize = instructions * 4;
                 options.MethodLimits.SmallestPart = 12;
                 options.MethodLimits.InlinedParts = inlinedParts ?? options.MethodLimits.InlinedParts;
+
+                // (whole functions are so whatever helpers they have)
+                options.MethodLimits.Locals = instructions == 20_000 ? 1_000_000 : options.MethodLimits.Locals;
                 options.ImportBindings["env"] =
                     new ImportBinding(typeof(ConformanceHost).Assembly.GetName().Name!, typeof(ConformanceHost).FullName!);
             },
@@ -342,7 +345,7 @@ public class MethodPartTests
     public void ThePartsThatRunMostOftenAreInlinedAgain()
     {
         // The two ways of a loop, one of them unlikely, and what comes after the loop: each a part of its own, or several
-        static string Way(int number) => $"{Mixing(number, 9)} x[0] += {0x5A5A0000 + number};";
+        static string Way(int number) => $"{Mixing(number, 5)} x[0] += {0x5A5A0000 + number};";
         string source = $$"""
             __attribute__((noinline)) static unsigned f(const unsigned char *p, int n, unsigned *x)
             {
@@ -366,7 +369,7 @@ public class MethodPartTests
         int before = 0;
         foreach (double times in new[] { 0, 1.5, 2, 3, 100 })
         {
-            using var parted = Build(source, ["-O1"], Clang.TripleAArch64, shareLocals: true, instructions: 700, Linker.AddressModel.Host, times);
+            using var parted = Build(source, ["-O1"], Clang.TripleAArch64, shareLocals: true, instructions: 400, Linker.AddressModel.Host, times);
             Assert.Equal(expected, parted.Call("run"));
             var called = MethodCode.MethodsOf(parted, "f").Where(static method => method.Name.Contains('$', StringComparison.Ordinal)).ToArray();
             Assert.Equal(Parts(parted), called.Length);
@@ -666,5 +669,88 @@ public class MethodPartTests
         {
             Assert.Equal(whole.Call<int>("run", i * 7919, i), parted.Call<int>("run", i * 7919, i));
         }
+    }
+    /// <summary>
+    /// The JIT inlines nothing more into a method with too many locals, and it makes some for each helper of the runtime that it inlines. So a function that has
+    /// many is several methods, though it is far from the other limits, and no more parts are inlined again than there is room for.
+    /// </summary>
+    [Theory]
+    [InlineData(Linker.AddressModel.Host)]
+    [InlineData(Linker.AddressModel.Isolated)]
+    public void AFunctionWithMoreHelpersThanTheJitInlinesIsSeveralMethods(Linker.AddressModel model)
+    {
+        const int Ways = 8, Steps = 50;
+        string ways = string.Concat(Enumerable.Range(0, Ways).Select(static way =>
+            $"if (*flags & {1 << way}) {{ {string.Concat(Enumerable.Repeat($"a = vcntq_u8(veorq_u8(a, vrbitq_u8(b))); b = veorq_u8(b, a) + {way + 1};\n", Steps))} }}\n"));
+        string source = $$"""
+            #include <arm_neon.h>
+            __attribute__((noinline)) static uint8x16_t f(const volatile int *flags, uint8x16_t a, uint8x16_t b)
+            {
+                {{ways}}
+                return a ^ b;
+            }
+            __attribute__((visibility("default"))) long long run(int flags)
+            {
+                volatile int set = flags;
+                uint8x16_t from = { 1, 2, 3, 40, 50, 60, 70, 80, 90, 100, 110, 120, 130, 140, 150, 160 };
+                uint64x2_t sum = (uint64x2_t)f(&set, from, from + 77);
+                return sum[0] ^ sum[1];
+            }
+            """;
+        CompiledProgram Build(int locals) => CompiledProgram.Build(source, new CompiledProgram.Options
+        {
+            ClangOptions = ["-O2", "-nostdlibinc", "-ffreestanding"],
+            Triple = Clang.TripleAArch64,
+            Link = options => options.AddressModel = model,
+            Compile = options => options.MethodLimits.Locals = locals,
+        });
+
+        using var whole = Build(1_000_000);
+        Assert.Equal(0, Parts(whole));
+        int all = HelpersOf(whole.Type("F0").GetMethod("f")!);
+        Assert.InRange(all, Ways * Steps, 2 * Ways * Steps);
+
+        using var parted = Build(new MethodLimits().Locals);
+        var parts = PartsOf(parted);
+        int[] helpers = [.. parts.Select(HelpersOf)];
+        int own = HelpersOf(parted.Type("F0").GetMethod("f")!);
+        Assert.Equal(all, own + helpers.Sum());
+
+        // (4 locals for each, of less than 1,000 in the method, and as many again as a quarter of that in a part)
+        Assert.All(helpers, static count => Assert.InRange(count, 0, 300));
+        int together = own + parts.Where(static part => part.MethodImplementationFlags.HasFlag(MethodImplAttributes.AggressiveInlining)).Sum(HelpersOf);
+        Assert.InRange(together, 1, 250);
+        for (int flags = 0; flags < 1 << Ways; flags += 5)
+        {
+            Assert.Equal((flags, whole.Call("run", flags)), (flags, parted.Call("run", flags)));
+        }
+
+        static int HelpersOf(MethodInfo method) => MethodCode.MethodsOf(method).Count(static called => called.Name is "VectorPopCount" or "VectorBitReverse");
+    }
+
+    /// <summary>A block has no parts, and a function that has so many locals of its own that there is no room for helpers in any case is not taken apart for a few.</summary>
+    [Fact]
+    public void AFunctionStaysOneMethodWhereNothingIsGainedForItsHelpers()
+    {
+        string Steps(int count) => string.Concat(Enumerable.Repeat("a = vcntq_u8(veorq_u8(a, vrbitq_u8(b))); b = veorq_u8(b, a) + 1;\n", count));
+        string kept = string.Concat(Enumerable.Range(0, 900).Select(static k => $"unsigned k{k} = *any;\n"));
+        string source = $$"""
+            #include <arm_neon.h>
+            uint8x16_t block(uint8x16_t a, uint8x16_t b) { {{Steps(300)}} return a ^ b; }
+            uint8x16_t beside(const volatile unsigned *any, uint8x16_t a, uint8x16_t b)
+            {
+                {{kept}}
+                if (*any & 1) { {{Steps(20)}} }
+                if (*any & 2) { {{Steps(20)}} }
+                return a ^ b ^ vdupq_n_u8({{string.Join(" ^ ", Enumerable.Range(0, 900).Select(static k => $"(k{k} >> {k % 9})"))}});
+            }
+            """;
+        using var program = CompiledProgram.Build(source, new CompiledProgram.Options
+        {
+            ClangOptions = ["-O2", "-nostdlibinc", "-ffreestanding"],
+            Triple = Clang.TripleAArch64,
+            Link = static options => options.AddressModel = Linker.AddressModel.Host,
+        });
+        Assert.Equal(0, Parts(program));
     }
 }

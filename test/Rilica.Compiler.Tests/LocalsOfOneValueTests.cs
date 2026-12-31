@@ -97,11 +97,11 @@ public class LocalsOfOneValueTests
     [Fact]
     public void MoreValuesThanTheJitTakesIntoAccountShareLocals()
     {
-        using var program = Build(Chain("few", 430) + Chain("many", 460));
-        Assert.InRange(Locals(program, "few"), 430, 432);
+        using var program = Build(Chain("few", 780) + Chain("many", 810));
+        Assert.InRange(Locals(program, "few"), 780, 782);
         Assert.InRange(Locals(program, "many"), 1, 3);
-        Assert.Equal(ChainOf(430, 3, 5), program.Call<long>("few", 3L, 5L));
-        Assert.Equal(ChainOf(460, 3, 5), program.Call<long>("many", 3L, 5L));
+        Assert.Equal(ChainOf(780, 3, 5), program.Call<long>("few", 3L, 5L));
+        Assert.Equal(ChainOf(810, 3, 5), program.Call<long>("many", 3L, 5L));
     }
 
     private const string Callers = """

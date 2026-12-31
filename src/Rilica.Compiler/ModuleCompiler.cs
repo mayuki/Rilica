@@ -373,29 +373,35 @@ internal sealed partial class ModuleCompiler
     /// <summary>The token of a method of <c>Rilica.Runtime.Ops</c>, for a call of it.</summary>
     public int Ops(string name, SigType returns, params SigType[] parameters)
     {
-        NoteHelperCall();
-        return Writer.GetMemberReference(OpsType, name, Signature.Method(returns, parameters));
+        return NoteHelperCall(
+            Writer.GetMemberReference(OpsType, name, Signature.Method(returns, parameters)),
+            hasVectors: returns.IsGenericValueType || Array.Exists(parameters, static parameter => parameter.IsGenericValueType));
+    }
+
+    /// <summary>The token of .NET's method that gives the product of two words as two, of type <paramref name="word"/>.</summary>
+    public int ProductOfWords(SigType word)
+    {
+        int token = Writer.GetMemberReference(MathType, "BigMul", Signature.Method(word, [word, word, SigType.ByRef(word)]));
+        HelperTemporaries[token] = 5;
+        return token;
     }
 
     /// <summary>The token of a method of <c>Rilica.Runtime.MachineStack</c>, for a call of it.</summary>
     public int MachineStack(string name, SigType returns, params SigType[] parameters)
     {
-        NoteHelperCall();
-        return Writer.GetMemberReference(Writer.GetTypeReference(_runtime, "Rilica.Runtime", "MachineStack"), name, Signature.Method(returns, parameters));
+        return NoteHelperCall(Writer.GetMemberReference(Writer.GetTypeReference(_runtime, "Rilica.Runtime", "MachineStack"), name, Signature.Method(returns, parameters)));
     }
 
     /// <summary>The token of a method of <c>Rilica.Runtime.VariableStack</c>, for a call of it.</summary>
     public int VariableStack(string name, SigType returns, params SigType[] parameters)
     {
-        NoteHelperCall();
-        return Writer.GetMemberReference(Writer.GetTypeReference(_runtime, "Rilica.Runtime", "VariableStack"), name, Signature.Method(returns, parameters));
+        return NoteHelperCall(Writer.GetMemberReference(Writer.GetTypeReference(_runtime, "Rilica.Runtime", "VariableStack"), name, Signature.Method(returns, parameters)));
     }
 
     /// <summary>The token of a method of <c>Rilica.Runtime.MachineCpu</c>, for a call of it.</summary>
     public int MachineCpu(string name, SigType returns, params SigType[] parameters)
     {
-        NoteHelperCall();
-        return Writer.GetMemberReference(Writer.GetTypeReference(_runtime, "Rilica.Runtime", "MachineCpu"), name, Signature.Method(returns, parameters));
+        return NoteHelperCall(Writer.GetMemberReference(Writer.GetTypeReference(_runtime, "Rilica.Runtime", "MachineCpu"), name, Signature.Method(returns, parameters)));
     }
 
     /// <summary>The token of the method of the function table that gives what was noted of a function (<see cref="Function.CallShape"/>).</summary>
@@ -433,8 +439,7 @@ internal sealed partial class ModuleCompiler
     /// <summary>The token of the method a call of an import calls.</summary>
     public int ImportToken(ImportedFunction import)
     {
-        NoteHelperCall();
-        return _importTokens[import];
+        return NoteHelperCall(_importTokens[import]);
     }
 
     /// <summary>The token of the signature of a call through a pointer.</summary>

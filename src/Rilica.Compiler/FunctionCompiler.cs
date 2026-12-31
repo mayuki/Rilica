@@ -462,7 +462,7 @@ internal sealed partial class FunctionCompiler
         {
             // What the parts hand back to the function's method
             _handedBase = AlignUp(offset, 16);
-            offset = _handedBase + _plan!.Reserve;
+            offset = _handedBase + _plan!.Measured.Reserve;
         }
 
         _frameSize = AlignUp(offset, 16);

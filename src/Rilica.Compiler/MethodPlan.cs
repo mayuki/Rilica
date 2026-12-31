@@ -3,6 +3,31 @@ using Rilica.IR;
 
 namespace Rilica.Compiler;
 
+/// <summary>What a function was when it was compiled as one method, of which the plan for several is made.</summary>
+/// <param name="Costs">By the block: what its code was.</param>
+/// <param name="BytesPerInstruction">The bytes that an instruction took, on average.</param>
+/// <param name="Locals">How many locals and parameters the method had.</param>
+internal sealed record MeasuredFunction(ILMeasure[] Costs, double BytesPerInstruction, int Locals)
+{
+    /// <summary>Whether the JIT optimizes the method: it is in several for its helpers alone (<see cref="MethodLimits.Locals"/>).</summary>
+    public bool IsOptimizedWhole { get; init; }
+
+    /// <summary>The bytes of the frame that are kept for what the parts hand back.</summary>
+    public long Reserve { get; init; }
+
+    /// <summary>Whether memory that a block allocates is the method's, and gone when that returns.</summary>
+    public bool OwnsAllocas { get; init; }
+
+    /// <summary>Whether the function may be called again before it has returned (<see cref="ModuleCompiler.IsRecursive"/>).</summary>
+    public bool IsRecursive { get; init; }
+
+    /// <summary>Whether the methods are to have no more helpers than the JIT inlines, besides being within the other limits.</summary>
+    public bool CountsHelpers { get; private init; } = true;
+
+    /// <summary>The same without a count of the helpers.</summary>
+    public MeasuredFunction WithoutHelpers() => this with { Costs = [.. Costs.Select(static cost => cost with { Temporaries = 0 })], CountsHelpers = false };
+}
+
 /// <summary>
 /// Which blocks of a function are compiled to which method, for a function whose one method would be past what the
 /// JIT optimizes (<see cref="MethodLimits"/>).
@@ -29,8 +54,11 @@ namespace Rilica.Compiler;
 /// </remarks>
 internal sealed class MethodPlan
 {
+    /// <summary>The share of each limit that methods are planned to stay under at first.</summary>
+    public const double FirstShare = 0.95;
+
     /// <summary>The plan that says to compile the function as one method whatever its size: nothing else was possible.</summary>
-    public static readonly MethodPlan Whole = new() { PartOf = [], Frequencies = [], Entries = [0], Costs = [], BytesPerInstruction = 0, Share = 0, Reserve = 0, OwnsAllocas = false, InlinesParts = false };
+    public static readonly MethodPlan Whole = new() { PartOf = [], Frequencies = [], Entries = [0], Measured = new([], 0, 0), Share = 0 };
 
     /// <summary>By the block: its part. 0 is the function's own method.</summary>
     public required int[] PartOf { get; init; }
@@ -41,23 +69,14 @@ internal sealed class MethodPlan
     /// <summary>By the part: its entry block.</summary>
     public required int[] Entries { get; init; }
 
-    /// <summary>By the block: what its code was when the function was compiled as one method.</summary>
-    public required ILMeasure[] Costs { get; init; }
-
-    /// <summary>The bytes an instruction of that method took, on average.</summary>
-    public required double BytesPerInstruction { get; init; }
+    /// <summary>What the function was when it was compiled as one method.</summary>
+    public required MeasuredFunction Measured { get; init; }
 
     /// <summary>The share of each limit that a method was planned to stay under.</summary>
     public required double Share { get; init; }
 
-    /// <summary>The bytes of the frame that are kept for what the parts hand back.</summary>
-    public required long Reserve { get; init; }
-
-    /// <summary>Whether what a block allocates is its method's memory.</summary>
-    public required bool OwnsAllocas { get; init; }
-
     /// <summary>Whether the JIT is to put the likeliest parts into the function's method again.</summary>
-    public required bool InlinesParts { get; init; }
+    public bool InlinesParts => !Measured.IsRecursive;
 
     public bool IsSplit => Entries.Length > 1;
 
@@ -81,19 +100,29 @@ internal sealed class MethodPlan
     private static readonly ILMeasure s_callCost = new(24, 16, 4);
     private static readonly ILMeasure s_partCost = new(32, 24, 4);
 
+    /// <summary>How many locals and parameters a part is taken to have before it is made. (Those of seven programs had 2 to 168.)</summary>
+    private const int LocalsOfPart = 60;
+
+    /// <summary>
+    /// How much of <see cref="MethodLimits.Locals"/> what is left of a function is planned to take, and how much a part may.
+    /// The estimate is rough, so what is cut is cut to well below the limit. A loop that LLVM has unrolled is one block, of
+    /// which there are no smaller parts: by itself it still has more room than with the rest of the function.
+    /// </summary>
+    public const double RoomOfRest = 0.8, RoomOfPart = 1.25;
+
     /// <summary>The share of the limits that code takes: of the one that it is nearest to, or furthest past. It is past that above 1.</summary>
-    public static double ShareOf(MethodLimits limits, ILMeasure measure, double bytes) => Math.Max(
-        Math.Max(bytes / limits.CodeSize, (double)measure.Instructions / limits.Instructions),
+    /// <param name="locals">How many locals and parameters its method has.</param>
+    /// <param name="room">How much of <see cref="MethodLimits.Locals"/> it may take.</param>
+    public static double ShareOf(MethodLimits limits, ILMeasure measure, double bytes, int locals, double room = 1) => Math.Max(
+        Math.Max(Math.Max(bytes / limits.CodeSize, (double)measure.Instructions / limits.Instructions), (double)measure.Temporaries / limits.TemporariesBeside(locals, room)),
         Math.Max((double)measure.LocalReferences / limits.LocalReferences, (double)measure.Blocks / limits.Blocks));
 
     /// <summary>
     /// Makes the plan of a function whose method was measured, or null where no parts make every method fit.
     /// </summary>
-    /// <param name="ownsAllocas">Whether memory that a block allocates is the method's, and gone when that returns.</param>
-    /// <param name="isRecursive">Whether the function may be called again before it has returned (<see cref="ModuleCompiler.IsRecursive"/>).</param>
-    public static MethodPlan? Make(
-        Function function, ILMeasure[] costs, double bytesPerInstruction, MethodLimits limits, double share, long reserve, bool ownsAllocas, bool isRecursive)
+    public static MethodPlan? Make(Function function, MeasuredFunction measured, MethodLimits limits, double share)
     {
+        var (costs, bytesPerInstruction, locals) = measured;
         var blocks = function.Blocks;
         int count = blocks.Count;
         var dominators = new Dominators(function);
@@ -102,7 +131,7 @@ internal sealed class MethodPlan
         // A block that allocates memory of the method's, or that dominates one, is in no part: all of a part's memory ends with
         // its method
         var allocates = new bool[count];
-        if (ownsAllocas)
+        if (measured.OwnsAllocas)
         {
             for (int i = order.Count - 1; i >= 1; i--)
             {
@@ -111,9 +140,10 @@ internal sealed class MethodPlan
             }
         }
 
-        bool Fits(ILMeasure measure) => ShareOf(limits, measure, measure.Instructions * bytesPerInstruction) <= share;
+        bool Fits(ILMeasure measure) => ShareOf(limits, measure, measure.Instructions * bytesPerInstruction, locals, RoomOfRest) <= share;
+        bool FitsPart(ILMeasure measure) => ShareOf(limits, measure + s_partCost, (measure + s_partCost).Instructions * bytesPerInstruction, LocalsOfPart, RoomOfPart) <= share;
         var frequencies = BlockFrequencies.Of(function, dominators);
-        double methodCost = isRecursive ? MethodCostOfRecursive : MethodCost;
+        double methodCost = measured.IsRecursive ? MethodCostOfRecursive : MethodCost;
         if ((ChooseAtOnce() ?? ChooseOneByOne()) is not { } entries)
         {
             return null;
@@ -140,12 +170,8 @@ internal sealed class MethodPlan
             PartOf = partOf,
             Frequencies = frequencies,
             Entries = inOrder,
-            Costs = costs,
-            BytesPerInstruction = bytesPerInstruction,
+            Measured = measured,
             Share = share,
-            Reserve = reserve,
-            OwnsAllocas = ownsAllocas,
-            InlinesParts = !isRecursive,
         };
 
         // What a block and all it dominates come to, with a call for each of the parts that there are. (A block that ends with a
@@ -179,8 +205,8 @@ internal sealed class MethodPlan
                 }
 
                 isTaken[block] = isTaken[dominators[block]] || entries.Contains(block);
-                if (!isTaken[block] && !allocates[block] && Fits(total[block] + s_partCost) &&
-                    (allocates[dominators[block]] || !Fits(total[dominators[block]] + s_partCost)) && total[block].Instructions >= limits.SmallestPart)
+                if (!isTaken[block] && !allocates[block] && FitsPart(total[block]) &&
+                    (dominators[block] == 0 || allocates[dominators[block]] || !FitsPart(total[dominators[block]])) && total[block].Instructions >= limits.SmallestPart)
                 {
                     candidates.Add(block);
                 }
@@ -204,7 +230,7 @@ internal sealed class MethodPlan
             for (int i = 1; i < order.Count; i++)
             {
                 int block = order[i];
-                if (!EndsWithTailCall(blocks[block]) && !allocates[block] && Fits(total[block] + s_partCost) && total[block].Instructions >= limits.SmallestPart)
+                if (!EndsWithTailCall(blocks[block]) && !allocates[block] && FitsPart(total[block]) && total[block].Instructions >= limits.SmallestPart)
                 {
                     sizes[block] = SizeOf(total[block] - s_callCost);
                 }
@@ -217,6 +243,7 @@ internal sealed class MethodPlan
                 Add(measure.Instructions, whole.Instructions, limits.Instructions);
                 Add(measure.LocalReferences, whole.LocalReferences, limits.LocalReferences);
                 Add(measure.Blocks, whole.Blocks, limits.Blocks);
+                Add(measure.Temporaries, whole.Temporaries, limits.TemporariesBeside(locals, RoomOfRest));
                 return size;
 
                 void Add(double part, double all, double limit) => size += all > limit * share ? part / limit : 0;
