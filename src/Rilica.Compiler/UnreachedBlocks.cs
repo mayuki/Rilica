@@ -2,7 +2,7 @@ using Rilica.IR;
 
 namespace Rilica.Compiler;
 
-/// <summary>Takes the blocks that no way from a function's start leads to out of it, before the other passes look at them.</summary>
+/// <summary>Takes the blocks that no way from a function's start leads to out of it, before anything else looks at them.</summary>
 /// <remarks>
 /// In such a block a value may be computed from itself (<c>%n = add i32 %n, 1</c>), as every way that leads there has computed it before. A pass
 /// that goes from a value to what it is computed from, or to what takes it, went round without end. Clang leaves none after it has optimized.

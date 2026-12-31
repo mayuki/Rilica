@@ -794,7 +794,7 @@ in the block where the instruction ended up after sinking.
   Arm64, addresses (known only at load time), non-numeric data (whose bits need not be preserved), and variables with a
   custom section stay as loads. On Arm64, musl's `pow` runs 6 to 11% fewer instructions and `exp` 12% fewer.
 
-### Sharing control-flow analyses
+### Control-flow analyses and unreachable blocks
 
 `CompileBodies` gives the optimization passes for one function a `FunctionControlFlow` instance. A pass that needs
 dominance information checks the current block count and the ordered, distinct successor indices of every block
@@ -802,9 +802,9 @@ against the last graph. This catches retargeted jumps, switch cases changed in p
 ordinary instructions leave the graph valid. Loop membership is computed on demand once per graph. Analyses that
 depend on instruction contents, such as value liveness and block frequencies, stay local to each pass.
 
-`UnreachedBlocks` runs first and removes blocks that are unreachable from the function's entry. In such a block a value
-can depend on itself without a phi (`%n = add i32 %n, 1`), so a pass following operands or uses might never end. Clang's
-optimized output has no such blocks; other IR can.
+`UnreachedBlocks` removes blocks that are unreachable from their function's entry before any other analysis of the
+program. In such a block a value can depend on itself without a phi (`%n = add i32 %n, 1`), so a pass following operands
+or uses might never end. Clang's optimized output has no such blocks; other IR can.
 
 ### In loops
 

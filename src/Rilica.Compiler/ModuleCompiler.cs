@@ -583,6 +583,9 @@ internal sealed partial class ModuleCompiler
             DebugInformation.Portable => new SymbolsOutput(SymbolsFileName, symbols),
             _ => new SymbolsOutput(SymbolsFileName, Output: null),
         };
+
+        // Before anything goes from one instruction to another
+        DefinedFunctions().ForEach(static target => UnreachedBlocks.Run(target.Function));
         if (Options.Host == HostKind.Rulidot)
         {
             CompileForRulidot(output);
@@ -792,7 +795,6 @@ internal sealed partial class ModuleCompiler
                 try
                 {
                     _compiling = _inlining[_inliningPositions[target.Function]].Facts;
-                    UnreachedBlocks.Run(target.Function);
                     var waysToPads = WaysToPads.Divide(target.Function);
                     ShortComparisons.Run(target.Function);
                     BytesAsNumbers.Run(target.Function);

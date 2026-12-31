@@ -65,6 +65,27 @@ public class UnreachedBlockTests
         Assert.Equal(7L, program.Call("run", (nint)0, 7L));
     }
 
+    /// <summary>What a call is given that has the caller's place is looked at before any function is compiled.</summary>
+    [Fact]
+    public void ACallInTheCallersPlace()
+    {
+        using var program = Build("""
+            define internal i64 @other(ptr %p) noinline {
+              %v = load i64, ptr %p, align 8
+              ret i64 %v
+            }
+
+            define i64 @run(ptr %p) {
+              ret i64 9
+            lost:
+              %q = getelementptr i8, ptr %q, i64 8
+              %s = musttail call i64 @other(ptr %q)
+              ret i64 %s
+            }
+            """);
+        Assert.Equal(9L, program.Call("run", (nint)0));
+    }
+
     /// <summary>A phi of a block that is reached has no value any more for a way from one that is not.</summary>
     [Fact]
     public void AWayFromNowhere()
