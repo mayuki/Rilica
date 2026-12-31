@@ -524,8 +524,8 @@ public sealed partial class ExecutableTests
                 fcntl(0, F_SETFL, O_RDWR | O_NONBLOCK);
                 show(read(0, text, sizeof text));
                 printf("keys\n");
-                while (!count) ioctl(0, FIONREAD, &count), usleep(1000);
-                show(read(0, text, sizeof text));
+                while ((count = read(0, text, sizeof text)) < 0 && errno == EAGAIN) usleep(1000);
+                show(count);
                 show(read(0, text, sizeof text));
                 t.c_cc[VMIN] = 0;
                 tcsetattr(0, TCSANOW, &t);
@@ -549,7 +549,10 @@ public sealed partial class ExecutableTests
             """;
         Assert.SkipWhen(OperatingSystem.IsWindows(), "A console of Windows has no settings yet.");
         Assert.Equal(0, Compile(Library.Musl, Source, "--executable"));
-        Assert.Equal((0, "lines\n 2 1 1 c\n -11keys\n 1 -11 0 1\n -11seen 4\n"), RunInTerminal(("lines\r\n", "a\r\u0004c\r"), ("keys\r\n", "x")));
+
+        // (macOS takes what is written to a terminal that stands still, and shows it later: natively as well)
+        string still = OperatingSystem.IsMacOS() ? "lost 0" : " -11";
+        Assert.Equal((0, $"lines\n 2 1 1 c\n -11keys\n 1 -11 0 1\n{still}seen 4\n"), RunInTerminal(("lines\r\n", "a\r\u0004c\r"), ("keys\r\n", "x")));
     }
 
     /// <summary>

@@ -675,7 +675,8 @@ is a terminal and, on Windows, ask for the window size.
   `MacOSTerminals.cs` translates in both directions; settings that only macOS has keep their value. `poll` cannot watch
   `/dev/tty` on macOS (it reports `POLLNVAL`), so the host reopens the terminal by its device path (such as
   `/dev/ttys003`), which `poll` can watch. If a standard stream is `/dev/tty`, or the terminal cannot be reopened, the
-  host checks it every 10 ms instead.
+  host checks it every 10 ms instead. As in native macOS programs, `FIONREAD` and `poll` report typed bytes only once
+  there are `VMIN` of them, and a nonblocking write to paused output succeeds and is shown later.
 - **Not supported:** simulating typed input (`TIOCSTI`, which many Linux distributions disable), virtual console
   requests (`TIOCLINUX`, `TIOCCONS`), the interface that preceded POSIX (`TCGETA`), and `TIOCGPTPEER`. `TCGETS2` for
   arbitrary speeds works on Linux only. `forkpty` cannot work because it needs [`fork`](#other-programs).
