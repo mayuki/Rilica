@@ -5,7 +5,7 @@ using System.Runtime.InteropServices;
 
 namespace Rilica.LinuxSyscalls;
 
-// What a program has that is no file, a socket, a pipe, a counter (eventfd) or an epoll, and the calls
+// What a program has that is no file, a socket, a pipe, a counter (eventfd), an epoll or a terminal, and the calls
 // that wait for descriptors (poll, select, epoll_wait). The calls of sockets alone are in LinuxSyscallHost.Sockets.cs.
 public sealed partial class LinuxSyscallHost
 {
@@ -20,7 +20,7 @@ public sealed partial class LinuxSyscallHost
         get;
         set
         {
-            value.StandardInput = field.StandardInput;
+            (value.StandardInput, value.Console) = (field.StandardInput, field.Console);
             field = value;
         }
     } = HostKernel.HasDescriptors ? new KernelDescriptors() : new EmulatedDescriptors(SystemSockets.OfThisSystem);
@@ -133,7 +133,7 @@ public sealed partial class LinuxSyscallHost
     /// </summary>
     private unsafe long Read(StreamDescriptor standard, ReadOnlySpan<HostKernel.Buffer> buffers)
     {
-        if (!standard.Stream.CanRead)
+        if (!standard.CanRead)
         {
             return Error(LinuxErrno.BadDescriptor);
         }
@@ -143,7 +143,16 @@ public sealed partial class LinuxSyscallHost
             return channel.Read(buffers, mayWait: !standard.IsNonBlocking);
         }
 
-        bool mayWait = !standard.IsOfTheSystem || !standard.IsNonBlocking;
+        if (standard.IsConsole)
+        {
+            // (the others that are of it wait or not, each as the program has said)
+            var console = SystemDescriptors.FindConsole(standard.Number);
+            console.SetNonBlocking(standard.IsNonBlocking);
+            return ReadConsole(console, buffers);
+        }
+
+        var impatient = standard.Impatient;
+        bool mayWait = !standard.IsOfTheSystem || !standard.IsNonBlocking || impatient is not null;
         long total = 0;
 
         // (threads that wait for the system's own descriptor do so there, each for itself)
@@ -159,9 +168,20 @@ public sealed partial class LinuxSyscallHost
 
         var thread = CurrentSignals;
         var wait = thread.Enter();
+        TerminalUse? use = null;
         try
         {
+            // (it looks for a signal of the terminal's only after a call that was ended by one)
             SystemWait.LookBeforeCall();
+            use = TerminalOf(standard) is { } terminal ? new TerminalUse(this, thread, terminal, SignalSet.ReadsInBackground) : null;
+            if (standard.Handle is { } handle)
+            {
+                // One call for all buffers: a second one might take what comes after the line, which may be the end of the input
+                return EmulatedDescriptors.SizeOf(buffers) == 0 ? 0
+                    : !mayWait && !IsReadable(standard.Number) ? Error(LinuxErrno.Again)
+                    : HostKernel.Read(impatient ?? handle, buffers);
+            }
+
             foreach (var buffer in buffers)
             {
                 if (buffer.Length == 0)
@@ -194,6 +214,7 @@ public sealed partial class LinuxSyscallHost
         }
         finally
         {
+            use?.Dispose();
             wait.Dispose();
             if (isAlone)
             {
@@ -209,11 +230,6 @@ public sealed partial class LinuxSyscallHost
 
     private unsafe long Read(StreamDescriptor standard, HostKernel.Buffer buffer)
     {
-        if (standard.Handle is { } handle)
-        {
-            return HostKernel.Read(handle, [buffer]);
-        }
-
         // Nothing brings a thread back that reads a stream. One that has handlers to call reads when there is something
         if (standard.IsOfTheSystem && _hasHandlers)
         {
@@ -239,12 +255,49 @@ public sealed partial class LinuxSyscallHost
         }
     }
 
-    /// <summary>Reads or writes what may wait for another thread or for the other end.</summary>
-    private long Transfer(HostDescriptor open, ReadOnlySpan<HostKernel.Buffer> buffers, bool write)
+    /// <summary>
+    /// Reads from the console of Windows. That reads a line by itself where it may, since it has more keys to correct one; but nothing
+    /// brings a thread back from there, so one that has handlers to call does without that.
+    /// </summary>
+    private long ReadConsole(HostDescriptor console, ReadOnlySpan<HostKernel.Buffer> buffers)
     {
-        using var wait = CurrentSignals.Enter();
+        var thread = CurrentSignals;
+        using var wait = thread.Enter();
         SystemWait.LookBeforeCall();
-        return write ? open.Write(buffers) : open.Read(buffers);
+        if (!_hasHandlers)
+        {
+            thread.IsOutOfReach = true;
+            try
+            {
+                LeaveToOthers(thread, ~thread.Mask);
+                if (console.ReadLine(buffers) is { } done)
+                {
+                    return done;
+                }
+            }
+            finally
+            {
+                thread.IsOutOfReach = false;
+            }
+        }
+
+        return console.Read(buffers);
+    }
+
+    /// <summary>Reads or writes what may wait for another thread or for the other end.</summary>
+    private long Transfer(SystemDescriptor open, ReadOnlySpan<HostKernel.Buffer> buffers, bool write)
+    {
+        if (!write && ConsoleOf(open) is { } console)
+        {
+            return ReadConsole(console, buffers);
+        }
+
+        var thread = CurrentSignals;
+        using var wait = thread.Enter();
+        SystemWait.LookBeforeCall();
+        using var use = TerminalOf(open) is { } terminal
+            ? new TerminalUse(this, thread, terminal, write ? SignalSet.WritesInBackground : SignalSet.ReadsInBackground) : null;
+        return write ? open.Underlying.Write(buffers) : open.Underlying.Read(buffers);
     }
 
     /// <summary>The most buffers that one call takes (<c>IOV_MAX</c>).</summary>

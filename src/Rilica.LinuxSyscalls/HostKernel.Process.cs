@@ -2,7 +2,7 @@ using System.Runtime.InteropServices;
 
 namespace Rilica.LinuxSyscalls;
 
-/// <summary>What the process is to the system: its user, and the terminal that it is in.</summary>
+/// <summary>What the process is to the system: its user.</summary>
 internal static unsafe partial class HostKernel
 {
     /// <summary>Whether the system has numbers for users, and tells whose a file is.</summary>
@@ -21,39 +21,6 @@ internal static unsafe partial class HostKernel
         }
     }
 
-    /// <summary>The size of the terminal of one of the process's standard descriptors, or zeros where it is not known.</summary>
-    public static (ushort Rows, ushort Columns) GetWindowSize(int descriptor)
-    {
-        if (OperatingSystem.IsWindows())
-        {
-            try
-            {
-                return ((ushort)Console.WindowHeight, (ushort)Console.WindowWidth);
-            }
-            catch (IOException)
-            {
-                // The process has no console but for this descriptor
-                return default;
-            }
-        }
-
-        // (not by .NET, which takes hold of a terminal when it is asked for its size, and writes to it)
-        const uint OnLinux = 0x5413, OnMacOS = 0x40087468;
-        WindowSize size = default;
-        int result = s_isLinux ? ioctl(descriptor, OnLinux, &size)
-            : !s_isMacOS ? -1
-            : RuntimeInformation.ProcessArchitecture == Architecture.Arm64 ? ioctl(descriptor, OnMacOS, 0, 0, 0, 0, 0, 0, &size)
-            : ioctl(descriptor, OnMacOS, &size);
-        return result == -1 ? default : (size.Rows, size.Columns);
-    }
-
-    /// <summary><c>struct winsize</c>, the same on Linux and on macOS.</summary>
-    [StructLayout(LayoutKind.Sequential)]
-    private struct WindowSize
-    {
-        public ushort Rows, Columns, Width, Height;
-    }
-
 #pragma warning disable IDE1006 // The names are the C library's
     [LibraryImport("libc")]
     private static partial uint getuid();
@@ -69,12 +36,5 @@ internal static unsafe partial class HostKernel
 
     [LibraryImport("libc", SetLastError = true)]
     private static partial int getgroups(int count, uint* groups);
-
-    [LibraryImport("libc", SetLastError = true)]
-    private static partial int ioctl(int descriptor, nuint request, void* argument);
-
-    // (what a function takes without naming it is on the stack on Apple's Arm64, behind the registers for what it names)
-    [LibraryImport("libc", SetLastError = true)]
-    private static partial int ioctl(int descriptor, nuint request, nint c, nint d, nint e, nint f, nint g, nint h, void* argument);
 #pragma warning restore IDE1006
 }

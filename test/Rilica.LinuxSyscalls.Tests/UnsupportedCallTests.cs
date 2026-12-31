@@ -228,6 +228,7 @@ public sealed partial class UnsupportedCallTests : IDisposable
         #include <grp.h>
         #include <mqueue.h>
         #include <pthread.h>
+        #include <pty.h>
         #include <sched.h>
         #include <semaphore.h>
         #include <signal.h>
@@ -239,7 +240,6 @@ public sealed partial class UnsupportedCallTests : IDisposable
         #include <unistd.h>
         #include <sys/fanotify.h>
         #include <sys/fsuid.h>
-        #include <sys/inotify.h>
         #include <sys/klog.h>
         #include <sys/mman.h>
         #include <sys/mount.h>
@@ -253,7 +253,6 @@ public sealed partial class UnsupportedCallTests : IDisposable
         #include <sys/stat.h>
         #include <sys/swap.h>
         #include <sys/time.h>
-        #include <sys/timerfd.h>
         #include <sys/timex.h>
         #include <sys/uio.h>
         #include <sys/wait.h>
@@ -283,7 +282,7 @@ public sealed partial class UnsupportedCallTests : IDisposable
             struct sched_param schedule = { 0 };
             struct iovec bytes = { buffer, 1 };
             struct { struct file_handle handle; char bytes[128]; } handle = { { 128, 0 } };
-            int mount_id, pipe_ends[2], other_ends[2];
+            int mount_id, terminal, pipe_ends[2], other_ends[2];
             cpu_set_t cpus;
             timer_t timer;
             sigset_t signals;
@@ -295,14 +294,13 @@ public sealed partial class UnsupportedCallTests : IDisposable
             gettimeofday(&now_too, NULL);
             if (file < 0 || directory < 0 || pipe(pipe_ends) || pipe(other_ends) || write(pipe_ends[1], "text", 4) != 4) return 1;
 
-            FAILS(fork); FAILS(vfork); FAILS(_Fork); FAILS(daemon, 1, 1);
+            FAILS(fork); FAILS(vfork); FAILS(_Fork); FAILS(daemon, 1, 1); FAILS(forkpty, &terminal, NULL, NULL, NULL);
             errno = 0;
             say("pthread_create", pthread_create(&thread, NULL, of_thread, NULL) == EAGAIN);
             say("thrd_create", thrd_create(&other_thread, of_other_thread, NULL) == thrd_nomem);
             GIVES_NOTHING(dlopen, NULL, RTLD_NOW);
 
-            FAILS(timerfd_create, CLOCK_MONOTONIC, 0);
-            FAILS(inotify_init); FAILS(inotify_init1, 0); FAILS(fanotify_init, FAN_CLASS_NOTIF, O_RDONLY);
+            FAILS(fanotify_init, FAN_CLASS_NOTIF, O_RDONLY);
 
             FAILS(splice, pipe_ends[0], NULL, file, NULL, 1, 0); FAILS(tee, pipe_ends[0], other_ends[1], 1, 0); FAILS(vmsplice, pipe_ends[1], &bytes, 1, 0);
             FAILS(name_to_handle_at, directory, "file", &handle.handle, &mount_id, 0); FAILS(open_by_handle_at, directory, &handle.handle, O_RDONLY);

@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 using Microsoft.Win32.SafeHandles;
 
@@ -107,14 +108,14 @@ internal static unsafe partial class HostKernel
         return Take(fcntl(descriptor, DuplicateCloseOnExecute, 0), out made);
     }
 
-    /// <summary>Which way it can be used (<c>O_ACCMODE</c>), and whether it waits (<c>O_NONBLOCK</c>).</summary>
+    /// <summary>Which way it can be used (<c>O_ACCMODE</c>), whether it waits (<c>O_NONBLOCK</c>), and whether it was opened to be added to (<c>O_APPEND</c>).</summary>
     public static long GetFlags(SafeFileHandle descriptor)
     {
-        const int GetStatusFlags = 3, AccessMode = 3;
+        const int GetStatusFlags = 3, AccessMode = 3, Append = 0x400;
 
         // (the numbers of other flags are not the same on every processor, and are none that these have)
         long flags = Answer(fcntl(descriptor, GetStatusFlags, 0));
-        return flags < 0 ? flags : flags & (AccessMode | NonBlocking);
+        return flags < 0 ? flags : flags & (AccessMode | NonBlocking | Append);
     }
 
     /// <summary>Has all descriptors of what this one is of wait, or not.</summary>
@@ -130,6 +131,84 @@ internal static unsafe partial class HostKernel
     public static long Control(SafeFileHandle descriptor, uint request, void* argument) => Answer(ioctl(descriptor, request, argument));
 
     public static long CreateCounter(uint value, int flags, out SafeFileHandle counter) => Take(eventfd(value, flags | CloseOnExecute), out counter);
+
+    // ---- Timers and watchers of files, which only Linux has ----
+
+    /// <summary><c>struct itimerspec</c>.</summary>
+    [StructLayout(LayoutKind.Sequential)]
+    private struct TimerTime
+    {
+        public long IntervalSeconds, IntervalNanoseconds, Seconds, Nanoseconds;
+
+        public readonly HostTimerSetting Setting
+        {
+            get
+            {
+                long first = NanosecondsOf(Seconds, Nanoseconds);
+                return new() { IsSet = first != 0, First = first, Interval = NanosecondsOf(IntervalSeconds, IntervalNanoseconds) };
+            }
+        }
+
+        private static long NanosecondsOf(long seconds, long nanoseconds) => (long)Int128.Min((Int128)seconds * NanosecondsPerSecond + nanoseconds, long.MaxValue);
+    }
+
+    private const long NanosecondsPerSecond = 1_000_000_000;
+
+    public static long CreateTimer(bool isOfTheDay, bool nonBlocking, out SafeFileHandle timer) =>
+        Take(timerfd_create(isOfTheDay ? 0 : 1, CloseOnExecute | (nonBlocking ? NonBlocking : 0)), out timer);
+
+    public static long SetTimer(SafeFileHandle timer, bool isOfTheDay, HostTimerSetting setting, out HostTimerSetting before)
+    {
+        const int AtTime = 1, EndsWhenClockIsSet = 2;
+        int flags = 0;
+        long first = setting.First;
+        if (!setting.IsSet)
+        {
+            first = 0;
+        }
+        else if (setting.IsTimeOfTheDay)
+        {
+            // (a time of 0 or less is over, and not that of a timer that is not set)
+            (flags, first) = (AtTime | (setting.EndsWhenClockIsSet ? EndsWhenClockIsSet : 0), Math.Max(first, 1));
+        }
+        else if (isOfTheDay)
+        {
+            first = Math.Max(first, 1);
+        }
+        else
+        {
+            // By the clock, so that one whose time is over has gone off as often as it should have. (.NET's clock is the same one.)
+            (flags, first) = (AtTime, Math.Max(Stopwatch.GetTimestamp() + first, 1));
+        }
+
+        TimerTime time = new()
+        {
+            IntervalSeconds = setting.Interval / NanosecondsPerSecond,
+            IntervalNanoseconds = setting.Interval % NanosecondsPerSecond,
+            Seconds = first / NanosecondsPerSecond,
+            Nanoseconds = first % NanosecondsPerSecond,
+        };
+        long result = Answer(timerfd_settime(timer, flags, in time, out var earlier));
+        before = earlier.Setting;
+        return result;
+    }
+
+    public static long GetTimer(SafeFileHandle timer, out HostTimerSetting setting)
+    {
+        long result = Answer(timerfd_gettime(timer, out var time));
+        setting = time.Setting;
+        return result;
+    }
+
+    /// <summary>Whether the system tells what is done with files as a program for Linux asks for it.</summary>
+    public static bool HasFileWatchers => s_isLinux;
+
+    public static long CreateFileWatcher(bool nonBlocking, out SafeFileHandle watcher) =>
+        Take(inotify_init1(CloseOnExecute | (nonBlocking ? NonBlocking : 0)), out watcher);
+
+    public static long WatchFile(SafeFileHandle watcher, string path, uint events) => Answer(inotify_add_watch(watcher, path, events));
+
+    public static long NoLongerWatchFile(SafeFileHandle watcher, int watch) => Answer(inotify_rm_watch(watcher, watch));
 
     public static long CreatePipe(bool nonBlocking, out SafeFileHandle read, out SafeFileHandle write)
     {
@@ -160,12 +239,12 @@ internal static unsafe partial class HostKernel
         return answer;
     }
 
-    /// <summary>How many bytes there are to read in a pipe: 0, or an error.</summary>
+    /// <summary>How many bytes there are to read in a pipe or from a terminal: 0, or an error.</summary>
     public static long CountOf(SafeFileHandle pipe, out int count)
     {
         const uint OnLinux = 0x541b, OnMacOS = 0x4004667f;
         int found = 0;
-        long answer = Answer(s_isMacOS ? ioctl((int)pipe.DangerousGetHandle(), OnMacOS, 0, 0, 0, 0, 0, 0, &found) : ioctl(pipe, OnLinux, &found));
+        long answer = Answer(s_isMacOS ? ioctl(pipe, OnMacOS, 0, 0, 0, 0, 0, 0, &found) : ioctl(pipe, OnLinux, &found));
         count = found;
         return answer;
     }
@@ -401,8 +480,30 @@ internal static unsafe partial class HostKernel
     [LibraryImport("libc", SetLastError = true)]
     private static partial int ioctl(SafeFileHandle descriptor, nuint request, void* argument);
 
+    // (what a function takes without naming it is on the stack on Apple's Arm64, behind the registers for what it names)
+    [LibraryImport("libc", SetLastError = true)]
+    private static partial int ioctl(SafeFileHandle descriptor, nuint request, nint x2, nint x3, nint x4, nint x5, nint x6, nint x7, void* argument);
+
     [LibraryImport("libc", SetLastError = true)]
     private static partial int eventfd(uint value, int flags);
+
+    [LibraryImport("libc", SetLastError = true)]
+    private static partial int timerfd_create(int clock, int flags);
+
+    [LibraryImport("libc", SetLastError = true)]
+    private static partial int timerfd_settime(SafeFileHandle timer, int flags, in TimerTime time, out TimerTime before);
+
+    [LibraryImport("libc", SetLastError = true)]
+    private static partial int timerfd_gettime(SafeFileHandle timer, out TimerTime time);
+
+    [LibraryImport("libc", SetLastError = true)]
+    private static partial int inotify_init1(int flags);
+
+    [LibraryImport("libc", SetLastError = true, StringMarshalling = StringMarshalling.Utf8)]
+    private static partial int inotify_add_watch(SafeFileHandle watcher, string path, uint events);
+
+    [LibraryImport("libc", SetLastError = true)]
+    private static partial int inotify_rm_watch(SafeFileHandle watcher, int watch);
 
     [LibraryImport("libc", SetLastError = true)]
     private static partial int pipe(int* ends);

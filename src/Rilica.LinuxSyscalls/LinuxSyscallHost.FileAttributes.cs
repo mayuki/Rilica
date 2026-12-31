@@ -91,6 +91,9 @@ public sealed partial class LinuxSyscallHost
                 return 0;
             case DirectoryDescriptor directory:
                 return ChangeMode(HostPathOf(directory.Parts), mode);
+            case var open when TerminalOf(open) is { } terminal:
+                HostKernel.SetMode(terminal, (int)mode & ModePermissions);
+                return 0;
             default:
                 return Error(LinuxErrno.Invalid);
         }
@@ -131,6 +134,7 @@ public sealed partial class LinuxSyscallHost
         null => Error(LinuxErrno.BadDescriptor),
         FileDescriptor file when HasOwners => HostKernel.SetOwner(file.Handle, user, group),
         DirectoryDescriptor directory => ChangeOwner(HostPathOf(directory.Parts), user, group, follows: true),
+        var open when HasOwners && TerminalOf(open) is { } terminal => HostKernel.SetOwner(terminal, user, group),
         _ => LeaveOwner(user, group),
     };
 
@@ -176,6 +180,8 @@ public sealed partial class LinuxSyscallHost
                 case DirectoryDescriptor found:
                     hostPath = HostPathOf(found.Parts);
                     break;
+                case var open when TerminalOf(open) is { } terminal:
+                    return HostKernel.SetTimes(terminal, accessed, modified);
                 default:
                     return Error(LinuxErrno.Invalid);
             }
@@ -226,6 +232,11 @@ public sealed partial class LinuxSyscallHost
                     return Error(LinuxErrno.BadDescriptor);
                 case FileDescriptor file when (operation & ~AtOnce) is Shared or Exclusive or Free:
                     handle = file.Handle;
+                    break;
+
+                // (by which programs that use a serial port keep others from it)
+                case var open when TerminalOf(open) is { } terminal && (operation & ~AtOnce) is Shared or Exclusive or Free:
+                    handle = terminal;
                     break;
                 default:
                     return Error(LinuxErrno.Invalid);
