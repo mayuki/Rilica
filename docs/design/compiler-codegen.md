@@ -805,8 +805,8 @@ depend on instruction contents, such as value liveness and block frequencies, st
   or blocks whose address is taken are left alone. So are loops whose middle is reached only by a `goto` that skips
   part of the first iteration, because that is no gain in itself: with one entry, the bit reader of FLAC
   (`FLAC__bitreader_read_rice_signed_block`) got one more jump per iteration, and decoding took 1.03x the time on the
-  M4. `BZ2_decompress` runs 0.85x as many instructions on Arm64 (LLVM's code: 0.79x), and bzip2 decompresses in 0.87x
-  the time on the M4.
+  M4. `BZ2_decompress` runs 0.85x as many instructions on Arm64 (LLVM's code: 0.79x). On the M4, bzip2 decompresses in
+  0.88x the time and Brotli in 0.98x.
 - **Loop-latch duplication.** LLVM loops share one latch (step and compare) targeted by every `continue`. Native
   compilers place the latch before the loop header so each iteration takes one jump (to the latch or back to the
   header). The JIT assumes 50/50 branch probability (`ThreeOptLayout`), placing the latch after one predecessor and
