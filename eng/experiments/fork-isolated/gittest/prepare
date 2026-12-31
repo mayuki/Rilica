@@ -25,8 +25,8 @@ compiler="$PWD/gittest/cc"
         uname_M=aarch64 prefix=/usr NO_CURL=1 NO_EXPAT=1 NO_OPENSSL=1 NO_ICONV=1 NO_PERL=1 \
         NO_PYTHON=1 NO_TCLTK=1 NO_GETTEXT=1 NO_REGEX=1 NO_SYS_POLL_H=1 NO_GECOS_IN_PWENT=1 NO_MKSTEMPS=1
 ) >"$G/build.log" 2>&1
-echo "$Z/libz.a" >"$G/libs"
-FORKLAB_STACK_MIB=8 FORKLAB_PASS=auto FORKLAB_INPUTS="$G/libs" \
+echo "$Z/libz.a" >>"$G/libs"
+FORKLAB_STACK_MIB=8 FORKLAB_PASS=hybrid FORKLAB_INPUTS="$G/libs" \
     ./lab build "$S" work/root.bc "$G/git.bc" "$G/bin/git" 2>&1 | tee "$G/link.log"
 # Git's PATH check expects a file named git with the execute bit.
 chmod +x "$G/bin/git"

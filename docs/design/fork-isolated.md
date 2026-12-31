@@ -6,7 +6,8 @@ committed data after a clean restart. Valkey 8.0.2 completed `BGSAVE`, an
 AOF rewrite and diskless synchronization between two CIL servers. nginx 1.28.0
 served static files with two workers, replaced a worker, reloaded its
 configuration and ran with guest daemonization enabled. Git 2.50.0 ran its
-own subcommands by replacing the calling guest image. These builds use
+own subcommands by replacing the calling guest image and forked again for
+detached maintenance. These builds use
 control flow to find replay entries. Neither
 the compiler nor the runner needs a list of application functions. A separate
 test runs zstd 1.5.7 with a live pthread pool across a fork.
@@ -27,13 +28,13 @@ and continue through the original callers without repeating any earlier effects.
 The parent must be able to keep running and see the child's PID.
 
 [ForkPass.cs](../../eng/experiments/fork-isolated/ForkPass.cs) works on Rilica IR
-before linking. The harness links the two musl fork objects into the input module
+before final linking. The harness links the two musl fork objects into the input module
 and redirects the specific AArch64 `clone(SIGCHLD, 0)` operation in `_Fork` to
 `poc_clone`. Intercepting `fork` itself skipped the handlers registered by
 `pthread_atfork`. Keeping musl's wrappers lets them run on the correct sides of
 the snapshot.
 
-1. Walk direct calls backwards from the bridge to the selected entry points.
+1. Walk calls backwards from the bridge to the selected entry points.
    Split each affected function immediately before each resumable call. Record a
    function ID and a site number in volatile slots in the guest stack frame.
 2. A resume edge can bypass an SSA definition. Spill a value when a path from a
@@ -89,8 +90,8 @@ to be loaded dynamically later, as happens when a server replaces a worker.
 The [callback test](../../eng/experiments/fork-isolated/cases/callback.c)
 also supplies a returning function to check that the guard refuses it.
 
-With `FORKLAB_PASS=hybrid`, the pass also traces direct calls from remaining
-fork sites up to `main`, stopping at selected exit boundaries. The extra
+With `FORKLAB_PASS=hybrid`, the pass also traces calls from remaining
+fork sites up to `main`, stopping at proven exit boundaries. The extra
 entry `poc_main_resume` can return a status to libc's exit path. This
 preserves a child that returns from a helper and needs the rest of `main`.
 The [return test](../../eng/experiments/fork-isolated/cases/returns.c)
@@ -105,17 +106,52 @@ sites down to the clone bridge. A callback or signal handler above this
 entry does not have to be replayed. Returning from the entry in the child
 is an error.
 
-Only direct edges below the entry are tracked. The runner checks the expected
-function ID on each such edge. A call through an untracked fork pointer
-inside an otherwise valid callback gets `ENOSYS`. The analysis accepts
-nonvariadic signatures with a scalar or void result and pointer or 1-, 8-,
-16-, 32- or 64-bit integer arguments. It does not model arbitrary indirect
-calls, nonlocal jumps or dynamic stack frames. The
-[link helper](../../eng/experiments/fork-isolated/link-objects) combines
-the final link's direct bitcode objects before analysis. It leaves archives
-to the normal linker, so fork sites inside archive members are outside the
-analysis. The test versions and optimization levels below matter. A different
-build can change what the pass recognizes.
+The runner checks the expected function ID along the recorded edges. A call
+through an untracked fork pointer inside an otherwise valid callback gets
+`ENOSYS`. Entry wrappers accept nonvariadic signatures with a scalar or
+void result and pointer or 1-, 8-, 16-, 32- or 64-bit integer arguments.
+
+### Static libraries and indirect calls
+
+The [link helper](../../eng/experiments/fork-isolated/link-objects) combines
+the direct bitcode objects, including `main`. By default it uses `auto` and
+leaves archives to the final link. In hybrid mode with additional inputs,
+[Build.cs](../../eng/experiments/fork-isolated/Build.cs) first runs the normal
+Rilica linker on the unmodified inputs. The pass walks the selected application
+modules using the linker's symbol bindings. This includes members pulled in by
+other archives and skips overridden weak definitions. The startup code and
+the sysroot archive stay outside the transformation. The final link includes
+the new imports and exports and checks that the selected application modules
+have stayed the same. This costs an extra link and still requires reading the
+bitcode members. A production pass could run after symbol resolution and
+before layout in a single link.
+
+[Dispatch.cs](../../eng/experiments/fork-isolated/Dispatch.cs) follows an indirect
+callee back through loads, stores, aggregate initializers, pointer arithmetic,
+phi nodes, selects and arguments of direct calls. It also follows a local
+output slot whose address is stored in a table alongside callbacks. It treats
+fields of the same table as a set and filters candidates by fixed pointer and
+integer signatures. This can include extra targets. An additional potentially
+returning path invalidates a short exit boundary even when a direct fork in
+the same function has a child that always exits.
+
+At a selected site the pass compares the actual function pointer with the
+addresses of the resumable candidates and records the corresponding function
+ID. A miss disables snapshots on that edge. The original call still runs.
+The callee is separate from the IR argument list, so the spill pass also
+saves the target if replay can bypass its definition. Re-reading a mutable
+table could call a different function in the child. The analysis does not
+track arbitrary aliases, pointer values returned from opaque calls, dynamic
+stack frames or nonlocal jumps. A different build can change what it recognizes.
+
+The [archive test](../../eng/experiments/fork-isolated/cases/archive) links
+two archives in dependency-reversed order. One member calls through a table
+with two returning fork targets. A strong definition replaces a weak fallback.
+One target overwrites its table entry before forking. Both children return
+through the caller and `main` with distinct computed statuses. An unused member
+stays out of the graph, an ordinary callback runs, and a hidden fork target
+supplied by an opaque function gets `ENOSYS`. The test matches GCC output
+at Clang `-O0` and `-O2`.
 
 ## Several threads in one isolated guest
 
@@ -212,10 +248,24 @@ The [Git experiment](../../eng/experiments/fork-isolated/gittest/prepare)
 compiled the original Git 2.50.0 sources at `-O1` for AArch64 musl with
 Clang 19 and linked zlib 1.3.1. The build omits curl, OpenSSL, gettext,
 iconv, Expat and the scripting language tools. It uses Git's bundled
-regular expression implementation. The automatic pass selected
-`start_command` from the IR and rewrote just that function, `fork` and
-`_Fork` out of 6,031 definitions. Although the PID was stored in a structure,
-Clang still tested the SSA result of `fork` directly.
+regular expression implementation. The build passes `libgit.a`, `xdiff/lib.a`,
+`reftable/libreftable.a` and `libz.a` separately. The linker selected 287
+of 299 application modules, counting the combined direct objects as one.
+The hybrid pass rewrote 11 of 6,078 definitions. Both `start_command` and
+`daemonize` came from `libgit.a`. No Git function names are configured in
+the transformation.
+
+The two fork sites have different child behavior.
+
+- `start_command` gives the short replay path through `fork` and `_Fork`.
+  Its child replaces its image or exits.
+- `daemonize` returns to the Git command in the child. After a commit,
+  the self-executed `maintenance` process forks again. Its child resumes
+  nine frames, from `main` through `cmd_main`, `handle_builtin`, `run_builtin`,
+  `cmd_maintenance`, `maintenance_run`, `daemonize`, `fork` and `_Fork`. The
+  two indirect calls use the built-in command table and a subcommand
+  selected by the options parser. Detached GC uses the same first table
+  to reach `cmd_gc`.
 
 Before the new exec path, `git commit` could succeed even while its automatic
 maintenance subprocess failed. `git repack -ad` failed to execute
@@ -248,19 +298,25 @@ backing file or keep the original file mapping after fork.
 
 The [integration test](../../eng/experiments/fork-isolated/gittest/run.py)
 ran three times on x86-64 Linux with fresh disposable repositories and
-64 MiB initial guest memory. Each run issued 30 CIL Git commands and
-matched 38 forks with execs of the same PID and successful waits.
+64 MiB initial guest memory. Each run issued 33 CIL Git commands. Of 58
+forks, 47 matched an exec of the same PID and a successful wait. The
+remaining 11 were detached children and finished with status zero.
 
 | Operation | Evidence |
 |---|---|
-| Init, add, commit and log | Two commits appeared in order. The maintenance children exited with status zero. |
+| Init, add, commit and log | Two commits appeared in order. With the default configuration each automatic maintenance subprocess forked its own child. |
+| Detached maintenance and GC | `maintenance run --detach --task=pack-refs` started `pack-refs` in the detached child and wrote the expected HEAD to `packed-refs`. The detached child of `gc --detach` launched `repack`, produced a pack index and left no `gc.pid`. |
 | Repack and garbage collection | Native Git verified the pack index and objects. During GC the child running `repack` spawned its own `pack-objects` children. |
 | Merge and stash | The merge commit had two parents. Stashing a change restored the original file and popping restored the edit. |
 | Local clone | `remote-ext` started `upload-pack`, which started `pack-objects`. The receiving side ran `index-pack`. Both HEADs matched. |
 | Local push and fetch | Each side created a new commit. The other repository received the expected object ID and file contents. Native `git fsck --full` passed in both repositories. |
 
-The test uses `maintenance.autoDetach=false`. The additional fork inside
-Git's default detached maintenance path has no recognized exit boundary.
+The test checks each detached child's parent and completion separately.
+The guest can close its standard descriptors and continue after the parent
+guest exits. The runner still waits for outstanding children during teardown
+(six seconds by default). This verifies the guest control flow and resulting
+files. It does not provide an independent daemon that can outlive the runner.
+
 A plain local clone also tries `/bin/sh`, which this mode refuses. For
 the three transfers the test uses a private `ext::git %s <path>` URL so
 Git's own helper launches the same assembly directly. Only this disposable
@@ -476,7 +532,8 @@ isolate the cost of any one change or measure contention during a fork.
 The harness compares 21 C examples with GCC across five Clang configurations
 (105 comparisons). Four use `-O0` through `-O3` with inlining and sibling calls
 disabled, plus a normal `-O2` build. It also checks rejection of an indirect
-fork, the emulated descriptor path, threads without the fork pass, and recovery
+fork by the direct pass and its successful replay in hybrid mode, the
+emulated descriptor path, threads without the fork pass, and recovery
 after refusing a snapshot with loop polls disabled. With automatic entry
 selection, [automatic.c](../../eng/experiments/fork-isolated/cases/automatic.c)
 checks a renamed callback reached from the main thread, a signal handler

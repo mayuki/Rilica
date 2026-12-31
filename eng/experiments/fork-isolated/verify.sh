@@ -71,6 +71,28 @@ FORKLAB_PASS=hybrid ./lab build "$S" work/root.bc work/returns-O0.bc work/hybrid
 timeout 20 dotnet "$runner" run work/hybrid.dll >work/hybrid.out
 diff -u work/returns.expected work/hybrid.out
 say "hybrid PASS (return through caller to main)"
+FORKLAB_PASS=hybrid ./lab build "$S" work/root.bc work/indirect.bc work/indirect-hybrid.dll 2>work/indirect-hybrid.link
+timeout 20 dotnet "$runner" run work/indirect-hybrid.dll
+say "hybrid PASS (function pointer to fork)"
+gcc -O2 -Wall cases/archive/*.c -o work/archive.native
+timeout 15 work/archive.native >work/archive.expected
+for opt in 0 2; do
+    name=archive-O$opt
+    for unit in main route leaf; do
+        clang "${ccargs[@]}" -DCHECK_UNSUPPORTED -O$opt cases/archive/$unit.c -o work/$unit.o
+    done
+    # This member also calls fork, but no selected object references it.
+    clang "${ccargs[@]}" -O$opt -Droute=unused -Dtable=unused_table cases/archive/route.c -o work/unused.o
+    llvm-ar rcs work/routes.a work/route.o work/unused.o
+    llvm-ar rcs work/leaves.a work/leaf.o
+    printf '%s\n' "$PWD/work/main.o" "$PWD/work/leaves.a" "$PWD/work/routes.a" >work/$name.inputs
+    FORKLAB_PASS=hybrid ./link-objects work/$name.inputs work/$name.dll 2>work/$name.link
+    grep -q 'selected=3/4 application modules' work/$name.link
+    grep -q 'indirect route' work/$name.link
+    timeout 20 dotnet "$runner" run work/$name.dll >work/$name.out
+    diff -u work/archive.expected work/$name.out
+    say "$name PASS (two archives, saved dispatch targets and unknown callback refusal)"
+done
 # Promote arguments to SSA without specializing the known direct call.
 clang "${ccargs[@]}" -O0 -Xclang -disable-O0-optnone cases/callback.c -o - | opt -passes=mem2reg -o work/callback.bc
 FORKLAB_PASS=auto ./lab build "$S" work/root.bc work/callback.bc work/callback.dll 2>work/callback.link

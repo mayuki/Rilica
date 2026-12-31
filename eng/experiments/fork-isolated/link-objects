@@ -6,4 +6,4 @@ output=$2
 grep -E '\.o$' "$list" >"$output.objects"
 grep -E '\.a$' "$list" >"$output.archives" || test "$?" -eq 1
 llvm-link @"$output.objects" -o "$output.bc"
-FORKLAB_PASS=auto FORKLAB_INPUTS="$output.archives" ./lab build "$S" work/root.bc "$output.bc" "$output"
+FORKLAB_PASS=${FORKLAB_PASS:-auto} FORKLAB_INPUTS="$output.archives" ./lab build "$S" work/root.bc "$output.bc" "$output"

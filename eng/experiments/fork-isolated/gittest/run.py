@@ -24,16 +24,15 @@ def check(base, log):
         "GIT_AUTHOR_NAME": "Test", "GIT_AUTHOR_EMAIL": "test@example.invalid",
         "GIT_COMMITTER_NAME": "Test", "GIT_COMMITTER_EMAIL": "test@example.invalid",
         "GIT_TERMINAL_PROMPT": "0", "GIT_PAGER": "cat", "LC_ALL": "C",
-        "GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "maintenance.autoDetach",
-        "GIT_CONFIG_VALUE_0": "false",
     }))
     env = dict(os.environ, FORKLAB_DIR="/", FORKLAB_EXEC_SELF="1", FORKLAB_ENV=str(environment),
                FORKLAB_MIB="64", FORKLAB_TRACE="1")
     total = 0
+    detached = 0
     commands = 0
 
-    def cil(repo, *args, expected=()):
-        nonlocal total, commands
+    def cil(repo, *args, expected=(), detach=False):
+        nonlocal total, commands, detached
         command = ["./lab", "run", str(image), "-C", str(repo), *args]
         result = subprocess.run(command, env=env, capture_output=True, text=True, timeout=60)
         commands += 1
@@ -42,14 +41,30 @@ def check(base, log):
         print(trace, result.stdout, sep="", file=log, flush=True)
         if result.returncode or re.search(r"fatal:|Exception|exec denied|ENOSYS|^error:", trace, re.M):
             raise RuntimeError((args, result.returncode, trace[-1600:]))
-        forks = sorted(re.findall(r"^fork parent=(\d+) child=(\d+) ", trace, re.M))
+        forks = re.findall(r"^fork parent=(\d+) child=(\d+) entry=(\S+)", trace, re.M)
         execs = re.findall(r"^exec pid=(\d+) ppid=(\d+) argc=\d+ command=(.*)$", trace, re.M)
         waits = re.findall(r"^wait pid=(\d+) exit=(\d+)$", trace, re.M)
-        assert forks == sorted((parent, pid) for pid, parent, _ in execs), args
-        assert sorted(pid for _, pid in forks) == sorted(pid for pid, _ in waits), args
-        assert all(status == "0" for _, status in waits), (args, waits)
+        drains = re.findall(r"^drain pid=(\d+) exit=(\d+)$", trace, re.M)
+        background = [(p, c) for p, c, e in forks if e == "poc_main_resume"]
+        launched = [(p, c) for p, c, e in forks if e.startswith("poc_auto_")]
+        assert len(forks) == len(background) + len(launched), args
+        assert sorted(launched) == sorted((parent, pid) for pid, parent, _ in execs), args
+        assert sorted(pid for _, pid in launched) == sorted(pid for pid, _ in waits), args
+        assert sorted(pid for _, pid in background) == sorted(pid for pid, _ in drains), args
+        assert all(status == "0" for _, status in waits + drains), (args, waits, drains)
+        # Git may continue in the foreground after a failed detach. Require
+        # the actual maintenance process to fork and the child to complete.
+        parents = [pid for pid, _, name in execs if name == "maintenance"]
+        if detach:
+            root, = {p for p, _, _ in forks} - {c for _, c, _ in forks}
+            parents.append(root)
+            child, = [c for p, c in background if p == root]
+            task = "repack" if args[0] == "gc" else "pack-refs"
+            assert any(p == child and name == task for _, p, name in execs), (args, execs)
+        assert sorted(parents) == sorted(parent for parent, _ in background), (args, parents, background)
         assert set(expected) <= {name for _, _, name in execs}, (args, execs)
         total += len(execs)
+        detached += len(background)
         return result.stdout.strip()
 
     def native(repo, *args):
@@ -74,6 +89,14 @@ def check(base, log):
     commit(original, "first", "first version\n")
     commit(original, "second", "second version\n")
     assert cil(original, "log", "--format=%s") == "second\nfirst"
+    cil(original, "maintenance", "run", "--detach", "--task=pack-refs", expected=["pack-refs"], detach=True)
+    head = native(original, "rev-parse", "HEAD")
+    assert f"{head} refs/heads/main" in (original / ".git/packed-refs").read_text().splitlines()
+    cil(original, "gc", "--detach", expected=["repack", "pack-objects"], detach=True)
+    assert list((original / ".git/objects/pack").glob("*.idx"))
+    assert not (original / ".git/gc.pid").exists()
+    validate(original)
+    print("default auto-maintenance, detached pack-refs and detached gc PASS", flush=True)
     cil(original, "repack", "-ad", expected=["pack-objects"])
     indexes = list((original / ".git/objects/pack").glob("*.idx"))
     assert indexes
@@ -118,7 +141,7 @@ def check(base, log):
     validate(original)
     validate(copy)
     print("local remote-ext clone, push, fetch and native fsck PASS", flush=True)
-    print(f"{commands} commands, {total} fork/exec/wait sequences PASS", flush=True)
+    print(f"{commands} commands, {total} fork/exec/wait sequences, {detached} detached children PASS", flush=True)
 
 
 if not __debug__:

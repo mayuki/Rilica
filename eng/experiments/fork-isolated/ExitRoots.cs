@@ -161,8 +161,8 @@ sealed partial class ForkPass
     {
         var stops = definitions.Where(f => f.Blocks.All(b => b.Terminator.Op != Opcode.Ret)).ToHashSet();
         var pid = definitions.Where(f => f.Name is "fork" or "_Fork").ToHashSet();
-        var callers = definitions.SelectMany(f => Calls(f).Where(c => c.Callee is Function)
-            .Select(c => (Caller: f, Site: c))).ToLookup(p => (Function)p.Site.Callee);
+        var callers = definitions.SelectMany(f => Calls(f).Where(c => Direct(c.Callee) != null)
+            .Select(c => (Caller: f, Site: c))).ToLookup(p => Direct(p.Site.Callee)!);
         var paths = new Dictionary<Function, Dictionary<CallInst, ChildPath>>();
         var guards = new Dictionary<Function, Callback>();
         var queue = new Queue<Function>(pid);
@@ -179,7 +179,7 @@ sealed partial class ForkPass
                         if (guards.TryGetValue(caller, out var prior) && prior.Index != arg.Index) continue;
                         if (OnZero(caller, site, stops, arg) != ChildPath.Exits) continue;
                         var targets = callers[caller].Where(p => p.Site.Operands.Length > arg.Index)
-                            .Select(p => p.Site.Operands[arg.Index]).OfType<Function>()
+                            .Select(p => Direct(p.Site.Operands[arg.Index])).OfType<Function>()
                             .Where(f => f.IsNoReturn || stops.Contains(f)).Distinct().ToArray();
                         if (targets.Length == 0) continue;
                         guards[caller] = new Callback(arg.Index, targets);
@@ -199,18 +199,34 @@ sealed partial class ForkPass
                 (f.FunctionType.Return is VoidType || Scalar(f.FunctionType.Return)) &&
                 f.Arguments.All(a => Scalar(a.Type) && !a.Attributes.IsStructReturn && a.Attributes.ByValType == null)).ToArray();
         // Keep short exit paths separate. Only fallback paths reaching main
-        // through direct edges need the caller frames above the fork helper.
+        // need the caller frames above the fork helper.
         var resumable = new HashSet<Function>(pid);
-        if (main != null && roots.Contains(main))
-            roots = [main, .. roots.Where(f => f != main)];
-        else if (main != null)
+        var indirect = main == null ? [] : DispatchTargets(definitions, callers);
+        IEnumerable<Function> Targets(CallInst call) =>
+            Direct(call.Callee) is { } direct ? [direct] : indirect.GetValueOrDefault(call) ?? [];
+        if (main != null)
         {
+            var dispatchers = indirect.SelectMany(pair => pair.Value.Select(target =>
+                (Target: target, Site: pair.Key))).ToLookup(p => p.Target, p => (p.Site.Parent.Parent, p.Site));
+            var uncertain = new HashSet<Function>();
             var upstream = new Queue<Function>(pid);
             while (upstream.TryDequeue(out var callee))
-                foreach (var (caller, _) in callers[callee])
-                    if (caller != main && !roots.Contains(caller) && resumable.Add(caller))
-                        upstream.Enqueue(caller);
-            if (Calls(main).Any(c => c.Callee is Function f && resumable.Contains(f)))
+            {
+                foreach (var (caller, site) in callers[callee].Concat(dispatchers[callee]))
+                {
+                    if (caller == main || caller.Name is "fork" or "_Fork") continue;
+                    // An additional returning path invalidates a short entry
+                    // or a zero-return assumption, including in its callers.
+                    if (!uncertain.Contains(callee) && paths.TryGetValue(caller, out var known) &&
+                        known.TryGetValue(site, out var path) && (path == ChildPath.ReturnsZero ||
+                            path == ChildPath.Exits && roots.Contains(caller))) continue;
+                    if (!uncertain.Add(caller)) continue;
+                    resumable.Add(caller);
+                    upstream.Enqueue(caller);
+                }
+            }
+            roots = roots.Where(f => f != main && !uncertain.Contains(f)).ToArray();
+            if (Calls(main).SelectMany(Targets).Any(resumable.Contains))
                 roots = [main, .. roots];
         }
         if (roots.Length == 0) throw new NotSupportedException("No child exit boundary found");
@@ -218,8 +234,8 @@ sealed partial class ForkPass
         var needed = new HashSet<Function>(roots);
         var pending = new Queue<Function>(roots);
         while (pending.TryDequeue(out var caller))
-            foreach (var call in Calls(caller))
-                if (call.Callee is Function f && resumable.Contains(f) && needed.Add(f)) pending.Enqueue(f);
+            foreach (var f in Calls(caller).SelectMany(Targets))
+                if (resumable.Contains(f) && needed.Add(f)) pending.Enqueue(f);
         if (!needed.Any(f => Calls(f).Any(c => c.Callee == clone))) throw new NotSupportedException("missing clone path");
         var ids = roots.Concat(definitions.Where(needed.Contains)).Distinct()
             .Select((f, index) => (f, id: index + 1)).ToDictionary(pair => pair.f, pair => pair.id);
@@ -231,12 +247,20 @@ sealed partial class ForkPass
                 throw new NotSupportedException($"uncertain PID propagation in {f.Name}");
             if (!roots.Contains(f) && guards.ContainsKey(f) && pid.Contains(f))
                 throw new NotSupportedException($"conditional PID propagation in {f.Name}");
-            var edges = Calls(f).Where(c => c.Callee is Function callee && (callee == clone || resumable.Contains(callee))).ToArray();
+            var edges = Calls(f).Where(c => c.Callee == clone || Targets(c).Any(resumable.Contains)).ToArray();
             Rewrite(f, id, edges);
             foreach (var edge in edges)
             {
-                int target = edge.Callee == clone ? -1 : ids[(Function)edge.Callee];
-                var check = Call(enter, Num(id), Num(target));
+                Value target;
+                if (Direct(edge.Callee) is { } direct)
+                    target = Num(direct == clone ? -1 : ids[direct]);
+                else
+                {
+                    var choices = indirect[edge].Where(resumable.Contains).ToArray();
+                    Console.Error.WriteLine($"  indirect {f.Name} -> {string.Join(',', choices.Select(c => c.Name))}");
+                    target = Guard(edge, choices, ids);
+                }
+                var check = Call(enter, Num(id), target);
                 var restore = Call(leave, check);
                 check.Parent = restore.Parent = edge.Parent;
                 var code = edge.Parent.Instructions;

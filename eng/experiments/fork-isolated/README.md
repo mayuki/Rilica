@@ -51,7 +51,9 @@ through direct calls and prints the selected functions as `auto[N]`. Match
 those numbers to `entry=poc_auto_N` in a run with `FORKLAB_TRACE=1`.
 The default pass above can also resume a child that returns to its callers.
 Use `FORKLAB_PASS=hybrid` to keep short child exit paths and add replay
-from `main` for remaining fork sites reachable by direct calls.
+from `main` through direct calls and recognized function pointers. Look for
+`indirect` lines in the build log and `entry=poc_main_resume` in the trace.
+Each such indirect call checks the actual address before permitting replay.
 
 The PostgreSQL and Valkey builds below call the same helper. To use it with another program,
 put the absolute paths from the final link in a file, one bitcode `.o` or
@@ -63,8 +65,11 @@ FORKLAB_STACK_MIB=4 ./link-objects work/inputs work/server.dll
 FORKLAB_TRACE=1 ./lab run work/server.dll
 ```
 
-The helper combines direct objects before analysis. Archive members are
-resolved afterwards and cannot supply replay entries. Only enable networking
+The helper combines direct objects before analysis. Its default `auto` mode
+leaves archives to the final link. Use
+`FORKLAB_PASS=hybrid ./link-objects work/inputs work/server.dll` to include
+selected application archive members in the analysis. The direct objects
+must supply `main`. The archives must contain LLVM bitcode. Only enable networking
 with `FORKLAB_NET=1` for trusted tests. See the [technical note](../../../docs/design/fork-isolated.md#finding-replay-entries)
 for the supported signatures and control flow.
 
@@ -108,16 +113,19 @@ python3 gittest/run.py
 ```
 
 The build verifies both archive hashes. It compiles the original sources
-to bitcode, combines Git's objects and archives before the automatic fork
-pass and links zlib separately. The resulting `bin/git` is a CIL assembly.
+to bitcode and passes Git's direct objects and four separate archives
+to the hybrid pass. The resulting `bin/git` is a CIL assembly.
 Only the runner loads it. Git's own command lookup requires its executable
 bit. Check `zlib.log`, `build.log`, `link.log` and `run.log` in the build
 directory for details.
 
 The test makes disposable repositories, enables `FORKLAB_EXEC_SELF=1` and
 sets the guest environment from a JSON file with `FORKLAB_ENV`. The guest
-PATH contains only this build's bin directory. It uses foreground automatic
-maintenance and Git's built-in `remote-ext` helper for a local transfer.
+PATH contains only this build's bin directory. The test leaves Git's
+automatic maintenance settings at their defaults and separately exercises
+`maintenance run --detach --task=pack-refs` and `gc --detach`. The runner
+waits for outstanding guest children before exiting. For local transfers
+the test uses Git's built-in `remote-ext` helper.
 The test permits that transport only on the three commands using the
 generated local URL. Use trusted input only. This runner sees the host
 filesystem. It needs no listening port, SSH server or remote repository.

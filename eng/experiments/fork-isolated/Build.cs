@@ -13,39 +13,65 @@ static class Build
         if (main.Arguments.Length is not (0 or 2) || main.FunctionType.Return is not IntType { Bits: 32 })
             throw new NotSupportedException("Expected int main(void) or int main(int, char **).");
         main.Name = "poc_app";
-        var pass = new ForkPass(app);
-        int workers = Environment.GetEnvironmentVariable("FORKLAB_PASS") == "none" ? 0 : pass.Run(main);
-
         var link = new LinkOptions { AddressModel = AddressModel.Isolated };
         if (int.TryParse(Environment.GetEnvironmentVariable("FORKLAB_STACK_MIB"), out int stack))
             link.DefaultStackSize = checked(stack * 1024 * 1024);
         link.Exports.AddRange(["_start_c", "poc_app", "exit", "poc_set_replay", "poc_thread_start"]);
-        link.Exports.AddRange(pass.ReplayEntries);
-        for (int i = 0; i < workers; ++i) link.Exports.Add($"poc_worker_{i}");
         link.Exports.Add("poc_request");
-        var linker = new Linker(link);
-        linker.Add(app);
-        linker.Add(ModuleLoader.Load(Path.Combine(Path.GetDirectoryName(root)!, "pthread.o")));
-        linker.Add(ModuleLoader.Load(root));
-        linker.Add(ModuleLoader.Load(Lib("crt1.o")));
-        void AddArchive(string path)
+        var applications = new HashSet<Module> { app };
+        var inputs = new List<Module>
+        {
+            app, ModuleLoader.Load(Path.Combine(Path.GetDirectoryName(root)!, "pthread.o")),
+            ModuleLoader.Load(root), ModuleLoader.Load(Lib("crt1.o"))
+        };
+        var archives = new List<Module[]>();
+        Module[] ReadArchive(string path)
         {
             var members = Archive.Read(path);
             var objects = new Module[members.Count];
             Parallel.For(0, members.Count, i => objects[i] = ModuleLoader.Load(
                 members[i].Data.Span, $"{path}({members[i].Name})"));
-            linker.AddArchive(objects);
+            archives.Add(objects);
+            return objects;
         }
         if (Environment.GetEnvironmentVariable("FORKLAB_INPUTS") is string list)
         {
             foreach (string path in File.ReadLines(list))
             {
-                if (path.EndsWith(".a")) AddArchive(path);
-                else linker.Add(ModuleLoader.Load(path));
+                if (path.EndsWith(".a")) applications.UnionWith(ReadArchive(path));
+                else
+                {
+                    var obj = ModuleLoader.Load(path);
+                    inputs.Add(obj);
+                    applications.Add(obj);
+                }
             }
         }
-        AddArchive(Lib("libc.a"));
-        var program = linker.Link();
+        ReadArchive(Lib("libc.a"));
+        LinkedProgram Link()
+        {
+            var linker = new Linker(link);
+            foreach (var input in inputs) linker.Add(input);
+            foreach (var archive in archives) linker.AddArchive(archive);
+            return linker.Link();
+        }
+
+        // Let the real linker choose archive members and resolve weak symbols.
+        // The pass adds imports and exports, so discard the first layout.
+        string? mode = Environment.GetEnvironmentVariable("FORKLAB_PASS");
+        Module[] selected = [app];
+        if (mode == "hybrid" && applications.Count > 1)
+        {
+            selected = Link().Modules.Where(applications.Contains).ToArray();
+            Console.Error.WriteLine($"selected={selected.Length}/{applications.Count} application modules");
+        }
+        var pass = new ForkPass(app);
+        int workers = mode == "none" ? 0 : pass.Run(main, selected);
+        link.Exports.AddRange(pass.ReplayEntries);
+        for (int i = 0; i < workers; ++i) link.Exports.Add($"poc_worker_{i}");
+        var program = Link();
+        if (mode == "hybrid" && !program.Modules.Where(applications.Contains).SequenceEqual(selected))
+            throw new InvalidDataException("Application member selection changed after fork transformation");
         var options = new CompilerOptions
         {
             AssemblyName = Path.GetFileNameWithoutExtension(output),

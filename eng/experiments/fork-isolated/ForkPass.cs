@@ -1,7 +1,7 @@
 using Rilica.IR;
 
-// A direct-call, single input module experiment. The IR exposed by Rilica is
-// mutable before linking. No patched compiler or IL postprocessor is needed.
+// Modify the input IR before final linking, including selected application
+// archive members in hybrid mode.
 sealed partial class ForkPass(Module module)
 {
     static readonly IntType I32 = new() { Bits = 32, Size = 4, StoreSize = 4, Align = 4 };
@@ -93,10 +93,11 @@ sealed partial class ForkPass(Module module)
         }
     }
 
-    public int Run(Function main)
+    public int Run(Function main, Module[] selected)
     {
         if (!legacy) module.Add(replay);
-        var definitions = module.Functions.Where(f => !f.IsDeclaration).ToArray();
+        var definitions = selected.SelectMany(m => m.Functions)
+            .Where(f => !f.IsDeclaration && (f.Resolved == null || f.Resolved == f)).ToArray();
         var fork = module.Functions.SingleOrDefault(f => f.IsDeclaration && f.Name == "poc_clone")
             ?? throw new NotSupportedException("No fork declaration in input");
         if (fork.FunctionType.Return is not IntType { Bits: 64 } || fork.FunctionType.Params.Length != 0)
@@ -250,29 +251,35 @@ sealed partial class ForkPass(Module module)
         // The fixed slots are in guest memory, cloned with the guest's C stack.
         Dictionary<Instruction, AllocaInst> slots = new();
         var original = f.Blocks.Skip(1).SelectMany(b => b.Instructions).ToArray();
+        Value Reload(Value value, Instruction at)
+        {
+            if (value is not Instruction def || def is AllocaInst ||
+                def.Parent == at.Parent || !NeedsSlot(def.Parent, at.Parent)) return value;
+            if (def.Type is not (IntType or PointerType or FloatType))
+                throw new NotSupportedException($"non-scalar value {def.Type}");
+            if (!slots.TryGetValue(def, out var slot))
+                slots[def] = slot = Emit(dispatch, Slot(def.Type));
+            var load = new LoadInst
+            {
+                Type = def.Type,
+                Op = Opcode.Load,
+                IsVolatile = true,
+                Parent = at.Parent,
+                Align = slot.Align,
+                Operands = [slot]
+            };
+            var list = at.Parent.Instructions;
+            list.Insert(list.IndexOf(at), load);
+            return load;
+        }
         foreach (var user in original)
         {
+            // The callee is separate from the call's argument operands.
+            if (user is CallInst call) call.Callee = Reload(call.Callee, call);
             for (int k = 0; k < user.Operands.Length; k++)
             {
-                if (user.Operands[k] is not Instruction def || def is AllocaInst) continue;
                 var at = user is PhiInst phi ? phi.IncomingBlocks[k].Terminator : user;
-                if (def.Parent == at.Parent || !NeedsSlot(def.Parent, at.Parent)) continue;
-                if (def.Type is not (IntType or PointerType or FloatType))
-                    throw new NotSupportedException($"non-scalar value {def.Type}");
-                if (!slots.TryGetValue(def, out var slot))
-                    slots[def] = slot = Emit(dispatch, Slot(def.Type));
-                var load = new LoadInst
-                {
-                    Type = def.Type,
-                    Op = Opcode.Load,
-                    IsVolatile = true,
-                    Parent = at.Parent,
-                    Align = slot.Align,
-                    Operands = [slot]
-                };
-                var list = at.Parent.Instructions;
-                list.Insert(list.IndexOf(at), load);
-                user.Operands[k] = load;
+                user.Operands[k] = Reload(user.Operands[k], at);
             }
             if (legacy && user.Op == Opcode.Ret)
             {
