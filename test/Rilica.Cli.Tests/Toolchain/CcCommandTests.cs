@@ -1,3 +1,4 @@
+using System.Text.RegularExpressions;
 using Rilica.TestSupport;
 
 namespace Rilica.Cli.Tests.Toolchain;
@@ -91,7 +92,8 @@ public sealed class CcCommandTests : IDisposable
 
         var result = _commandLine.Run(compiler, environment, "-c", "ask.c").Succeeded();
         Assert.Contains("rilica cc: clang does not see these variables, which are for programs of the host: CPATH C_INCLUDE_PATH\n", result.Error);
-        Assert.Contains($"rilica cc: {Clang.Path} --no-default-config --target=aarch64-unknown-linux-musl ", result.Error);
+        // (the path of the clang, which may have been given by its name)
+        Assert.Matches($"rilica cc: /.*{Regex.Escape(Path.GetFileName(Clang.Path!))} --no-default-config --target=aarch64-unknown-linux-musl ", result.Error);
     }
 
     [Fact]
