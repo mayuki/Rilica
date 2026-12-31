@@ -1195,8 +1195,8 @@ Differences from native behavior:
 - **`posix_spawn_file_actions_addopen`** opens files in the parent process: opening a file locked via `fcntl` drops the
   parent's locks, and opening a named pipe (`mkfifo`) blocks other threads from opening or closing files until the peer
   end opens.
-- **`kill(0, ...)` and `kill(-1, ...)`** reach only the program's children, and `kill(0, ...)` the program itself, not
-  other processes in the group or owned by the user.
+- **`kill(0, ...)` and `kill(-1, ...)`:** Of the processes of the OS, they reach only the program's children, not others
+  in the group or owned by the user.
 - **Caller-supplied streams** (`LinuxSyscallHost.StandardOutput`) cannot be inherited by child processes: children
   receive `/dev/null` and `Log` is notified. `signalfd` descriptors—and on macOS, emulated `eventfd`, `timerfd`,
   `epoll`, and sockets—are closed in the child.
@@ -1528,8 +1528,10 @@ first bytes before they start a file. The code is in `LinuxSyscallHost.ProgramsI
   program whose parent has ended gets the first program as its parent, as in a container. No program waits for it then,
   so its exit status is lost.
 - **End of the first program.** All others are killed, as in a container, and `Completion` waits for them. The
-  application can then reuse its streams and file systems. A program that computes without system calls delays this, as
-  it delays `StopAsync`.
+  application can then reuse its streams and file systems.
+- **Programs that only compute.** Signals, including `SIGKILL`, take effect only at system calls. A started program in an
+  endless loop without system calls therefore never ends: neither `waitpid` of its parent nor `Completion` returns, and
+  `StopAsync` throws `TimeoutException`.
 - **Failures.** An exception that would end a run with `ProgramFailedException` ends a started program as if by
   `SIGSEGV`, or by `SIGFPE` for a division by zero. The parent can handle this as on Linux, so the application is not
   told except by `Log`.

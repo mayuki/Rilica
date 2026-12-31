@@ -556,7 +556,8 @@ await Tools.Backup.RunAsync(new ProgramOptions { Mounts = { ["/bin"] = bin } });
 - **Scripts:** A file that starts with `#!`, including a file of the OS, can be started if its interpreter is a
   registered program. In memory and in overlays, other interpreters do not work (`EACCES`).
 - **End:** When the program that your application started ends, all programs started from it are killed. `Completion`
-  waits for them.
+  waits for them. A program in an endless loop without system calls cannot be killed, so `Completion` then never
+  completes.
 - **Failures:** If a started program fails, such as by a null access, it ends as if by a signal (`SIGSEGV`), and `Log`
   gets the exception. Your application does not get a `ProgramFailedException` for it.
 - **Not supported:** `execve` of a registered program, and stopping one with `SIGSTOP`.
