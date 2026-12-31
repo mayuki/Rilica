@@ -236,7 +236,7 @@ internal sealed partial class MachineCodeBinding(MachineCodeRequest request, Mis
             var (source, place) = _entries[entry];
             bool isFirst = !_versions.TryGetValue((source, place), out var others) || !others.Exists(other => other.Function.Name == entry.Name);
             bool isKnown = isFirst && entry.Visibility != Visibility.Hidden;
-            version = Add(source, place, key, Shell(entry.Name!, isKnown ? entry.Linkage : Linkage.Internal, type, attributes));
+            version = Add(source, place, key, Shell(entry.Name!, isKnown ? entry.Linkage : Linkage.Internal, type, attributes, source.IsInlineAssembly(place)));
         }
 
         _named.TryAdd(entry, version);
@@ -269,12 +269,13 @@ internal sealed partial class MachineCodeBinding(MachineCodeRequest request, Mis
         _ => type.ToString()!,
     };
 
-    private static Function Shell(string name, Linkage linkage, FunctionType type, ParameterAttributes[] attributes) => new()
+    private static Function Shell(string name, Linkage linkage, FunctionType type, ParameterAttributes[] attributes, bool isInlineAssembly = false) => new()
     {
         Type = IRTypes.Pointer,
         Name = name,
         FunctionType = type,
         Linkage = linkage,
+        IsInlineAssembly = isInlineAssembly,
         Arguments = [.. type.Params.Select((parameter, i) => new Argument { Type = parameter, Index = i, Attributes = i < attributes.Length ? attributes[i] : default })],
     };
 
