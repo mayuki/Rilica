@@ -61,7 +61,7 @@ public static class Clang
             }
         }
 
-        return null;
+        return Toolchain.IsRequired ? throw new InvalidOperationException("clang was not found (PATH, or RILICA_CLANG)") : null;
     }
 
     /// <summary>Compiles C source to bitcode and returns the file's bytes.</summary>

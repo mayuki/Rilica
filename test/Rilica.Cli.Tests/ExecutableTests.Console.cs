@@ -112,6 +112,9 @@ public sealed partial class ExecutableTests
     [InlineData("abort")]
     [InlineData("trap")]
     [InlineData("control")]
+
+    // (settings of the terminal change the same mode: they are put back to what was before the sequences)
+    [InlineData("settings")]
     public void PutsAConsoleBackThatWasToldToTakeEscapeSequences(string end)
     {
         Assert.SkipUnless(OperatingSystem.IsWindows(), "Only Windows has such consoles.");
@@ -121,6 +124,7 @@ public sealed partial class ExecutableTests
             #include <stdio.h>
             #include <stdlib.h>
             #include <string.h>
+            #include <termios.h>
             #include <unistd.h>
             int main(int argc, char **argv)
             {
@@ -130,6 +134,14 @@ public sealed partial class ExecutableTests
                 if (!strcmp(argv[1], "exit")) _exit(3);
                 if (!strcmp(argv[1], "abort")) abort();
                 if (!strcmp(argv[1], "trap")) __builtin_trap();
+                if (!strcmp(argv[1], "settings"))
+                {
+                    struct termios raw;
+                    if (tcgetattr(1, &raw)) return 1;
+                    cfmakeraw(&raw);
+                    return tcsetattr(1, TCSANOW, &raw);
+                }
+
                 return 0;
             }
             """);
