@@ -173,6 +173,13 @@ internal sealed partial class AssemblyMerger
             // What the C# compiler makes for itself has the same name in each assembly
             if (!_names.Add((@namespace, name)))
             {
+                if (from == _program)
+                {
+                    // (the program's types come first: both are its own, and one is a class that somebody has asked for)
+                    string fullName = @namespace.Length == 0 ? name : $"{@namespace}.{name}";
+                    throw new CompileException($"the program cannot have a class {fullName}, since the compiler makes one of that name for itself: choose another name, or another namespace for what the compiler makes");
+                }
+
                 name = $"{name}#{from.Name}";
                 _names.Add((@namespace, name));
             }

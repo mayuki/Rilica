@@ -176,8 +176,12 @@ dotnet Tools.App.dll arg1 arg2
 ```
 
 - **To start it**, only `Tools.App.dll` and `Tools.App.runtimeconfig.json` are needed. The assembly contains compressed
-  copies of `Rilica.LinuxSyscalls.dll` and `Rilica.Runtime.dll` and loads them if they are not beside it
-  ([how it works and what it costs](design/compiler-packaging.md#one-assembly-for-both-uses)).
+  copies of `Rilica.LinuxSyscalls.dll` and `Rilica.Runtime.dll`
+  ([how it works and what it costs](design/compiler-packaging.md#one-assembly-for-both-uses)). If these files are beside
+  it, they are used instead, and must not be older than the copies: the program would end with a
+  `MissingMethodException`.
+- **Assemblies of `--import`** are also included if `--reference` names their files. Otherwise, place them beside the
+  assembly.
 - **To run it in an application**, reference it and `Rilica.LinuxSyscalls.dll` (with `Rilica.Runtime.dll` beside it), as
   without `--executable`. An application does not use the compressed copies.
 - **Native AOT and trimming:** an application that uses the class can be published in this way; the compressed copies are

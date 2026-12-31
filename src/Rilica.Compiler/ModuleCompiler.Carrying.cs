@@ -21,7 +21,10 @@ internal sealed partial class ModuleCompiler
 
     private TypeReferenceHandle CarriedAssembliesType => Writer.GetTypeReference(_runtime, "Rilica.Runtime", "CarriedAssemblies");
 
-    /// <summary>The host with those of the references that it needs itself. (The runtime is one of these, beside the parts of it that are the program's.)</summary>
+    /// <summary>
+    /// The host and what else the program's imports are bound to, with those of the references that these need themselves. (The
+    /// runtime is one of them, beside the parts of it that are the program's.)
+    /// </summary>
     private List<ReferenceAssembly> CarriedAssemblies
     {
         get
@@ -30,6 +33,10 @@ internal sealed partial class ModuleCompiler
             if (Options.Hosted is { } hosted && Options.Main is not null)
             {
                 Add(hosted.HostAssembly);
+                foreach (var binding in Options.ImportBindings.Values)
+                {
+                    Add(binding.AssemblyName);
+                }
             }
 
             return carried;

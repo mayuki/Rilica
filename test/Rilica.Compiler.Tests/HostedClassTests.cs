@@ -182,6 +182,11 @@ public sealed class HostedClassTests
         Assert.NotNull(program.Assembly.GetType("Rilica.Hosted.Media.Tool.State"));
         Assert.Contains("Media.Tool", ErrorOf(Source, static options => options.Namespace = "Media.Tool"));
         Assert.Contains("Media.Tool", ErrorOf(Source, static options => options.Namespace = "Media.Tool.Inner"));
+
+        // (two classes of the compiler's own, one of which only a process has)
+        Assert.Contains("a class Media.Module", ErrorOf(Source, static options => (options.Namespace, options.Hosted) = ("Media", new HostedClass("Media.Module", "Test.Runner"))));
+        Assert.Contains("a class Media.Program", ErrorOf(Source, static options =>
+            (options.Namespace, options.Hosted, options.Main) = ("Media", new HostedClass("Media.Program", "Test.Runner"), s_starts)));
     }
 
     private static string ErrorOf(string source, Action<CompilerOptions>? compile = null, AddressModel model = AddressModel.Host, string? triple = null) =>
@@ -265,6 +270,22 @@ public sealed class HostedClassTests
 
         // (the last is what says to a trimmer that the others are not needed)
         Assert.Equal(["Test.Runner.dll.br", "ILLink.Substitutions.xml"], process.Assembly.GetManifestResourceNames());
+    }
+
+    /// <summary>An import of one's own is found as the host is, where the compiler is given its assembly.</summary>
+    [Fact]
+    public void CarriesWhatItsImportsAreBoundTo()
+    {
+        byte[] ends = CSharp.CompileLibrary("Test.Ends", "namespace Test { public static class Ends { public static void done(int code) => throw new System.OperationCanceledException($\"with {code}\"); } }");
+        using var program = Build(Source, options =>
+        {
+            options.Main = s_starts;
+            options.ImportBindings["env"] = new ImportBinding("Test.Ends", "Test.Ends");
+            options.References.Add(ReferenceAssembly.Read(ends, "Test.Ends.dll"));
+        });
+        Assert.Equal(["Test.Runner.dll.br", "Test.Ends.dll.br", "ILLink.Substitutions.xml"], program.Assembly.GetManifestResourceNames());
+        var end = Assert.Throws<TargetInvocationException>(() => program.Assembly.EntryPoint!.Invoke(null, [(string[])["a"]]));
+        Assert.Equal("with 42", Assert.IsType<OperationCanceledException>(end.InnerException).Message);
     }
 
     [Fact]

@@ -218,7 +218,8 @@ public sealed class CompilerOptions
     /// uses of <see cref="RuntimeAssemblyName"/>, which has to be one of the <see cref="References"/>, is put into the assembly.
     /// What runs it stays an assembly of its own, since its types are the application's too, and those of all programs that it runs.
     /// With <see cref="Main"/> the program is a process by itself as well. The assembly then has with it what runs it, which has to be one
-    /// of the <see cref="References"/>, and those of these that this refers to: compressed, as resources, for where they are not beside it.
+    /// of the <see cref="References"/>, and those of these that its imports are bound to or that these refer to: compressed, as resources,
+    /// for where they are not beside it.
     /// </summary>
     public HostedClass? Hosted { get; set; }
 
