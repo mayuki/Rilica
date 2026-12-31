@@ -150,6 +150,10 @@ jobs:
                 -class "Rilica.$tests" -noColor -result-trx "$result"
               grep -qE '<Counters total="[1-9]' "$result"
             done
+            result="results/clang-$version-LibraryTypesTests.trx"
+            RILICA_CLANG="clang-$version" dotnet exec test/Rilica.Cli.Tests/bin/Release/net10.0/linux-x64/Rilica.Cli.Tests.dll \
+              -method Rilica.Cli.Tests.Toolchain.LibraryTypesTests.AreThoseOfStructuresByValue -noColor -result-trx "$result"
+            grep -qE '<Counters total="[1-9]' "$result"
             echo "::endgroup::"
           done
 

@@ -189,6 +189,7 @@ added.
 | `long double`, `__int128`, `_BitInt`, `_Float16`, vectors, complex numbers, and `_Atomic` as a value | The function is in `skipped`, and the field in `omitted`. A pointer to such a type is `void*` |
 | `va_list` | A parameter is `void*`, because the function receives a pointer. A field is in `omitted` |
 | `int f()` without a prototype | `skipped`, except in C23, where it means `int f(void)` |
+| Functions that take a transparent union, or take or return a structure without members, by value | `skipped` ([why](#structures-by-value)) |
 | Bit-fields, `T data[]`, `T data[0]`, and fields whose type is an empty structure | `omitted` |
 | Fields that are larger than 128 MiB or end after the first 128 MiB of a structure | `omitted`: the runtime loads no such type |
 | Macros with parameters, and those whose value is not an integer, a string literal, or a floating-point literal | Nothing. `-v` says how many of the macros that were asked for are constants |
@@ -271,11 +272,15 @@ converts between the two. The first row that applies gives the form:
   - `i128`: a structure of 16 bytes that is aligned to 16 bytes, for example because of an `__int128`.
   - Arrays of other types: a structure of only one to four `long double`, `_Float16`, or vectors of the same type. If it
     has more of them or other members too, it is passed as in the table, and only the field is missing.
-  - A transparent union, which is passed like its first member.
-  - A structure without members, for which the IR has no parameter.
+- **Two kinds are not in the description at all,** because the IR does not show what they are: a function that takes a
+  transparent union, which is passed like its first member, and one that takes or returns a structure without members,
+  for which the IR has nothing. A structure that contains only bit-fields without a name counts as one without members.
 - **An argument is read in parts of 8, 4, 2, and 1 bytes**, because reading 16 bytes of a structure of 12 bytes would
   read past its end.
 - **A large argument is not copied again:** the parameter of the exported method already is the copy that C requires.
+  The exceptions are structures that C aligns to more than 8 bytes. The compiled code can use instructions that require
+  this alignment, but the JIT aligns parameters and locals only to 8 bytes. Such arguments and results are therefore in
+  a larger local, at the first address in it with this alignment.
 - **Bit-fields are preserved** when C# passes on a structure that it received, although it cannot name them: the .NET
   type has the size of C, and its whole content is copied.
 
@@ -295,7 +300,7 @@ the header and the compiled code disagree about 'compress2':
 | Number of parameters, and whether there are variable arguments | What a pointer points to |
 | Width of integers and floating-point numbers | Sign of integers |
 | Pointer, integer, or floating point | Values of enumerators and constants |
-| Structures by value: whether one of this size has [this form](#structures-by-value) | Their fields and their exact size |
+| Structures by value: whether one of this size has [this form](#structures-by-value), and the exact size of results above 16 bytes | Their fields, and the exact size of others |
 | Size of variables | Everything else about variables |
 | With `-g`: size of structures and unions, offsets and sizes of their fields | Types of fields |
 

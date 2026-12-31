@@ -37,7 +37,15 @@ struct has_strange { long double extended; __int128 wide; va_list list; _Atomic 
 struct empty {};
 struct has_empty { struct empty nothing; int something; };
 union either { int a; char b[6]; };
-int by_value(struct members members, struct empty nothing, union either either);
+int by_value(struct members members, union either either);
+
+/* What is not passed as its type says */
+struct only_bits { int : 32; };
+typedef union { int *numbers; const char *text; } transparent __attribute__((transparent_union));
+int takes_empty(struct empty nothing);
+struct only_bits returns_nothing(int value);
+int takes_transparent(transparent value);
+transparent returns_transparent(transparent *value);
 
 /* More than a type of .NET can have; nothing is wrong with what is beside it */
 struct large { int before; char data[200000000]; int after; };

@@ -626,7 +626,7 @@ internal sealed partial class HeaderReader
         }
 
         var types = prototype.InnerTypes.ToList();
-        if (!TryDescribe(types[0], null, out var returns, out problem) && !IsVoid(types[0], out returns))
+        if ((!TryDescribe(types[0], null, out var returns, out problem) && !IsVoid(types[0], out returns)) || !IsPassed(types[0], isParameter: false, ref problem))
         {
             problem = $"the result is {problem}";
             return null;
@@ -637,7 +637,8 @@ internal sealed partial class HeaderReader
         for (int i = 1; i < types.Count; i++)
         {
             var (given, written) = i <= function.Parameters.Count ? function.Parameters[i - 1] : (null, types[i].Type);
-            if (!IsVariableArguments(types[i], out var parameter) && !TryDescribe(types[i], null, out parameter, out problem))
+            if (!IsVariableArguments(types[i], out var parameter) &&
+                (!TryDescribe(types[i], null, out parameter, out problem) || !IsPassed(types[i], isParameter: true, ref problem)))
             {
                 problem = $"parameter {i}{(given is null ? "" : $" '{given}'")} is {problem}";
                 return null;
@@ -656,6 +657,25 @@ internal sealed partial class HeaderReader
         }
 
         return new DescribedFunction(returns, parameters, prototype.IsVariadic);
+    }
+
+    /// <summary>
+    /// Whether a value of a type is passed as one of its description would be: a program has nothing for a structure without members (which can
+    /// have a size, of bit-fields without a name), and a transparent union is passed as its first member.
+    /// </summary>
+    private bool IsPassed(AstNode type, bool isParameter, ref string problem)
+    {
+        if (ClangTypes.Strip(type) is not { Kind: "RecordType" } record || Find(record, null)?.Definition is not { } definition)
+        {
+            return true;
+        }
+
+        string? found =
+            isParameter && definition.Inner.Any(static inner => inner.Kind == "TransparentUnionAttr") ? "a transparent union" :
+            ClangDeclarations.FieldsOf(definition).Count == 0 ? "a structure without members" :
+            null;
+        problem = found ?? problem;
+        return found is null;
     }
 
     /// <summary>

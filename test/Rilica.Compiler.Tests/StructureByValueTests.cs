@@ -39,6 +39,9 @@ public sealed class StructureByValueTests
         ("mixed", "float a; int b;", 8, 4),
         ("numbers", "double a; float b, c;", 16, 8),
         ("large", "long a[40];", 320, 8),
+        ("aligned16", "_Alignas(16) long a[4];", 32, 16),
+        ("aligned64", "_Alignas(64) char a; long b[7];", 64, 64),
+        ("aligned_floats", "_Alignas(16) double a; double b;", 16, 16),
 
         // (with a field that no type of .NET has: only one to four of these alone are passed as such)
         ("extended", "long double a; int b[4];", 32, 16),
@@ -205,6 +208,55 @@ public sealed class StructureByValueTests
                 """));
     }
 
+    /// <summary>C may count on the alignment that it gives a type, which .NET gives neither an argument nor a local variable beyond 8 bytes.</summary>
+    [Fact]
+    public void AreWhereTheirAlignmentIs()
+    {
+        const string Structures = "struct a16 { _Alignas(16) long a[4]; }; struct a128 { _Alignas(128) char a[128]; };\n";
+        string Functions(string name) =>
+            $$"""
+            int low_{{name}}(int first, struct {{name}} x, struct {{name}} y) { return low(&x) | low(&y); }
+            struct {{name}} result_{{name}}(int first) { struct {{name}} r; set_low(&r); return r; }
+
+            """;
+        using var program = Build(
+            [
+                $"{Structures}int low(void *p); void set_low(void *p);\n{Functions("a16")}{Functions("a128")}",
+                "int low(void *p) { return (long)p & 127; }\nvoid set_low(void *p) { *(long *)p = (long)p & 127; }",
+            ],
+            $$"""
+            "functions": {
+              "low_a16": { "returns": "i32", "parameters": [{ "name": "first", "type": "i32" }, { "name": "x", "type": "a16" }, { "name": "y", "type": "a16" }] },
+              "low_a128": { "returns": "i32", "parameters": [{ "name": "first", "type": "i32" }, { "name": "x", "type": "a128" }, { "name": "y", "type": "a128" }] },
+              "result_a16": { "returns": "a16", "parameters": [{ "name": "first", "type": "i32" }] },
+              "result_a128": { "returns": "a128", "parameters": [{ "name": "first", "type": "i32" }] } },
+            "types": { {{TypesOf([("a16", "", 32, 16), ("a128", "", 128, 128)])}} }
+            """);
+
+        // (at other depths of the stack, which is at a multiple of 16 of its own for some)
+        Assert.Equal(
+            "0 0, 0 0",
+            Use(
+                program,
+                """
+                int argument16 = 0, argument128 = 0, result16 = 0, result128 = 0;
+                Deeper(8);
+                return $"{argument16 % 16} {argument128}, {result16 % 16} {result128}";
+                void Deeper(int depth)
+                {
+                    byte* here = stackalloc byte[8 * depth + 1];
+                    here[8 * depth] = 1;
+                    argument16 |= Exports.low_a16(here[8 * depth], default, default);
+                    argument128 |= Exports.low_a128(here[8 * depth], default, default);
+                    a16 a = Exports.result_a16(here[8 * depth]);
+                    a128 b = Exports.result_a128(here[8 * depth]);
+                    result16 |= *(int*)&a;
+                    result128 |= *(int*)&b;
+                    if (depth > 0) Deeper(depth - 1);
+                }
+                """));
+    }
+
     private static string Items(int size, string returns, string type) =>
         $$"""
         "functions": { "f": { "returns": "{{returns}}", "parameters": [{ "name": "a", "type": "{{type}}", "c": "struct s" }] } },
@@ -220,8 +272,9 @@ public sealed class StructureByValueTests
     [InlineData("struct s { int a[3]; }; int f(struct s a) { return a.a[2]; }", 12, "i32", "i64", "parameter 1 'a' is 'struct s' (i64) in lib.types.json, and [2 x i64] in the program")]
     [InlineData("struct s { int a[3]; }; struct s f(int a) { struct s s = { a }; return s; }", 8, "s", "i32", "the result is s (8 bytes) in lib.types.json, and [2 x i64] in the program")]
     [InlineData("struct s { char a[3]; }; struct s f(int a) { struct s s = { a }; return s; }", 4, "s", "i32", "the result is s (4 bytes) in lib.types.json, and i24 in the program")]
-    [InlineData("struct s { long a[3]; }; struct s f(int a) { struct s s = { a }; return s; }", 16, "s", "i32", "the result is s (16 bytes) in lib.types.json, and a structure of more than 16 bytes in the program")]
-    [InlineData("struct s { long a[3]; }; struct s f(int a) { struct s s = { a }; return s; }", 16, "void", "i32", "the result is void in lib.types.json, and a structure of more than 16 bytes in the program")]
+    [InlineData("struct s { long a[3]; }; struct s f(int a) { struct s s = { a }; return s; }", 16, "s", "i32", "the result is s (16 bytes) in lib.types.json, and a structure of 24 bytes in the program")]
+    [InlineData("struct s { long a[3]; }; struct s f(int a) { struct s s = { a }; return s; }", 16, "void", "i32", "the result is void in lib.types.json, and a structure of 24 bytes in the program")]
+    [InlineData("struct s { long a[40]; }; struct s f(int a) { struct s s = { a }; return s; }", 24, "s", "i32", "the result is s (24 bytes) in lib.types.json, and a structure of 320 bytes in the program")]
     [InlineData("void f(int a) { }", 24, "s", "i32", "the result is s (24 bytes) in lib.types.json, and void in the program")]
     [InlineData("struct s { long a[3]; }; struct s f(int a, int b) { struct s s = { a }; return s; }", 24, "s", "i32", "it has 1 parameter in lib.types.json, and 2 in the program")]
     public void ADifferenceStopsTheCompilation(string source, int size, string returns, string type, string message) =>

@@ -435,16 +435,16 @@ internal sealed partial class ModuleCompiler
         }
 
         // (the address for a large result is no parameter in C)
-        bool returnsByAddress = ReturnsByAddress(target);
-        var parameters = compiled.Params.AsSpan(returnsByAddress ? 1 : 0);
+        var resultByAddress = ResultByAddress(target);
+        var parameters = compiled.Params.AsSpan(resultByAddress is null ? 0 : 1);
         if (function.Parameters.Count != parameters.Length)
         {
             return $"it has {Count(function.Parameters.Count)} in {name}, and {parameters.Length} in the program";
         }
 
-        if (IsStructure(function.Returns) ? FormOfResult(target, _description.SizeOf(function.Returns)) == StructureForm.Contradiction : returnsByAddress || !Agree(function.Returns, compiled.Return))
+        if (IsStructure(function.Returns) ? FormOfResult(target, _description.SizeOf(function.Returns)) == StructureForm.Contradiction : resultByAddress is not null || !Agree(function.Returns, compiled.Return))
         {
-            return $"the result is {Written(function.Returns)} in {name}, and {(returnsByAddress ? "a structure of more than 16 bytes" : compiled.Return)} in the program";
+            return $"the result is {Written(function.Returns)} in {name}, and {(resultByAddress is null ? compiled.Return : $"a structure of {resultByAddress.Size} bytes")} in the program";
         }
 
         for (int i = 0; i < parameters.Length; i++)

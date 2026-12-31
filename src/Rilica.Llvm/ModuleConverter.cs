@@ -387,11 +387,12 @@ internal sealed class ModuleConverter
             byValAlign = align.Handle != IntPtr.Zero ? (int)align.ValueAsInt : 0;
         }
 
+        var structRet = get(_structRet);
         return new ParameterAttributes
         {
             ByValType = byValType,
             ByValAlign = byValAlign,
-            IsStructReturn = get(_structRet).Handle != IntPtr.Zero,
+            StructReturnType = structRet.Handle != IntPtr.Zero ? ConvertType(structRet.ValueAsType) : null,
             ZeroExtend = get(_zeroExt).Handle != IntPtr.Zero,
             SignExtend = get(_signExt).Handle != IntPtr.Zero,
         };

@@ -58,7 +58,7 @@ internal sealed partial class ModuleCompiler
         var type = target.Type.Return;
         if (type is VoidType)
         {
-            return ReturnsByAddress(target) && size > 16 ? StructureForm.Address : StructureForm.Contradiction;
+            return ResultByAddress(target)?.Size == size ? StructureForm.Address : StructureForm.Contradiction;
         }
 
         if (type is IntType { Bits: <= 64 and var bits })
@@ -76,10 +76,10 @@ internal sealed partial class ModuleCompiler
             : leaves.Sum(static leaf => leaf.Type.Size) == size ? StructureForm.FloatingPoints : StructureForm.Contradiction;
     }
 
-    /// <summary>Whether a function has the address of its result as its first parameter, which C does not have.</summary>
-    private static bool ReturnsByAddress(FunctionTarget target) =>
+    /// <summary>The type of a result whose address a function has as its first parameter, which C does not have; or null.</summary>
+    private static IRType? ResultByAddress(FunctionTarget target) =>
         target.Type is { Return: VoidType, Params: [IR.PointerType, ..] } &&
-        (target is DefinedFunction defined ? defined.Function : ((ImportedFunction)target).Declaration).Arguments is [{ Attributes.IsStructReturn: true }, ..];
+        (target is DefinedFunction defined ? defined.Function : ((ImportedFunction)target).Declaration).Arguments is [{ Attributes.StructReturnType: { } type }, ..] ? type : null;
 
     private bool IsStructure(CType type) => type is CType.Named { Name: var name } && _description!.Types[name] is DescribedRecord;
 
@@ -96,7 +96,7 @@ internal sealed partial class ModuleCompiler
             return $"its result is a structure as {target.Type.Return}";
         }
 
-        int first = ReturnsByAddress(target) ? 1 : 0;
+        int first = ResultByAddress(target) is null ? 0 : 1;
         for (int i = 0; i < function.Parameters.Count && first + i < target.Type.Params.Length; i++)
         {
             var (parameter, compiled) = (function.Parameters[i], target.Type.Params[first + i]);
@@ -130,20 +130,27 @@ internal sealed partial class ModuleCompiler
         // A result of more than one value is written to memory, whose address is the first argument
         bool isStructure = IsStructure(function.Returns), isInMemory = isStructure && signature.Return == CilType.Void;
         long size = isStructure ? _description!.SizeOf(function.Returns) : 0;
-        int result = isStructure ? AddLocal(Sig(function.Returns)) : -1, written = result, pushed = 0;
+        int result = isStructure ? AddLocal(Sig(function.Returns)) : -1, written = result, writtenAlign = 1, pushed = 0;
         if (isInMemory)
         {
-            // (all 16 bytes, of which the structure can have fewer)
-            written = FormOfResult(export.Target, size) == StructureForm.Words && size < 16 ? AddLocal(SigType.ValueType(FrameType(16))) : result;
-            il.LoadLocalAddress(written);
-            il.Emit(ILOpCode.Conv_u8);
+            if (FormOfResult(export.Target, size) == StructureForm.Address)
+            {
+                (written, writtenAlign) = AlignOf(function.Returns) is > AlignOfLocals and var align ? (AddAlignedLocal(size, align), align) : (result, 1);
+            }
+            else if (size < 16)
+            {
+                // (all 16 bytes are written, of which the structure has fewer)
+                written = AddLocal(SigType.ValueType(FrameType(16)));
+            }
+
+            EmitAddressOfLocal(il, written, writtenAlign);
             pushed++;
         }
 
-        int first = ReturnsByAddress(export.Target) ? 1 : 0;
+        int first = ResultByAddress(export.Target) is null ? 0 : 1;
         for (int i = 0; i < function.Parameters.Count; i++)
         {
-            pushed += EmitArgument(il, i, function.Parameters[i].Type, type.Params[first + i]);
+            pushed += EmitArgument(il, i, function.Parameters[i].Type, type.Params[first + i], AddAlignedLocal);
         }
 
         if (function.IsVariadic)
@@ -174,7 +181,7 @@ internal sealed partial class ModuleCompiler
             else if (written != result)
             {
                 il.LoadLocalAddress(result);
-                il.LoadLocalAddress(written);
+                EmitAddressOfLocal(il, written, writtenAlign);
                 il.LoadConstant((int)size);
                 il.Unaligned(1);
                 il.Emit(ILOpCode.Cpblk);
@@ -193,13 +200,33 @@ internal sealed partial class ModuleCompiler
             locals.Add(local);
             return locals.Count - 1;
         }
+
+        int AddAlignedLocal(long bytes, int align) => AddLocal(SigType.ValueType(FrameType(bytes + align - AlignOfLocals)));
+    }
+
+    /// <summary>What the JIT aligns the arguments and the local variables to that are structures.</summary>
+    private const int AlignOfLocals = 8;
+
+    /// <summary>Loads where a local is, or the first address in it with an alignment that the JIT does not give it.</summary>
+    private static void EmitAddressOfLocal(ILBuilder il, int local, int align)
+    {
+        il.LoadLocalAddress(local);
+        il.Emit(ILOpCode.Conv_u8);
+        if (align > AlignOfLocals)
+        {
+            il.LoadConstant((long)align - 1);
+            il.Emit(ILOpCode.Add);
+            il.LoadConstant(-(long)align);
+            il.Emit(ILOpCode.And);
+        }
     }
 
     private int AlignOf(CType type) => type is CType.Named { Name: var name } && _description!.Types[name] is DescribedRecord record ? (int)record.Align : 1;
 
     /// <summary>Loads an argument as what the program's function takes for it.</summary>
+    /// <param name="addAlignedLocal">Makes a local that has so many bytes from an address with such an alignment on.</param>
     /// <returns>How many values that are.</returns>
-    private int EmitArgument(ILBuilder il, int index, CType type, IRType compiled)
+    private int EmitArgument(ILBuilder il, int index, CType type, IRType compiled, Func<long, int, int> addAlignedLocal)
     {
         if (!IsStructure(type))
         {
@@ -259,6 +286,17 @@ internal sealed partial class ModuleCompiler
                 return (int)((size + 7) / 8);
 
             default:
+                if (align > AlignOfLocals)
+                {
+                    int copy = addAlignedLocal(size, align);
+                    EmitAddressOfLocal(il, copy, align);
+                    EmitAddress(0);
+                    il.LoadConstant((int)size);
+                    il.Emit(ILOpCode.Cpblk);
+                    EmitAddressOfLocal(il, copy, align);
+                    return 1;
+                }
+
                 // The argument is a copy already, which is the function's to change
                 EmitAddress(0);
                 il.Emit(ILOpCode.Conv_u8);
