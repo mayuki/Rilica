@@ -66,6 +66,7 @@ internal sealed partial class FunctionCompiler
     private bool _callsOut;
 
     private readonly bool _sharesLocals;
+    private VolatileAccesses? _volatileAccesses;
 
     /// <param name="plan">How the function is compiled as several methods; null: as one.</param>
     /// <param name="sharesLocals">Whether values whose lifetimes do not overlap share a local.</param>

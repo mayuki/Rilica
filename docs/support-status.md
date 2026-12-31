@@ -117,6 +117,7 @@ are errors that name the intrinsic:
 | A call through a pointer cast to another function type | No | Trap | Works if only pointer types differ. musl's `ftw` traps, because it calls a function of three arguments with four; use `nftw` |
 | Integer division by zero, `INT_MIN / -1` | Undefined in C | Trap | AArch64 hardware returns 0 and `INT_MIN`; translated machine code does so too |
 | Atomic operations at an unaligned address, as in a `packed` structure | Undefined in C | Trap on Arm64 (`DataMisalignedException`). **Silent** on x64 | On x64 it works within a cache line. A load across two lines can return half of each value, which native code did not show. clang 22 emits such a load like any other; where clang 18 sees that the field is `packed`, it calls `__atomic_load_8`, an undefined symbol |
+| `volatile` integers at an unaligned address | Undefined in C | Trap on Arm64 (`DataMisalignedException`) if the function has also accessed memory through the same pointer without `volatile` and with a type that needs the same alignment | Works otherwise, [as in LZO](design/compiler-memory-and-calls.md#memory) |
 | The `destructor` attribute | No | Linker warning | `atexit` handlers and the destructors of C++ static objects work |
 | `ifunc`, `target_clones` | No | Error | clang 22 ignores `ifunc` for musl with a warning, which leaves an undefined symbol |
 | Nested functions | No | clang rejects them | |
