@@ -267,10 +267,10 @@ such a launcher: it only lets a build run the program that it has linked ([The s
   whose LLVM must be at least as new as the clang that compiled it.
 - **Built on Ubuntu 24.04:** a Native AOT binary runs on the Linux version it was built on
   [and newer ones](https://learn.microsoft.com/dotnet/core/deploying/native-aot/#publish-native-aot-using-the-cli).
-  `libLLVM.so` from NuGet needs glibc 2.38, so the build system must not be much newer than that. `eng/package/check.sh`
-  checks it.
-- **No package for other systems:** there is none that runs on any system either, since it would contain libLLVM for each of
-  them. On other systems, build `rilica` from the repository.
+  `libLLVM.so` from NuGet needs glibc 2.38, so `rilica` itself must not need a newer one. `eng/package/check.sh` checks
+  this.
+- **No package for other systems:** build `rilica` from the repository there. There is no package for all systems
+  either, because it would have to contain libLLVM for each of them.
 - **Ordinary builds are unaffected:** the project sets the properties of the package only with `-p:RilicaTool=true`, which
   the script passes.
 
