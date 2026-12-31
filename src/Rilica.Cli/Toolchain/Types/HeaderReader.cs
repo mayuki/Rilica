@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using Microsoft.Extensions.Logging;
 using Rilica.Compiler.Types;
 
@@ -37,7 +38,7 @@ internal sealed record HeaderRequest
 /// Makes a description of what C headers declare, with the C compiler of the build: it is asked for the types of the functions, and for
 /// the layout of every structure that they lead to. The library's own headers are those that are no system headers to clang.
 /// </summary>
-internal sealed class HeaderReader
+internal sealed partial class HeaderReader
 {
     /// <summary>The structure that clang declares by itself for <c>va_list</c>.</summary>
     private const string VariableArguments = "__va_list";
@@ -625,7 +626,7 @@ internal sealed class HeaderReader
         }
 
         var types = prototype.InnerTypes.ToList();
-        if (!TryDescribe(types[0], null, out var returns, out problem) && !IsVoid(types[0], out returns))
+        if ((!TryDescribe(types[0], null, out var returns, out problem) && !IsVoid(types[0], out returns)) || !IsPassed(types[0], isParameter: false, ref problem))
         {
             problem = $"the result is {problem}";
             return null;
@@ -636,7 +637,8 @@ internal sealed class HeaderReader
         for (int i = 1; i < types.Count; i++)
         {
             var (given, written) = i <= function.Parameters.Count ? function.Parameters[i - 1] : (null, types[i].Type);
-            if (!IsVariableArguments(types[i], out var parameter) && !TryDescribe(types[i], null, out parameter, out problem))
+            if (!IsVariableArguments(types[i], out var parameter) &&
+                (!TryDescribe(types[i], null, out parameter, out problem) || !IsPassed(types[i], isParameter: true, ref problem)))
             {
                 problem = $"parameter {i}{(given is null ? "" : $" '{given}'")} is {problem}";
                 return null;
@@ -650,11 +652,41 @@ internal sealed class HeaderReader
             }
 
             // (of a type without a name clang writes where it is, with the path)
-            parameters.Add(new DescribedParameter(name, parameter, written?.Contains(" at ", StringComparison.Ordinal) == true ? null : written));
+            parameters.Add(new DescribedParameter(
+                name, parameter, written is null || written.Contains(" at ", StringComparison.Ordinal) ? null : WithoutNullability(written)));
         }
 
         return new DescribedFunction(returns, parameters, prototype.IsVariadic);
     }
+
+    /// <summary>
+    /// Whether a value of a type is passed as one of its description would be: a program has nothing for a structure without members (which can
+    /// have a size, of bit-fields without a name), and a transparent union is passed as its first member.
+    /// </summary>
+    private bool IsPassed(AstNode type, bool isParameter, ref string problem)
+    {
+        if (ClangTypes.Strip(type) is not { Kind: "RecordType" } record || Find(record, null)?.Definition is not { } definition)
+        {
+            return true;
+        }
+
+        string? found =
+            isParameter && definition.Inner.Any(static inner => inner.Kind == "TransparentUnionAttr") ? "a transparent union" :
+            ClangDeclarations.FieldsOf(definition).Count == 0 ? "a structure without members" :
+            null;
+        problem = found ?? problem;
+        return found is null;
+    }
+
+    /// <summary>
+    /// The type without the words that say whether it can be null: from version 22 on, clang adds them itself to the functions of the C
+    /// library that it knows, and a description is not to depend on the version.
+    /// </summary>
+    private static string WithoutNullability(string type) =>
+        Nullability.Replace(type, match => match.Index == 0 || match.Index + match.Length == type.Length || type[match.Index - 1] == '*' ? "" : " ");
+
+    [GeneratedRegex(@"(?: *\b_(?:Nonnull|Nullable|Nullable_result|Null_unspecified)\b)+ *")]
+    private static partial Regex Nullability { get; }
 
     private static bool IsVoid(AstNode type, out CType described)
     {
