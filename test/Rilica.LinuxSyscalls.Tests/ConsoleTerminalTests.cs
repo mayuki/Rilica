@@ -340,6 +340,8 @@ public sealed class ConsoleTerminalTests
     /// <summary>What a program writes, and what is typed once it has written a digit: the keys of that number.</summary>
     private sealed class Typist(FakeConsole console, params string[] keys) : MemoryStream
     {
+        private Task _typed = Task.CompletedTask;
+
         public override void Write(ReadOnlySpan<byte> buffer)
         {
             base.Write(buffer);
@@ -348,13 +350,21 @@ public sealed class ConsoleTerminalTests
                 string typed = keys[digit - '0'];
                 if (typed is [' ', .. var later])
                 {
-                    _ = Task.Delay(30).ContinueWith(_ => console.Type(later), TaskScheduler.Default);
+                    _typed = TypeAsync(_typed, later);
                 }
                 else
                 {
                     console.Type(typed);
                 }
             }
+        }
+
+        private async Task TypeAsync(Task before, string later)
+        {
+            // (where a machine has much to do, two of these may be over in the other order)
+            await Task.Delay(30).ConfigureAwait(false);
+            await before.ConfigureAwait(false);
+            console.Type(later);
         }
     }
 
