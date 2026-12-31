@@ -176,7 +176,7 @@ internal static unsafe partial class HostKernel
             for (int signal = 1; signal < FirstOfRealTime; signal++)
             {
                 // (nobody is told of two. SIGPIPE comes with every write of the host's own to a pipe that is closed: .NET ignores it)
-                bool canBe = s_isWindows ? RegisteredOnWindows(signal) is not null
+                bool canBe = s_isWindows ? signal == SignalSet.WindowChanged || RegisteredOnWindows(signal) is not null
                     : signal is not (SignalSet.Kill or SignalSet.Pipe or SignalSet.Stop) && (signal == SignalSet.Continue ? HasProcesses : NumberOfOwn(signal) != 0);
                 found |= canBe ? SignalSet.Of(signal) : 0;
             }
@@ -198,6 +198,12 @@ internal static unsafe partial class HostKernel
         bool canTell = (SignalsToTell & SignalSet.Of(signal)) != 0;
         lock (s_usedSignals)
         {
+            if (s_isWindows && signal == SignalSet.WindowChanged)
+            {
+                ConsoleTerminal.WatchWindow(use == SignalUse.Told ? () => tell(signal) : null);
+                return;
+            }
+
             if (s_isWindows || signal == SignalSet.Continue)
             {
                 // Windows does nothing about its events that is not said when they come. And .NET has its handler for SIGCONT from

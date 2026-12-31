@@ -3,7 +3,7 @@ The projects are in `src` and `test` under the repository root.
 
 - repository root
 	- .gitignore
-	- .github/workflows: the Windows tests that run for every pull request (see
+	- .github/workflows: the tests that run for every pull request (see
    [Tests on GitHub's machines](#tests-on-githubs-machines))
 	- Rilica.slnx
 	- Directory.Build.props, Directory.Packages.props
@@ -45,6 +45,7 @@ The projects are in `src` and `test` under the repository root.
 		- Rilica.LinuxSyscalls: the Linux system calls of AArch64 Linux programs (musl's)
 		- Rilica.Wasi: the WASI host (files, clocks, and arguments for wasi-libc)
 		- Rilica.Cli: the `rilica` command
+			- Toolchain: the commands that build C programs and libraries with a sysroot (`rilica library`, `rilica sysroot`)
 	- test
 		- Rilica.*.Tests
 		- Rilica.TestSupport: code shared by the tests (clang, a compiled program, a program started as Rulidot's host starts
@@ -149,6 +150,14 @@ change that could affect a C library.
 | C++ programs (`CxxLibraryTests`) | LLVM's libc++ as bitcode | `eng/libcxx/build.sh` adds it to the musl sysroot. Run it again each time `eng/musl/build.sh` has rebuilt the sysroot | `RILICA_LLVM_SOURCE` (LLVM's sources) |
 | Rust programs (`RustTests`) | A rustc whose LLVM is not newer than Rilica's, with the sources of its standard library | `rustup toolchain install 1.98.0 --component rust-src` | `RUSTUP_TOOLCHAIN=1.98.0`, if it is not the default toolchain |
 
+- **Outdated musl sysroot:** `eng/musl/build.sh` records a hash of `eng/musl` in `sysroot.json`. Tests fail instead of
+  running with a sysroot whose hash is missing or does not match the current files, because the failures would look like
+  regressions. A sysroot built with `RILICA_MUSL_SOURCE` is not checked.
+- **`eng/musl/INTERFACE`** is the version of the interface between the musl sysroot and `Rilica.LinuxSyscalls`. Increase
+  it when a change makes older sysroots incompatible with the current `rilica`, or the other way around.
+  `rilica library` and `rilica sysroot` reject a sysroot with another version.
+- **Requiring clang and musl:** with `RILICA_TESTS_REQUIRE_TOOLCHAIN=1`, tests fail instead of skipping when clang or the
+  musl sysroot is missing.
 - **libc++** is built from the version of the clang in use (18 to 22). The script downloads all of LLVM's sources for
   that version once (130 to 170 MB, of which 60 MB are kept); the build itself takes 10 seconds.
 - **Rust:** the first test run compiles the standard library to `artifacts/rust-tests` (30 seconds). Nothing is
@@ -172,7 +181,8 @@ change that could affect a C library.
 ### Tests on GitHub's machines
 
 `.github/workflows/windows-tests.yml` runs all tests on Windows, in three configurations: Debug and Release on .NET 11,
-and Release on .NET 10.
+and Release on .NET 10. `.github/workflows/linux-toolchain.yml` runs the tests of `src/Rilica.Cli/Toolchain`
+(`test/Rilica.Cli.Tests/Toolchain`) on Linux; the other tests do not run on Linux there.
 
 - **When:** for every pull request and for `main` after a merge, unless only documentation changed.
 - **What:** the pull request merged into `main`, not its newest commit alone. A pull request that conflicts with `main`
@@ -180,16 +190,18 @@ and Release on .NET 10.
 - **Newer commits:** a new commit in a pull request cancels the previous run. On `main` a run that has started finishes
   first, and of several merges in the meantime only the newest is run.
 - **Documentation** means `docs` and every `.md` file elsewhere. If the new commits of a pull request change only
-  documentation and the commit before them passed, the tests are skipped: the job "Changes" names the run that passed,
-  which used the `main` of its time. If that run is still going, the push cancels it and all tests start again.
-- **Results:** the job "Results" reports for each configuration how many tests ran, failed, and were skipped, which
-  failed, and the reasons for skipping. It fails if a test failed, a job did not finish, a project ran no tests, or
-  tests were skipped because a C library was missing. For a job that was run again it counts the last results and names
-  the earlier failures. To read the results without a browser, run `gh api repos/mayuki/Rilica/actions/jobs/ID/logs`.
-  The result files (`.trx`, `.md`, `.log`) are kept as artifacts of the run for 14 days.
+  documentation and the commit before them passed, the tests are skipped: the job "Changes" (`changes.yml`, shared by
+  both workflows) names the run that passed, which used the `main` of its time. If that run is still going, the push
+  cancels it and all tests start again.
+- **Results** of the Windows tests: the job "Results" reports for each configuration how many tests ran, failed, and
+  were skipped, which failed, and the reasons for skipping. It fails if a test failed, a job did not finish, a project
+  ran no tests, or tests were skipped because a C library was missing. For a job that was run again it counts the last
+  results and names the earlier failures. To read the results without a browser, run
+  `gh api repos/mayuki/Rilica/actions/jobs/ID/logs`. The Linux tests write theirs to the summary of the run. The result
+  files (`.trx`, `.md`, `.log`) are kept as artifacts of the run for 14 days.
 - **Slow tests:** the log names any test that takes longer than a minute, once a minute, so that a hanging test can be
   found when the job is stopped after 20 minutes.
-- **Toolchain:** clang is the one in GitHub's Windows image (20.1.8 in December 2026). musl and libc++ are built once,
-  on Linux, by the same version.
+- **Toolchain:** clang is the one in GitHub's Windows image (20.1.8 in December 2026). For the Windows tests, musl and
+  libc++ are built once, on Linux, by the same version. The Linux tests also use clang 20 and build their own musl.
 - **Speed:** the machines are shared, have four processors of varying models, and do not all support the same vector
   instructions. Do not use them for benchmarks.

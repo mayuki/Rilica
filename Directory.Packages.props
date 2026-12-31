@@ -4,7 +4,7 @@
   </PropertyGroup>
   <ItemGroup>
     <!-- libLLVM reads the bitcode: its version must be at least that of the clang that wrote it. (The major version is
-         in the name of Homebrew's package as well, which macOS uses: src/Rilica.Llvm/LlvmLibrary.cs) -->
+         a constant as well: LlvmMajorVersion in src/Rilica.Llvm/ModuleLoader.cs) -->
     <PackageVersion Include="libLLVM" Version="22.1.8" />
     <PackageVersion Include="LLVMSharp.Interop" Version="22.1.8" />
     <!-- The tests compile libraries of C# hooks, as they compile C with clang -->
