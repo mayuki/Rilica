@@ -31,13 +31,32 @@ fewer instructions on Arm64 than shifting up and down plus widening.
 **Signed 8- and 16-bit numbers in loops.** Some loops follow a table of `short` values that lead to other entries (the
 chains of libdeflate's match finder, LAME's Huffman trees). In IR, the loaded number is a narrow phi that is
 sign-extended to 64 bits wherever it is used. The JIT needs two instructions for that (`sxth`, `sxtw`), and they sit
-between one load and the next that depends on it. In host-addressed mode, `NumbersHeldWide` widens such phis to 64 bits:
-loads extend as they load (`ldrsh`), other incoming values are extended where they are computed, equality and signed
+between one load and the next that depends on it. In host-addressed mode, `NumbersHeldWide` widens such phis: loads
+extend as they load (`ldrsh`), other incoming values are extended where they are computed, equality and signed
 comparisons compare the wide values, and remaining users truncate, which costs nothing. Phis that feed each other are
 widened together, and only if this removes more than 1.5 times as many extensions as it adds, by estimated block
-frequency. Unsigned numbers need no such pass, because loads leave zeros above them. When the pass also covered 32-bit
-and unsigned numbers, libdeflate executed 3% more instructions. On an Apple M4, libdeflate at level 9 takes 0.91 of its
-previous time, at level 6 0.97, and LAME's decoder 0.98.
+frequency and as if all were held with 64 bits. Unsigned numbers need no such pass, because loads leave zeros above
+them. When the pass also covered unsigned numbers and phis of 32 bits, libdeflate executed 3% more instructions.
+
+Phis that feed each other have the same width:
+
+- **64 bits** if all their loads use a pointer with or without a constant offset (LAME). The JIT extends in such a load.
+- **32 bits** if one of the loads has an indexed address (libdeflate), for which the JIT needs a second instruction to
+  extend to 64 bits (`Lowering::ContainCheckCast`). Additions and addresses extend a 32-bit number themselves
+  (`add x, x, w, sxtw`), and a masked index (`next[i & 32767]`) is masked before it is extended, so only the mask is
+  between two loads.
+
+On an Apple M4, holding the numbers with 64 bits took libdeflate at level 9 to 0.91 of its previous time, at level 6 to
+0.97, and LAME's decoder to 0.98. With 32 bits instead of 64, libdeflate takes 0.88 of the time at level 9 and 0.95 at
+level 6. On x64, the time changes by at most 3%.
+
+**Shift counts.** Decoders keep several fields in one table entry, with a code's bit length in the lowest byte, and
+consume the bits with `bits >>= (uint8_t)entry`. Processors use only the lower 5 or 6 bits of a count, and in IR a shift
+by a count that is not less than the width has no defined result. `CountsOfShifts` therefore replaces a zero extension
+or a mask that keeps at least those bits (`& 255`) with `& 31` or `& 63`, which the JIT removes
+(`Lowering::LowerShift`); it does not remove a conversion to a byte. This is done only if nothing but
+shifts uses the count. It removes an instruction between one table lookup and the next: on an Apple M4, libdeflate
+decompresses in 0.91 of its previous time. On x64, the time stays the same.
 
 **Non-power-of-two integer loads and stores.** clang loads adjacent bit fields at once—for example, a 12-byte DNS
 header as `i96`. Such integers must be loaded and stored using only their exact bytes, because trailing bytes may belong

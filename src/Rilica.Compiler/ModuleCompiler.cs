@@ -823,6 +823,7 @@ internal sealed partial class ModuleCompiler
                     SubtractionPacking.Run(this, target.Function);
                     ChecksumSums.Run(target.Function);
                     ChecksumLoops.Run(this, target.Function);
+                    CountsOfShifts.Run(target.Function);
                     BlockTables.Run(target.Function);
                     var flow = new FunctionControlFlow(target.Function);
                     if (UsesHostAddresses)
@@ -1334,21 +1335,23 @@ internal sealed partial class ModuleCompiler
     {
         foreach (var (export, method) in exports)
         {
+            if (_typedExports.TryGetValue(export.Name, out var typed))
+            {
+                EmitTypedExport(export, typed, method);
+                continue;
+            }
+
             var signature = Lower(export.Target.Type);
             var il = new ILBuilder();
+            var locals = new List<SigType>();
             int arguments = ArgumentCount(signature);
-            var guard = BeginGuard(il, export.Target, method);
-            var typed = _typedExports.GetValueOrDefault(export.Name);
+            var guard = BeginGuard(il, export.Target, locals);
             for (int i = 0; i < arguments; i++)
             {
                 il.LoadArgument(i);
                 if (UsesHostAddresses && IsPointerParameter(export.Target.Type, i))
                 {
                     il.Emit(ILOpCode.Conv_u8);
-                }
-                else if (typed is not null)
-                {
-                    EmitArgument(il, typed.Parameters[i].Type);
                 }
             }
 
@@ -1364,10 +1367,6 @@ internal sealed partial class ModuleCompiler
                 il.LoadConstant(1);
                 il.Emit(ILOpCode.And);
             }
-            else if (typed is not null)
-            {
-                EmitResult(il, typed.Returns);
-            }
 
             if (guard is { } begun)
             {
@@ -1375,6 +1374,8 @@ internal sealed partial class ModuleCompiler
             }
 
             il.Emit(ILOpCode.Ret);
+            method.LocalsSignature = locals.Count > 0 ? Signature.Locals(locals) : null;
+            method.LocalCount = locals.Count;
             method.Body = il.Assemble();
         }
 
@@ -1393,7 +1394,8 @@ internal sealed partial class ModuleCompiler
     /// back as it was when an exception leaves it: that passes the functions that would see to it, and who catches it may call
     /// the program again. And a program that one thread at a time runs has a lock to give back. Null where there is neither.
     /// </summary>
-    private Guard? BeginGuard(ILBuilder il, FunctionTarget target, MethodDef method)
+    /// <param name="locals">The locals of the method, to which the guard's are added.</param>
+    private Guard? BeginGuard(ILBuilder il, FunctionTarget target, List<SigType> locals)
     {
         var type = target.Type;
         bool hasStack = _registerGlobals.ContainsKey(StackPointerName) && target is DefinedFunction defined && MayLeaveStack(defined.Function);
@@ -1403,7 +1405,6 @@ internal sealed partial class ModuleCompiler
         }
 
         var signature = Lower(type);
-        var locals = new List<SigType>();
         int result = -1, stack = -1;
         if (signature.Return != CilType.Void)
         {
@@ -1416,9 +1417,6 @@ internal sealed partial class ModuleCompiler
             stack = locals.Count;
             locals.Add(Sig(PointerType));
         }
-
-        method.LocalsSignature = locals.Count > 0 ? Signature.Locals(locals) : null;
-        method.LocalCount = locals.Count;
 
         if (HoldsLock)
         {

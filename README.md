@@ -60,7 +60,9 @@ Full support matrix and limitations: [docs/support-status.md](docs/support-statu
   address space and .NET's `NativeMemory` heap
   ([docs/design/linux-syscalls.md](docs/design/linux-syscalls.md#a-malloc-that-is-nets)), supports multi-threaded calls
   and `_Thread_local`, accepts C# static methods via `Callbacks`, and exposes exported function pointers via
-  `FunctionPointers` ([samples/ZlibFromCSharp](samples/ZlibFromCSharp)). *(Experimental; CLI/API may change.)*
+  `FunctionPointers`. If you name the library's headers, its functions have the types of C, and C# can use its
+  structures, enumerations, and constants ([docs/usage.md](docs/usage.md#types-from-c-headers),
+  [samples/ZlibFromCSharp](samples/ZlibFromCSharp)). *(Experimental; CLI/API may change.)*
 - **AArch64 assembly and prebuilt static libraries.** `.S` files, inline `asm`/`asm goto`, and prebuilt AArch64 `.a`
   archives from gcc or clang are lifted to IR automatically—covering scalar, FP, NEON vector, CRC32, and AES/SHA cipher
   instructions (FFmpeg, dav1d, x264, OpenSSL, OpenBLAS, GMP, mbedTLS, PHP, and 26 of 39 Alpine static libraries tested).
@@ -248,12 +250,11 @@ rilica env ./configure
 rilica env make libz.so.1.3.1
 ```
 
-`rilica library` turns a static library into one DLL with the functions you name:
+`rilica library` turns a static library or object files into one DLL with the functions you name:
 
 ```sh
 clang --target=aarch64-unknown-linux-musl --sysroot="$(rilica sysroot)" -flto=full -O2 -c library.c
-llvm-ar rcs liblibrary.a library.o
-rilica library liblibrary.a --export compress -o Library.dll
+rilica library library.o --export compress -o Library.dll
 ```
 
 It is a short form of the following `rilica compile` command, which you need for other options. The command links
@@ -269,6 +270,9 @@ rilica compile library.bc "$MUSL/lib/crt1-reactor.o" "$MUSL/lib/libc.a" \
     --reference Rilica.LinuxSyscalls.dll --static-link -o Library.dll
 ```
 
+The C# project needs a reference to the DLL and `AllowUnsafeBlocks`
+([project settings](docs/usage.md#calling-libraries-from-c)):
+
 ```csharp
 static unsafe long Compress(ReadOnlySpan<byte> input, Span<byte> output)
 {
@@ -279,7 +283,42 @@ static unsafe long Compress(ReadOnlySpan<byte> input, Span<byte> output)
 }
 ```
 
-Complete example wrapping zlib 1.3.1 behind safe `Span` APIs: [samples/ZlibFromCSharp](samples/ZlibFromCSharp).
+If you name a header instead of functions, the functions that it declares become public and have the types of C. Its
+structures, enumerations, and constants are in the DLL too ([Types from C
+headers](docs/usage.md#types-from-c-headers)). For zlib again, in its source directory on Linux (on Windows and macOS,
+the [sample](samples/ZlibFromCSharp) builds zlib without its Makefile):
+
+```sh
+rilica env ./configure --static
+rilica env make libz.a
+rilica library libz.a --header zlib.h -o Zlib.dll
+```
+
+```csharp
+using Zlib;
+using static Zlib.Constants;
+using static Zlib.Exports;
+
+static unsafe int Compress(ReadOnlySpan<byte> input, Span<byte> output)
+{
+    fixed (byte* from = input, to = output)
+    {
+        z_stream stream = new()
+        {
+            next_in = from, avail_in = (uint)input.Length,
+            next_out = to, avail_out = (uint)output.Length,
+        };
+        int error = deflateInit_(&stream, Z_BEST_COMPRESSION, zlibVersion(), sizeof(z_stream));
+        if (error == Z_OK) error = deflate(&stream, Z_FINISH);
+        deflateEnd(&stream);
+        if (error == Z_OK) throw new ArgumentException("the output is too small");
+        return error == Z_STREAM_END ? (int)stream.total_out : throw new InvalidDataException($"zlib gave {error}");
+    }
+}
+```
+
+Complete example wrapping zlib 1.3.1 behind safe `Span` and `Stream` APIs, with the types of `zlib.h`:
+[samples/ZlibFromCSharp](samples/ZlibFromCSharp).
 
 - **Freestanding libraries** (no C library): `rilica compile sum.bc --export sum --address-model host -o Sum.dll`.
 - **C# callbacks.** Wrap a C# static method as a C function pointer with `Callbacks.Create` (256 slots by default;
@@ -406,7 +445,7 @@ Rulidot's `wasm64` Linux kernel (`rilica ld`, `rilica compile --host rulidot`, `
 | `Rilica.Runtime` | Linear memory, function table, soft-float/vector/cipher helpers, and runtime support |
 | `Rilica.Wasm` | Reads WebAssembly objects (kernel assembly and non-bitcode archive members) into the IR model |
 | `Rilica.Wasi` | WASI preview 1 host for `wasm32-wasip1` programs linked with `wasi-libc` |
-| `Rilica.Cli` | The `rilica` CLI (`cc`, `c++`, `make`, `env`, `strip`, `compile`, `library`, `sysroot`, `index`, `inspect`, `ld`, `ld.lld`, `nm`, `map`, `section`, `modules`) |
+| `Rilica.Cli` | The `rilica` CLI (`cc`, `c++`, `make`, `env`, `strip`, `compile`, `library`, `types`, `sysroot`, `index`, `inspect`, `ld`, `ld.lld`, `nm`, `map`, `section`, `modules`) |
 
 ## Building
 

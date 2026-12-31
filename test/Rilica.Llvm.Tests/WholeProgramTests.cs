@@ -129,6 +129,74 @@ public class WholeProgramTests
         Assert.StartsWith("broken.o: ", error.Message);
     }
 
+    /// <summary>
+    /// Up to version 18, clang writes an empty node as the address of a local variable that the optimizer has removed from memory, and LLVM
+    /// crashed when it linked the module, or inlined the function. (As text, so that it is the same with any clang.)
+    /// </summary>
+    [Theory]
+    [InlineData("Ubuntu clang version 18.1.3 (1ubuntu1)", "metadata !{}", false)]
+    [InlineData("Ubuntu clang version 18.1.3 (1ubuntu1)", "metadata !{}", true)]
+    [InlineData("another compiler", "metadata !{}", false)]
+    [InlineData("clang version 19.1.7", "metadata ptr undef", false)]
+    public void VariablesThatAreNotInMemoryAreNoProblem(string compiler, string address, bool isFirst)
+    {
+        const string program =
+            """
+            define i32 @first() { ret i32 1 }
+            define i32 @third() {
+              %result = call i32 @second()
+              ret i32 %result
+            }
+            declare i32 @second()
+            """;
+        string library =
+            $$"""
+            define i32 @second() !dbg !5 {
+              call void @llvm.dbg.assign(metadata i1 undef, metadata !7, metadata !DIExpression(), metadata !12, {{address}}, metadata !DIExpression()), !dbg !13
+              %result = call i32 @first(), !dbg !14
+              ret i32 %result, !dbg !14
+            }
+            declare i32 @first()
+            declare void @llvm.dbg.assign(metadata, metadata, metadata, metadata, metadata, metadata)
+
+            !llvm.dbg.cu = !{!0}
+            !llvm.module.flags = !{!2, !3}
+            !llvm.ident = !{!4}
+            !0 = distinct !DICompileUnit(language: DW_LANG_C11, file: !1, isOptimized: true, runtimeVersion: 0, emissionKind: FullDebug)
+            !1 = !DIFile(filename: "second.c", directory: "/")
+            !2 = !{i32 2, !"Debug Info Version", i32 3}
+            !3 = !{i32 7, !"debug-info-assignment-tracking", i1 true}
+            !4 = !{!"{{compiler}}"}
+            !5 = distinct !DISubprogram(name: "second", scope: !1, file: !1, line: 5, type: !6, scopeLine: 5, spFlags: DISPFlagDefinition | DISPFlagOptimized, unit: !0, retainedNodes: !8)
+            !6 = !DISubroutineType(types: !9)
+            !7 = !DILocalVariable(name: "s", scope: !5, file: !1, line: 6, type: !10)
+            !8 = !{!7}
+            !9 = !{!11}
+            !10 = !DICompositeType(tag: DW_TAG_structure_type, name: "s", file: !1, line: 1, size: 192, elements: !15)
+            !11 = !DIBasicType(name: "int", size: 32, encoding: DW_ATE_signed)
+            !12 = distinct !DIAssignID()
+            !13 = !DILocation(line: 6, column: 3, scope: !5)
+            !14 = !DILocation(line: 7, column: 3, scope: !5)
+            !15 = !{}
+            """;
+
+        ModuleSource[] modules = [new("first.ll", System.Text.Encoding.UTF8.GetBytes(program)), new("second.ll", System.Text.Encoding.UTF8.GetBytes(library))];
+        if (isFirst)
+        {
+            Array.Reverse(modules);
+        }
+
+        // (what the toolkit uses of the debug information is there: the lines and the types)
+        var linked = ModuleLoader.LoadLinked(modules, "whole", passes: null, withRecords: true);
+        var call = Assert.Single(InstructionsOf(linked.Functions.Single(f => f.Name == "second")), i => i is CallInst);
+        Assert.Equal((7, "second.c"), (call.Location!.Line, call.Location.File!.Name));
+        Assert.Equal([("s", 24L)], linked.Records!.Select(static record => (record.Name, record.Size)));
+
+        var optimized = ModuleLoader.LoadLinked(modules, "whole", ModuleLoader.DefaultPasses, withRecords: true);
+        Assert.Equal([Opcode.Ret], InstructionsOf(optimized.Functions.Single(f => f.Name == "third")).Select(static i => i.Op));
+        Assert.Equal([("s", 24L)], optimized.Records!.Select(static record => (record.Name, record.Size)));
+    }
+
     [Fact]
     public void ModulesOfTextAreLinkedAsThoseOfBitcode()
     {

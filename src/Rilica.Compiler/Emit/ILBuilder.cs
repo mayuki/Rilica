@@ -524,6 +524,19 @@ internal sealed partial class ILBuilder
 
     public void StoreArgument(int index) => _instructions.Add(StoreOfArgument(index));
 
+    /// <summary>Loads where an argument is. Only the methods around the program have such: an argument whose address is taken is in memory.</summary>
+    public void LoadArgumentAddress(int index)
+    {
+        if (index <= byte.MaxValue)
+        {
+            Add(ILOpCode.Ldarga_s, Kind.Int8, index, 0, 1);
+        }
+        else
+        {
+            Add(ILOpCode.Ldarga, Kind.UInt16, index, 0, 1);
+        }
+    }
+
     private static Instruction LoadOfArgument(int index) => index switch
     {
         <= 3 => new() { Op = (ILOpCode)((int)ILOpCode.Ldarg_0 + index), Kind = Kind.None, Push = 1 },
