@@ -22,7 +22,10 @@ internal static class NamedInput
         }
         catch (Exception e) when (e is FileNotFoundException or DirectoryNotFoundException)
         {
-            throw new ToolchainException($"cannot open {path}: No such file or directory");
+            // (a thin archive has the names of its members alone)
+            throw new ToolchainException(File.Exists(path)
+                ? $"cannot open a member of the thin archive {path}: {e.Message}"
+                : $"cannot open {path}: No such file or directory");
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
