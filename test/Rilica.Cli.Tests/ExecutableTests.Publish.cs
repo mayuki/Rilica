@@ -278,6 +278,22 @@ public sealed partial class ExecutableTests
         Assert.Contains("program.c:line 2", Start(At("out/" + NameOf("program")), "").Error);
     }
 
+    /// <summary>A program that an application runs as well has its host with it, and what is trimmed or compiled ahead loads none.</summary>
+    [Fact]
+    public void IsPublishedAheadWithoutTheClassForApplicationsOnly()
+    {
+        Assert.Equal(0, Compile(Library.Musl, "int main(void) { return 3; }", "--executable", "--hosted", "Tool"));
+        foreach (string option in (string[])[AheadOfTime, "-p:PublishTrimmed=true"])
+        {
+            var (exitCode, output, _) = Publish("program.dll", option);
+            Assert.NotEqual(0, exitCode);
+            Assert.Contains("--hosted", output);
+        }
+
+        PublishProgram(SingleFile);
+        Assert.Equal((3, "", ""), Start(At("out/" + NameOf("program")), ""));
+    }
+
     [Fact]
     public void TellsWhatIsMissingToPublish()
     {

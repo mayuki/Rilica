@@ -79,6 +79,11 @@ public sealed partial class ExecutableTests
         Assert.False(File.Exists(At("program.runtimeconfig.json")));
         Assert.All(["Rilica.LinuxSyscalls.dll", "Rilica.Runtime.dll"], name =>
             Assert.Equal(File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, name)), File.ReadAllBytes(At(name))));
+        CheckApplication(options);
+    }
+
+    private void CheckApplication(string[] options)
+    {
         File.WriteAllText(At("application.csproj"), ProjectOfApplication);
         File.WriteAllText(At("Application.cs"), Application);
         var (exitCode, output, error) = Start(
@@ -86,6 +91,27 @@ public sealed partial class ExecutableTests
             ["publish", "application.csproj", "-c", "Release", "-o", At("out"), "-nodeReuse:false", "-v", "quiet", .. options]);
         Assert.True(exitCode == 0 && !output.Contains("warning"), output + error);
         Assert.Equal((7, $"right{Environment.NewLine}program;said;of the process;(null);none", "told"), Start(At("out/" + NameOf("application")), ""));
+    }
+
+    /// <summary>The same assembly starts by itself, with nothing beside it but what `dotnet` reads.</summary>
+    [Theory]
+    [InlineData]
+    [InlineData(AheadOfTime)]
+    public void IsRunByAnApplicationAndStartsByItself(params string[] options)
+    {
+        Assert.Equal(0, Compile(Library.Musl, SurroundingsOfThread, "--executable", "--hosted", "Media.Tool"));
+        File.WriteAllText(At("a file.txt"), "read");
+        Directory.CreateDirectory(At("alone"));
+        foreach (string file in (string[])["program.dll", "program.runtimeconfig.json"])
+        {
+            File.Copy(At(file), At($"alone/{file}"));
+        }
+
+        var (exitCode, output, error) = RunCommand(Dotnet, "typed", At("alone/program.dll"), "a file.txt", "ない");
+        Assert.Equal((7, "told"), (exitCode, error));
+        Assert.EndsWith(";a file.txt;ない;of the process;typed;read;none", output);
+
+        CheckApplication(options);
     }
 
     [Fact]
@@ -103,7 +129,7 @@ public sealed partial class ExecutableTests
         const int Usage = 2;
         const string Nothing = "int main(void) { return 0; }";
         string[][] contradictions =
-            [["--executable"], ["--address-model", "isolated"], ["--state", "static"], ["--static-link"], ["--public-type", "Rilica.LinuxSyscalls.HostedProgram"]];
+            [["--main", "Rilica.LinuxSyscalls.ProgramStart,Rilica.LinuxSyscalls"], ["--address-model", "isolated"], ["--state", "static"], ["--static-link"], ["--public-type", "Rilica.LinuxSyscalls.HostedProgram"]];
         foreach (string[] options in contradictions)
         {
             Assert.Equal(Usage, Compile(Library.Musl, Nothing, ["--hosted", "Tool", .. options]));

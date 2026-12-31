@@ -55,8 +55,9 @@ internal static class CompileCommand
     public static void Compile(
         LinkRequest request, List<LoadedInput> inputs, CompilerOptions options, ExecutableRequest? executable, string output, ILogger logger, HostedRequest? hosted = null)
     {
-        executable?.Complete(InputFiles.TargetOf(inputs), request, options);
+        // (first what the two do not have in common: for which run of the program a function of the host is called)
         hosted?.Complete(InputFiles.TargetOf(inputs), request, options);
+        executable?.Complete(InputFiles.TargetOf(inputs), request, options);
         hosted?.Check(options, output);
         var program = request.Link(inputs, logger);
         using var stream = new MemoryStream();

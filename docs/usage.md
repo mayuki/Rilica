@@ -472,6 +472,28 @@ rilica compile sed/*.o lib/libsed.a "$MUSL/lib/crt1.o" "$MUSL/lib/libc.a" --host
 > **Safety:** Hosted programs always use `--address-model host`. A memory fault or unbounded recursion in the compiled
 > program affects the host process just as in native code.
 
+### One assembly for both uses (`--executable --hosted`)
+
+With both options, the assembly contains the class and also starts by itself:
+
+```sh
+rilica compile app.bc "$MUSL/lib/crt1.o" "$MUSL/lib/libc.a" --executable --hosted Tools.App -o Tools.App.dll
+dotnet Tools.App.dll arg1 arg2
+```
+
+- **To start it**, only `Tools.App.dll` and `Tools.App.runtimeconfig.json` are needed. The assembly contains compressed
+  copies of `Rilica.LinuxSyscalls.dll` and `Rilica.Runtime.dll` ([how it works and what it
+  costs](design/compiler-packaging.md#one-assembly-for-both-uses)). If these two DLLs are beside it, they are used
+  instead. They must not be older than the copies, or the program can end with a `MissingMethodException`.
+- **Assemblies of `--import`** are also included if `--reference` names their files. Otherwise, place them beside the
+  assembly.
+- **To run it in an application**, reference it and `Rilica.LinuxSyscalls.dll` (with `Rilica.Runtime.dll` beside it), as
+  without `--executable`. An application does not use the compressed copies.
+- **Native AOT and trimming:** an application that uses the class can be published in this way; the compressed copies
+  are left out. To publish the program itself with `PublishAot` or `PublishTrimmed` ([Publishing with the .NET
+  SDK](#publishing-with-the-net-sdk)), compile it with `--executable` alone.
+- `--main` cannot be combined with `--hosted`.
+
 ### Generated class API
 
 The generated `NAMESPACE.CLASS` exposes:
@@ -905,9 +927,9 @@ wasi_snapshot_preview1=Rilica.Wasi.WasiSnapshotPreview1,Rilica.Wasi` instead of 
 | | `--whole-archive FILE` | Link every member of an archive (repeatable). |
 | | `-T, --script FILE` | GNU `ld` linker script for data layout. |
 | | `--export NAME` / `--export-if-defined NAME` / `--export-all` | Export symbols on `Exports`. |
-| **Packaging** | `--executable` | Emit a runnable `.dll` + `.runtimeconfig.json` (implies `--static-link`). |
+| **Packaging** | `--executable` | Emit a runnable `.dll` + `.runtimeconfig.json` (implies `--static-link`, except with `--hosted`). |
 | | `--main TYPE,ASSEMBLY` | Custom entry point; replaces `--executable`. |
-| | `--hosted NAMESPACE.CLASS` | Emit an in-process hosted class for Arm64 Linux. |
+| | `--hosted NAMESPACE.CLASS` | Emit an in-process hosted class for Arm64 Linux. With `--executable`, the assembly [also starts by itself](#one-assembly-for-both-uses---executable---hosted). |
 | | `--import MODULE=TYPE,ASSEMBLY` | Bind an import module to static methods on `TYPE`. |
 | | `--reference FILE` | Validate `--import`/`--start`/`--main` against `FILE` (and merge with `--static-link`). |
 | | `--static-link` | Merge used parts of `Rilica.Runtime` and `--reference` assemblies into the output. |

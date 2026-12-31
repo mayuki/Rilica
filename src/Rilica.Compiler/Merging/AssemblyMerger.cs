@@ -53,14 +53,16 @@ internal sealed partial class AssemblyMerger : IDisposable
     /// <param name="programSymbols">Its Portable PDB, or null.</param>
     /// <param name="others">The others.</param>
     /// <param name="publicTypes">The names of types of the others that stay public.</param>
+    /// <param name="resources">What the assembly has with it as resources, by their names.</param>
     /// <param name="symbols">Where the PDB is written to; null where there is none.</param>
     public static MergeSummary Merge(
-        byte[] program, byte[]? programSymbols, IEnumerable<ReferenceAssembly> others, IEnumerable<string> publicTypes, Stream output, SymbolsOutput? symbols)
+        byte[] program, byte[]? programSymbols, IEnumerable<ReferenceAssembly> others, IEnumerable<string> publicTypes,
+        IEnumerable<(string Name, byte[] Content)> resources, Stream output, SymbolsOutput? symbols)
     {
         using var merger = new AssemblyMerger(program, others);
         merger.CheckAssemblies();
         merger.KeepWhatIsUsed(publicTypes);
-        return merger.Write(output, programSymbols, symbols);
+        return merger.Write(output, resources, programSymbols, symbols);
     }
 
     /// <summary>

@@ -117,6 +117,7 @@ public sealed partial class ExecutableTests : IDisposable
     [Theory]
     [InlineData(Library.Musl)]
     [InlineData(Library.Musl, "--address-model", "host")]
+    [InlineData(Library.Musl, "--hosted", "Media.Tool")]
     [InlineData(Library.Musl, "--address-model", "isolated")]
     [InlineData(Library.Wasi)]
     public void RunsAsTheProcessThatItIsIn(Library library, params string[] options)
@@ -254,6 +255,7 @@ public sealed partial class ExecutableTests : IDisposable
     /// </summary>
     [Theory]
     [InlineData(Library.Musl)]
+    [InlineData(Library.Musl, "--hosted", "Tool")]
     [InlineData(Library.Musl, "--address-model", "isolated")]
     [InlineData(Library.Wasi)]
     public void RecursesAsDeepAsNatively(Library library, params string[] options)
@@ -523,6 +525,7 @@ public sealed partial class ExecutableTests : IDisposable
 
     [Theory]
     [InlineData(Library.Musl)]
+    [InlineData(Library.Musl, "--hosted", "Tool")]
     [InlineData(Library.Musl, "--address-model", "isolated")]
     [InlineData(Library.Wasi)]
     public void EndsWhenNobodyReadsWhatItWrites(Library library, params string[] options)
