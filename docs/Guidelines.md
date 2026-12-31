@@ -223,21 +223,25 @@ run.
 `.github/workflows/publish.yml` publishes the NuGet packages of the tool to nuget.org when a version tag is pushed. It
 makes and tries them with the same `package.yml` as a pull request.
 
-1. Set `VersionPrefix` in `Directory.Build.props` to the version, and merge that to `main`.
-2. Tag the commit and push the tag: `v0.1.0` for a release, or `v0.1.0-preview.1` for a prerelease. A tag with another
-   number than `VersionPrefix` fails.
-3. If the environment `nuget` has required reviewers, approve the job "nuget.org". The packages it will publish are an
-   artifact of the run.
-
-- **A published version is final.** nuget.org can hide it, but not delete or replace it.
-- **After a failure,** run the failed job again: `eng/package/push.sh` skips packages that are already published. It
-  publishes `Rilica` last, when the packages it refers to can be downloaded, because it cannot be installed before that.
-- **Rehearsal:** start the workflow by hand (`workflow_dispatch`). It makes and tries the packages and publishes nothing.
-
-The workflow has no stored API key. nuget.org gives it one for an hour
-([Trusted Publishing](https://learn.microsoft.com/nuget/nuget-org/trusted-publishing)), which needs this setup once:
+**Setup, needed once.** The workflow has no stored API key: nuget.org gives it one for an hour
+([Trusted Publishing](https://learn.microsoft.com/nuget/nuget-org/trusted-publishing)).
 
 | Where | Setting |
 |---|---|
-| nuget.org, "Trusted Publishing" | A policy with the repository owner `mayuki`, the repository `Rilica`, the workflow file `publish.yml`, and the environment `nuget` |
-| GitHub, environment `nuget` | The variable `NUGET_USER`: the user name (not the email address) on nuget.org. Optionally, required reviewers, and only tags `v*` as deployment refs |
+| nuget.org, "Trusted Publishing" in the menu of the user name | A policy, owned by the account that will own the packages. Repository owner: `mayuki`. Repository: `Rilica`. Workflow file: `publish.yml`. Environment: `nuget`. If it asks for scopes, allow new packages as well as new versions, for `Rilica*` |
+| GitHub, "Settings", "Environments" | An environment `nuget` with the variable `NUGET_USER`: the user name on nuget.org, not the email address. Optional: required reviewers, and `v*` as the only tags under "Deployment branches and tags" |
+
+**For each version:**
+
+1. Set `VersionPrefix` in `Directory.Build.props` to the version, and merge that to `main`.
+2. Tag the commit and push the tag: `v0.1.0` for a release, or `v0.1.0-preview.1` for a prerelease. A tag with another
+   number than `VersionPrefix` fails.
+3. If the environment has required reviewers, approve the job "nuget.org". The packages it will publish are an artifact
+   of the run.
+
+- **A published version is final.** nuget.org can hide it, but not delete or replace it.
+- **After a failure,** run the failed job again: `eng/package/push.sh` skips packages that are already published. It
+  publishes `Rilica` last, when the packages it refers to can be downloaded, because it cannot be installed before
+  that.
+- **Rehearsal:** start the workflow by hand (`workflow_dispatch`). It makes and tries the packages and publishes
+  nothing.
