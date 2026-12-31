@@ -15,11 +15,13 @@ internal sealed class ClangProcess(string clang, string sysroot, IReadOnlyList<s
     /// <param name="Errors">The lines of its errors.</param>
     public sealed record Result(ReadOnlyMemory<byte> Output, IReadOnlyList<string> Errors);
 
-    /// <summary>Lets clang expand the macros of a file, with marks of where each line is from.</summary>
-    public Task<Result> Preprocess(string source) => Run(["-E"], source);
+    /// <summary>Lets clang expand the macros of a file, with marks of where each line is from, and with the definitions of the macros.</summary>
+    public Task<Result> Preprocess(string source) => Run(["-E", "-dD"], source);
 
     /// <summary>Lets clang describe the declarations of a file. No code is made.</summary>
-    public Task<Result> Describe(string source) => Run(["-fsyntax-only", "-Xclang", "-ast-dump=json"], source);
+    /// <param name="only">If not null, what is in the names of the declarations that are described, each by itself (<see cref="ClangAst.ReadSeveral"/>).</param>
+    public Task<Result> Describe(string source, string? only = null) =>
+        Run(["-fsyntax-only", "-Xclang", "-ast-dump=json", .. only is null ? (string[])[] : ["-Xclang", $"-ast-dump-filter={only}"]], source);
 
     /// <summary>
     /// The options without those that say what clang writes and where, which a build has among its others: this reads what clang writes, and

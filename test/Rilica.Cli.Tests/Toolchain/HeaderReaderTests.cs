@@ -24,6 +24,7 @@ public sealed class HeaderReaderTests : IDisposable
     [InlineData("names")]
     [InlineData("system")]
     [InlineData("lines")]
+    [InlineData("macros")]
     public void DescribesAHeader(string name)
     {
         var description = Read(s_headers, [$"{name}.h"]);
@@ -104,7 +105,7 @@ public sealed class HeaderReaderTests : IDisposable
     [Fact]
     public void TellsOfWhatIsLeftOut()
     {
-        Write("library.h", "struct s { int a : 1; char b[]; };\nlong double wide(struct s *s);\nextern struct t variable;\n");
+        Write("library.h", "struct s { int a : 1; char b[]; };\nlong double wide(struct s *s);\nextern struct t variable;\n#define ONE 1\n#define TYPE long\n#define NOTHING\n");
         var messages = new List<string>();
 
         Read(_directory.FullName, ["library.h"], logger: new Collector(messages));
@@ -112,9 +113,10 @@ public sealed class HeaderReaderTests : IDisposable
         Assert.Equal(
             [
                 "The variable variable has no type: a structure without a definition",
-                "library.h: 0 functions, 0 variables, 2 types, 0 constants",
+                "library.h: 0 functions, 0 variables, 2 types, 1 constants",
                 "wide keeps the types of the program: the result is long double",
                 "s is without a (a bit-field), b (an array without a length)",
+                "1 of the 2 macros that can have a value are constants",
             ],
             messages.Where(static message => !message.Contains("-fsyntax-only") && !message.Contains(" -E ")));
     }
@@ -177,6 +179,19 @@ public sealed class HeaderReaderTests : IDisposable
 
         Assert.Equal(new CType.Basic(BasicType.I32), description.Functions["function"].Returns);
         Assert.Equal(4, Assert.IsType<DescribedRecord>(description.Types["s"]).Size);
+    }
+
+    [Fact]
+    public void MacrosAreThoseOfTheOwnFilesAfterAllHeaders()
+    {
+        Write("first.h", "#include <system.h>\n#include \"part.h\"\n#define FIRST (PART + OF_SYSTEM)\n#define AGAIN 1\n#define enum struct\n#define typedef extern\n");
+        Write("part.h", "#define PART 40\n");
+        Write("second.h", "#undef AGAIN\n#define AGAIN 2\n");
+        Write("system/system.h", "#define OF_SYSTEM 2\n");
+
+        var description = Read(_directory.FullName, ["first.h", "second.h"], ["-isystem", "system", "-DOF_THE_BUILD=1"]);
+
+        Assert.Equal([("PART", 40), ("FIRST", 42), ("AGAIN", 2)], description.Constants.Select(static constant => (constant.Key, (int)constant.Value.Value)));
     }
 
     /// <summary>The code of a function can be nested deeper than the stack is, and the places in it still count: clang names a file only where it changes.</summary>

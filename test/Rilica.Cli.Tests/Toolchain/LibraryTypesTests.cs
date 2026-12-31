@@ -13,6 +13,8 @@ public sealed class LibraryTypesTests : IDisposable
         #define INC_POINT_H
         #include <stdint.h>
         #include "coordinate.h"
+        #define POINT_STEP 400
+        #define POINT_VERSION "1.0"
         struct point { coordinate x, y; const struct point *next; };
         coordinate point_sum(const struct point *point);
         uint8_t point_flags(int first, ...);
@@ -35,8 +37,8 @@ public sealed class LibraryTypesTests : IDisposable
     private const string Call =
         """
         point last = new() { x = 1, y = 2 }, first = new() { x = 30, next = &last };
-        Exports.point_move(&first, 400);
-        return $"{Exports.point_sum(&first)} {Exports.point_flags(255, null)}";
+        Exports.point_move(&first, Constants.POINT_STEP);
+        return $"{Exports.point_sum(&first)} {Exports.point_flags(255, null)}" + (Constants.POINT_VERSION == "1.0" ? "" : " another version");
         """;
 
     private readonly CommandLine _commandLine = new();

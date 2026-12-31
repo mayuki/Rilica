@@ -998,6 +998,7 @@ C# uses the names and types of C ([project settings](#calling-libraries-from-c))
 
 ```csharp
 using Zlib;
+using static Zlib.Constants;
 using static Zlib.Exports;
 
 static unsafe int Compress(ReadOnlySpan<byte> input, Span<byte> output)
@@ -1009,7 +1010,8 @@ static unsafe int Compress(ReadOnlySpan<byte> input, Span<byte> output)
             next_in = from, avail_in = (uint)input.Length,
             next_out = to, avail_out = (uint)output.Length,
         };
-        int error = deflateInit_(&stream, 9, zlibVersion(), sizeof(z_stream));
+        int error = deflateInit_(&stream, Z_BEST_COMPRESSION, zlibVersion(), sizeof(z_stream));
+        if (error != Z_OK) throw new InvalidOperationException($"zlib gave {error}");
         ...
     }
 }
@@ -1025,7 +1027,7 @@ static unsafe int Compress(ReadOnlySpan<byte> input, Span<byte> output)
 | Function pointers | `void*` ([Callbacks](#callbacks-and-function-pointers)) |
 | `struct`, `union`, `enum` | A type in the library's namespace, named after its typedef, or its tag if it has none |
 | An array in a structure | A structure that C# can index: `s.name[3]` |
-| Enumerators without a type | Constants of the class `Constants` |
+| Macros with a value (`#define Z_OK 0`), and enumerators without a type | Constants of the class `Constants` |
 | `...` (variable arguments) | `void* arguments`, an [area](#types-of-exported-functions) as without headers |
 | `va_list` as a parameter | `void*` to a `va_list`, which only C can fill |
 | A variable that is exported | A method that returns a pointer to it |
@@ -1061,7 +1063,9 @@ static unsafe int Compress(ReadOnlySpan<byte> input, Span<byte> output)
   not guarantee more than 8 bytes for its arrays and local variables.
 - **If the namespace is the name of a type** (`cJSON`), C# takes `cJSON` for the namespace. Choose another one with
   `--namespace` (`"namespace"`).
-- **Preprocessor macros** of the headers are not in the assembly yet.
+- **A macro is a constant** if it has no parameters and its value is an integer, a string literal, or a floating-point
+  literal. Others are missing, such as `1.0 / 4`, pointers, and names of types. A string is a C# `string`: a parameter
+  of type `byte*` needs `"text"u8` or a function such as `zlibVersion()` instead.
 
 ### Callbacks and function pointers
 
