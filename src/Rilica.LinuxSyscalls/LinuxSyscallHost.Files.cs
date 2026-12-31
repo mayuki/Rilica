@@ -2279,7 +2279,7 @@ public sealed partial class LinuxSyscallHost
                 return Error(end == PathEnd.Dot ? LinuxErrno.IsDirectory : LinuxErrno.NotDirectory);
             }
 
-            return IsOfNamedMemory(parts) ? HostKernel.DeleteNamedMemory(hostPath) : HostKernel.Delete(hostPath);
+            return HostKernel.Delete(hostPath);
         }
 
         if (end == PathEnd.Dot && parts.Length != 0)

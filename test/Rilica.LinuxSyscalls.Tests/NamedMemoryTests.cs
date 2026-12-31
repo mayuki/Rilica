@@ -6,7 +6,7 @@ namespace Rilica.LinuxSyscalls.Tests;
 /// Memory and semaphores that have a name (<c>shm_open</c>, <c>sem_open</c>), which C libraries have as files of <c>/dev/shm</c>:
 /// Linux's own, and elsewhere a directory of the host's.
 /// </summary>
-public sealed class NamedMemoryTests
+public sealed class NamedMemoryTests : IDisposable
 {
     private const string Heading =
         """
@@ -27,6 +27,8 @@ public sealed class NamedMemoryTests
 
     /// <summary>What no other test, and no other run of the tests, calls something.</summary>
     private readonly string _name = $"rilica-{Guid.NewGuid():N}";
+
+    public void Dispose() => File.Delete(Path.Join(HostKernel.MakeDirectoryOfNamedMemory(), _name));
 
     private LinuxProgram Build(AddressModel model, string source)
     {
@@ -178,16 +180,10 @@ public sealed class NamedMemoryTests
                 "done", "0", NoFile, NoFile, "after its end", "0 0", "done", "done", "5", "done",
             ], Lines(second));
         }
-
-        Assert.Empty(FilesLeft());
     }
 
-    /// <summary>What programs leave to others that were in its memory as they unlinked it.</summary>
-    private static string[] FilesLeft()
-    {
-        string aside = Path.Join(Path.GetTempPath(), "rilica-shm-removed");
-        return Directory.Exists(aside) ? Directory.GetFiles(aside) : [];
-    }
+    /// <summary>What musl has made on the way to a semaphore, and unlinked while it was in the program's memory.</summary>
+    private static string[] FilesLeft() => Directory.GetFiles(HostKernel.MakeDirectoryOfNamedMemory()!, "tmp-*");
 
     [Fact]
     public void TheDirectoryIsAsOnLinux()
@@ -251,28 +247,6 @@ public sealed class NamedMemoryTests
         }
 
         Assert.Equal(directory, HostKernel.MakeDirectoryOfNamedMemory());
-    }
-
-    /// <summary>Windows does not delete such a file, and the program has unlinked it all the same.</summary>
-    [Fact]
-    public void AFileThatIsInMemoryIsDeletedOnceItIsNot()
-    {
-        Assert.SkipUnless(OperatingSystem.IsWindows(), "Only Windows deletes no file that is in the memory of a process.");
-        string path = Path.Join(HostKernel.MakeDirectoryOfNamedMemory(), _name);
-        File.WriteAllBytes(path, new byte[100]);
-        long length = 100, address, before;
-        using (var file = File.OpenHandle(path, FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite | FileShare.Delete))
-        {
-            address = HostKernel.Map(file, ref length, protection: 3, shared: true, 0, out before);
-        }
-
-        Assert.InRange(address, 1, long.MaxValue);
-        Assert.Equal(-(long)LinuxErrno.Access, HostKernel.Delete(path));
-        Assert.Equal(0, HostKernel.DeleteNamedMemory(path));
-        Assert.False(File.Exists(path));
-        Assert.Single(FilesLeft());
-        HostKernel.Unmap(address - before, length + before);
-        Assert.Empty(FilesLeft());
     }
 
     [Fact]

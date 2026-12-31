@@ -344,6 +344,13 @@ current thread, and `LinuxSyscallHost.Run` returning the exit code.
   unlinked temporary file, where seal operations fail with `EINVAL` (matching Linux on non-memory files, since nothing
   prevents external access). Newer flags such as `MFD_EXEC` are also rejected there, which programs handle for older
   kernels.
+- **Named memory (`shm_open`, `sem_open`)** consists of files in `/dev/shm`, by musl's implementation. Windows and macOS
+  have no such directory, so under `FileSystemRoot` the host creates one on first use, among the temporary files:
+  `rilica-shm` on Windows, `rilica-shm-UID` on macOS. All programs of a user see the same files there, which last until
+  they are unlinked, also across a restart of the system (Linux keeps them in memory). On macOS, where users may share
+  `/tmp`, a directory of that name counts only if it belongs to the user and is closed to everyone else; otherwise there
+  is no `/dev/shm`. Programs unlink such files while they are mapped, as `sem_open` does for every semaphore that it
+  creates. Windows allows that if the file is deleted with POSIX semantics.
 
 ### Files and paths
 
@@ -502,8 +509,8 @@ current thread, and `LinuxSyscallHost.Run` returning the exit code.
   self-starting libraries) use `LinuxSyscallHost.FileSystemRoot`. `/` lists drives, and `C:\Users\x` appears as
   `/C:/Users/x` (as returned by `getcwd`, `realpath`, and `readlink`). `/UNC/server/share` addresses network shares,
   `/tmp` (expected by C libraries) maps to the temporary directory (`TMP`, snapshotted on first lookup), and `/dev`
-  provides standard device entries; nothing else exists at `/` (`/etc/passwd` is not found). Case sensitivity follows
-  the filesystem. None of these virtual paths exist under a custom `RootDirectory`.
+  provides standard device entries and `shm` (see [Memory](#memory)); nothing else exists at `/` (`/etc/passwd` is not
+  found). Case sensitivity follows the filesystem. None of these virtual paths exist under a custom `RootDirectory`.
 - **`/dev` on Windows** provides `null` (discarding writes) and `stdin`, `stdout`, and `stderr` (also as `fd/0`–`fd/2`).
   Opening any of the three duplicates (`dup`) the existing descriptor, as on macOS: `access_log /dev/stdout` writes
   after existing output, and open flags (`O_TRUNC`, `O_APPEND`, `O_NONBLOCK`) do not alter the existing descriptor.
