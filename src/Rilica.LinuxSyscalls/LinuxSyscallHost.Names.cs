@@ -59,7 +59,7 @@ public sealed partial class LinuxSyscallHost
                         return false;
                     }
 
-                    if (_mounts.Find(names) is not null)
+                    if (_mounts.Find(names) is { Files: not SuppliedFiles })
                     {
                         // (it is there for the program alone, on whichever system)
                         return DirectoryAt(HostPathOf(names)) == LinuxErrno.NotDirectory;

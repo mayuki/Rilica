@@ -301,7 +301,7 @@ public sealed partial class LinuxSyscallHost
             return Error(errno);
         }
 
-        if (_mounts is not null && LinkWithMounts(fromParts, from, toParts, to, end, EndsAsDirectory(path)) is { } result)
+        if (Places is not null && LinkWithMounts(fromParts, from, toParts, to, end, EndsAsDirectory(path)) is { } result)
         {
             return result;
         }
@@ -406,7 +406,7 @@ public sealed partial class LinuxSyscallHost
         LinuxErrno FollowText(string[] from, string text, out string[] parts)
         {
             var textEnd = PathEnd.Name;
-            return _mounts is null ? Follow(from, text, out parts) : Walk(from, text, follows: false, out parts, ref textEnd);
+            return Follow(from, text, follows: false, out parts, ref textEnd);
         }
     }
 }

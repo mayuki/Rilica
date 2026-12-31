@@ -66,7 +66,10 @@ public sealed partial class LinuxSyscallHost : IDisposable
     /// The program's process, and its user and group, where it is not to know which process it is in: it is the only one,
     /// and its user not the one that may do anything.
     /// </summary>
-    private const int OnlyProcess = 1, OnlyUser = 1000;
+    private const int OnlyProcess = 1;
+
+    /// <summary>The number of the program's user and of its group, where the system has none.</summary>
+    internal const int OnlyUser = 1000;
 
     [ThreadStatic]
     private static LinuxSyscallHost? t_current;

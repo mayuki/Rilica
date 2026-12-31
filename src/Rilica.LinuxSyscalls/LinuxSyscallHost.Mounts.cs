@@ -17,6 +17,14 @@ public sealed partial class LinuxSyscallHost
     /// <summary>What is mounted, or null for a program that has the system's files and nothing else, as most have.</summary>
     private MountTable? _mounts;
 
+    /// <summary>
+    /// What is not among the system's own files: what is mounted, and what the host supplies (<see cref="SuppliedFiles"/>). Only a path to one of these
+    /// is followed name by name where nothing is mounted (<see cref="IsAmongSupplied"/>).
+    /// </summary>
+    private MountTable? Places => _mounts ?? (_root == FileSystemRoot ? SuppliedFiles.Table : null);
+
+    private bool IsAmongSupplied(string[] parts) => _mounts is null && Places?.Find(parts) is not null;
+
     // ---- What is where ----
 
     /// <summary>Gives the program its file systems, and the directory that it begins in.</summary>
@@ -44,6 +52,10 @@ public sealed partial class LinuxSyscallHost
         {
             table.Add([], asked[0].Files);
             MountDevices(table, asked.ConvertAll(static one => one.Names));
+        }
+        else if (_root == FileSystemRoot)
+        {
+            SuppliedFiles.AddTo(table, asked.ConvertAll(static one => one.Names));
         }
 
         foreach (var (path, names, files) in asked)
@@ -134,22 +146,22 @@ public sealed partial class LinuxSyscallHost
     private bool IsElsewhere(string hostPath, [NotNullWhen(true)] out ProgramFileSystem? files, out string[] names)
     {
         (files, names) = (null, []);
-        if (_mounts is null || !hostPath.StartsWith(s_elsewhere, StringComparison.Ordinal))
+        if (Places is not { } places || !hostPath.StartsWith(s_elsewhere, StringComparison.Ordinal))
         {
             return false;
         }
 
         int end = hostPath.IndexOf('/', s_elsewhere.Length);
-        files = _mounts[int.Parse(hostPath.AsSpan(s_elsewhere.Length, end - s_elsewhere.Length))].Files!;
+        files = places[int.Parse(hostPath.AsSpan(s_elsewhere.Length, end - s_elsewhere.Length))].Files!;
         names = end + 1 == hostPath.Length ? [] : hostPath[(end + 1)..].Split('/');
         return true;
     }
 
     /// <inheritdoc cref="IsElsewhere(string, out ProgramFileSystem?, out string[])"/>
-    private bool IsElsewhere(string hostPath) => _mounts is not null && hostPath.StartsWith(s_elsewhere, StringComparison.Ordinal);
+    private bool IsElsewhere(string hostPath) => Places is not null && hostPath.StartsWith(s_elsewhere, StringComparison.Ordinal);
 
     /// <summary>The host's path of what is mounted at names, or null for the system's own files.</summary>
-    private string? MountedPathOf(string[] parts) => _mounts?.Find(parts) switch
+    private string? MountedPathOf(string[] parts) => Places?.Find(parts) switch
     {
         { Files: DirectoryFileSystem directory, Names.Length: var depth } when !IsOfDescriptor(parts) => directory.HostPathOf(parts.AsSpan(depth)),
         { Files: not null, Number: var number, Names.Length: var depth } when !IsOfDescriptor(parts) => $"{s_elsewhere}{number}/{string.Join('/', parts[depth..])}",
@@ -176,7 +188,7 @@ public sealed partial class LinuxSyscallHost
         || (FindDescriptor(parts, out int number, out string[] rest) && rest.Length == 0 && Find(number) is SystemFile { StaysAsItIs: true }));
 
     /// <summary>Whether two paths are in two file systems, or in two places of one, between which nothing is renamed or linked.</summary>
-    private bool AreApart(string[] parts, string[] others) => _mounts is { } mounts && mounts.Find(parts)?.Number != mounts.Find(others)?.Number;
+    private bool AreApart(string[] parts, string[] others) => Places is { } mounts && mounts.Find(parts)?.Number != mounts.Find(others)?.Number;
 
     // ---- The way there ----
 
@@ -313,7 +325,8 @@ public sealed partial class LinuxSyscallHost
         long result = files.GetStatus(names, out var status);
         if (result != 0)
         {
-            return isLast && result == Error(LinuxErrno.NoEntry) ? LinuxErrno.None : (LinuxErrno)(-result);
+            // (the host has more in /proc than what is supplied there, for which it asks by the names: IsAuxiliaryVector)
+            return (isLast || files is SuppliedFiles) && result == Error(LinuxErrno.NoEntry) ? LinuxErrno.None : (LinuxErrno)(-result);
         }
 
         isDirectory = status.IsDirectory;
@@ -371,7 +384,7 @@ public sealed partial class LinuxSyscallHost
     /// </summary>
     private LinuxErrno TakeNameOfWindows(ref string[] here)
     {
-        var mount = _mounts?.Find(here);
+        var mount = Places?.Find(here);
         if (mount is { Files: not (null or DirectoryFileSystem) } || (mount is not null && mount.Names.Length == here.Length))
         {
             return LinuxErrno.None;
@@ -703,7 +716,7 @@ public sealed partial class LinuxSyscallHost
         }
 
         // (of what the program finds without any mounts, not all is there on each system)
-        var mounted = _mounts!.NamesIn(directory).Where(name =>
+        var mounted = Places!.NamesIn(directory).Where(name =>
             HostPathOf([.. directory, name]) is var place && (IsElsewhere(place) || IsOfTheProgramAlone(place) || IsDevice(place) || Path.Exists(place)));
         entries = found.Union(mounted, StringComparer.Ordinal).Order(StringComparer.Ordinal);
         return 0;

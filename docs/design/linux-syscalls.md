@@ -520,9 +520,10 @@ current thread, and `LinuxSyscallHost.Run` returning the exit code.
 - **Windows filesystem layout.** Windows has no single root directory, so programs given full filesystem access (such as
   self-starting libraries) use `LinuxSyscallHost.FileSystemRoot`. `/` lists drives, and `C:\Users\x` appears as
   `/C:/Users/x` (as returned by `getcwd`, `realpath`, and `readlink`). `/UNC/server/share` addresses network shares,
-  `/tmp` (expected by C libraries) maps to the temporary directory (`TMP`, snapshotted on first lookup), and `/dev`
-  provides standard device entries; nothing else exists at `/` (`/etc/passwd` is not found). Case sensitivity follows
-  the filesystem. None of these virtual paths exist under a custom `RootDirectory`.
+  `/tmp` (expected by C libraries) maps to the temporary directory (`TMP`, snapshotted on first lookup), `/dev`
+  provides standard device entries, and `/etc`, `/home`, `/proc`, `/usr`, and `/var` contain only
+  [what the host supplies](#files-that-linux-programs-expect). Case sensitivity follows the filesystem. None of these
+  virtual paths exist under a custom `RootDirectory`.
 - **`/dev` on Windows** provides `null` (discarding writes), `zero`, `full`, `random`, `urandom`, `tty`
   ([the console](#the-windows-console), or `ENXIO` if the process has none), `stdin`, `stdout`, and `stderr` (also as
   `fd/0`–`fd/2`), and `shm` for named memory ([Memory](#memory)). Opening `stdin`, `stdout`, or `stderr` duplicates
@@ -530,7 +531,7 @@ current thread, and `LinuxSyscallHost.Run` returning the exit code.
   (`O_TRUNC`, `O_APPEND`, `O_NONBLOCK`) do not alter the existing descriptor. (Linux opens the underlying file anew and
   overwrites from offset 0.) `stat` reports the same metadata as `fstat`, and none of these entries can be created,
   renamed, or deleted. Other descriptors have no paths, since a descriptor may be someone else's connection and must not
-  be reachable by path. There is no `/proc` (except `/proc/self/auxv`, see [Process information](#process-information)).
+  be reachable by path.
 - **`/dev/zero`, `full`, `random`, and `urandom` on Windows.** Windows has no counterpart of these devices, so the host
   implements them (`DeviceFile`). Some programs need `/dev/urandom` even though the host has `getrandom`: Mbed TLS 3.6
   calls `getrandom` only with glibc and reads `/dev/urandom` with musl. Both random devices use the source of
@@ -583,9 +584,9 @@ current thread, and `LinuxSyscallHost.Run` returning the exit code.
 
   (`readlink` on a Windows-style path returns the Linux-style path as if it were a symlink, because `realpath` walks
   from `/` to `/` and would otherwise treat the entire string as a single component.)
-- **`HOME` on Windows** defaults to the value of `USERPROFILE`, because Windows does not set it and Linux programs look
-  for their settings there. This applies to standalone executables, self-starting libraries, and, by default, hosted
-  programs.
+- **`HOME`, `USER`, and `LOGNAME` on Windows** default to the values of `USERPROFILE` and `USERNAME`, because Windows does
+  not set them and Linux programs look for their settings in `HOME`. This applies to standalone executables, self-starting
+  libraries, and, by default, hosted programs.
 - **Invalid Windows filenames** are rejected regardless of caller: alternate data streams (`file.txt:stream`),
   drive-relative paths (`C:file.txt`), drives outside the root, names containing `<>"|?*` or control characters, and
   names consisting only of dots and spaces.
@@ -615,6 +616,43 @@ current thread, and `LinuxSyscallHost.Run` returning the exit code.
   host (`--main`) keeping the process alive on Ctrl+C must register its handler when `ProgramStart` supplies the host;
   handlers registered earlier run after console restoration, leaving later sequences raw. Consoles older than Windows 10
   lack the setting and print raw characters.
+
+### Files that Linux programs expect
+
+musl and many programs read facts about the system from fixed paths and assume that these files exist. Without them,
+local time is UTC, the user has no name, and `getaddrinfo` does not know the service `http`. The host supplies these
+files where the OS does not have them (`SuppliedFiles`). Linux has all of them, so nothing is supplied there.
+
+| Path | Supplied on | Contents |
+|---|---|---|
+| `/proc/self/exe` (also with the process ID) | Windows, macOS | A link to the executable file of the process: `app.exe`, or `dotnet` for a DLL |
+| `/etc/localtime` | Windows | A link to the file of the local time zone in `/usr/share/zoneinfo` |
+| `/usr/share/zoneinfo` | Windows | A file for each time zone |
+| `/etc/passwd`, `/etc/group` | Windows | The user (1000), `root`, and `nobody` |
+| `/home/USER` | Windows | A link to the user's profile directory. It is the home directory in `/etc/passwd`, because the `:` of `/C:/Users/x` would end the field there |
+| `/etc/hosts`, `/etc/protocols`, `/etc/services` | Windows | Windows's own files, from `System32\drivers\etc` |
+| `/etc/resolv.conf` | Windows | The DNS servers of the active network interfaces, for programs that query them directly |
+| `/var/tmp` | Windows | A link to `/tmp` |
+
+- **Scope.** The files exist under `FileSystemRoot`, but not under a custom `RootDirectory` or a mount at `/`. A mount at
+  one of the top-level directories (`/etc`) replaces everything supplied in it. The files are generated when a program
+  asks for them, and cannot be changed (`EROFS`).
+- **Selection.** Only files that programs fail or misbehave without are supplied. Most of the others (`/etc/os-release`,
+  `/proc/meminfo`, `/etc/mtab`) have a fallback in the programs that read them, or serve one kind of tool. They remain
+  missing.
+- **Users on macOS.** The system's `/etc/passwd` lists only service accounts, and the others are in a directory service
+  that musl does not query. When a program reads the file, the host appends the line of the program's user.
+- **Time zones.** The files are generated from .NET's `TimeZoneInfo` (`TimeZoneFile`), so local times are the same as in
+  .NET.
+  - The names (`Asia/Tokyo`) come from Windows's ICU library (`icu.dll`, Windows 10 version 1903 and later). .NET's own
+    conversion between Windows and IANA names is not available with invariant globalization, which standalone executables
+    use. Without the library, only `/etc/localtime` and `UTC` exist.
+  - Windows does not have short names such as `EST`, so the host contains a table of them. Zones that are not in the
+    table use their offset (`+0545`), as many Linux zones do.
+  - Windows has little history of time zones. Older local times can therefore differ from those on Linux, and times
+    before 1970 use standard time.
+  - musl maps these files with `MAP_SHARED`. A linear-memory program on Windows cannot map files, so the host gives it a
+    copy, which is the same for a file that never changes.
 
 ### Process information
 
@@ -1116,8 +1154,8 @@ Exceptions to direct passthrough:
   options pass through; all others return `ENOPROTOOPT`.
 
 **Host name resolution** (`getaddrinfo`, `gethostbyname`, `getnameinfo`) is handled in userspace on Linux: musl reads
-`/etc/hosts` and `/etc/resolv.conf` and queries DNS servers over UDP. Windows has neither file, leaving programs unable
-to resolve names. musl therefore queries the host first (`eng/musl/src/network`) via two synthetic syscalls
+`/etc/hosts` and `/etc/resolv.conf` and queries DNS servers over UDP. Windows has no such files of its own, and its
+resolver knows more than they can express (VPN rules, local names). musl therefore queries the host first (`eng/musl/src/network`) via two synthetic syscalls
 (`RILICA_FIND_ADDRESSES`, `RILICA_FIND_NAME`), backed by .NET's `Dns` (`SystemNames`). Which resolver runs depends on
 the program's root:
 
@@ -1142,8 +1180,8 @@ without `/etc/resolv.conf` resolves any name the host can, including corporate n
 - Signals do not interrupt OS lookups: handlers run at the next syscall, so programs timing out lookups with `alarm` and
   `siglongjmp` only jump after the OS answers or gives up.
 - Raw DNS record queries (`res_query`, `res_search`) remain purely in musl, querying `127.0.0.1` when no config file
-  lists a server. Service names (`http` for 80) read `/etc/services`, which does not exist on Windows, so programs there
-  must pass port numbers.
+  lists a server. On Windows, [the host supplies](#files-that-linux-programs-expect) `/etc/resolv.conf`, and
+  `/etc/services` for service names (`http` for 80).
 
 nginx (HTTP, HTTP/2, reverse proxy, `sendfile`), Valkey, curl, BusyBox's `sh`, `wget`, and `nc`, and the libuv test
 suite have been run on it. Of the 413 libuv 1.51.0 tests that pass natively, 356 pass here (2026-12-31), including all

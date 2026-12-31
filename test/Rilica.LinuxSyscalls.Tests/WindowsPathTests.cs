@@ -506,7 +506,7 @@ public sealed class WindowsPathTests : IDisposable
     public void WhatIsNoPathIsRefused()
     {
         SkipUnlessWindows();
-        Assert.Equal(-(int)LinuxErrno.NoEntry, Call("load", "/etc/passwd").Result);
+        Assert.Equal(-(int)LinuxErrno.NoEntry, Call("load", "/none/file").Result);
         Assert.Equal(-(int)LinuxErrno.NoEntry, Call("save", "/file.txt").Result);
         Assert.Equal(-(int)LinuxErrno.NoEntry, Call("load", $@"{_directory}\none.txt").Result);
         Assert.Equal(-(int)LinuxErrno.NotDirectory, Call("load", $@"{_directory}\file.txt\none").Result);
