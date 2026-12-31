@@ -462,7 +462,7 @@ internal sealed partial class FunctionCompiler
         {
             // What the parts hand back to the function's method
             _handedBase = AlignUp(offset, 16);
-            offset = _handedBase + _plan!.Reserve;
+            offset = _handedBase + _plan!.Measured.Reserve;
         }
 
         _frameSize = AlignUp(offset, 16);
@@ -470,8 +470,9 @@ internal sealed partial class FunctionCompiler
 
         // A frame aligned beyond 16 bytes, or a variable of a size known only when the function runs, moves the
         // stack pointer by an amount that the return cannot compute: the entry's value is kept. (On the thread's stack
-        // the former is an address that is rounded, and nothing is given back)
-        _needsEntryStack = (_frameAlign > 16 || _entersMachineStack) && !_module.UsesHostAddresses;
+        // the former is an address that is rounded, and nothing is given back.) And what the parts of the function hand
+        // over is known only once all of its code is there, with its returns
+        _needsEntryStack = (_frameAlign > 16 || _entersMachineStack || IsSplit) && !_module.UsesHostAddresses;
         bool mayHoldPointers = false;
         foreach (var block in _function.Blocks)
         {

@@ -52,6 +52,9 @@ internal sealed partial class FunctionCompiler
         public bool Returns { get; set; }
         public DebugLocation? MarkedLine { get; set; }
         public MethodDef? Method { get; set; }
+
+        /// <summary>How many parameters its method has.</summary>
+        public int Parameters { get; set; }
     }
 
     /// <summary>
@@ -221,7 +224,7 @@ internal sealed partial class FunctionCompiler
         {
             int size = CilTypes.SizeOf(type);
             offset = _handedSize;
-            if (offset + size > _plan!.Reserve)
+            if (offset + size > _plan!.Measured.Reserve)
             {
                 throw new CompileException("the frame has no room for what the parts of the function hand over");
             }
@@ -571,9 +574,16 @@ internal sealed partial class FunctionCompiler
                 ImplAttributes = MethodImplAttributes.IL | MethodImplAttributes.Managed,
                 Signature = Signature.Method(SigType.Int32, types),
             });
+            part.Parameters = types.Count;
         }
 
         EnterPart(0);
+        if (_marks is not null)
+        {
+            // (what a part calls has the line in the part's method, and here is only that of the function)
+            Mark(IsLine(_function.Location) ? _function.Location : null);
+        }
+
         var end = _il.DefineLabel();
         bool returns = false;
         foreach (int number in InlineParts())
@@ -693,12 +703,10 @@ internal sealed partial class FunctionCompiler
             EmitUnreachable();
         }
 
-        // What was kept for the hand-overs is for all locals. Nothing has the size of a frame on the thread's stack in it yet,
-        // and the JIT needs one more instruction on Arm64 for each variable of its own that lies more than 256 bytes away
-        if (_module.UsesHostAddresses)
-        {
-            _frameSize = AlignUp(_handedBase + _handedSize, 16);
-        }
+        // What was kept for the hand-overs is for all locals. No code has the size of the frame in it yet. A function that calls
+        // itself has a frame at each level, and the JIT needs one more instruction on Arm64 for each variable of its own that
+        // lies more than 256 bytes away
+        _frameSize = AlignUp(_handedBase + _handedSize, 16);
     }
 
     /// <summary>
@@ -711,13 +719,24 @@ internal sealed partial class FunctionCompiler
         var limits = _module.Options.MethodLimits;
         var numbers = Enumerable.Range(1, _parts.Length - 1);
         int[] order = [.. _plan!.InlinesParts ? numbers.OrderByDescending(number => _plan.Frequencies[_parts[number].Entry!.Index]) : numbers];
-        var together = _il.Measure();
+        int locals = _locals.Count + _function.Arguments.Length;
+        var together = _il.Measure(_module.HelperTemporaries);
         foreach (int number in order)
         {
-            var with = together + _parts[number].Il.Measure();
-            bool isInlined = _plan.InlinesParts && MethodPlan.ShareOf(limits, with, with.Instructions * _plan.BytesPerInstruction) <= limits.InlinedParts;
+            var with = together + _parts[number].Il.Measure(_module.HelperTemporaries);
+            int own = _parts[number].Il.Locals().Count, withLocals = locals + own;
+
+            // (The JIT inlines no method with more locals or parameters, whatever it is told)
+            bool canBeInlined = _plan.InlinesParts && own <= InliningPlan.MostOfAnInlinee && _parts[number].Parameters <= InliningPlan.MostOfAnInlinee;
+
+            // (The JIT looks at its other limits before it inlines, so they may be passed. This one ends the inlining itself)
+            bool isInlined = canBeInlined && MethodPlan.ShareOf(limits, with, with.Instructions * _plan.Measured.BytesPerInstruction, withLocals) <= limits.InlinedParts &&
+                with.Temporaries <= limits.TemporariesBeside(withLocals);
             _parts[number].Method!.ImplAttributes |= isInlined ? MethodImplAttributes.AggressiveInlining : MethodImplAttributes.NoInlining;
-            together = isInlined ? with : together;
+            if (isInlined)
+            {
+                (together, locals) = (with, withLocals);
+            }
         }
 
         return order;
@@ -740,8 +759,9 @@ internal sealed partial class FunctionCompiler
 
         if (_plan is null)
         {
-            var whole = _il.Measure();
-            if (MethodPlan.ShareOf(limits, whole, method.Body!.Code.Length) <= 1)
+            var whole = _il.Measure(_module.HelperTemporaries);
+            int locals = method.LocalCount + _function.Arguments.Length;
+            if (MethodPlan.ShareOf(limits, whole, method.Body!.Code.Length, locals) <= 1 || SetsStackPointer())
             {
                 return;
             }
@@ -750,22 +770,30 @@ internal sealed partial class FunctionCompiler
             var costs = new ILMeasure[count];
             for (int b = 0; b < count; b++)
             {
-                costs[b] = _il.Measure(_blockStarts[b] + moved, (b + 1 < count ? _blockStarts[b + 1] : blocksEnd) + moved);
+                costs[b] = _il.Measure(_blockStarts[b] + moved, (b + 1 < count ? _blockStarts[b + 1] : blocksEnd) + moved, _module.HelperTemporaries);
             }
 
             // (in units of 8 bytes: what a local takes beyond the first of them)
             long wide = _locals.Sum(static type => (long)(CilTypes.SizeOf(type) / 8) - 1);
-            NextPlan = MethodPlan.Make(
-                _function, costs, (double)method.Body.Code.Length / Math.Max(whole.Instructions, 1), limits, share: 0.95,
-                reserve: 16 + (8 * (_locals.Count + wide + 32)), ownsAllocas: _module.UsesHostAddresses, _module.IsRecursive(_function));
+            var measured = new MeasuredFunction(costs, (double)method.Body.Code.Length / Math.Max(whole.Instructions, 1), locals)
+            {
+                IsOptimizedWhole = MethodPlan.ShareOf(limits, whole with { Temporaries = 0 }, method.Body.Code.Length, locals) <= 1,
+                Reserve = 16 + (8 * (_locals.Count + wide + 32)),
+                OwnsAllocas = _module.UsesHostAddresses,
+                IsRecursive = _module.IsRecursive(_function),
+            };
+            NextPlan = MethodPlan.Make(_function, measured, limits, MethodPlan.FirstShare) ?? WithoutHelpers(measured);
             return;
         }
 
         double most = 0;
         foreach (var part in _parts)
         {
-            var body = part.Method?.Body ?? method.Body!;
-            most = Math.Max(most, MethodPlan.ShareOf(limits, part.Il.Measure(), body.Code.Length));
+            var made = part.Method ?? method;
+            var measure = part.Il.Measure(_module.HelperTemporaries);
+            most = Math.Max(most, MethodPlan.ShareOf(
+                limits, _plan.Measured.CountsHelpers ? measure : measure with { Temporaries = 0 }, made.Body!.Code.Length,
+                made.LocalCount + _function.Arguments.Length, MethodPlan.RoomOfPart));
         }
 
         if (most <= 1)
@@ -776,8 +804,21 @@ internal sealed partial class FunctionCompiler
         // Smaller methods, by as much as they were too large, and at last the one method that it was
         _module.Writer.DropLateMethods(_parts.Length - 1);
         double share = Math.Min(_plan.Share / most, _plan.Share - 0.05);
-        NextPlan = (share > 0.25
-            ? MethodPlan.Make(_function, _plan.Costs, _plan.BytesPerInstruction, limits, share, _plan.Reserve, _plan.OwnsAllocas, isRecursive: !_plan.InlinesParts)
-            : null) ?? MethodPlan.Whole;
+        NextPlan = (share > 0.25 ? MethodPlan.Make(_function, _plan.Measured, limits, share) : null) ?? WithoutHelpers(_plan.Measured) ?? MethodPlan.Whole;
+
+        // (a function without a frame may leave the stack pointer where it has set it, and one in parts has a frame, which it gives back)
+        bool SetsStackPointer() => !_module.UsesHostAddresses && !_function.TakesItsFrame &&
+            _function.Blocks.Exists(static block => block.Instructions.Exists(static instruction => instruction is CallInst { Callee: var callee } && callee switch
+            {
+                Function { Name: ModuleCompiler.GlobalSetPrefix + ModuleCompiler.StackPointerName } => true,
+                InlineAsm asm => InlineAssembly.TryParse(asm) is { Kind: InlineAssemblyKind.GlobalSet, Global: ModuleCompiler.StackPointerName },
+                _ => false,
+            }));
+
+        // Where no parts have few enough helpers, a function that is past the other limits is still taken apart for those: helpers that are
+        // calls cost less than a method that is not optimized
+        MethodPlan? WithoutHelpers(MeasuredFunction measured) => measured.CountsHelpers && !measured.IsOptimizedWhole
+            ? MethodPlan.Make(_function, measured.WithoutHelpers(), limits, MethodPlan.FirstShare)
+            : null;
     }
 }

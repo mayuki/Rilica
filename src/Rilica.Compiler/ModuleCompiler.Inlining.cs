@@ -69,12 +69,21 @@ internal sealed partial class ModuleCompiler
         }
     }
 
-    private void NoteHelperCall()
+    /// <summary>
+    /// By the token of a method that the JIT inlines whatever is decided here (<see cref="InliningFunction.Helpers"/>): how many locals it makes for
+    /// that, by an estimate (<see cref="MethodLimits.Locals"/>).
+    /// </summary>
+    public Dictionary<int, int> HelperTemporaries { get; } = [];
+
+    private int NoteHelperCall(int token, bool hasVectors = false)
     {
         if (_compiling is not null)
         {
             _compiling.Helpers++;
         }
+
+        HelperTemporaries[token] = hasVectors ? 4 : 2;
+        return token;
     }
 
     /// <summary>
