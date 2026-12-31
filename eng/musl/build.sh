@@ -45,6 +45,12 @@ mkdir -p "$root"
 root="$(cd "$root" && pwd)"
 sysroot="$root/aarch64"
 
+# (RILICA_MUSL_OUTPUT may name a directory with other things in it)
+if [ -e "$sysroot" ] && [ ! -f "$sysroot/sysroot.json" ] && [ ! -f "$sysroot/.unfinished" ]; then
+    echo "$sysroot is there and is no sysroot that this script has made: remove it, or name another directory" >&2
+    exit 1
+fi
+
 if [ -n "${LLVM_AR:-}" ]; then
     # (it is started from other directories below)
     case "$LLVM_AR" in
@@ -69,8 +75,9 @@ fi
 sources="$(cd "$here" && find . -type f ! -name '.*' | LC_ALL=C sort | xargs $digest | sed 's/ \*/  /' | $digest)"
 sources="${sources%% *}"
 
-work="$root/build"
-rm -rf "$work"
+work="$(mktemp -d "$root/build-XXXXXX")"
+trap 'rm -rf "$work"' EXIT
+trap 'exit 1' HUP INT TERM
 mkdir -p "$work/include/bits" "$work/internal" "$work/lib"
 
 library="musl $version"
@@ -141,13 +148,10 @@ done
 
 # The sysroot: the public headers (AArch64's of bits/ over the generic ones), the starts of a program and of a library
 # without main, musl's malloc for a program that would have the host's, and libc.a
-# (RILICA_MUSL_OUTPUT may name a directory with other things in it)
-if [ -e "$sysroot" ] && [ ! -f "$sysroot/sysroot.json" ]; then
-    echo "$sysroot is there and is no sysroot that this script has made: remove it, or name another directory" >&2
-    exit 1
-fi
+# (if this ends before the last file is there, the next run may replace what there is)
 rm -rf "$sysroot"
 mkdir -p "$sysroot/include" "$sysroot/lib"
+: > "$sysroot/.unfinished"
 cp -R "$musl/include/." "$sysroot/include/"
 rm "$sysroot/include/alltypes.h.in"
 mkdir -p "$sysroot/include/bits"
@@ -235,5 +239,5 @@ cat > "$sysroot/sysroot.json" << END
   "sources": "$sources"
 }
 END
-rm -rf "$work"
+rm "$sysroot/.unfinished"
 echo "The sysroot is in $sysroot"
