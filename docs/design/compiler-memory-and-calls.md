@@ -53,10 +53,13 @@ accesses therefore have the prefix `unaligned. 1`, with which the JIT emits `ldr
 x64, the prefix changes nothing. Floating-point accesses need it too: without it, optimized code has `ldr` and `str`,
 but tier-0 code has `ldapr` or `stlr`.
 
-The two instructions take no longer than the one: with the prefix on every volatile access, Lua ran in 1.00 of its
-previous time on an Apple M4, and Mbed TLS in 1.01. Checking the address at run time and choosing between the two was
-slower: LZO decompresses in 0.84 of that time. Atomic accesses, which must be aligned, and programs for Rulidot's host,
-where all volatile accesses are, keep `ldapr` and `stlr`.
+On an Apple M4, the two instructions take no longer than the one: with the prefix on every volatile access, Lua ran in
+1.00 of its previous time, and Mbed TLS in 1.01. Other Arm64 processors have not been measured. Checking the address at
+run time and choosing between the two was slower: LZO decompresses in 0.84 of that time. Atomic accesses, which must be
+aligned, and programs for Rulidot's host, where all volatile accesses are, keep `ldapr` and `stlr`.
+
+The JIT drops a volatile load whose value is not used if the method has just accessed memory through the same pointer
+(`*p = 5; *p;`). This matters only for memory that does something when it is read, such as the registers of a device.
 
 **Stores of values computed from the flags.** .NET 10's JIT for Arm64 pairs two stores to adjacent addresses into one
 `stp` by moving the computation of the second value ahead of the first store. If that computation reads the processor's
