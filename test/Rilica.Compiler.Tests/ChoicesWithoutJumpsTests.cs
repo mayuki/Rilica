@@ -368,7 +368,8 @@ public unsafe class ChoicesWithoutJumpsTests
 
     /// <summary>
     /// .NET 10's JIT leaves the other mask of an "and" where it knows that a comparison holds nowhere, for processors with AVX-512. (It has to know that as it
-    /// reads the code, which optimized IR rarely lets it.)
+    /// reads the code, which optimized IR rarely lets it.) So only a run on .NET 10 on such a processor would notice it: with .NET 11 installed that is
+    /// <c>dotnet exec --fx-version 10.0.x</c>, as these tests run on the newest that there is.
     /// </summary>
     [Theory]
     [InlineData("<4 x float>", "fcmp olt {0} %x, %y", "fcmp olt {0} %x, <float 0x7FF8000000000000, float 0x7FF8000000000000, float 0x7FF8000000000000, float 0x7FF8000000000000>")]
