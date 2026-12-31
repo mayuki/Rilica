@@ -792,6 +792,15 @@ depend on instruction contents, such as value liveness and block frequencies, st
   when only an offset into the chosen pointer is accessed, that offset is applied to the base and the masked delta
   added. Min and max stay branches (making them branchless with 65535 slowed LZ4's best compression by 1.7%), as do two
   loop-varying pointers (0.8% slower there).
+- **Digits without jumps.** A range decoder (LZMA's) goes one of two ways for each bit: `if (code < bound) { range = bound;
+  } else { range -= bound; code -= bound; }`, with the bit's probability and the symbol updated in both. Good compression
+  makes the way unpredictable: half of the cycles of `xz`'s `lzma_decode` on Apple M4 went into mispredictions. LLVM's
+  back ends compute both ways and use `csel` or `cmov` (`EarlyIfConversion`). In host-addressed mode, `DigitsWithoutJumps`
+  computes both and chooses every result by a mask, the sign of the 64-bit difference `code - bound`: `code - (bound &
+  ~mask)` for the number itself, one mask and one shift for LZMA's probability. It runs 21% more instructions there and
+  mispredicts a third as often. It applies in loops, to a comparison of up to 32 bits where one way subtracts the bound from
+  the compared number, at least one other value depends on the outcome, and both ways hold at most 14 simple integer
+  instructions.
 - **Loop-latch duplication.** LLVM loops share one latch (step and compare) targeted by every `continue`. Native
   compilers place the latch before the loop header so each iteration takes one jump (to the latch or back to the
   header). The JIT assumes 50/50 branch probability (`ThreeOptLayout`), placing the latch after one predecessor and
