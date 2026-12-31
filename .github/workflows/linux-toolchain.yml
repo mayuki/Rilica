@@ -23,6 +23,11 @@ env:
   DOTNET_NOLOGO: 'true'
   DOTNET_CLI_TELEMETRY_OPTOUT: 'true'
 
+# Named, bash has `-o pipefail`: a script that fails before a `| tee` fails the step
+defaults:
+  run:
+    shell: bash
+
 jobs:
   changes:
     name: Changes
