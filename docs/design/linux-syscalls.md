@@ -384,9 +384,10 @@ current thread, and `LinuxSyscallHost.Run` returning the exit code.
   standalone executables so child processes inherit it; elsewhere it is host-local (since the process umask affects all
   threads and .NET): the process umask applies until the program sets one, after which newly created files get the mask
   applied via a subsequent `chmod`. macOS has no way to read the process umask without setting it, so the host reads it
-  from the mode of a temporary file. Windows tracks only the read-only attribute via `chmod` (not at
-  creation time), and read-only files can still be renamed, replaced, and deleted here as on Linux. `access` delegates
-  to the OS (checking only the read-only attribute on Windows). Extended attributes are unsupported (`ENOTSUP`).
+  from the mode of a temporary file (which gives a wrong umask if `TMPDIR` is on a file system without modes, such as
+  exFAT). Windows tracks only the read-only attribute via `chmod` (not at creation time), and read-only files can
+  still be renamed, replaced, and deleted here as on Linux. `access` delegates to the OS (checking only the read-only
+  attribute on Windows). Extended attributes are unsupported (`ENOTSUP`).
 - **File metadata (`stat`).** On Linux, `stat` uses `statx` (substituting the program's user as owner), preserving real
   device and inode numbers so programs detect hard links and identical files, and `lstat` identifies symlinks.
   Apple-silicon macOS (`stat`) and Windows (`GetFileInformationByHandleEx`) behave the same. Elsewhere—and with glibc

@@ -32,7 +32,7 @@ internal static unsafe partial class HostKernel
         {
             if (OperatingSystem.IsWindows())
             {
-                return UsualCreationMask;
+                return 0x12;
             }
 
             const string Name = "Umask:";
@@ -42,15 +42,13 @@ internal static unsafe partial class HostKernel
                 return Convert.ToInt32(line[Name.Length..].Trim(), 8);
             }
 
-            return FindCreationMask();
+            return FindCreationMask() ?? AskForCreationMask();
         }
     }
 
-    private const int UsualCreationMask = 0x12;
-
-    /// <summary>The same by a new file, for a system that does not tell it.</summary>
+    /// <summary>The same by a new file, for a system that does not tell it, or null where the process may make no temporary ones.</summary>
     [UnsupportedOSPlatform("windows")]
-    internal static int FindCreationMask()
+    internal static int? FindCreationMask()
     {
         const UnixFileMode All = (UnixFileMode)0x1ff;
         try
@@ -67,8 +65,21 @@ internal static unsafe partial class HostKernel
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
-            // (the process may write no temporary files)
-            return UsualCreationMask;
+            return null;
+        }
+    }
+
+    private static readonly Lock s_creationMaskIsSet = new();
+
+    /// <summary>The same by the system's own way, for want of another one: a mask that is only guessed may give files to others that are to read none.</summary>
+    [UnsupportedOSPlatform("windows")]
+    internal static int AskForCreationMask()
+    {
+        lock (s_creationMaskIsSet)
+        {
+            int mask = umask(0x3f);
+            _ = umask(mask);
+            return mask;
         }
     }
 
