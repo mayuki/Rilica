@@ -224,7 +224,7 @@ public sealed partial class LinuxSyscallHost
     /// </summary>
     private void HearOfChildren()
     {
-        if (Volatile.Read(ref _hearing) is not { HasEnded: false } group)
+        if (Volatile.Read(ref _hearing) is not { IsOver: false } group)
         {
             return;
         }

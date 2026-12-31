@@ -32,6 +32,9 @@ internal sealed class GnuLdArguments
     public List<GnuLdInput> Inputs { get; } = [];
 
     public bool IsShared { get; private set; }
+
+    /// <summary>Whether an object is made of the inputs, and no program.</summary>
+    public bool IsRelocatable { get; private set; }
     public string? Namespace { get; private set; }
     public string? AssemblyName { get; private set; }
 
@@ -108,6 +111,7 @@ internal sealed class GnuLdArguments
             ? state
             : throw new ToolchainException("--pop-state without a --push-state before it"), "pop-state");
         Flag(static (arguments, _) => arguments.IsShared = true, "shared", "Bshareable");
+        Flag(static (arguments, _) => arguments.IsRelocatable = true, "r", "relocatable", "i");
         Flag(static (arguments, _) => arguments.Version = (true, arguments.Version.IsAll), "v", "V");
         Flag(static (arguments, _) => arguments.Version = (true, true), "version");
         Flag(static (arguments, _) => arguments.AsksForHelp = true, "help");
@@ -150,11 +154,12 @@ internal sealed class GnuLdArguments
             "start-group", "end-group", "(", ")", "gc-sections", "no-gc-sections", "s", "strip-all", "S", "strip-debug", "x", "discard-all",
             "X", "discard-locals", "enable-new-dtags", "disable-new-dtags", "Bsymbolic", "Bsymbolic-functions", "no-undefined",
             "undefined-version", "no-undefined-version", "allow-shlib-undefined", "no-allow-shlib-undefined", "E", "export-dynamic",
-            "no-export-dynamic", "fatal-warnings", "no-fatal-warnings", "warn-common", "relax", "no-relax", "M", "print-map", "cref");
+            "no-export-dynamic", "fatal-warnings", "no-fatal-warnings", "warn-common", "no-warnings", "w", "relax", "no-relax", "M", "print-map", "cref",
+            "print-gc-sections", "no-print-gc-sections", "stats", "t", "trace");
         Value(
             null,
-            "dynamic-linker", "hash-style", "plugin", "plugin-opt", "rpath", "rpath-link", "soname", "icf", "Map", "mllvm");
-        Optional(null, "build-id", "color-diagnostics", "threads");
+            "dynamic-linker", "hash-style", "plugin", "plugin-opt", "rpath", "rpath-link", "soname", "icf", "Map", "mllvm", "sort-section");
+        Optional(null, "build-id", "color-diagnostics", "threads", "sort-common", "verbose");
         Letter(null, "O", "h");
         Letter(
             static (_, value) =>
@@ -192,7 +197,6 @@ internal sealed class GnuLdArguments
         // ---- what would make another program ----
         const string layout = "the layout of a .NET assembly cannot be chosen", start = "a program starts with the start file of the C library";
         const string form = "the form of an input is told by its content", unresolved = "a symbol that nothing defines is an error";
-        Flag(Refuse("an object cannot be made of objects: put them into an archive (llvm-ar rcs)"), "r", "relocatable", "i");
         Letter(Refuse(layout), "T");
         Value(Refuse(layout), "script", "Ttext", "Tdata", "Tbss", "image-base");
         Value(Refuse(), "defsym", "wrap", "undefined", "require-defined", "dynamic-list", "export-dynamic-symbol", "retain-symbols-file");

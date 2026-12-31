@@ -14,21 +14,22 @@ switch (args)
         return LdCommand.Run(rest);
     case [GnuLdCommand.Name, .. var rest]:
         return GnuLdCommand.Run(rest);
-    case [CcCommand.Name, .. var rest]:
-        return CcCommand.Run(rest);
+    case [(CcCommand.Name or CcCommand.CxxName) and var compiler, .. var rest]:
+        return CcCommand.Run(compiler, rest);
+    case [StripCommand.Name, .. var rest]:
+        return StripCommand.Run(rest);
     case [EnvCommand.Name, .. var rest]:
         return EnvCommand.Run(rest);
     case [MakeCommand.Name, .. var rest]:
         return MakeCommand.Run(rest);
-    case ["c++", ..]:
-        Console.Error.WriteLine("rilica c++: error: C++ is not set up yet");
-        return 1;
 }
 
 var root = new RootCommand("Rilica: LLVM IR to CIL");
 
 // (those of above, for the list of the commands alone)
 root.Add(new Command(CcCommand.Name, "Compile and link C as a compiler of a build does: clang, for the C library that programs are linked with"));
+root.Add(new Command(CcCommand.CxxName, "The same for C++, of which the toolchain has the compiler and no standard library"));
+root.Add(new Command(StripCommand.Name, "Leave the files of this toolchain as they are, and run the system's strip for others"));
 root.Add(new Command(EnvCommand.Name, "Run a command, such as ./configure, with that compiler in CC and PATH, or print the variables for a shell: rilica env [--shims] [--] [COMMAND...]"));
 root.Add(new Command(MakeCommand.Name, "Run make with that compiler, whatever the Makefile says that CC is"));
 root.Add(new Command(GnuLdCommand.Name, "Link as the linker that clang starts for Linux on AArch64"));
@@ -73,9 +74,9 @@ var references = new Option<string[]>("--reference") { Description = "An assembl
 var staticLink = new Option<bool>("--static-link") { Description = "Put what the program uses of Rilica.Runtime and of the assemblies of --reference into its own assembly, which then needs no other file: only the types and methods that are used, and as internal ones, so that the assembly shows the program's exports alone. Rilica.Runtime.dll is taken from beside the assemblies of --reference where it is none of them" };
 var publicTypes = new Option<string[]>("--public-type") { Description = "With --static-link: a type (NAMESPACE.TYPE) of the assemblies that are put into the program's that stays public, with the types that its public members name (Rilica.LinuxSyscalls.LinuxSyscallHost, to give the program's host another standard output or root directory)" };
 var start = new Option<string?>("--start") { Description = "TYPE,ASSEMBLY: the type whose method Start starts the program before the first of its exports runs, for a library with a C library (Rilica.LinuxSyscalls.LibraryStart,Rilica.LinuxSyscalls): whoever uses the assembly only calls its exports. Its _initialize (crt1-reactor.o) is what the type is given to call. With --address-model host" };
-var executable = new Option<bool>("--executable") { Description = "Make a program that starts by itself of one with main that is linked with its C library and the library's start (crt1.o of musl, crt1-command.o of wasi-libc): `dotnet NAME.dll` runs it as the process that it is then in, with the arguments, the environment, the standard streams and the files of this process (of WASI: the current directory as /). NAME.dll has all that it needs in itself, as with --static-link, and NAME.runtimeconfig.json is written beside it. The imports of the C library are bound to Rilica's host for it, whose assembly is taken from beside this tool unless --reference names it" };
+var executable = new Option<bool>("--executable") { Description = "Make a program that starts by itself of one with main that is linked with its C library and the library's start (crt1.o of musl, crt1-command.o of wasi-libc): `dotnet NAME.dll` runs it as the process that it is then in, with the arguments, the environment, the standard streams and the files of this process (of WASI: the current directory as /). NAME.dll has all that it needs in itself, as with --static-link, and NAME.runtimeconfig.json is written beside it. The imports of the C library are bound to Rilica's host for it, whose assembly is taken from beside this tool unless --reference names it. With --hosted, an application can run it as well" };
 var main = new Option<string?>("--main") { Description = "TYPE,ASSEMBLY: as --executable, and the type whose method Run runs the program instead of Rilica.LinuxSyscalls.ProgramStart or Rilica.Wasi.ProgramStart, to give it another root directory or other streams. Its parameters are those of theirs, which it can call (the assembly is one of --reference)" };
-var hosted = new Option<string?>("--hosted") { Description = "NAMESPACE.CLASS: make of a program with main, linked with musl and the library's start (crt1.o), a class by which an application of .NET runs it inside of its own process, as often as it likes and several times at once: `await CLASS.RunAsync(arguments)` returns its exit code, and CLASS.Start gives what there is to do with it while it runs. Its standard streams, environment and directory are those of the process unless Rilica.LinuxSyscalls.ProgramOptions says otherwise. The assembly refers to Rilica.LinuxSyscalls, which the application refers to as well, and has all else that it needs in itself. Only for Linux on AArch64, with addresses of the host; a wrong access of the program's can end the application" };
+var hosted = new Option<string?>("--hosted") { Description = "NAMESPACE.CLASS: make of a program with main, linked with musl and the library's start (crt1.o), a class by which an application of .NET runs it inside of its own process, as often as it likes and several times at once: `await CLASS.RunAsync(arguments)` returns its exit code, and CLASS.Start gives what there is to do with it while it runs. Its standard streams, environment and directory are those of the process unless Rilica.LinuxSyscalls.ProgramOptions says otherwise. The assembly refers to Rilica.LinuxSyscalls, which the application refers to as well, and has all else that it needs in itself. With --executable, `dotnet NAME.dll` runs the same assembly too, which then has Rilica.LinuxSyscalls compressed in it for that. Only for Linux on AArch64, with addresses of the host; a wrong access of the program's can end the application" };
 var widestVector = new Option<int>("--widest-vector") { DefaultValueFactory = static _ => 256, Description = "The bits of the widest vector of the runtime that a vector of the program becomes, 128, 256 or 512; one that has more becomes several. 128 for Native AOT and Arm64, whose vectors have no more (default: 256)" };
 var callbackSlots = new Option<int?>("--callback-slots") { Description = "How many functions of .NET the program can be given at a time to call through a pointer (Callbacks.Create of the assembly; default: 256 with --address-model host, and otherwise none)" };
 var assemblyName = new Option<string?>("--assembly-name") { Description = "The name of the assembly (default: the output file's name)" };
@@ -345,7 +346,7 @@ compile.SetAction(result =>
 
         // (what else does not go with it, the compiler says)
         string? contradiction =
-            program is not null ? "--executable or --main, which make a program that is a process by itself" :
+            result.GetValue(main) is not null ? "--main: Rilica.LinuxSyscalls runs the program as a process too (--executable), as it does for the application" :
             model == AddressModel.Isolated ? "--address-model isolated: the program's pointers are addresses of the process" :
             result.GetValue(stateMode) == "static" ? "--state static: each run has a state of its own" :
             result.GetValue(staticLink) ? "--static-link: Rilica.LinuxSyscalls is what programs and their application share, and all else is in the assembly already" :

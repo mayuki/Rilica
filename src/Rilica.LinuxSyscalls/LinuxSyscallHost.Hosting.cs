@@ -114,6 +114,17 @@ public sealed unsafe partial class LinuxSyscallHost
         }
     }
 
+    /// <summary>
+    /// The state of a program that is all of the process (<see cref="IsTheProcess"/>), for its first thread to run. Nothing gives it
+    /// back: threads that compute use it until the process ends.
+    /// </summary>
+    internal ProgramInstance CreateInstance(delegate*<ProgramInstance> create)
+    {
+        _instance = create();
+        _instance.Host = this;
+        return _instance;
+    }
+
     private void RunHosted(delegate*<ProgramInstance> create)
     {
         HostedProgram? next = null;
@@ -128,13 +139,16 @@ public sealed unsafe partial class LinuxSyscallHost
                     create = next.Create;
                 }
 
-                _instance = create();
-                _instance.Host = this;
-                _end = (Run(_instance.Run), null);
+                var instance = CreateInstance(create);
+                instance.Blocks = new ProgramBlocks();
+                _end = (Run(instance.Run), null);
             }
             catch (Exception exception)
             {
                 _end = (0, exception);
+
+                // (one that could not even begin has the timer yet of the program whose place it has taken)
+                program.End(0);
             }
 
             next = program.Successor?.Program;
@@ -190,15 +204,33 @@ public sealed unsafe partial class LinuxSyscallHost
         Thread.CurrentThread.Name = name;
     }
 
+    /// <summary>Gives the first thread of a program the signals that had come to the one that asked for it (<c>execve</c>).</summary>
+    private void TakeSignalsOver(ProgramThread first)
+    {
+        lock (_signalLock)
+        {
+            _signals -= first.Signals.Pending.TakeFrom(first.Group.PendingOfFirst);
+        }
+
+        // (also where there are none: what tells of signals is not to keep the program that has ended)
+        TellSignalQueues();
+    }
+
+    /// <summary>The name of the program that has taken the place of the first one last, or null where none has.</summary>
+    internal string? NameOfLatest => _hosted?.Program?.Name;
+
     /// <summary>Gives back what the program had, and tells of its end: the last of its threads has ended.</summary>
     private void EndHosted()
     {
-        _instance?.GiveBack();
+        if (IsHosted)
+        {
+            _instance?.GiveBack();
 
-        // (it knows the program that has started this one, and that one the one before: they are not to stay for each other)
-        var whenGone = _whenGone;
-        _whenGone = null;
-        whenGone?.Invoke(_end.ExitCode, _end.Error);
+            // (it knows the program that has started this one, and that one the one before: they are not to stay for each other)
+            var whenGone = _whenGone;
+            _whenGone = null;
+            whenGone?.Invoke(_end.ExitCode, _end.Error);
+        }
     }
 
     /// <summary>Sends the program a signal from outside, or ends it.</summary>

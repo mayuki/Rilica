@@ -10,8 +10,8 @@ namespace Rilica.Cli;
 internal sealed record InputMember(string Name, ReadOnlyMemory<byte> Data);
 
 /// <summary>
-/// An input of a link: one object, or the members of an archive, of which a link takes all (<see cref="WholeArchive"/>)
-/// or those it needs.
+/// An input of a link: one object (which has several members if it was made of others, <see cref="JoinedObjects"/>), or the
+/// members of an archive, of which a link takes all (<see cref="WholeArchive"/>) or those it needs.
 /// </summary>
 internal sealed record InputSource(string Path, bool IsArchive, bool WholeArchive, List<InputMember> Members)
 {
@@ -23,9 +23,20 @@ internal sealed record InputSource(string Path, bool IsArchive, bool WholeArchiv
     public static InputSource Read(string path, bool wholeArchive)
     {
         byte[] data = File.ReadAllBytes(path);
+        if (JoinedObjects.IsOne(data))
+        {
+            return new InputSource(path, IsArchive: false, WholeArchive: true, JoinedObjects.Read(data, path));
+        }
+
         if (Archive.IsArchive(data))
         {
             var members = Archive.Read(data, path).Select(member => new InputMember($"{path}({member.Name})", member.Data)).ToList();
+            if (members.Find(static member => JoinedObjects.IsOne(member.Data.Span)) is { } joined)
+            {
+                // (a link would take each of its objects by itself, and leave those out that nothing refers to)
+                throw new LinkException($"{joined.Name} is an object that `rilica ld.lld -r` made of others, which cannot be in an archive: give it to the link by itself, or put the objects it was made of into the archive");
+            }
+
             return new InputSource(path, IsArchive: true, wholeArchive, members)
             {
                 ArchiveData = data.AsSpan().StartsWith("!<arch>\n"u8) ? data : default,

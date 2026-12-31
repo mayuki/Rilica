@@ -201,7 +201,7 @@ public sealed class RunningProgram : IAsyncDisposable
         }
         else
         {
-            _completion.SetException(new ProgramFailedException(Name, error));
+            _completion.SetException(new ProgramFailedException(_host.NameOfLatest ?? Name, error));
         }
 
         // (who waits for it to listen waits no longer)
@@ -218,6 +218,6 @@ public sealed class ProgramFailedException : Exception
     internal ProgramFailedException(string name, Exception error)
         : base($"The program {name} failed: {error.Message}", error) => ProgramName = name;
 
-    /// <summary>The program's name.</summary>
+    /// <summary>The program's name, which is another one than that of the program that was started where it has taken its place (<c>execve</c>).</summary>
     public string ProgramName { get; }
 }

@@ -41,6 +41,29 @@ internal static class FileSystem
         return target == own ? own : DirectoryWithoutLinks(target); // (which can be by way of other links)
     }
 
+    /// <summary>
+    /// Copies a file with its mode in the place of another, which stays as it is if that fails. The other can be the same file by
+    /// way of a link.
+    /// </summary>
+    public static void Replace(string from, string to)
+    {
+        string temporary = $"{to}.{Guid.NewGuid():n}";
+        try
+        {
+            File.Copy(from, temporary);
+            File.Move(temporary, to, overwrite: true);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            if (File.Exists(temporary))
+            {
+                File.Delete(temporary);
+            }
+
+            throw new ToolchainException($"cannot write {to}: {e.Message}");
+        }
+    }
+
     /// <summary>Writes a script, as a file that may be run by whom the user lets run new programs.</summary>
     public static void WriteScript(string path, string text)
     {

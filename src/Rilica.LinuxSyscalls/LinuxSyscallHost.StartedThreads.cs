@@ -128,6 +128,9 @@ public sealed unsafe partial class LinuxSyscallHost
         /// <summary>The signals that have come to the program, for any of its threads.</summary>
         public PendingSignals Pending { get; } = new();
 
+        /// <summary>Those that its first thread has from the beginning: they had come to the thread that asked for the program (<c>execve</c>).</summary>
+        public PendingSignals PendingOfFirst { get; } = new();
+
         /// <summary>
         /// Which threads those of them are for that the others leave to them (<see cref="LeaveTo"/>). What is said here of a
         /// signal that was taken means nothing. With the lock of the signals.
@@ -465,7 +468,7 @@ public sealed unsafe partial class LinuxSyscallHost
 
         /// <summary>
         /// Ends the program as <see cref="End"/> does, if it has not ended, but not its process: that goes on with another program, which has
-        /// the signals that nobody has taken, and the timer.
+        /// the signals that nobody has taken, the timer, and the news of the processes that were started.
         /// </summary>
         /// <param name="asking">What the thread has that asks for this, whose own signals the other program's first thread has.</param>
         public bool EndFor(ThreadGroup successor, ThreadSignals asking)
@@ -484,8 +487,9 @@ public sealed unsafe partial class LinuxSyscallHost
                     Monitor.PulseAll(_threads);
                 }
 
-                Host._signals -= successor.Pending.TakeFrom(Pending) + successor.Pending.TakeFrom(asking.Pending);
+                Host._signals -= successor.Pending.TakeFrom(Pending) + successor.PendingOfFirst.TakeFrom(asking.Pending);
                 Host._hosted = successor;
+                _ = Interlocked.CompareExchange(ref Host._hearing, successor, this);
             }
 
             var (left, interval) = EndThreads();

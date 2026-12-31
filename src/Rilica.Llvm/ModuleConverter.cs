@@ -309,6 +309,12 @@ internal sealed class ModuleConverter
             }
         }
 
+        if (ModuleLoader.MarkOfSection(section) is { } mark)
+        {
+            attributes.Add(mark);
+            section = "";
+        }
+
         var function = new Function
         {
             Type = ConvertType(f.TypeOf),

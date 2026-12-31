@@ -155,7 +155,7 @@ public sealed class GnuLdInputsTests : IDisposable
     {
         string At(string name) => _commandLine.At(name);
         File.Copy(typeof(Sysroot).Assembly.Location, At("libz.so"));
-        File.WriteAllText(At("app"), Launcher.TextFor("app", "0 0"));
+        File.WriteAllText(At("app"), Launcher.TextFor("app", "0 0", []));
         Make("libc.so", "/* GNU ld script */\nGROUP ( /lib/libc.so.6 )");
         File.WriteAllBytes(At("picture.o"), [0x89, .. "PNG\r\n"u8, 0, 0]);
         File.WriteAllBytes(At("wasm.o"), [0, .. "asm"u8, 1, 0, 0, 0]);
@@ -197,6 +197,10 @@ public sealed class GnuLdInputsTests : IDisposable
         Assert.Equal(["libboth.a"], NamesOf(_commandLine.At(archive)));
         Assert.Equal(error.Replace("x64.o", "libboth.a(x64.o)"), ErrorOf("--whole-archive", _commandLine.At(archive)));
         Assert.EndsWith(": this linker is for aarch64-unknown-linux-musl", error);
+        archive = _commandLine.Archive("libother.a", "x64.o");
+        Assert.Equal(
+            $"{_commandLine.At(archive)} has no object for aarch64-unknown-linux-musl: {error.Replace("x64.o", "libother.a(x64.o)")}",
+            ErrorOf(_commandLine.At(archive)));
         Assert.EndsWith(", which cannot be linked: give the library as an archive (libNAME.a)", ErrorOf(_commandLine.At("libx.so.1")));
     }
 }

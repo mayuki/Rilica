@@ -13,7 +13,7 @@ public sealed partial class LinuxSyscallHost
 {
     /// <summary>What is read from such a descriptor, which all that are of the same have in common (<c>dup</c>).</summary>
     /// <param name="counter">A descriptor of the counter that is none of the program's.</param>
-    /// <param name="group">The threads whose signals they are.</param>
+    /// <param name="group">The threads whose signals they are, until another program takes their place.</param>
     /// <param name="signals">Those that it is for.</param>
     private sealed class SignalQueue(LinuxSyscallHost host, HostDescriptor counter, ThreadGroup group, ulong signals)
     {
@@ -61,7 +61,7 @@ public sealed partial class LinuxSyscallHost
                 bool hasSome;
                 lock (host._signalLock)
                 {
-                    hasSome = group.Latest.HasCome(Signals);
+                    hasSome = (group = group.Latest).HasCome(Signals);
                 }
 
                 ulong value = 1;
