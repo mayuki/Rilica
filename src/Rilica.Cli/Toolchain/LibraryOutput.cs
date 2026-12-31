@@ -49,7 +49,7 @@ internal sealed class LibraryOutput : LinkOutput
     /// <summary>The name of a file without <c>.so</c> and the version after it, or without <c>.dll</c>.</summary>
     internal static string NameOf(string file)
     {
-        if (Path.GetExtension(file) is ".dll" or ".exe")
+        if (Path.GetExtension(file) == ".dll")
         {
             return Path.GetFileNameWithoutExtension(file);
         }

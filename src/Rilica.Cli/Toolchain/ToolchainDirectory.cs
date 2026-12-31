@@ -32,7 +32,8 @@ internal sealed record ToolchainDirectory(string Path, string Clang, string Sysr
     /// <summary>The variable that names the directory of what this tool keeps for a user.</summary>
     public const string Variable = "RILICA_HOME";
 
-    private const string DescriptionFile = "toolchain.json", LinkerFile = "libexec/ld.lld";
+    private const string DescriptionFile = "toolchain.json", LinkerFile = "libexec/ld.lld", MissingCxxHeaders = "libexec/no-c++";
+    private const string CMakeToolchain = "share/cmake/rilica.cmake", MesonCrossFile = "share/meson/cross/rilica";
 
     /// <summary>What the linker of the directory is called by a build that calls it itself.</summary>
     private const string LinkerTool = $"bin/{Toolchain.Sysroot.Target}-ld";
@@ -41,10 +42,19 @@ internal sealed record ToolchainDirectory(string Path, string Clang, string Sysr
     public string Tools => System.IO.Path.Combine(Path, "bin");
 
     /// <summary>The name of the compiler in it.</summary>
-    public const string CompilerName = $"{Toolchain.Sysroot.Target}-clang";
+    public const string CompilerName = $"{Toolchain.Sysroot.Target}-clang", CxxCompilerName = $"{Toolchain.Sysroot.Target}-clang++";
+
+    /// <summary>The name of the strip in it, which knows that an assembly has nothing to strip.</summary>
+    public const string StripName = $"{Toolchain.Sysroot.Target}-strip";
 
     /// <summary>The directory of what takes the place of the host's tools, for a build that names its compiler itself.</summary>
     public string Shims => System.IO.Path.Combine(Path, "shims");
+
+    /// <summary>What CMake reads to know the target (<c>CMAKE_TOOLCHAIN_FILE</c>).</summary>
+    public string CMakeFile => System.IO.Path.Combine(Path, CMakeToolchain);
+
+    /// <summary>A directory of data as <c>XDG_DATA_DIRS</c> has them, where Meson finds the target by the name <c>rilica</c>.</summary>
+    public string Data => System.IO.Path.Combine(Path, "share");
 
     /// <summary>The linker as clang is told it, by whose name clang knows how to call it.</summary>
     public string Linker => System.IO.Path.Combine(Path, LinkerFile);
@@ -52,6 +62,10 @@ internal sealed record ToolchainDirectory(string Path, string Clang, string Sysr
     /// <summary>The linker for a build, for the path of the one that clang is told.</summary>
     public static string LinkerToolOf(string linker) =>
         System.IO.Path.Combine(System.IO.Path.GetDirectoryName(System.IO.Path.GetDirectoryName(linker)) ?? "", LinkerTool);
+
+    /// <summary>Headers with the names of those of C++, which say that they are not there, for the path of the linker that clang is told.</summary>
+    public static string MissingCxxHeadersOf(string linker) =>
+        System.IO.Path.Combine(System.IO.Path.GetDirectoryName(linker) ?? "", System.IO.Path.GetFileName(MissingCxxHeaders));
 
     /// <summary>How this tool is started: by its own file, or by <c>dotnet</c> with its assembly.</summary>
     public static string[] Command { get; } =
@@ -121,7 +135,7 @@ internal sealed record ToolchainDirectory(string Path, string Clang, string Sysr
         string[] parts =
         [
             VersionOfTool,
-            .. ScriptsOf("", command, clang, sysroot.Directory).SelectMany(static script => (string[])[script.Name, script.Text]),
+            .. ScriptsOf("", command, clang, sysroot.Directory).Concat(FilesOf("", sysroot.Directory)).SelectMany(static file => (string[])[file.Name, file.Text]),
             program.FullName, program.Length.ToString(CultureInfo.InvariantCulture), program.LastWriteTimeUtc.Ticks.ToString(CultureInfo.InvariantCulture),
             FileSystem.RealPathOf(sysroot.Directory), File.Exists(description) ? File.ReadAllText(description) : "",
         ];
@@ -134,16 +148,22 @@ internal sealed record ToolchainDirectory(string Path, string Clang, string Sysr
     /// <summary>The scripts of a directory, which do nothing but call this tool with what was found.</summary>
     private static IEnumerable<(string Name, string Text)> ScriptsOf(string directory, string[] command, string clang, string sysroot)
     {
-        string compiler = Script(
-            $"cc {CcCommand.ClangOption}{Quote(clang)} {CcCommand.SysrootOption}{Quote(sysroot)} {CcCommand.LinkerOption}{Quote(System.IO.Path.Combine(directory, LinkerFile))}");
+        string options = $"{CcCommand.ClangOption}{Quote(clang)} {CcCommand.SysrootOption}{Quote(sysroot)} {CcCommand.LinkerOption}{Quote(System.IO.Path.Combine(directory, LinkerFile))}";
+        string compiler = Script($"{CcCommand.Name} {options}"), cxxCompiler = Script($"{CcCommand.CxxName} {options}");
         return
         [
             ($"bin/{CompilerName}", compiler),
             ($"bin/{Toolchain.Sysroot.Target}-cc", compiler),
+            ($"bin/{CxxCompilerName}", cxxCompiler),
+            ($"bin/{Toolchain.Sysroot.Target}-c++", cxxCompiler),
+            ($"bin/{StripName}", Script(StripCommand.Name)),
             (LinkerTool, Script($"{GnuLdCommand.Name} --sysroot={Quote(sysroot)}")),
             (LinkerFile, Script(GnuLdCommand.Name)),
             ("shims/gcc", compiler),
             ("shims/cc", compiler),
+            ("shims/g++", cxxCompiler),
+            ("shims/c++", cxxCompiler),
+            ("shims/strip", Script(StripCommand.Name)),
             ("shims/uname", MachineName),
         ];
 
@@ -161,6 +181,85 @@ internal sealed record ToolchainDirectory(string Path, string Clang, string Sysr
 
         static string Quote(string text) => $"'{text.Replace("'", @"'\''", StringComparison.Ordinal)}'";
     }
+
+    /// <summary>The files that are read, and not run.</summary>
+    private static IEnumerable<(string Name, string Text)> FilesOf(string directory, string sysroot)
+    {
+        string tools = System.IO.Path.Combine(directory, "bin");
+        return [(CMakeToolchain, CMakeToolchainFor(tools, sysroot)), (MesonCrossFile, MesonCrossFileFor(tools, sysroot)), .. HeadersThatAreMissing];
+    }
+
+    /// <summary>
+    /// Without it, CMake takes the processor of this machine for the target's, and finds the headers and the libraries of this
+    /// machine. The programs do run here, by their scripts, which CMake only believes of a target of another processor if
+    /// something is said to run them.
+    /// </summary>
+    private static string CMakeToolchainFor(string tools, string sysroot) =>
+        $"""
+        # Made by rilica: its C toolchain for CMake
+        set(CMAKE_SYSTEM_NAME Linux)
+        set(CMAKE_SYSTEM_PROCESSOR aarch64)
+        if(NOT DEFINED CMAKE_C_COMPILER)
+          set(CMAKE_C_COMPILER [==[{System.IO.Path.Combine(tools, CompilerName)}]==])
+        endif()
+        if(NOT DEFINED CMAKE_CXX_COMPILER)
+          set(CMAKE_CXX_COMPILER [==[{System.IO.Path.Combine(tools, CxxCompilerName)}]==])
+        endif()
+        set(CMAKE_STRIP [==[{System.IO.Path.Combine(tools, StripName)}]==])
+        set(CMAKE_CROSSCOMPILING_EMULATOR /usr/bin/env)
+        list(APPEND CMAKE_SYSTEM_PREFIX_PATH [==[{sysroot}]==])
+        list(APPEND CMAKE_SYSTEM_IGNORE_PREFIX_PATH / /usr /usr/local)
+
+        """;
+
+    /// <remarks>Meson takes no compiler of the environment for a target of its own, and finds the archiver itself.</remarks>
+    private static string MesonCrossFileFor(string tools, string sysroot)
+    {
+        return $"""
+            # Made by rilica: its C toolchain for Meson (meson setup --cross-file rilica)
+            [binaries]
+            c = {Text(System.IO.Path.Combine(tools, CompilerName))}
+            cpp = {Text(System.IO.Path.Combine(tools, CxxCompilerName))}
+            strip = {Text(System.IO.Path.Combine(tools, StripName))}
+            pkg-config = 'pkg-config'
+
+            [properties]
+            needs_exe_wrapper = false
+            pkg_config_libdir = {Text(System.IO.Path.Combine(sysroot, "lib", "pkgconfig"))}
+
+            [host_machine]
+            system = 'linux'
+            cpu_family = 'aarch64'
+            cpu = 'aarch64'
+            endian = 'little'
+
+            """;
+
+        static string Text(string value) => $"'{value.Replace(@"\", @"\\", StringComparison.Ordinal).Replace("'", @"\'", StringComparison.Ordinal)}'";
+    }
+
+    /// <summary>
+    /// A header for each of C++'s own (those that it has of C are there). Where it is included, clang stops, and prints what
+    /// it says. <c>version</c> is none: a header is asked whether it is there before a file is included for what it tells.
+    /// </summary>
+    private static IEnumerable<(string Name, string Text)> HeadersThatAreMissing =>
+        """
+        algorithm any array atomic barrier bit bitset cassert ccomplex cctype cerrno cfenv cfloat charconv chrono cinttypes ciso646 climits clocale cmath
+        codecvt compare complex concepts condition_variable coroutine csetjmp csignal cstdalign cstdarg cstdbool cstddef cstdint cstdio cstdlib cstring
+        ctgmath ctime cuchar cwchar cwctype deque exception execution expected filesystem flat_map flat_set format forward_list fstream functional future
+        generator initializer_list iomanip ios iosfwd iostream istream iterator latch limits list locale map mdspan memory memory_resource mutex new
+        numbers numeric optional ostream print queue random ranges ratio regex scoped_allocator semaphore set shared_mutex source_location span
+        spanstream sstream stack stacktrace stdexcept stdfloat stop_token streambuf string string_view strstream syncstream system_error thread tuple
+        type_traits typeindex typeinfo unordered_map unordered_set utility valarray variant vector
+        """.Split((char[])[' ', '\r', '\n'], StringSplitOptions.RemoveEmptyEntries).Select(static name => ($"{MissingCxxHeaders}/{name}", MissingCxxHeader));
+
+    /// <summary>(An error alone does not stop clang, which would go on with all that the program has of the header.)</summary>
+    private const string MissingCxxHeader =
+        """
+        #error "rilica: this toolchain is for C and has no standard library of C++. To compile C++ for this machine instead, name its compiler: CXX=/usr/bin/g++"
+        #include <the standard library of C++>
+
+        """;
 
     /// <summary>
     /// The system's <c>uname</c> with the target's processor. Makefiles choose sources and options by it: assembly for x64
@@ -185,6 +284,13 @@ internal sealed record ToolchainDirectory(string Path, string Clang, string Sysr
                 string file = System.IO.Path.Combine(temporary, name);
                 Directory.CreateDirectory(System.IO.Path.GetDirectoryName(file)!);
                 FileSystem.WriteScript(file, text);
+            }
+
+            foreach (var (name, text) in FilesOf(Path, Sysroot))
+            {
+                string file = System.IO.Path.Combine(temporary, name);
+                Directory.CreateDirectory(System.IO.Path.GetDirectoryName(file)!);
+                File.WriteAllText(file, text);
             }
 
             AddTools(System.IO.Path.Combine(temporary, "bin"), version, searchPath);

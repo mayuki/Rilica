@@ -32,7 +32,7 @@ internal static class NamedInput
             throw new ToolchainException($"cannot open {path}: {e.Message}");
         }
 
-        if (!source.IsArchive && ProblemOf(source.Members[0].Data) is { } problem)
+        if (source is { IsArchive: false, Members: [var single] } && ProblemOf(single.Data) is { } problem)
         {
             throw new ToolchainException($"{path}{problem}");
         }
@@ -41,6 +41,13 @@ internal static class NamedInput
         if (wholeArchive && source.IsArchive && source.Members.Find(static member => ElfObject.Identify(member.Data.Span) is { IsAArch64Object: false }) is { } other)
         {
             throw new ToolchainException($"{other.Name}{ProblemOf(other.Data)}");
+        }
+
+        // (the link leaves them out one by one, and what the program lacks without them would be told as undefined symbols)
+        if (source.IsArchive && source.Members.Count > 0 &&
+            source.Members.TrueForAll(static member => ElfObject.Identify(member.Data.Span) is { IsAArch64Object: false }))
+        {
+            throw new ToolchainException($"{path} has no object for {Sysroot.Target}: {source.Members[0].Name}{ProblemOf(source.Members[0].Data)}");
         }
 
         return source;

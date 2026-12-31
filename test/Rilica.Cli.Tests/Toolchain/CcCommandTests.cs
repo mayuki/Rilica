@@ -89,7 +89,68 @@ public sealed class CcCommandTests : IDisposable
 
         var result = _commandLine.Run(compiler, [], "--target=x86_64-linux-gnu", "-c", "hello.c");
         Assert.Equal((1, "rilica cc: error: this compiler is for aarch64-unknown-linux-musl, not x86_64-linux-gnu\n"), (result.ExitCode, result.Error));
-        Assert.Equal((1, "rilica c++: error: C++ is not set up yet\n"), (_commandLine.Rilica("c++", "x.cc") is var other ? other.ExitCode : 0, other.Error));
+    }
+
+    /// <summary>The sysroot of the tests as it is without what <c>eng/libcxx/build.sh</c> adds.</summary>
+    private string SysrootWithoutCxx()
+    {
+        foreach (string directory in (string[])["lib", "include"])
+        {
+            Directory.CreateDirectory(At($"sysroot/{directory}"));
+            foreach (string path in Directory.GetFileSystemEntries(Path.Combine(MuslSysroot.Path!, directory)).Where(static path => !Path.GetFileName(path).Contains("c++", StringComparison.Ordinal)))
+            {
+                File.CreateSymbolicLink(At($"sysroot/{directory}/{Path.GetFileName(path)}"), path);
+            }
+        }
+
+        File.CreateSymbolicLink(At("sysroot/sysroot.json"), Path.Combine(MuslSysroot.Path!, "sysroot.json"));
+        return At("sysroot");
+    }
+
+    /// <summary>A project in C may ask for a compiler of C++ too (it is CMake's default), and has to be built then.</summary>
+    [Fact]
+    public void CompilesCxxWithoutItsLibrary()
+    {
+        string sysroot = SysrootWithoutCxx();
+        CommandLine.Result Compile(params string[] arguments) => _commandLine.RilicaWith([("RILICA_MUSL_SYSROOT", sysroot)], ["c++", .. arguments]);
+        File.WriteAllText(At("add.cc"), "#include <stdio.h>\ntemplate <class T> T add(T a, T b) { return a + b; }\nint main() { printf(\"%d\\n\", add(40, 2)); }\n");
+        Assert.Equal(("", ""), (Compile("-Wall", "-Werror", "add.cc", "-o", "add").Succeeded() is var result ? result.Output : "", result.Error));
+        Assert.Equal("42\n", _commandLine.Run(At("add"), []).Succeeded().Output);
+
+        File.WriteAllText(At("words.cc"), "#include <string>\nstd::string word() { return \"word\"; }\n");
+        result = Compile("-c", "words.cc");
+        Assert.Equal(1, result.ExitCode);
+        Assert.Contains("words.cc:1:", result.Error);
+        Assert.Contains("this toolchain is for C and has no standard library of C++", result.Error);
+        Assert.DoesNotContain("words.cc:2:", result.Error);
+    }
+
+    [Fact]
+    public void CompilesCxxWithItsLibrary()
+    {
+        Assert.SkipUnless(File.Exists(Path.Combine(MuslSysroot.Path!, "lib", "libc++.a")), "The sysroot has no library of C++: eng/libcxx/build.sh builds it.");
+        File.WriteAllText(At("words.cc"), """
+            #include <iostream>
+            #include <stdexcept>
+            #include <string>
+            int main(int argc, char **argv)
+            {
+                try { throw std::runtime_error(std::string("thrown ") + argv[1]); }
+                catch (const std::exception &e) { std::cout << e.what() << std::endl; }
+            }
+            """);
+        Assert.Equal("", _commandLine.Rilica("c++", "-Wall", "-Werror", "words.cc", "-o", "words").Succeeded().Error);
+        Assert.Equal("thrown and caught\n", _commandLine.Run(At("words"), [], "and caught").Succeeded().Output);
+    }
+
+    [Fact]
+    public void SaysThatALinkLacksTheLibraryOfCxx()
+    {
+        File.WriteAllText(At("new.cc"), "int main(int argc, char **) { return *new int(argc) - 1; }\n");
+        var result = _commandLine.RilicaWith([("RILICA_MUSL_SYSROOT", SysrootWithoutCxx())], "c++", "-O0", "new.cc", "-o", "new");
+        Assert.Equal(1, result.ExitCode);
+        Assert.Contains("  _Znwm", result.Error);
+        Assert.Contains("\nnote: this toolchain is for C, and its sysroot has no standard library of C++\n", result.Error);
     }
 
     [Fact]

@@ -82,6 +82,62 @@ public sealed class GnuLdCommandTests : IDisposable
     }
 
     [Fact]
+    public void JoinsObjectsIntoOneWhoseObjectsAreAllLinked()
+    {
+        _commandLine.Compile("main.o", "#include <stdio.h>\nint order = 1; int add(int a, int b); int main(void) { printf(\"%d %d\\n\", order, add(40, 2)); }");
+        _commandLine.Compile("before.o", "extern int order; __attribute__((constructor)) static void before(void) { order = 2; }");
+        File.WriteAllText(At("add.S"), ".globl add\n.type add, %function\nadd: add w0, w0, w1\n ret\n");
+        _commandLine.Run(Clang.Path!, [], $"--target={Clang.TripleAArch64}", "-c", "add.S", "-o", "add.o").Succeeded();
+        _commandLine.Archive("libadd.a", "add.o");
+
+        // (one of one, and an archive)
+        Links("--sysroot=<sysroot> -EL -m aarch64linux -r -o <dir>/first.o <dir>/before.o");
+        Links("--sysroot=<sysroot> -EL -m aarch64linux -r -o <dir>/joined.o <dir>/first.o --whole-archive <dir>/libadd.a --no-whole-archive");
+        Links(Begin + " -o <dir>/app Scrt1.o <dir>/main.o <dir>/joined.o -lc");
+        Assert.Equal("2 42\n", Run("app.dll").Succeeded().Output);
+        Links(Begin + " --rilica-lto -o <dir>/app Scrt1.o <dir>/main.o <dir>/joined.o -lc");
+        Assert.Equal("2 42\n", Run("app.dll").Succeeded().Output);
+
+        Assert.Equal(["app", "app.dll", "app.runtimeconfig.json"], _commandLine.Files.Where(static file => file.StartsWith("app", StringComparison.Ordinal)));
+    }
+
+    [Fact]
+    public void SaysWhatCannotBeJoined()
+    {
+        _commandLine.Compile("f.o", "int f(void) { return 1; }");
+        _commandLine.Archive("libf.a", "f.o");
+        const string join = "--sysroot=<sysroot> -m aarch64linux -r -o <dir>/joined.o <dir>/f.o";
+        Assert.Equal("-r and -shared may not be used together", ErrorOf(join + " -shared"));
+        Assert.Equal(
+            $"-r takes all objects of an archive or none: give {At("libf.a")} to the link of the program, or put it between --whole-archive and --no-whole-archive",
+            ErrorOf(join + " <dir>/libf.a"));
+
+        // An archive's objects are linked where they are needed, each by itself
+        Links(join);
+        _commandLine.Archive("libjoined.a", "joined.o");
+        Assert.Equal(
+            $"{At("libjoined.a")}(joined.o) is an object that `rilica ld.lld -r` made of others, which cannot be in an archive: give it to the link by itself, or put the objects it was made of into the archive",
+            ErrorOf(Begin + " -o <dir>/app Scrt1.o <dir>/libjoined.a -lc"));
+    }
+
+    /// <summary>Meson makes a program of this name and starts it.</summary>
+    [Fact]
+    public void AProgramWhoseNameEndsWithExeIsStartedByItsName()
+    {
+        _commandLine.Compile("hello.o", Hello);
+        Links(Begin + " -o <dir>/hello.exe Scrt1.o <dir>/hello.o -lc");
+
+        Assert.Equal(["hello.c", "hello.exe", "hello.exe.dll", "hello.exe.runtimeconfig.json", "hello.o"], _commandLine.Files);
+        Assert.Equal("hello\n", Run("hello.exe.dll").Succeeded().Output);
+
+        // (it is a script for sh, which Windows does not start)
+        if (!OperatingSystem.IsWindows())
+        {
+            Assert.Equal("hello\n", _commandLine.Run(At("hello.exe"), []).Succeeded().Output);
+        }
+    }
+
+    [Fact]
     public void MakesTheAssemblyThatCompileMakes()
     {
         _commandLine.Compile("hello.o", Hello);

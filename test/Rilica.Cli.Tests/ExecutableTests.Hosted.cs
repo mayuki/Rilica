@@ -1,5 +1,6 @@
 using System.Reflection;
 using Rilica.LinuxSyscalls;
+using Rilica.TestSupport;
 
 namespace Rilica.Cli.Tests;
 
@@ -76,6 +77,8 @@ public sealed partial class ExecutableTests
     {
         Assert.Equal(0, Compile(Library.Musl, SurroundingsOfThread, "--hosted", "Media.Tool"));
         Assert.False(File.Exists(At("program.runtimeconfig.json")));
+        Assert.All(["Rilica.LinuxSyscalls.dll", "Rilica.Runtime.dll"], name =>
+            Assert.Equal(File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, name)), File.ReadAllBytes(At(name))));
         CheckApplication(options);
     }
 
@@ -135,6 +138,22 @@ public sealed partial class ExecutableTests
         foreach (string name in (string[])["", "A..B", "1Tool", "A.B-C"])
         {
             Assert.Equal(Usage, Compile(Library.Musl, Nothing, "--hosted", name));
+        }
+    }
+
+    /// <summary>The assemblies that the class needs are written beside it, and one of them would take its place.</summary>
+    [Fact]
+    public void TheClassThatRunsItHasNotTheNameOfWhatItNeeds()
+    {
+        Assert.Equal(0, Compile(Library.Musl, "int main(void) { return 0; }", "--hosted", "Tool"));
+        using var commandLine = new Toolchain.CommandLine();
+        commandLine.Compile("main.o", "int main(void) { return 0; }");
+        string library = Path.Combine(MuslSysroot.Path!, "lib");
+        foreach (string name in (string[])["Rilica.Runtime.dll", "rilica.linuxsyscalls.dll"])
+        {
+            var result = commandLine.Rilica("compile", "main.o", Path.Combine(library, "crt1.o"), Path.Combine(library, "libc.a"), "--hosted", "Tool", "-o", name);
+            Assert.Equal((1, $"rilica: error: {name} is the name of an assembly that a program made by --hosted needs beside it: give it another name"), (result.ExitCode, result.Error.Trim()));
+            Assert.False(File.Exists(commandLine.At(name)));
         }
     }
 

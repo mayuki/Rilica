@@ -131,12 +131,14 @@ public sealed class LinkTimeOptimizationTests : IDisposable
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void AMarkOfAFunctionThatCannotWorkIsNotLostWhereAnotherModuleDeclaresItWithout(bool isFirst)
+    [InlineData(false, "warning(\"no processes\")")]
+    [InlineData(true, "warning(\"no processes\")")]
+    [InlineData(false, "section(\"dontcall-warn no processes\")")] // (as the headers of the sysroot have it)
+    [InlineData(true, "section(\"dontcall-warn no processes\")")]
+    public void AMarkOfAFunctionThatCannotWorkIsNotLostWhereAnotherModuleDeclaresItWithout(bool isFirst, string mark)
     {
         string plain = Object("plain.o", "int fork(void); int a(void) { return fork(); }");
-        string marked = Object("marked.o", "__attribute__((warning(\"no processes\"))) int fork(void); int b(void) { return fork(); }");
+        string marked = Object("marked.o", $"__attribute__(({mark})) int fork(void); int b(void) {{ return fork(); }}");
         string[] inputs = isFirst ? [marked, plain] : [plain, marked];
 
         Assert.Equal(0, Rilica(["compile", .. inputs, "-o", At("program.dll"), "--export-all", "--lto"]));

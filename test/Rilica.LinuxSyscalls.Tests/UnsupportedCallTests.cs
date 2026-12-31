@@ -125,10 +125,19 @@ public sealed partial class UnsupportedCallTests : IDisposable
                 .Order(StringComparer.Ordinal));
     }
 
-    /// <summary>
-    /// clang refuses a mark that comes after a declaration without one, so a program that has included another header before could
-    /// not be compiled.
-    /// </summary>
+    [Fact]
+    public void AProgramMayDeclareAFunctionOfTheListBeforeItsHeaderDoes()
+    {
+        // (BusyBox does so with klogctl. vfork is one that clang declares by itself)
+        using var program = LinuxProgram.BuildWithLibc(
+            "int fork(void); int vfork(void); int klogctl(int, char *, int);\n" + Heading +
+            "#include <sys/klog.h>\nint main(void) { return fork() + vfork() + klogctl(0, 0, 0) != -3; }",
+            "-Wall", "-Wextra", "-Werror");
+
+        Assert.Equal(["fork", "klogctl", "vfork"], program.Warnings.Select(static warning => warning.Split(" calls ")[1].Split(':')[0]).Order(StringComparer.Ordinal));
+    }
+
+    /// <summary>A program may include any of the headers, and the call would not be told where another marks the function.</summary>
     [Fact]
     public void EveryHeaderThatDeclaresAFunctionOfTheListMarksIt()
     {
