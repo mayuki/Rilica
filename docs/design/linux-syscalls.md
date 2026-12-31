@@ -657,7 +657,9 @@ is a terminal and, on Windows, ask for the window size.
   - if the program has a handler, installs .NET's handler without `SA_RESTART` for these two signals, and waits (up to one
     second) until the signal has been reported before it repeats the call or returns `EINTR`.
 
-  A program that does none of these is stopped by the OS, as on Linux.
+  A program that does none of these is stopped by the OS, as on Linux. One difference remains: if it has a handler for
+  `SIGCONT` without `SA_RESTART`, the interrupted `tcsetattr` succeeds after `fg` instead of returning `EINTR`. The
+  handler runs slightly later, so the next `read` returns `EINTR`.
 - **Requests that affect the whole process** (`TIOCSCTTY`, `TIOCNOTTY`, and `TIOCSPGRP`, used by `tcsetpgrp`) work in
   standalone executables. In other programs they return `EPERM`, because the terminal and its foreground job are the
   application's.
