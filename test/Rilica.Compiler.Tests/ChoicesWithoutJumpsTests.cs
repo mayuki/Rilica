@@ -68,6 +68,10 @@ public unsafe class ChoicesWithoutJumpsTests
     /// <summary>How many jumps a function has beside the one of its loop.</summary>
     private static int Jumps(CompiledProgram program) => MethodCode.Of(program, "run").Count(static code => code.FlowControl is FlowControl.Cond_Branch) - 1;
 
+    /// <summary>How many conditions there are as numbers. x64 has those from 8 bits of a register, and waits for what that held in the turn before.</summary>
+    private static int ConditionsAsNumbers(CompiledProgram program) =>
+        MethodCode.Of(program, "run").Count(static code => code == OpCodes.Ceq || code == OpCodes.Clt || code == OpCodes.Clt_Un || code == OpCodes.Cgt || code == OpCodes.Cgt_Un);
+
     private static (int[] Left, int[] Right) Pairs() =>
         ([.. s_numbers.SelectMany(static a => s_numbers.Select(_ => a))], [.. s_numbers.SelectMany(static _ => s_numbers)]);
 
@@ -126,6 +130,7 @@ public unsafe class ChoicesWithoutJumpsTests
         {
             using var program = Build(Loop($"{narrow}\n%c = icmp {predicate} i{bits} %l, %r\n{choice}"));
             Assert.Equal(0, Jumps(program));
+            Assert.True(bits == 64 || ConditionsAsNumbers(program) == 0);
             Assert.Equal(left.Zip(right, (a, b) => value(Holds(predicate, a, b, bits), b)), Run(program, left, right));
         }
     }
@@ -151,6 +156,7 @@ public unsafe class ChoicesWithoutJumpsTests
         {
             using var program = Build(Loop($"{narrow}\n%c = icmp {predicate} i{bits} %l, %r\n{choice}"));
             Assert.Equal(0, Jumps(program));
+            Assert.True(bits == 64 || ConditionsAsNumbers(program) == 0);
             Assert.Equal(left.Zip(right, (a, b) => value(Holds(predicate, a, b, bits), b)), Run(program, left, right));
         }
     }
@@ -180,6 +186,59 @@ public unsafe class ChoicesWithoutJumpsTests
                 Assert.Equal(0, Jumps(amount));
                 Assert.DoesNotContain(MethodCode.Of(amount, "run"), static code => code == OpCodes.And);
                 Assert.Equal(s_numbers.Select(a => Math.Abs(bits == 8 ? (long)(sbyte)a : (short)a)), Run(amount, s_numbers, s_numbers));
+            }
+        }
+    }
+
+    /// <summary>One bit of a number, or whether it is a constant, decides without a comparison: about a number with its sign, a value or 0, or one of two constants.</summary>
+    [Theory]
+    [InlineData(8, 0L)]
+    [InlineData(8, 7L)]
+    [InlineData(16, 3L)]
+    [InlineData(32, 0L)]
+    [InlineData(32, 15L)]
+    [InlineData(32, 31L)]
+    [InlineData(64, 2L)]
+    [InlineData(64, 31L)]
+    [InlineData(64, 32L)]
+    [InlineData(64, 63L)]
+    public void ABitOrAConstantDecides(int bits, long place)
+    {
+        string narrow = bits switch { 32 => "%l = add i32 %a, 0", 64 => "%e = sext i32 %a to i64\n%l = mul i64 %e, 3", _ => $"%l = trunc i32 %a to i{bits}" };
+        long bit = unchecked((long)(1UL << (int)place));
+        List<(string Condition, Func<int, bool> IsMet)> conditions =
+        [
+            ($"%m = and i{bits} %l, {bit}\n%c = icmp ne i{bits} %m, 0", a => ((bits == 64 ? a * 3L : a) & bit) != 0),
+            ($"%m = and i{bits} %l, {bit}\n%c = icmp eq i{bits} %m, 0", a => ((bits == 64 ? a * 3L : a) & bit) == 0),
+        ];
+        if (bits < 64)
+        {
+            foreach (int constant in (int[])[0, 1, 100, -1, bits switch { 8 => sbyte.MinValue, 16 => short.MinValue, _ => int.MinValue }])
+            {
+                conditions.Add(($"%c = icmp eq i{bits} %l, {constant}", a => Holds("eq", a, constant, bits)));
+                conditions.Add(($"%c = icmp ne i{bits} %l, {constant}", a => Holds("ne", a, constant, bits)));
+            }
+        }
+
+        (string Choice, Func<bool, int, long> Value)[] kinds =
+        [
+            ("%neg = sub i32 0, %b\n%s = select i1 %c, i32 %neg, i32 %b\n%v = sext i32 %s to i64", static (holds, b) => holds ? unchecked(-b) : b),
+            ("%w = sext i32 %b to i64\n%neg = sub i64 0, %w\n%v = select i1 %c, i64 %neg, i64 %w", static (holds, b) => holds ? -(long)b : b),
+            ("%w = sext i32 %b to i64\n%v = select i1 %c, i64 0, i64 %w", static (holds, b) => holds ? 0 : b),
+            ("%s = select i1 %c, i8 44, i8 58\n%v = zext i8 %s to i64", static (holds, _) => holds ? 44 : 58),
+            ("%f = sitofp i32 %b to float\n%neg = fneg float %f\n%s = select i1 %c, float %f, float %neg\n%t = bitcast float %s to i32\n%v = zext i32 %t to i64",
+                static (holds, b) => BitConverter.SingleToUInt32Bits(holds ? b : -(float)b)),
+            ("%f = sitofp i32 %b to double\n%neg = fneg double %f\n%s = select i1 %c, double %neg, double %f\n%v = bitcast double %s to i64",
+                static (holds, b) => BitConverter.DoubleToInt64Bits(holds ? -(double)b : b)),
+        ];
+        var (left, right) = Pairs();
+        foreach (var (condition, isMet) in conditions)
+        {
+            foreach (var (choice, value) in kinds)
+            {
+                using var program = Build(Loop($"{narrow}\n{condition}\n{choice}"));
+                Assert.Equal((0, 0), (Jumps(program), ConditionsAsNumbers(program)));
+                Assert.Equal(left.Zip(right, (a, b) => value(isMet(a), b)), Run(program, left, right));
             }
         }
     }
@@ -235,6 +294,7 @@ public unsafe class ChoicesWithoutJumpsTests
         {
             using var program = Build(Loop($"{narrow}\n%c = icmp {predicate} i{bits} %l, %r\n%s = select i1 %c, {type} {one}, {type} {other}\n%v = zext {type} %s to i64"));
             Assert.Equal(0, Jumps(program));
+            Assert.True(bits == 64 || ConditionsAsNumbers(program) == 0);
             Assert.Equal(left.Zip(right, (a, b) => (long)(Holds(predicate, a, b, bits) ? one : other)), Run(program, left, right));
         }
     }
@@ -454,6 +514,7 @@ public unsafe class ChoicesWithoutJumpsTests
                 string choice = $"%c = icmp {predicate} i{bits} %l, %r\n%x1 = sitofp i32 %b to {type}\n%neg = fneg {type} %x1\n%s = select i1 %c, {type} {(isFirst ? "%neg" : "%x1")}, {type} {(isFirst ? "%x1" : "%neg")}\n%t = bitcast {type} %s to {integer}\n";
                 using var program = Build(Loop($"{narrow}\n{choice}{(integer == "i32" ? "%v = zext i32 %t to i64" : "%v = add i64 %t, 0")}"));
                 Assert.Equal(0, Jumps(program));
+                Assert.True(bits == 64 || ConditionsAsNumbers(program) == 0);
                 Assert.Equal(left.Zip(right, (a, b) =>
                 {
                     double number = Holds(predicate, a, b, bits) == isFirst ? -(double)b : b;

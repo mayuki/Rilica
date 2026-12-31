@@ -1,3 +1,4 @@
+using System.Numerics;
 using Rilica.IR;
 
 namespace Rilica.Compiler;
@@ -48,28 +49,16 @@ internal sealed class ChoicesWithoutJumps : FunctionRewriting
     private ChoicesWithoutJumps(Function function, Dominators dominators) : base(function)
     {
         _dominators = dominators;
-        var all = _dominators.Loops();
-        foreach (var loop in all)
+        var before = _dominators.BlocksBeforeLoops();
+        foreach (var loop in _dominators.Loops().OrderByDescending(static loop => loop.Blocks.Count))
         {
-            // (not one of another loop that this one follows)
-            int before = _dominators[loop.Header];
-            while (before != _dominators[before] && all.Any(other => other.Blocks.Contains(before) && !other.Blocks.Contains(loop.Header)))
-            {
-                before = _dominators[before];
-            }
-
-            if (before != loop.Header)
+            if (before[loop.Header] is { } last)
             {
                 foreach (int b in loop.Blocks)
                 {
-                    (_loops.TryGetValue(function.Blocks[b], out var loops) ? loops : _loops[function.Blocks[b]] = []).Add((loop.Blocks, function.Blocks[before]));
+                    (_loops.TryGetValue(function.Blocks[b], out var loops) ? loops : _loops[function.Blocks[b]] = []).Add((loop.Blocks, function.Blocks[last]));
                 }
             }
-        }
-
-        foreach (var loops in _loops.Values)
-        {
-            loops.Sort(static (a, b) => b.Blocks.Count.CompareTo(a.Blocks.Count));
         }
 
         var several = new HashSet<Instruction>(ReferenceEqualityComparer.Instance);
@@ -348,12 +337,7 @@ internal sealed class ChoicesWithoutJumps : FunctionRewriting
 
         Value Widened((Value Mask, bool IsInverted) of, IntType type)
         {
-            var wide = ((IntType)of.Mask.Type).Bits.CompareTo(type.Bits) switch
-            {
-                0 => of.Mask,
-                > 0 => Make(code, Opcode.Trunc, type, of.Mask),
-                _ => Make(code, Opcode.SExt, type, of.Mask),
-            };
+            var wide = Resized(code, of.Mask, type);
             return of.IsInverted ? Make(code, Opcode.Xor, type, wide, Of(-1, type)) : wide;
         }
     }
@@ -372,22 +356,38 @@ internal sealed class ChoicesWithoutJumps : FunctionRewriting
     }
 
     /// <summary>A floating-point number, with its sign turned over where the other of two is to be taken, which is that number negated.</summary>
-    private static Instruction NegateFloat(Instruction choice, List<Instruction> code)
+    private Instruction NegateFloat(Instruction choice, List<Instruction> code)
     {
         var (condition, then, otherwise) = (choice.Operands[0], choice.Operands[1], choice.Operands[2]);
         bool isNegatedWhere = then is Instruction { Op: Opcode.FNeg, Operands: [var number] } && number == otherwise;
-        if (!isNegatedWhere)
-        {
-            condition = condition is ICmpInst comparison
-                ? Append(code, new ICmpInst { Type = comparison.Type, Op = Opcode.ICmp, Operands = comparison.Operands, Predicate = FunctionCompiler.Opposite(comparison.Predicate) })
-                : Make(code, Opcode.Xor, condition.Type, condition, new ConstantInt { Type = condition.Type, Value = 1 });
-        }
-
         var bits = FunctionLowering.IntegerOf(((FloatType)choice.Type).Bits);
-        var sign = Make(code, Opcode.BitCast, choice.Type, Make(code, Opcode.Shl, bits, Make(code, Opcode.ZExt, bits, condition), Of(bits.Bits - 1, bits)));
+        var sign = Make(code, Opcode.BitCast, choice.Type, SignWhere(isNegatedWhere));
         VectorType numbers = Aggregates.VectorOf(choice.Type, 128 / bits.Bits), integers = Aggregates.VectorOf(bits, 128 / bits.Bits);
         var turned = Make(code, Opcode.Xor, integers, First(isNegatedWhere ? otherwise : then), First(sign));
         return Make(code, Opcode.ExtractElement, choice.Type, Make(code, Opcode.BitCast, numbers, turned), Of(0, s_long));
+
+        // The bit of the sign alone, set where the condition is what is asked for
+        Instruction SignWhere(bool isMet)
+        {
+            if (SignOf(code, choice.Parent, condition, bits) is not var (holds, isInverted))
+            {
+                holds = isMet ? condition : Make(code, Opcode.Xor, condition.Type, condition, new ConstantInt { Type = condition.Type, Value = 1 });
+                return Make(code, Opcode.Shl, bits, Make(code, Opcode.ZExt, bits, holds), Of(bits.Bits - 1, bits));
+            }
+
+            if (holds.Type is IntType { Bits: 64 } && bits.Bits == 32)
+            {
+                holds = Make(code, Opcode.LShr, s_long, holds, Of(32, s_long));
+            }
+
+            holds = Resized(code, holds, bits);
+            if (isInverted == isMet)
+            {
+                holds = Make(code, Opcode.Xor, bits, holds, Of(-1, bits));
+            }
+
+            return Make(code, Opcode.And, bits, holds, Of(1L << (bits.Bits - 1), bits));
+        }
 
         Instruction First(Value value) =>
             Make(code, Opcode.BitCast, integers, Make(code, Opcode.InsertElement, numbers, new ConstantUndef { Type = numbers, IsPoison = true }, value, Of(0, s_long)));
@@ -400,28 +400,56 @@ internal sealed class ChoicesWithoutJumps : FunctionRewriting
         ((predicate == IntPredicate.Slt && right.IsZero) || (predicate == IntPredicate.Sgt && right.SExtValue == -1));
 
     /// <summary>Whether a condition is the sign of a number, or of what two numbers are apart in 64 bits.</summary>
-    private static bool IsOfNumbers(Value condition) =>
-        IsOfASign(condition) || condition is ICmpInst { Operands: [{ Type: IntType { Bits: <= 32 } }, _], Predicate: not (IntPredicate.Eq or IntPredicate.Ne) };
+    private static bool IsOfNumbers(Value condition) => IsOfASign(condition) || IsOfAnOrder(condition);
 
-    /// <summary>A number whose bits are all set where a condition holds and all clear where it does not, or the other way round.</summary>
-    private (Value Mask, bool IsInverted) MaskOf(List<Instruction> code, BasicBlock block, Value condition, IntType type)
+    private static bool IsOfAnOrder(Value condition) =>
+        condition is ICmpInst { Operands: [{ Type: IntType { Bits: <= 32 } }, _], Predicate: not (IntPredicate.Eq or IntPredicate.Ne) };
+
+    /// <summary>The number and the bit of it that a condition is about, if it is about one alone, and whether it holds where that is set: <c>(x &amp; 8) != 0</c>.</summary>
+    private static (Value Number, int Place, bool IsSet)? BitOf(Value condition) => condition is ICmpInst
     {
-        if (!IsOfNumbers(condition))
+        Predicate: (IntPredicate.Eq or IntPredicate.Ne) and var predicate,
+        Operands: [Instruction { Op: Opcode.And, Type: IntType { Bits: <= 64 }, Operands: [var number, ConstantInt bit] }, ConstantInt { IsZero: true }],
+    } && BitOperations.IsPow2(bit.ZExtValue) ? (number, BitOperations.Log2(bit.ZExtValue), predicate == IntPredicate.Ne) : null;
+
+    /// <summary>
+    /// A number of 32 or 64 bits that is below 0 where a condition holds and not where it does not, or the other way round. There is none for a condition
+    /// that something else than a comparison of numbers up to 32 bits has made.
+    /// </summary>
+    /// <remarks>
+    /// Its value would do as well, but x64 writes that to 8 bits of a register (<c>setcc</c>), which waits for what the register held before. The JIT extends it in
+    /// place, so that in a loop each turn waited for the one before it, four times as long as the computation takes.
+    /// </remarks>
+    private (Value Number, bool IsInverted)? SignOf(List<Instruction> code, BasicBlock block, Value condition, IntType type)
+    {
+        if (BitOf(condition) is var (bits, place, isSet))
         {
-            return (Make(code, Opcode.SExt, type, condition), false);
+            // (that bit moved to where the sign is)
+            var wide = type.Bits == 64 || place >= 32 ? s_long : s_int;
+            var moved = ((IntType)bits.Type).Bits < wide.Bits ? Make(code, Opcode.ZExt, wide, bits) : Resized(code, bits, wide);
+            return (place == wide.Bits - 1 ? moved : Make(code, Opcode.Shl, wide, moved, Of(wide.Bits - 1 - place, wide)), !isSet);
         }
 
-        var comparison = (ICmpInst)condition;
-        var (left, right, predicate) = (comparison.Operands[0], comparison.Operands[1], comparison.Predicate);
+        if (condition is not ICmpInst { Operands: [{ Type: IntType { Bits: <= 64 } number } left, var right], Predicate: var predicate })
+        {
+            return null;
+        }
+
         if (IsOfASign(condition))
         {
-            var number = (IntType)left.Type;
-            if (number.Bits < 32)
-            {
-                (left, number) = (Make(code, Opcode.SExt, s_int, left), s_int);
-            }
+            return (number.Bits < 32 ? Make(code, Opcode.SExt, s_int, left) : left, predicate == IntPredicate.Sgt);
+        }
 
-            return (Make(code, Opcode.AShr, number, left, Of(number.Bits - 1, number)), predicate == IntPredicate.Sgt);
+        if (number.Bits > 32)
+        {
+            return null;
+        }
+
+        if (predicate is IntPredicate.Eq or IntPredicate.Ne)
+        {
+            // (what is left of 0 if 1 is taken from it, in 64 bits: every other number of 32 bits stays 0 or more)
+            var apart = right is ConstantInt { IsZero: true } ? left : Make(code, right is ConstantInt ? Opcode.Sub : Opcode.Xor, number, left, right);
+            return (Make(code, Opcode.Add, s_long, Make(code, Opcode.ZExt, s_long, apart), Of(-1, s_long)), predicate == IntPredicate.Ne);
         }
 
         // (a > b is b < a, a >= b is not a < b, and a <= b not b < a)
@@ -431,21 +459,45 @@ internal sealed class ChoicesWithoutJumps : FunctionRewriting
             (left, right) = (right, left);
         }
 
-        // (All bits from the 33rd on are the sign. Each block takes another of them for the same condition: of two shifts by one count the JIT
-        // makes one, and keeps it from block to block, where Arm64 has the shift in the instruction that takes it.)
-        var less = Make(code, Opcode.Sub, s_long, Wide(left), Wide(right));
-        var blocks = _masked.TryGetValue(condition, out var known) ? known : _masked[condition] = [];
-        if (!blocks.Contains(block))
-        {
-            blocks.Add(block);
-        }
-
-        return (Make(code, Opcode.AShr, s_long, less, Of(Math.Max(33, 63 - blocks.IndexOf(block)), s_long)), predicate is IntPredicate.Ule or IntPredicate.Sle or IntPredicate.Uge or IntPredicate.Sge);
+        return (Make(code, Opcode.Sub, s_long, Wide(left), Wide(right)), predicate is IntPredicate.Ule or IntPredicate.Sle or IntPredicate.Uge or IntPredicate.Sge);
 
         Value Wide(Value value) => value is ConstantInt number
             ? Of(widening == Opcode.ZExt ? (long)number.ZExtValue : number.SExtValue, s_long)
             : Early(code, block, widening, s_long, value);
     }
+
+    /// <summary>A number whose bits are all set where a condition holds and all clear where it does not, or the other way round.</summary>
+    private (Value Mask, bool IsInverted) MaskOf(List<Instruction> code, BasicBlock block, Value condition, IntType type)
+    {
+        if (SignOf(code, block, condition, type) is not var (number, isInverted))
+        {
+            return (Make(code, Opcode.SExt, type, condition), false);
+        }
+
+        int places = ((IntType)number.Type).Bits - 1;
+        if (IsOfAnOrder(condition) && !IsOfASign(condition))
+        {
+            // (All bits from the 33rd on are the sign. Each block takes another of them for the same condition: of two shifts by one count the JIT
+            // makes one, and keeps it from block to block, where Arm64 has the shift in the instruction that takes it.)
+            var blocks = _masked.TryGetValue(condition, out var known) ? known : _masked[condition] = [];
+            if (!blocks.Contains(block))
+            {
+                blocks.Add(block);
+            }
+
+            places = Math.Max(33, 63 - blocks.IndexOf(block));
+        }
+
+        return (Make(code, Opcode.AShr, (IntType)number.Type, number, Of(places, (IntType)number.Type)), isInverted);
+    }
+
+    /// <summary>A number in more bits, with its sign, or its lower bits.</summary>
+    private static Value Resized(List<Instruction> code, Value number, IntType type) => ((IntType)number.Type).Bits.CompareTo(type.Bits) switch
+    {
+        0 => number,
+        > 0 => Make(code, Opcode.Trunc, type, number),
+        _ => Make(code, Opcode.SExt, type, number),
+    };
 
     private Value AsInteger(List<Instruction> code, BasicBlock block, Value value) => value switch
     {
