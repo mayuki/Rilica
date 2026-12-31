@@ -39,6 +39,14 @@ frequency. Unsigned numbers need no such pass, because loads leave zeros above t
 and unsigned numbers, libdeflate executed 3% more instructions. On an Apple M4, libdeflate at level 9 takes 0.91 of its
 previous time, at level 6 0.97, and LAME's decoder 0.98.
 
+**Shift counts.** Decoders keep several fields in one table entry, with a code's bit length in the lowest byte, and
+consume the bits with `bits >>= (uint8_t)entry`. Processors use only the lower 5 or 6 bits of a count, and in IR a shift
+by a count that is not less than the width has no defined result. `CountsOfShifts` therefore replaces a zero extension
+or a mask that keeps at least those bits (`& 255`) with `& 31` or `& 63`, which the JIT removes
+(`Lowering::TryRemoveShiftRotateMask`); it does not remove a conversion to a byte. This is done only if nothing but
+shifts uses the count. It removes an instruction between one table lookup and the next: libdeflate's decompression
+executes 0.91 as many instructions on Arm64.
+
 **Non-power-of-two integer loads and stores.** clang loads adjacent bit fields at once—for example, a 12-byte DNS
 header as `i96`. Such integers must be loaded and stored using only their exact bytes, because trailing bytes may belong
 to another object or an unmapped page. A 5-to-7-byte integer uses overlapping first and last 4-byte accesses
