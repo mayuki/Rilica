@@ -165,6 +165,7 @@ public sealed class TypeDescriptionTests
     [InlineData("func*")]
     [InlineData("i32[4][3]")]
     [InlineData("z_stream[2]*")]
+    [InlineData("u8[]")]
     public void ATypeIsWrittenAsItIsRead(string text) => Assert.Equal(text, CType.Parse(text).ToString());
 
     [Theory]
@@ -174,7 +175,6 @@ public sealed class TypeDescriptionTests
     [InlineData("const u8*", "'const u8*' is no type")]
     [InlineData("8bytes", "'8bytes' is no type")]
     [InlineData("u8[", "'u8[' is no type")]
-    [InlineData("u8[]", "'u8[]' is no type")]
     [InlineData("u8[-1]", "'u8[-1]' is no type")]
     [InlineData("u8[4]x", "'u8[4]x' is no type")]
     [InlineData("u8[0]", "'u8[0]' is an array without elements: leave it out")]
@@ -218,6 +218,9 @@ public sealed class TypeDescriptionTests
     [InlineData(""" "functions": { "f": { "returns": "func", "parameters": [] } } """, "functions: f: returns: there is no value of 'func'")]
     [InlineData(""" "functions": { "f": { "returns": "void", "parameters": [{ "name": "a", "type": "void" }] } } """, "functions: f: parameter 1 'a': there is no value of 'void'")]
     [InlineData(""" "functions": { "f": { "returns": "void", "parameters": [{ "name": "a", "type": "u8[2]" }] } } """, "functions: f: parameter 1 'a': 'u8[2]' is an array, which C passes as a pointer")]
+    [InlineData(""" "functions": { "f": { "returns": "u8[]*", "parameters": [] } } """, "functions: f: returns: 'u8[]*' is an array without a length, which only a variable can be")]
+    [InlineData(""" "variables": { "v": "u8[][2]" } """, "variables: v: 'u8[][2]' is an array without a length, which only a variable can be")]
+    [InlineData(""" "types": { "s": { "kind": "struct", "size": 8, "align": 4, "fields": [{ "name": "a", "offset": 4, "type": "i32[]" }] } } """, "types: s: field 'a': 'i32[]' is an array without a length, which only a variable can be")]
     [InlineData(""" "functions": { "f": { "returns": "void", "parameters": [{ "name": "a", "type": "void[2]*" }] } } """, "functions: f: parameter 1 'a': there is no value of 'void'")]
     [InlineData(""" "functions": { "f": { "returns": "void", "parameters": [{ "name": "a", "type": "u8" }, { "name": "a", "type": "u8" }] } } """, "functions: f: parameter 2 'a': another parameter has this name")]
     [InlineData(""" "functions": { "f": { "returns": "void", "parameters": [{ "name": "", "type": "u8" }] } } """, "functions: f: parameter 1 '': it has to have a name")]
@@ -235,6 +238,29 @@ public sealed class TypeDescriptionTests
     public void TellsWhatDoesNotFitTogether(string items, string message) => Assert.Equal("a.types.json: " + message, ErrorOf(items));
 
     [Fact]
-    public void AVariableMayBeOfATypeThatIsNotDefined() =>
-        Read($$"""{ {{Head}}, "types": { "o": { "kind": "opaque" } }, "variables": { "v": "o" } }""").Check();
+    public void AVariableMayBeOfASizeThatIsNotKnown() =>
+        Read($$"""{ {{Head}}, "types": { "o": { "kind": "opaque" } }, "variables": { "v": "o", "a": "u8[]", "b": "i32[2][]" } }""").Check();
+
+    [Fact]
+    public void WritesWhatADescriptionWasMadeOf()
+    {
+        var source = new DescribedSource(["include/a.h"], ["-DA=\"b\""], "18.1.3", [new("a.h", "00ff"), new("a.y", null)]);
+        string written = Encoding.UTF8.GetString((Read($"{{ {Head} }}") with { Source = source }).ToJson());
+
+        Assert.Contains(
+            """
+              "source": {
+                "headers": ["include/a.h"],
+                "flags": ["-DA=\"b\""],
+                "clang": "18.1.3",
+                "files": [
+                  { "path": "a.h", "sha256": "00ff" },
+                  { "path": "a.y" }
+                ]
+              },
+              "functions"
+            """,
+            written);
+        Assert.Null(Read(written).Source);
+    }
 }

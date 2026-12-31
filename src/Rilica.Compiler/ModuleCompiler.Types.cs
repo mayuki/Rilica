@@ -124,8 +124,8 @@ internal sealed partial class ModuleCompiler
                 types.Constants.Select(static constant => Literal(constant.Key, SigOfConstant(constant.Value.Value), constant.Value.Value)));
         }
 
-        // What the types are of, for whoever compares two assemblies: only facts, and nothing of where the headers were
-        Writer.AddAssemblyMetadata(_systemRuntime, "Rilica.Types", $"sha256:{Convert.ToHexStringLower(SHA256.HashData(types.ToJson()))}");
+        // What the types are of, for whoever compares two assemblies: only facts, and nothing of where the headers were or how they were read
+        Writer.AddAssemblyMetadata(_systemRuntime, "Rilica.Types", $"sha256:{Convert.ToHexStringLower(SHA256.HashData((types with { Source = null }).ToJson()))}");
     }
 
     private static SigType SigOfConstant(object value) => value switch
@@ -339,7 +339,7 @@ internal sealed partial class ModuleCompiler
     /// <summary>Whether a variable of the program has as many bytes as one of its type, which is all that the program says of it.</summary>
     private bool HasSizeOf(AddressExport export, CType type)
     {
-        // (the header need not say how large it is: extern struct hidden instance;)
+        // (the header need not say how large it is: extern struct hidden instance; extern const char version[];)
         long size = Options.Types!.SizeOf(type);
         return export.Size is not { } compiled || size == 0 || compiled == size ||
 

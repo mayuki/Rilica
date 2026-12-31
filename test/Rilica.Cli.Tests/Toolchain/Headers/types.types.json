@@ -1,0 +1,291 @@
+{
+  "schema": 1,
+  "target": "aarch64-unknown-linux-musl",
+  "abi": { "pointer": 8, "long": 8, "charIsSigned": false },
+  "functions": {
+    "find": {
+      "returns": "later*",
+      "parameters": [
+        { "name": "in", "type": "opaque*", "c": "struct opaque *" }
+      ]
+    },
+    "by_value": {
+      "returns": "i32",
+      "parameters": [
+        { "name": "members", "type": "members", "c": "struct members" },
+        { "name": "nothing", "type": "empty", "c": "struct empty" },
+        { "name": "either", "type": "either", "c": "union either" }
+      ]
+    },
+    "turn": {
+      "returns": "signed_ones",
+      "parameters": [
+        { "name": "a", "type": "unsigned_ones", "c": "unsigned_ones" },
+        { "name": "b", "type": "wide_ones", "c": "wide_ones" },
+        { "name": "c", "type": "tiny*", "c": "tiny *" }
+      ]
+    }
+  },
+  "variables": {},
+  "types": {
+    "opaque": {
+      "kind": "opaque",
+      "tag": "opaque"
+    },
+    "later": {
+      "kind": "struct",
+      "tag": "later",
+      "typedef": "later",
+      "size": 24,
+      "align": 8,
+      "fields": [
+        { "name": "next", "offset": 0, "type": "later*" },
+        { "name": "opaque", "offset": 8, "type": "opaque*" },
+        { "name": "kind", "offset": 16, "type": "u8" }
+      ]
+    },
+    "bits": {
+      "kind": "struct",
+      "tag": "bits",
+      "size": 20,
+      "align": 4,
+      "fields": [
+        { "name": "after", "offset": 4, "type": "i32" },
+        { "name": "beside", "offset": 12, "type": "i32" }
+      ],
+      "omitted": {
+        "a": "a bit-field",
+        "b": "a bit-field",
+        "inner": "a bit-field",
+        "last": "a bit-field"
+      }
+    },
+    "members": {
+      "kind": "struct",
+      "tag": "members",
+      "size": 24,
+      "align": 8,
+      "fields": [
+        { "name": "tag", "offset": 0, "type": "i32" },
+        { "name": "number", "offset": 8, "type": "i64" },
+        { "name": "real", "offset": 8, "type": "f64" },
+        { "name": "low", "offset": 8, "type": "i16" },
+        { "name": "high", "offset": 10, "type": "i16" },
+        { "name": "text", "offset": 8, "type": "u8*" },
+        { "name": "named", "offset": 16, "type": "members_named" }
+      ]
+    },
+    "members_named": {
+      "kind": "union",
+      "size": 4,
+      "align": 4,
+      "fields": [
+        { "name": "i", "offset": 0, "type": "i32" },
+        { "name": "f", "offset": 0, "type": "f32" }
+      ]
+    },
+    "arrays": {
+      "kind": "struct",
+      "tag": "arrays",
+      "size": 176,
+      "align": 8,
+      "fields": [
+        { "name": "bytes", "offset": 0, "type": "u8[13]" },
+        { "name": "matrix", "offset": 16, "type": "i32[4][3]" },
+        { "name": "reserved", "offset": 64, "type": "void*[6]" },
+        { "name": "members", "offset": 112, "type": "members[2]" },
+        { "name": "handlers", "offset": 160, "type": "func*[2]" }
+      ]
+    },
+    "open": {
+      "kind": "struct",
+      "tag": "open",
+      "size": 4,
+      "align": 4,
+      "fields": [
+        { "name": "count", "offset": 0, "type": "i32" }
+      ],
+      "omitted": {
+        "data": "an array without a length"
+      }
+    },
+    "open_as_before": {
+      "kind": "struct",
+      "tag": "open_as_before",
+      "size": 4,
+      "align": 4,
+      "fields": [
+        { "name": "count", "offset": 0, "type": "i32" }
+      ],
+      "omitted": {
+        "none": "an array without elements",
+        "data": "an array without elements"
+      }
+    },
+    "packed": {
+      "kind": "struct",
+      "tag": "packed",
+      "size": 11,
+      "align": 1,
+      "fields": [
+        { "name": "a", "offset": 0, "type": "u8" },
+        { "name": "b", "offset": 1, "type": "i64" },
+        { "name": "c", "offset": 9, "type": "i16" }
+      ]
+    },
+    "packed_to_two": {
+      "kind": "struct",
+      "tag": "packed_to_two",
+      "size": 12,
+      "align": 2,
+      "fields": [
+        { "name": "a", "offset": 0, "type": "u8" },
+        { "name": "b", "offset": 2, "type": "i64" },
+        { "name": "c", "offset": 10, "type": "u8" }
+      ]
+    },
+    "aligned": {
+      "kind": "struct",
+      "tag": "aligned",
+      "size": 64,
+      "align": 32,
+      "fields": [
+        { "name": "a", "offset": 0, "type": "u8" },
+        { "name": "b", "offset": 32, "type": "i32" }
+      ]
+    },
+    "lines_struct": {
+      "kind": "struct",
+      "size": 64,
+      "align": 64,
+      "fields": [
+        { "name": "a", "offset": 0, "type": "u8" },
+        { "name": "b", "offset": 8, "type": "f64" }
+      ]
+    },
+    "small_of_four": {
+      "kind": "struct",
+      "typedef": "small_of_four",
+      "size": 3,
+      "align": 1,
+      "fields": [
+        { "name": "c", "offset": 0, "type": "u8[3]" }
+      ]
+    },
+    "with_small": {
+      "kind": "struct",
+      "tag": "with_small",
+      "size": 8,
+      "align": 4,
+      "fields": [
+        { "name": "before", "offset": 0, "type": "u8" },
+        { "name": "small", "offset": 4, "type": "small_of_four" }
+      ]
+    },
+    "has_strange": {
+      "kind": "struct",
+      "tag": "has_strange",
+      "size": 80,
+      "align": 16,
+      "fields": [
+        { "name": "after", "offset": 68, "type": "i32" }
+      ],
+      "omitted": {
+        "extended": "long double",
+        "wide": "__int128",
+        "list": "a va_list",
+        "atomic": "atomic"
+      }
+    },
+    "empty": {
+      "kind": "struct",
+      "tag": "empty",
+      "size": 0,
+      "align": 1,
+      "fields": []
+    },
+    "has_empty": {
+      "kind": "struct",
+      "tag": "has_empty",
+      "size": 4,
+      "align": 4,
+      "fields": [
+        { "name": "something", "offset": 0, "type": "i32" }
+      ],
+      "omitted": {
+        "nothing": "empty"
+      }
+    },
+    "either": {
+      "kind": "union",
+      "tag": "either",
+      "size": 8,
+      "align": 4,
+      "fields": [
+        { "name": "a", "offset": 0, "type": "i32" },
+        { "name": "b", "offset": 0, "type": "u8[6]" }
+      ]
+    },
+    "large": {
+      "kind": "struct",
+      "tag": "large",
+      "size": 200000008,
+      "align": 4,
+      "fields": [
+        { "name": "before", "offset": 0, "type": "i32" }
+      ],
+      "omitted": {
+        "data": "too large for a field of .NET",
+        "after": "too large for a field of .NET"
+      }
+    },
+    "signed_ones": {
+      "kind": "enum",
+      "tag": "signed_ones",
+      "type": "i32",
+      "members": {
+        "LEAST": -5,
+        "NEXT": -4,
+        "SKIPPED": 10,
+        "AFTER_SKIPPED": 11
+      }
+    },
+    "unsigned_ones": {
+      "kind": "enum",
+      "typedef": "unsigned_ones",
+      "type": "u32",
+      "members": {
+        "FIRST": 0,
+        "SECOND": 1,
+        "THIRD": 2
+      }
+    },
+    "wide_ones": {
+      "kind": "enum",
+      "tag": "wide",
+      "typedef": "wide_ones",
+      "type": "u64",
+      "members": {
+        "SMALL": 1,
+        "LARGE": 68719476720,
+        "LARGEST": 18446744073709551615
+      }
+    },
+    "tiny": {
+      "kind": "enum",
+      "typedef": "tiny",
+      "type": "u8",
+      "members": {
+        "TINY": 200
+      }
+    }
+  },
+  "constants": {
+    "ALONE": { "type": "i32", "value": 7 },
+    "NEGATIVE": { "type": "i32", "value": -7 },
+    "OF_64_BITS": { "type": "i64", "value": 1099511627776 },
+    "WITHOUT_SIGN": { "type": "u32", "value": 4294967295 },
+    "ALL": { "type": "u64", "value": 18446744073709551615 }
+  },
+  "skipped": {}
+}

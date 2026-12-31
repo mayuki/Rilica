@@ -1,0 +1,237 @@
+{
+  "schema": 1,
+  "target": "aarch64-unknown-linux-musl",
+  "abi": { "pointer": 8, "long": 8, "charIsSigned": false },
+  "functions": {
+    "act": {
+      "returns": "i32",
+      "parameters": [
+        { "name": "action", "type": "sigaction*", "c": "const struct sigaction *" },
+        { "name": "info", "type": "siginfo_t*", "c": "siginfo_t *" }
+      ]
+    },
+    "wait_until": {
+      "returns": "i32",
+      "parameters": [
+        { "name": "time", "type": "timeval*", "c": "struct timeval *" },
+        { "name": "log", "type": "FILE*", "c": "FILE *" }
+      ]
+    }
+  },
+  "variables": {},
+  "types": {
+    "timespec": {
+      "kind": "struct",
+      "tag": "timespec",
+      "size": 16,
+      "align": 8,
+      "fields": [
+        { "name": "tv_sec", "offset": 0, "type": "i64" },
+        { "name": "tv_nsec", "offset": 8, "type": "i64" }
+      ]
+    },
+    "sigset_t": {
+      "kind": "struct",
+      "tag": "__sigset_t",
+      "typedef": "sigset_t",
+      "size": 128,
+      "align": 8,
+      "fields": [
+        { "name": "__bits", "offset": 0, "type": "u64[16]" }
+      ]
+    },
+    "sigval": {
+      "kind": "union",
+      "tag": "sigval",
+      "size": 8,
+      "align": 8,
+      "fields": [
+        { "name": "sival_int", "offset": 0, "type": "i32" },
+        { "name": "sival_ptr", "offset": 0, "type": "void*" }
+      ]
+    },
+    "siginfo_t": {
+      "kind": "struct",
+      "typedef": "siginfo_t",
+      "size": 128,
+      "align": 8,
+      "fields": [
+        { "name": "si_signo", "offset": 0, "type": "i32" },
+        { "name": "si_errno", "offset": 4, "type": "i32" },
+        { "name": "si_code", "offset": 8, "type": "i32" },
+        { "name": "__si_fields", "offset": 16, "type": "siginfo_t___si_fields" }
+      ]
+    },
+    "siginfo_t___si_fields": {
+      "kind": "union",
+      "size": 112,
+      "align": 8,
+      "fields": [
+        { "name": "__pad", "offset": 0, "type": "u8[112]" },
+        { "name": "__si_common", "offset": 0, "type": "siginfo_t___si_fields___si_common" },
+        { "name": "__sigfault", "offset": 0, "type": "siginfo_t___si_fields___sigfault" },
+        { "name": "__sigpoll", "offset": 0, "type": "siginfo_t___si_fields___sigpoll" },
+        { "name": "__sigsys", "offset": 0, "type": "siginfo_t___si_fields___sigsys" }
+      ]
+    },
+    "siginfo_t___si_fields___si_common": {
+      "kind": "struct",
+      "size": 32,
+      "align": 8,
+      "fields": [
+        { "name": "__first", "offset": 0, "type": "siginfo_t___si_fields___si_common___first" },
+        { "name": "__second", "offset": 8, "type": "siginfo_t___si_fields___si_common___second" }
+      ]
+    },
+    "siginfo_t___si_fields___si_common___first": {
+      "kind": "union",
+      "size": 8,
+      "align": 4,
+      "fields": [
+        { "name": "__piduid", "offset": 0, "type": "siginfo_t___si_fields___si_common___first___piduid" },
+        { "name": "__timer", "offset": 0, "type": "siginfo_t___si_fields___si_common___first___timer" }
+      ]
+    },
+    "siginfo_t___si_fields___si_common___first___piduid": {
+      "kind": "struct",
+      "size": 8,
+      "align": 4,
+      "fields": [
+        { "name": "si_pid", "offset": 0, "type": "i32" },
+        { "name": "si_uid", "offset": 4, "type": "u32" }
+      ]
+    },
+    "siginfo_t___si_fields___si_common___first___timer": {
+      "kind": "struct",
+      "size": 8,
+      "align": 4,
+      "fields": [
+        { "name": "si_timerid", "offset": 0, "type": "i32" },
+        { "name": "si_overrun", "offset": 4, "type": "i32" }
+      ]
+    },
+    "siginfo_t___si_fields___si_common___second": {
+      "kind": "union",
+      "size": 24,
+      "align": 8,
+      "fields": [
+        { "name": "si_value", "offset": 0, "type": "sigval" },
+        { "name": "__sigchld", "offset": 0, "type": "siginfo_t___si_fields___si_common___second___sigchld" }
+      ]
+    },
+    "siginfo_t___si_fields___si_common___second___sigchld": {
+      "kind": "struct",
+      "size": 24,
+      "align": 8,
+      "fields": [
+        { "name": "si_status", "offset": 0, "type": "i32" },
+        { "name": "si_utime", "offset": 8, "type": "i64" },
+        { "name": "si_stime", "offset": 16, "type": "i64" }
+      ]
+    },
+    "siginfo_t___si_fields___sigfault": {
+      "kind": "struct",
+      "size": 32,
+      "align": 8,
+      "fields": [
+        { "name": "si_addr", "offset": 0, "type": "void*" },
+        { "name": "si_addr_lsb", "offset": 8, "type": "i16" },
+        { "name": "__first", "offset": 16, "type": "siginfo_t___si_fields___sigfault___first" }
+      ]
+    },
+    "siginfo_t___si_fields___sigfault___first": {
+      "kind": "union",
+      "size": 16,
+      "align": 8,
+      "fields": [
+        { "name": "__addr_bnd", "offset": 0, "type": "siginfo_t___si_fields___sigfault___first___addr_bnd" },
+        { "name": "si_pkey", "offset": 0, "type": "u32" }
+      ]
+    },
+    "siginfo_t___si_fields___sigfault___first___addr_bnd": {
+      "kind": "struct",
+      "size": 16,
+      "align": 8,
+      "fields": [
+        { "name": "si_lower", "offset": 0, "type": "void*" },
+        { "name": "si_upper", "offset": 8, "type": "void*" }
+      ]
+    },
+    "siginfo_t___si_fields___sigpoll": {
+      "kind": "struct",
+      "size": 16,
+      "align": 8,
+      "fields": [
+        { "name": "si_band", "offset": 0, "type": "i64" },
+        { "name": "si_fd", "offset": 8, "type": "i32" }
+      ]
+    },
+    "siginfo_t___si_fields___sigsys": {
+      "kind": "struct",
+      "size": 16,
+      "align": 8,
+      "fields": [
+        { "name": "si_call_addr", "offset": 0, "type": "void*" },
+        { "name": "si_syscall", "offset": 8, "type": "i32" },
+        { "name": "si_arch", "offset": 12, "type": "u32" }
+      ]
+    },
+    "sigaction": {
+      "kind": "struct",
+      "tag": "sigaction",
+      "size": 152,
+      "align": 8,
+      "fields": [
+        { "name": "__sa_handler", "offset": 0, "type": "sigaction___sa_handler" },
+        { "name": "sa_mask", "offset": 8, "type": "sigset_t" },
+        { "name": "sa_flags", "offset": 136, "type": "i32" },
+        { "name": "sa_restorer", "offset": 144, "type": "func*" }
+      ]
+    },
+    "sigaction___sa_handler": {
+      "kind": "union",
+      "size": 8,
+      "align": 8,
+      "fields": [
+        { "name": "sa_handler", "offset": 0, "type": "func*" },
+        { "name": "sa_sigaction", "offset": 0, "type": "func*" }
+      ]
+    },
+    "FILE": {
+      "kind": "opaque",
+      "tag": "_IO_FILE",
+      "typedef": "FILE"
+    },
+    "timeval": {
+      "kind": "struct",
+      "tag": "timeval",
+      "size": 16,
+      "align": 8,
+      "fields": [
+        { "name": "tv_sec", "offset": 0, "type": "i64" },
+        { "name": "tv_usec", "offset": 8, "type": "i64" }
+      ]
+    },
+    "fd_set": {
+      "kind": "struct",
+      "typedef": "fd_set",
+      "size": 128,
+      "align": 8,
+      "fields": [
+        { "name": "fds_bits", "offset": 0, "type": "u64[16]" }
+      ]
+    },
+    "timer": {
+      "kind": "struct",
+      "tag": "timer",
+      "size": 144,
+      "align": 8,
+      "fields": [
+        { "name": "due", "offset": 0, "type": "timespec" },
+        { "name": "files", "offset": 16, "type": "fd_set" }
+      ]
+    }
+  },
+  "constants": {},
+  "skipped": {}
+}

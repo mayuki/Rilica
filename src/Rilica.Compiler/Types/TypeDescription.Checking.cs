@@ -63,7 +63,8 @@ public sealed partial record TypeDescription
             // (nobody has to know how large one is that is only pointed to)
             if (type is not CType.Named { Name: var named } || !Types.TryGetValue(named, out var described) || described is not DescribedOpaque)
             {
-                CheckValueOrArray(type, $"variables: {name}");
+                // (the length of an array need not be known either, whose method points to its first element)
+                CheckValueOrArray(type is CType.Array { Count: 0, Element: var element } ? element : type, $"variables: {name}");
             }
         }
     }
@@ -122,12 +123,13 @@ public sealed partial record TypeDescription
 
     private void CheckValueOrArray(CType type, string where)
     {
-        while (type is CType.Array array)
+        var element = type;
+        while (element is CType.Array array)
         {
-            type = array.Element;
+            element = array.Count > 0 ? array.Element : throw WithoutLength(type, where);
         }
 
-        CheckValue(type, where);
+        CheckValue(element, where);
     }
 
     /// <summary>Looks at a type of something that has a value: an argument, a result, a field.</summary>
@@ -155,6 +157,8 @@ public sealed partial record TypeDescription
                 case CType.Pointer pointer:
                     pointed = pointer.Element;
                     break;
+                case CType.Array { Count: 0 }:
+                    throw WithoutLength(type, where);
                 case CType.Array { Element: CType.Basic { Type: BasicType.Void or BasicType.Func } and var element }:
                     throw Wrong(where, $"there is no value of '{element}'");
                 case CType.Array array:
@@ -213,10 +217,10 @@ public sealed partial record TypeDescription
     }
 
     /// <summary>Where a field can end at most: the runtime loads no type with a field whose offset or size has more than 27 bits, and keeps some of the numbers.</summary>
-    internal const long LargestField = (1 << 27) - 8;
+    public const long LargestField = (1 << 27) - 8;
 
     /// <summary>The bytes that a value of a type has, or 0 for what has none.</summary>
-    internal long SizeOf(CType type) => type switch
+    public long SizeOf(CType type) => type switch
     {
         CType.Pointer => Abi.Pointer,
 
@@ -254,6 +258,8 @@ public sealed partial record TypeDescription
         BasicType.U64 => (ulong.MinValue, ulong.MaxValue),
         _ => null,
     };
+
+    private CompileException WithoutLength(CType type, string where) => Wrong(where, $"'{type}' is an array without a length, which only a variable can be");
 
     private CompileException Wrong(string where, string what) => new($"{Name}: {where}: {what}");
 }

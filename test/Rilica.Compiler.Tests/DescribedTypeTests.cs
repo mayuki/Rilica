@@ -208,21 +208,22 @@ public sealed class DescribedTypeTests
             struct unknown { int i; } hidden;
             int (*function)(int);
             long plain, other;
+            const char version[] = "1.2";
             int f(void) { return verbose; }
             """,
             """
             "functions": { "f": { "returns": "i32", "parameters": [] } },
-            "variables": { "verbose": "i32", "names": "u8*[3]", "pairs": "pair[2][2]", "one": "pair", "hidden": "unknown", "function": "func*", "other": "i64" },
+            "variables": { "verbose": "i32", "names": "u8*[3]", "pairs": "pair[2][2]", "one": "pair", "hidden": "unknown", "function": "func*", "other": "i64", "version": "u8[]" },
             "types": {
               "pair": { "kind": "struct", "size": 8, "align": 4, "fields": [{ "name": "a", "offset": 0, "type": "i32" }, { "name": "b", "offset": 4, "type": "i32" }] },
               "unknown": { "kind": "opaque" }
             }
             """,
             static options => options.Untyped.Add("other"),
-            link: static options => options.Exports.AddRange(["verbose", "names", "pairs", "one", "hidden", "function", "plain", "other", "f"]));
+            link: static options => options.Exports.AddRange(["verbose", "names", "pairs", "one", "hidden", "function", "plain", "other", "version", "f"]));
         Assert.Equal(
-            ["Int32* verbose()", "Byte** names()", "InlineArray2_pair* pairs()", "pair* one()", "unknown* hidden()", "Void** function()", "Void* plain()", "Void* other()"],
-            ((string[])["verbose", "names", "pairs", "one", "hidden", "function", "plain", "other"]).Select(name => SignatureOf(program, name)));
+            ["Int32* verbose()", "Byte** names()", "InlineArray2_pair* pairs()", "pair* one()", "unknown* hidden()", "Void** function()", "Void* plain()", "Void* other()", "Byte* version()"],
+            ((string[])["verbose", "names", "pairs", "one", "hidden", "function", "plain", "other", "version"]).Select(name => SignatureOf(program, name)));
         Assert.Equal(
             "b 6 10 4",
             Use(program, "*Exports.verbose() = 4; return $\"{(char)*Exports.names()[1]} {Exports.pairs()[1][0].b} {Exports.one()->b} {Exports.f()}\";"));
@@ -234,6 +235,7 @@ public sealed class DescribedTypeTests
     [InlineData("short v = 1;", "s", "it is s (4 bytes) in lib.types.json, and has 2 bytes in the program")]
     [InlineData("struct { int count; int data[]; } v = { 2, { 3, 4 } };", "s", null)]
     [InlineData("int v[3] = { 1 };", "o", null)]
+    [InlineData("int v[3] = { 1 };", "i32[]", null)]
     public void AVariableOfAnotherSizeStopsTheCompilation(string source, string type, string? message)
     {
         string items =

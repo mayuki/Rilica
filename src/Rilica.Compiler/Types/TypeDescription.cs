@@ -18,6 +18,9 @@ public sealed partial record TypeDescription
 
     public required DescribedAbi Abi { get; init; }
 
+    /// <summary>How the description was made, for whoever makes it again, or null. It has no effect on an assembly, and <see cref="Read"/> leaves it out.</summary>
+    public DescribedSource? Source { get; init; }
+
     /// <summary>The functions by the names of their symbols.</summary>
     public IReadOnlyDictionary<string, DescribedFunction> Functions { get; init; } = new Dictionary<string, DescribedFunction>();
 
@@ -38,6 +41,17 @@ public sealed partial record TypeDescription
 /// <param name="Long">The size of a <c>long</c> in bytes.</param>
 /// <param name="CharIsSigned">Whether a plain <c>char</c> has a sign.</param>
 public sealed record DescribedAbi(int Pointer, int Long, bool CharIsSigned);
+
+/// <summary>What a description was made from.</summary>
+/// <param name="Headers">The headers as they were given.</param>
+/// <param name="Flags">The options of the C compiler that were given with them.</param>
+/// <param name="Clang">The version of the C compiler.</param>
+/// <param name="Files">The files of the library that were read, by paths that say nothing of where they were.</param>
+public sealed record DescribedSource(
+    IReadOnlyList<string> Headers, IReadOnlyList<string> Flags, string? Clang, IReadOnlyList<DescribedSourceFile> Files);
+
+/// <param name="Hash">The SHA-256 of the content, or null for a file that is not there: <c>#line</c> can name any.</param>
+public sealed record DescribedSourceFile(string Path, string? Hash);
 
 /// <summary>A function as its prototype declares it.</summary>
 /// <param name="IsVariadic">Whether it takes further arguments, which <paramref name="Parameters"/> does not have.</param>

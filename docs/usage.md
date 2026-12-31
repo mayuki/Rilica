@@ -897,8 +897,8 @@ If the library has a Makefile that builds a shared library, the Makefile can als
 
 ### Types of exported functions
 
-Without `--types`, the assembly contains only functions: write the constants, enumerations, and structures of the C
-header in C# yourself. The parameters and results of the functions have these types:
+Without the C header, the assembly contains only functions: write the constants, enumerations, and structures of the
+library in C# yourself. The parameters and results of the functions have these types:
 
 | C | C# |
 |---|---|
@@ -911,9 +911,16 @@ header in C# yourself. The parameters and results of the functions have these ty
 | A structure by value | One to four `float` or `double` members of the same type: one parameter for each. Otherwise one or two `long` that contain its bytes, or `void*` to a copy if it is larger than 16 bytes. If a result does not fit in one value, the method returns `void` and has an additional first parameter `void*` for it |
 | `...` (variable arguments) | One `void*` |
 
-With [`rilica compile --types`](#rilica-compile), functions and variables have the types of the C header instead, and
-its enumerations, structures, and constants are in the assembly. The type description is a JSON file that you write by
-hand ([format](design/typed-exports.md#the-type-description)).
+To give functions and variables the types of the C header instead, read the header with
+[`rilica types`](#rilica-types) and pass the result to `rilica compile --types`. The structures, enumerations, and
+constants of the header are then in the assembly too:
+
+```sh
+rilica types compress.h -o compress.types.json
+rilica compile lib.bc ... --export compress --types compress.types.json -o Library.dll
+```
+
+The preprocessor macros of the header are not in the assembly yet.
 
 **Variable arguments** are passed as the address of an area with 8 bytes per argument (16 bytes at a multiple of 16 for
 `long double` and `__int128`). It must have at least 64 bytes, and be larger for more than eight arguments:
@@ -1101,7 +1108,7 @@ wasi_snapshot_preview1=Rilica.Wasi.WasiSnapshotPreview1,Rilica.Wasi` instead of 
 | | `--public-type NAMESPACE.TYPE` | Keep a merged type public under `--static-link`. |
 | | `--start TYPE,ASSEMBLY` | Lazy initializer for `--address-model host` libraries. |
 | | `--assembly-name NAME` / `--namespace NAME` | Override output assembly name or generated namespace. |
-| **C types** | `--types FILE` | Give the exported functions the types of their C headers, as [a type description](design/typed-exports.md#the-type-description) lists them, and define its structures, enumerations, and constants. Only for host-addressed Arm64 Linux libraries. |
+| **C types** | `--types FILE` | Give the exported functions the types of their C headers, as [a type description](design/typed-exports.md#the-type-description) of [`rilica types`](#rilica-types) lists them, and define its structures, enumerations, and constants. Only for host-addressed Arm64 Linux libraries. |
 | | `--untyped NAME` | Only with `--types`, for a name in the description: leave the types of an exported function or variable as they are without a description (repeatable). |
 | **Memory & runtime** | `--address-model isolated\|host` | Pointer model (`host` is default for Arm64 `--executable` and required for `--hosted`). |
 | | `--state static\|instance` | Store program state in static fields or an explicit state object. |
@@ -1146,6 +1153,31 @@ code. Name at least one function, or use `--list`.
   digit gets a `_` in front (`lua5.4.dll` → `lua5_4`, `7z.dll` → `_7z`).
 - **The command that `-v` prints** makes the same assembly, unless it contains `--whole-archive`: `rilica compile` links
   these archives before all other files, which can select another definition of a weak function.
+
+### `rilica types`
+
+`rilica types HEADER... [-o NAME.types.json] [-- CLANG-OPTION...]` writes a
+[type description](design/typed-exports.md#the-type-description) of C headers for `rilica compile --types`. Without
+`-o`, it prints the description.
+
+```sh
+rilica types include/foo.h -o foo.types.json -- -Iinclude -DFOO_WIDE=1
+```
+
+| Option | Summary |
+|---|---|
+| `-o, --output FILE` | The file to write. |
+| `--sysroot DIR` | The C library whose headers are used ([default](#where-the-sysroot-is-found)). |
+| `--clang PATH` | The clang that reads the headers, version 18 or later. Default: `RILICA_CLANG`, or the one on `PATH`. |
+| `-v, --verbose` | Say which functions and fields are not described, and why. |
+| `-- OPTION...` | Options for clang. Pass those with which the library is compiled if they change the header: `-D`, `-U`, `-I`, `-include`, `-std`, and options such as `-fshort-enums`. |
+
+- **Functions** are described if they are declared in the headers that you name, or in files that these include and
+  that are not system headers. Use `-isystem DIR` instead of `-I DIR` for the headers of other libraries.
+- **Types** of other libraries and of the C library are described if the functions need them (`struct timeval`).
+- **Some fields are missing** in the structures: bit-fields, arrays without a length, and types that C# does not have,
+  such as `long double` ([list](design/typed-exports.md#what-has-no-description)). They are zero if C# creates the
+  structure. `-v` and the item `omitted` of the description list them.
 
 ### `rilica ld.lld`
 
@@ -1227,6 +1259,7 @@ Indexing supports regular archives containing only AArch64 Linux bitcode. Thin a
 - `rilica cc`, `rilica c++`, `rilica make`, `rilica env`, `rilica strip` — Compilers for existing builds, commands that
   run a build with them, and a `strip` that knows their files (see
   [Building existing C projects](#building-existing-c-projects)).
+- [`rilica types`](#rilica-types) — Describe the C headers of a library for `rilica compile --types`.
 - `rilica sysroot` — Print [the directory of the sysroot](#where-the-sysroot-is-found).
 - `rilica index <archive>` — Write an [archive index](#archive-indexes) next to an AArch64 Linux bitcode archive.
 - `rilica inspect <inputs...>` — Summarize IR instruction and feature counts in bitcode/archives.

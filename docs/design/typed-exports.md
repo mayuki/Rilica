@@ -1,6 +1,6 @@
 <!-- Documentation style guide: see docs/Guidelines.md (Documentation / Writing style). -->
 
-# C types in the exports (`Rilica.Compiler/Types`)
+# C types in the exports (`Rilica.Compiler/Types`, `Rilica.Cli/Toolchain/Types`)
 
 *Part of the [Rilica design documentation](../design.md).*
 
@@ -12,7 +12,9 @@ unless the compiler is told more. A *type description* tells it: with `CompilerO
 enumerations of the header are types of the assembly.
 
 - **The compiler does not know C.** It reads only the description, which contains facts: names, types, sizes, and
-  offsets. Rilica cannot create a description from headers yet, so it is written by hand.
+  offsets. How they were obtained does not matter to it, so its tests need no headers, and a description can be
+  corrected or written by hand.
+- **clang reads the headers** ([`rilica types`](#reading-the-headers)), with the sysroot and the options of the build.
 - **Only for libraries that C# calls:** AArch64 Linux, `--address-model host`, and static state. A linear-memory
   program has no pointers that C# could use, and a hosted or standalone program is started instead of called.
 
@@ -54,8 +56,8 @@ A JSON file with this content (comments and trailing commas are allowed):
 |---|---|
 | `schema` | The version of the format. Any other number is an error |
 | `target` | The triple. It has to name the target of the program |
-| `abi` | Facts about the target. `pointer` has to be 8 |
-| `source` | How the description was made. The compiler ignores it |
+| `abi` | Facts about the target, from clang. `pointer` has to be 8 |
+| `source` | How the description was made: `headers`, `flags`, the version of `clang`, and the hashes of the library's `files`. The compiler ignores it |
 | `functions` | By symbol name. `c` is the type as the header writes it, for messages |
 | `variables` | By symbol name |
 | `types` | By name. `kind` is `struct`, `union`, `enum`, or `opaque` (declared but not defined). `tag` and `typedef` are the names in C. `omitted` names fields that cannot be described, with the reason: the size and the other offsets are correct without them |
@@ -69,8 +71,9 @@ A JSON file with this content (comments and trailing commas are allowed):
 **A type** is `void`, `bool`, `i8`, `u8`, `i16`, `u16`, `i32`, `u32`, `i64`, `u64`, `f32`, `f64`, `func` (a function,
 only as `func*`), or a name from `types`, followed by any number of `*` and `[N]`. Arrays of arrays are written from
 the inside: `int m[3][4]` is `i32[4][3]`. `void` is only a result or the target of a pointer, and arrays are only
-fields, variables, and targets of pointers. `const`, `volatile`, and `restrict` are left out: a type that contains
-them is an error.
+fields, variables, and targets of pointers. `[]` is an array of unknown length, which only a variable can be
+(`extern const char version[];`). `const`, `volatile`, and `restrict` are left out: a type that contains them is an
+error.
 
 **Everything is checked before the program is compiled** (`TypeDescription.Read` and `Check`), because the file may
 have been written by hand and a mistake would otherwise appear as a `TypeLoadException` in the user's program. Unknown
@@ -78,6 +81,60 @@ items are errors. So are unknown type names, fields outside their structure, a s
 alignment, enumerators outside the range of their type, structures that contain themselves, and arrays without
 elements (omit such a field: the runtime does not load an `InlineArray` of length 0). Fields have to end within the
 first 128 MiB (minus 8 bytes) of a structure, because the runtime does not load others.
+
+## Reading the headers
+
+`HeaderReader` starts the clang that compiles the library, with the same target and sysroot, and gives it C that
+includes the headers. There is no parser of C in Rilica, and no library of clang: the types come from the JSON form of
+clang's syntax tree (`-ast-dump=json`), and every number is one that clang computed. No program is built or run.
+
+1. **The preprocessor** (`-E`) says which files belong to the library: the headers that are named, and every file that
+   clang does not treat as a system header. A directory given with `-isystem` is therefore not part of the library.
+2. **The first syntax tree** lists what these files declare. Functions that other files cannot call are ignored: those
+   that are `static`, and those that are only `inline`.
+3. **The second syntax tree** has questions after the headers. A type is asked for as
+   `typedef __typeof__(function) rilica_probe_function_0;`, and a number as
+   `enum { rilica_probe_size_0 = (sizeof(struct s)) };`. The layout of each structure is asked for in this way too:
+   its size, its alignment, and the type and offset of each field.
+4. **Further syntax trees** are only needed if an answer leads to types that were not known before, such as
+   `struct timeval` of the C library or a structure without a name. They ask until nothing new appears.
+
+- **Names are undefined before they are used in a question** (`#undef`), because they are names after preprocessing.
+  musl, for example, has a field `sa_handler` and a macro of the same name.
+- **The syntax tree does not contain everything directly.** It does not state the value of an enumerator without an
+  initializer, and it names a file only where it differs from the last one that was written, in the order of all
+  locations. `ClangAst` describes what it relies on. This form of the output is not stable between versions of clang:
+  the Linux workflow compares the descriptions of the headers in `test/Rilica.Cli.Tests/Toolchain/Headers` for each
+  version from 18 to 22.
+- **Memory:** the syntax trees of the headers of Mbed TLS have 27 MB each, and reading them takes 280 MB in total.
+  `-ast-dump-filter` would make them smaller, but it also removes the declarations of the structures.
+- **Descriptions are reproducible:** the same headers give the same bytes, except for `source`. Node numbers of clang
+  and paths are not part of any name.
+
+### Names of types
+
+| In C | Name |
+|---|---|
+| A type with a typedef | The first typedef that names the type itself: `struct z_stream_s` is `z_stream` |
+| Only a tag | The tag |
+| No name, type of a field | `<structure>_<field>`, also through arrays and pointers |
+| No name, and a typedef of a pointer to it or of an array of it | `<typedef>_struct`, `<typedef>_union`, or `<typedef>_enum` |
+| An enumeration without any of these | No type: its members are constants |
+| No name, in the parameters of a function | No type: a pointer to it is `void*` |
+
+If two types have the same name, or a type is called `u8`, the later one gets `_struct`, `_union`, or `_enum` at the
+end.
+
+### What has no description
+
+| In C | In the description |
+|---|---|
+| `long double`, `__int128`, `_BitInt`, `_Float16`, vectors, complex numbers, and `_Atomic` as a value | The function is in `skipped`, and the field in `omitted`. A pointer to such a type is `void*` |
+| `va_list` | A parameter is `void*`, because the function receives a pointer. A field is in `omitted` |
+| `int f()` without a prototype | `skipped`, except in C23, where it means `int f(void)` |
+| Bit-fields, `T data[]`, `T data[0]`, and fields of an empty structure | `omitted` |
+| Fields that are larger than 128 MiB or end after the first 128 MiB of a structure | `omitted`: the runtime loads no such type |
+| Macros | Nothing yet |
 
 ## The types in the assembly
 
@@ -140,8 +197,8 @@ but not exported are ignored.
 
 ## The comparison with the program
 
-The description may not match the program, for example because it was written from a header with other macros. The
-compiler therefore compares each described export with the function or variable in the IR, and stops at a difference:
+The description may not match the program, for example because the header was read with other macros. The compiler
+therefore compares each described export with the function or variable in the IR, and stops at a difference:
 
 ```text
 the header and the compiled code disagree about 'compress2':
