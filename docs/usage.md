@@ -271,7 +271,19 @@ constraints.
 
 ## Calling libraries from C#
 
-Compile a C/C++/Rust library without `main` against `crt1-reactor.o` and `libc.a`:
+`rilica library` turns a C library (`.a` archives or objects) into one DLL and makes the functions you name public:
+
+```sh
+clang --target=aarch64-unknown-linux-musl --sysroot="$(rilica sysroot)" -flto=full -O2 -c compress.c
+llvm-ar rcs libcompress.a compress.o
+
+rilica library libcompress.a --list                          # the functions that can be made public
+rilica library libcompress.a --export compress -o Library.dll
+```
+
+It links `crt1-reactor.o` and `libc.a` from the [sysroot](#where-the-sysroot-is-found) and sets the options for a
+library that C# calls. See [`rilica library`](#rilica-library) for its options. Pass `-v` to see the equivalent
+`rilica compile` command, which you need for other languages and options:
 
 ```sh
 rilica compile lib.bc "$MUSL/lib/crt1-reactor.o" "$MUSL/lib/libc.a" \
@@ -447,6 +459,18 @@ wasi_snapshot_preview1=Rilica.Wasi.WasiSnapshotPreview1,Rilica.Wasi` instead of 
 
 ## Common CLI options
 
+### Where the sysroot is found
+
+`rilica library` and `rilica sysroot` use the first of these:
+
+1. `--sysroot DIR`
+2. The environment variable `RILICA_MUSL_SYSROOT`
+3. `artifacts/musl-sysroot/aarch64` of the repository that `rilica` was built in (written by `eng/musl/build.sh`)
+
+`rilica sysroot` prints the directory, so that clang can use it: `clang --sysroot="$(rilica sysroot)"`. With `-v` it also
+prints which musl and clang the sysroot was built from. A sysroot is rejected if it does not match the version of
+`rilica`; run `eng/musl/build.sh` again in that case.
+
 ### `rilica compile`
 
 | Category | Option | Summary |
@@ -480,6 +504,28 @@ wasi_snapshot_preview1=Rilica.Wasi.WasiSnapshotPreview1,Rilica.Wasi` instead of 
 | | `--debug none\|portable\|embedded` | Show C source files and lines in .NET stack traces: write a `.pdb` file or embed it (compile with `clang -g`; `--debug-inlined caller\|callee`). |
 | | `-v, --verbose` | Print compilation progress logs. |
 
+### `rilica library`
+
+`rilica library INPUT... -o NAME.dll` makes a class library from archives and objects of LLVM bitcode or AArch64 machine
+code. At least one function must be named.
+
+| Option | Summary |
+|---|---|
+| `--export NAME` | Make a function public as `NAME.Exports.<function>` (repeatable). |
+| `--export-file FILE` | Read function names from a file, one per line. `#` begins a comment. |
+| `--export-pattern GLOB` | Make every function public that `--list` prints and that matches (`*`, `?`, `[a-z]`). |
+| `--list` | Print the functions that the inputs define for other files, and write nothing. `-v` adds the file of each function. |
+| `--namespace NAME` | Namespace of the generated types. |
+| `--sysroot DIR` | The C library to link ([default](#where-the-sysroot-is-found)). |
+| `--whole-archive` | Link every member of the archives, not only those that the public functions need. |
+| `--malloc host\|musl` | Back `malloc` with .NET's `NativeMemory` (default) or use musl's allocator. |
+| `--lto`, `--debug KIND`, `-v` | As for `rilica compile`. |
+
+- **Listed functions:** `--list` omits functions that are `static`, hidden (`-fvisibility=hidden`), inline, or machine
+  code. `--export` accepts hidden functions, and machine code that the library's C code declares and uses.
+- **Namespace:** the default is the file name without `.dll` (`My.Lib.dll` → `My.Lib`). If C# cannot write that name, each
+  character that is not a letter, a digit, or `_` becomes `_` (`lua5.4.dll` → `lua5_4`, `7z.dll` → `_7z`).
+
 ### Archive indexes
 
 When building many programs against the same library, run `rilica index path/to/lib.a` once. For musl,
@@ -500,6 +546,7 @@ Indexing supports regular archives containing only AArch64 Linux bitcode. Thin a
 
 ### Other subcommands
 
+- `rilica sysroot` — Print [the directory of the sysroot](#where-the-sysroot-is-found).
 - `rilica index <archive>` — Write an [archive index](#archive-indexes) next to an AArch64 Linux bitcode archive.
 - `rilica inspect <inputs...>` — Summarize IR instruction and feature counts in bitcode/archives.
 - `rilica ld ...` — `wasm-ld`-compatible linker entry point (used by Kbuild for kernel builds; see [kernel.md](kernel.md)).

@@ -29,6 +29,24 @@
     <ProjectReference Include="..\Rilica.Wasm\Rilica.Wasm.csproj" />
   </ItemGroup>
 
+  <!-- The version of what the C library and Rilica.LinuxSyscalls agree on, which the sysroot says too (Toolchain/Sysroot.cs) -->
+  <ItemGroup>
+    <AssemblyMetadata Include="MuslInterface" Value="$([System.IO.File]::ReadAllText('$(MSBuildThisFileDirectory)../../eng/musl/INTERFACE').Trim())" />
+  </ItemGroup>
+
+  <!-- Where eng/musl/build.sh writes the sysroot, which a build of the repository uses from there: a copy would be an old one
+       once the script is run again. (Before the items are, so that whoever refers to this project has the file too) -->
+  <Target Name="WriteSysrootLocation" BeforeTargets="AssignTargetPaths">
+    <PropertyGroup>
+      <SysrootLocationFile>$(IntermediateOutputPath)sysroot.location</SysrootLocationFile>
+    </PropertyGroup>
+    <WriteLinesToFile File="$(SysrootLocationFile)" Lines="$([System.IO.Path]::GetFullPath('$(MSBuildThisFileDirectory)../../artifacts/musl-sysroot/aarch64'))"
+                      Overwrite="true" WriteOnlyWhenDifferent="true" />
+    <ItemGroup>
+      <Content Include="$(SysrootLocationFile)" Link="sysroot.location" CopyToOutputDirectory="PreserveNewest" />
+    </ItemGroup>
+  </Target>
+
   <!-- What the compile command puts into the assembly of an executable: files beside the tool, which refers to none of them -->
   <ItemGroup>
     <ProjectReference Include="..\Rilica.Runtime\Rilica.Runtime.csproj;..\Rilica.LinuxSyscalls\Rilica.LinuxSyscalls.csproj;..\Rilica.Wasi\Rilica.Wasi.csproj"
