@@ -102,9 +102,8 @@ internal sealed class GnuLdArguments
         Flag(static (arguments, _) => arguments.Version = (true, true), "version");
         Flag(static (arguments, _) => arguments.AsksForHelp = true, "help");
         Value(static (arguments, value) => arguments.AssemblyName = value, "rilica-assembly-name");
-        Value(static (arguments, value) => arguments.Namespace = AssemblyNames.IsNamespace(value!)
-            ? value
-            : throw new ToolchainException($"--rilica-namespace takes names of C# with dots between them, not '{value}'"), "rilica-namespace");
+        Value(static (arguments, value) => arguments.Namespace = AssemblyNames.ReadNamespace(value!)
+            ?? throw new ToolchainException($"--rilica-namespace takes names of C# with dots between them, not '{value}'"), "rilica-namespace");
         Flag(static (arguments, _) => arguments.LinkTimeOptimization = true, "rilica-lto");
         Optional(
             static (arguments, value) =>

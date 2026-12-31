@@ -123,7 +123,7 @@ internal static class LibraryCommand
             arguments.Output is null ? "no output file (-o NAME.dll)" :
             Path.GetExtension(arguments.Output) != ".dll" || Path.GetFileNameWithoutExtension(arguments.Output).Length == 0
                 ? $"a class library is a file named NAME.dll, and not '{arguments.Output}'" :
-            arguments.Namespace is { } name && !AssemblyNames.IsNamespace(name) ? $"--namespace takes names of C# with dots between them, not '{name}'" :
+            arguments.Namespace is { } name && AssemblyNames.ReadNamespace(name) is null ? $"--namespace takes names of C# with dots between them, not '{name}'" :
             arguments.Malloc is not (null or "host" or "musl") ? "--malloc takes host or musl" :
             !CompileCommand.TryParseDebug(arguments.Debug, out _) ? CompileCommand.DebugValues :
             null;
@@ -170,11 +170,11 @@ internal static class LibraryCommand
         var options = new CompilerOptions
         {
             AssemblyName = assemblyName,
-            Namespace = arguments.Namespace ?? AssemblyNames.NamespaceOf(assemblyName),
+            Namespace = arguments.Namespace is { } name ? AssemblyNames.ReadNamespace(name) : AssemblyNames.NamespaceOf(assemblyName),
             DebugInformation = debug,
         };
         LibraryRequest.Complete(request, options, isStarted: true);
-        logger.LogInformation("This does the same as: {Command}", Shell.Line(CompileLine.Of(request, options, LibraryRequest.OptionsOf(options), output)));
+        CompileLine.Tell(request, options, LibraryRequest.OptionsOf(options), output, logger);
         return CompileCommand.Run(request, options, executable: null, output, logger);
     }
 

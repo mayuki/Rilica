@@ -84,7 +84,7 @@ internal static class GnuLdCommand
                 Namespace = arguments.Namespace ?? AssemblyNames.NamespaceOf(output.Name),
                 DebugInformation = arguments.Debug,
             };
-            logger.LogInformation("This does the same as: {Command}", Shell.Line(CompileLine.Of(request, options, ["--executable"], output.Assembly)));
+            CompileLine.Tell(request, options, ["--executable"], output.Assembly, logger);
             Compile(inputs, request, options, output.Assembly, logger);
             output.WriteLauncher();
         }
