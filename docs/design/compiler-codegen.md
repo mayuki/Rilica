@@ -40,8 +40,8 @@ instruction (`Lowering::ContainCheckCast`). From 32 bits, additions and addresse
 but the mask is between two loads. Phis that feed each other are widened together, and only if this removes more than
 1.5 times as many extensions as it adds, by estimated block frequency. Unsigned numbers need no such pass, because loads
 leave zeros above them. When the pass also covered 32-bit and unsigned numbers, libdeflate executed 3% more
-instructions. On an Apple M4, libdeflate at level 9 takes 0.91 of its previous time, at level 6 0.97, and LAME's decoder
-0.98.
+instructions. On an Apple M4, libdeflate at level 9 takes 0.80 of its previous time (0.91 with 64 bits), at level 6
+0.92, and LAME's decoder 0.98.
 
 **Non-power-of-two integer loads and stores.** clang loads adjacent bit fields at once—for example, a 12-byte DNS
 header as `i96`. Such integers must be loaded and stored using only their exact bytes, because trailing bytes may belong
