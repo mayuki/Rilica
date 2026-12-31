@@ -415,6 +415,9 @@ internal abstract class OpenedFile : IDisposable
     /// <summary>Whether the contents are in a file of the system's from the beginning (<see cref="GetSystemFile"/>).</summary>
     public virtual bool IsOfSystem => false;
 
+    /// <summary>Whether nobody changes what the file has in it, as long as it is open.</summary>
+    public virtual bool StaysAsItIs => false;
+
     /// <summary>Opens the same file once more: 0, or an error.</summary>
     public abstract long OpenAgain(FileAccess access, out OpenedFile? another);
 

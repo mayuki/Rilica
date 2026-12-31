@@ -40,6 +40,9 @@ public abstract partial class CustomFileSystem : ProgramFileSystem
 
     internal sealed override bool IsReadOnly { get; }
 
+    /// <inheritdoc cref="OpenedFile.StaysAsItIs"/>
+    internal virtual bool FilesStayAsTheyAre => false;
+
     // ---- What a derived class says ----
 
     /// <summary>Tells what is at a path, or null where nothing is. It is asked for each directory on the way to a file, and often.</summary>
