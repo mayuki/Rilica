@@ -8,8 +8,8 @@ LLVM IR does not contain the types that a C header declares: every pointer is `p
 parameters have no names. The exports of a library are therefore `int compress2(void*, void*, void*, long, int)`
 unless the compiler is told more. A *type description* tells it: with `CompilerOptions.Types`
 (`rilica compile --types`), the same export is
-`int compress2(byte* dest, ulong* destLen, byte* source, ulong sourceLen, int level)`, and the structures and
-enumerations of the header are types of the assembly.
+`int compress2(byte* dest, ulong* destLen, byte* source, ulong sourceLen, int level)`, the structures and enumerations
+of the header are types of the assembly, and its macros are constants.
 
 - **The compiler does not know C.** It reads only the description, which contains facts: names, types, sizes, and
   offsets. How they were obtained does not matter to it, so its tests need no headers, and a description can be
@@ -103,6 +103,7 @@ Rilica contains no C parser and does not use libclang: the types come from clang
    its size, its alignment, and the type and offset of each field.
 4. **Further syntax trees** are only needed if an answer leads to types that were not known before, such as
    `struct timeval` of the C library or a structure without a name. They ask until nothing new appears.
+5. **One syntax tree has the values of [the macros](#macros).** It is made at the same time as the others.
 
 - **In a build, the clang is the one that compiles:** the scripts of [the toolchain
   directory](toolchain.md#the-directory-of-a-toolchain) pass its path to `rilica ld.lld` (`--rilica-clang`). The other
@@ -125,10 +126,45 @@ Rilica contains no C parser and does not use libclang: the types come from clang
   the Linux workflow compares the descriptions of the headers in `test/Rilica.Cli.Tests/Toolchain/Headers` for each
   version from 18 to 22.
 - **Memory:** a syntax tree of the headers of Mbed TLS or OpenSSL has about 30 MB. `rilica types` needs 280 MB for the
-  former and 330 MB for the latter. `-ast-dump-filter` would make the trees smaller, but it also removes the
-  declarations of the structures.
+  former and 630 MB for the latter, which defines 10,000 macros. `-ast-dump-filter` would make the trees smaller, but it
+  also removes the declarations of the structures. Only the values of the macros are asked for with it.
 - **Descriptions are reproducible:** the same headers give the same bytes, except for `source`. Node numbers of clang
   and paths are not part of any name.
+
+### Macros
+
+The preprocessor also lists all definitions of macros (`-dD`). Those of the library's own files that still apply after
+the last header are asked for in a separate run of clang, because most headers have macros that are not expressions, and
+their errors must not affect the questions about the types. Each macro has two lines, for its value and its type:
+
+```c
+enum { rilica_probe_value_0 = (Z_OK) };
+typedef __typeof__((Z_OK)) rilica_probe_type_0;
+```
+
+- **Not asked for** are macros with parameters, empty ones, names that C reserves (`_A`, `__a`), and those that use
+  `__LINE__`, `__COUNTER__`, `__DATE__`, `_Pragma`, or `::`, also through other macros. In C, clang does not finish
+  reading `(::name)`.
+- **A macro can take the questions after it into its own** (`#define BEGIN {`). Macros whose brackets are not properly
+  nested are therefore not asked for, and neither are those that use one. If a macro still does it (`#define BEGIN <%`),
+  the values of all later macros are missing in the answer. The reader then leaves out the last macro that has one, and
+  asks again.
+- **clang has a limit of one minute and 512 MB of output** for the values, because it was never meant to read many of
+  these texts as expressions. If it fails, a warning says so, and the headers have types but no macros. Nothing limits
+  the memory that clang itself uses in this minute.
+- **A macro with an error in one of its lines has no value,** even if clang gives one: it repairs `( 1` to 1. For a
+  string or a floating-point number, an error in the line of the value alone is normal.
+- **`#define ALL (1 << 64)` is not a constant.** C does not define a shift by all bits of a number or more, but clang
+  gives it a value without a diagnostic.
+- **An integer has the type that it has in C:** `int`, `unsigned`, `long`, or `unsigned long`. Smaller types become
+  `int`, as in every expression of C. A value that was cast to an enumeration gets the smallest of these types that can
+  hold it.
+- **Strings and floating-point numbers are constants only as literals.** Strings of wide characters and those that are
+  not valid UTF-8 are left out. A `float` literal becomes `f64` with the value that it has as a `float`.
+- **`#define PARTS 1, 2` is not a constant.** In the parentheses of the question it has the value 2, but it is meant as
+  a list.
+- **A macro with the name of an enumerator** (`#define SAME SAME`) replaces it in `Constants`, as it does in C. If the
+  macro is not a constant, neither is the name.
 
 ### Names of types
 
@@ -155,7 +191,7 @@ added.
 | `int f()` without a prototype | `skipped`, except in C23, where it means `int f(void)` |
 | Bit-fields, `T data[]`, `T data[0]`, and fields whose type is an empty structure | `omitted` |
 | Fields that are larger than 128 MiB or end after the first 128 MiB of a structure | `omitted`: the runtime loads no such type |
-| Macros | Nothing yet |
+| Macros with parameters, and those whose value is not an integer, a string literal, or a floating-point literal | Nothing. `-v` says how many of the macros that were asked for are constants |
 
 A variable of such a type is not in the description at all. Only `-v` names it, and its method returns `void*`.
 
@@ -228,7 +264,7 @@ the header and the compiled code disagree about 'compress2':
 |---|---|
 | Number of parameters, and whether there are variable arguments | What a pointer points to |
 | Width of integers and floating-point numbers | Sign of integers |
-| Pointer, integer, or floating point | Enumerators |
+| Pointer, integer, or floating point | Values of enumerators and constants |
 | Size of variables | Everything else about variables |
 | With `-g`: size of structures and unions, offsets and sizes of their fields | Types of fields |
 

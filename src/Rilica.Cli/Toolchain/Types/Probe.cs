@@ -10,7 +10,7 @@ namespace Rilica.Cli.Toolchain.Types;
 internal sealed class Probe(string headers)
 {
     /// <summary>What the names begin with that this declares.</summary>
-    private const string Prefix = "rilica_probe_";
+    public const string Prefix = "rilica_probe_";
 
     /// <summary>The words of C in the questions, which a header can have made macros (<c>#define char signed char</c>).</summary>
     private static readonly string[] s_words = ["char", "short", "int", "long", "void", "struct", "union", "enum", "typedef", "sizeof"];
@@ -82,23 +82,24 @@ internal sealed class Probe(string headers)
 
         public Int128? NumberOf(string question) => _numbers.TryGetValue(question, out var value) ? value : null;
 
-        /// <summary>The value that clang computed, under the conversions that it wrote around it.</summary>
-        private static Int128? ValueOf(AstNode node)
-        {
-            foreach (var inner in node.Inner)
-            {
-                if (inner is { Kind: "ConstantExpr", Value: { } text })
-                {
-                    return Int128.TryParse(text, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var value) ? value : null;
-                }
+    }
 
-                if (ValueOf(inner) is { } found)
-                {
-                    return found;
-                }
+    /// <summary>The value of an enumerator that clang computed, under the conversions that it wrote around it.</summary>
+    public static Int128? ValueOf(AstNode node)
+    {
+        foreach (var inner in node.Inner)
+        {
+            if (inner is { Kind: "ConstantExpr", Value: { } text })
+            {
+                return Int128.TryParse(text, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var value) ? value : null;
             }
 
-            return null;
+            if (ValueOf(inner) is { } found)
+            {
+                return found;
+            }
         }
+
+        return null;
     }
 }

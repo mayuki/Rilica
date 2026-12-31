@@ -24,6 +24,7 @@ public sealed class HeaderReaderTests : IDisposable
     [InlineData("names")]
     [InlineData("system")]
     [InlineData("lines")]
+    [InlineData("macros")]
     public void DescribesAHeader(string name)
     {
         var description = Read(s_headers, [$"{name}.h"]);
@@ -104,7 +105,7 @@ public sealed class HeaderReaderTests : IDisposable
     [Fact]
     public void TellsOfWhatIsLeftOut()
     {
-        Write("library.h", "struct s { int a : 1; char b[]; };\nlong double wide(struct s *s);\nextern struct t variable;\n");
+        Write("library.h", "struct s { int a : 1; char b[]; };\nlong double wide(struct s *s);\nextern struct t variable;\n#define ONE 1\n#define TYPE long\n#define NOTHING\n");
         var messages = new List<string>();
 
         Read(_directory.FullName, ["library.h"], logger: new Collector(messages));
@@ -112,9 +113,10 @@ public sealed class HeaderReaderTests : IDisposable
         Assert.Equal(
             [
                 "The variable variable has no type: a structure without a definition",
-                "library.h: 0 functions, 0 variables, 2 types, 0 constants",
+                "library.h: 0 functions, 0 variables, 2 types, 1 constants",
                 "wide keeps the types of the program: the result is long double",
                 "s is without a (a bit-field), b (an array without a length)",
+                "1 of the 2 macros that can have a value are constants",
             ],
             messages.Where(static message => !message.Contains("-fsyntax-only") && !message.Contains(" -E ")));
     }
@@ -179,6 +181,48 @@ public sealed class HeaderReaderTests : IDisposable
         Assert.Equal(4, Assert.IsType<DescribedRecord>(description.Types["s"]).Size);
     }
 
+    [Fact]
+    public void MacrosAreThoseOfTheOwnFilesAfterAllHeaders()
+    {
+        Write("first.h", "#include <system.h>\n#include \"part.h\"\n#define FIRST (PART + OF_SYSTEM)\n#define AGAIN 1\n#define enum struct\n#define typedef extern\n");
+        Write("part.h", "#define PART 40\n");
+        Write("second.h", "#undef AGAIN\n#define AGAIN 2\n");
+        Write("system/system.h", "#define OF_SYSTEM 2\n");
+
+        var description = Read(_directory.FullName, ["first.h", "second.h"], ["-isystem", "system", "-DOF_THE_BUILD=1", "-fno-show-source-location", "-fdiagnostics-format=msvc"]);
+
+        Assert.Equal([("PART", 40), ("FIRST", 42), ("AGAIN", 2)], description.Constants.Select(static constant => (constant.Key, (int)constant.Value.Value)));
+    }
+
+    /// <summary>A text that was never meant to be an expression can have clang do anything: the types are there without the constants.</summary>
+    [Fact]
+    public void WithoutTheValuesOfTheMacrosThereAreStillTypes()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            Assert.Skip("The clang of the test is a script for a shell.");
+            return;
+        }
+
+        Write("library.h", "enum { MEMBER = 3 };\n#define ONE 1\nint function(void);\n");
+        Write("clang", $"#!/bin/sh\ncase \"$*\" in *-ast-dump-filter=*) exec sleep 100;; esac\nexec {Clang.Path} \"$@\"\n");
+        File.SetUnixFileMode(Path.Combine(_directory.FullName, "clang"), UnixFileMode.UserRead | UnixFileMode.UserExecute);
+        var messages = new List<string>();
+
+        var request = RequestFor(_directory.FullName, ["library.h"]);
+        var slow = HeaderReader.Read(request with { Clang = Path.Combine(_directory.FullName, "clang"), LimitOfMacros = new(TimeSpan.FromSeconds(1), 1000) }, new Collector(messages));
+        var large = HeaderReader.Read(request with { LimitOfMacros = new(TimeSpan.FromMinutes(1), 1000) }, new Collector(messages));
+
+        Assert.All([slow, large], static description =>
+        {
+            Assert.Equal(["function"], description.Functions.Keys);
+            Assert.Equal(["MEMBER"], description.Constants.Keys);
+        });
+        Assert.Equal(
+            [$"The macros of the headers do not become constants: {_directory.FullName}/clang has not ended after 1 seconds", $"The macros of the headers do not become constants: {Clang.Path} writes more than 0 MB"],
+            messages.Where(static message => message.Contains("do not become")));
+    }
+
     /// <summary>The code of a function can be nested deeper than the stack is, and the places in it still count: clang names a file only where it changes.</summary>
     [Fact]
     public void AFunctionInAHeaderCanBeOfAnyDepth()
@@ -234,13 +278,14 @@ public sealed class HeaderReaderTests : IDisposable
 
     private string ProblemOf(string[] headers, string[]? flags = null) => Assert.Throws<ToolchainException>(() => Read(_directory.FullName, headers, flags)).Message;
 
-    private static TypeDescription Read(string directory, string[] headers, string[]? flags = null, ILogger? logger = null)
+    private static TypeDescription Read(string directory, string[] headers, string[]? flags = null, ILogger? logger = null) =>
+        HeaderReader.Read(RequestFor(directory, headers) with { Flags = flags ?? [] }, logger ?? NullLogger.Instance);
+
+    private static HeaderRequest RequestFor(string directory, string[] headers)
     {
         Assert.SkipWhen(Clang.Path is null, "clang was not found (PATH, or RILICA_CLANG).");
         Assert.SkipWhen(MuslSysroot.Path is null, CommandLine.NoSysroot);
-        return HeaderReader.Read(
-            new HeaderRequest { Headers = headers, Flags = flags ?? [], WayOfFlags = "an option", Directory = directory, Clang = Clang.Path!, ClangVersion = "a version", Sysroot = MuslSysroot.Path! },
-            logger ?? NullLogger.Instance);
+        return new HeaderRequest { Headers = headers, WayOfFlags = "an option", Directory = directory, Clang = Clang.Path!, ClangVersion = "a version", Sysroot = MuslSysroot.Path! };
     }
 
     /// <summary>Keeps what is logged.</summary>
