@@ -1,4 +1,5 @@
 using System.Runtime.InteropServices;
+using System.Runtime.Versioning;
 using Microsoft.Win32.SafeHandles;
 using Rilica.Runtime;
 
@@ -21,16 +22,19 @@ internal static unsafe partial class HostKernel
     /// What this process's new files are not given of the mode they are made with. (Windows, which has no such mask, has
     /// the usual one.)
     /// </summary>
+    /// <remarks>
+    /// The system's own way to ask for it (<c>umask</c>) sets another one, which the files have then that other threads make
+    /// meanwhile, and which stays where two threads ask at once.
+    /// </remarks>
     public static int CreationMask
     {
         get
         {
             if (OperatingSystem.IsWindows())
             {
-                return 0x12;
+                return UsualCreationMask;
             }
 
-            // Other threads may make files meanwhile: where the mask can be read, it is not set for that
             const string Name = "Umask:";
             if (OperatingSystem.IsLinux() &&
                 File.ReadLines("/proc/self/status").FirstOrDefault(static line => line.StartsWith(Name, StringComparison.Ordinal)) is { } line)
@@ -38,9 +42,33 @@ internal static unsafe partial class HostKernel
                 return Convert.ToInt32(line[Name.Length..].Trim(), 8);
             }
 
-            int mask = umask(0x3f);
-            _ = umask(mask);
-            return mask;
+            return FindCreationMask();
+        }
+    }
+
+    private const int UsualCreationMask = 0x12;
+
+    /// <summary>The same by a new file, for a system that does not tell it.</summary>
+    [UnsupportedOSPlatform("windows")]
+    internal static int FindCreationMask()
+    {
+        const UnixFileMode All = (UnixFileMode)0x1ff;
+        try
+        {
+            using var file = new FileStream(Path.Combine(Path.GetTempPath(), $"rilica-{Guid.NewGuid():N}"), new FileStreamOptions
+            {
+                Mode = FileMode.CreateNew,
+                Access = FileAccess.Write,
+                BufferSize = 0,
+                UnixCreateMode = All,
+                Options = FileOptions.DeleteOnClose,
+            });
+            return (int)(All & ~File.GetUnixFileMode(file.SafeFileHandle));
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            // (the process may write no temporary files)
+            return UsualCreationMask;
         }
     }
 
