@@ -1529,9 +1529,9 @@ first bytes before they start a file. The code is in `LinuxSyscallHost.ProgramsI
   so its exit status is lost.
 - **End of the first program.** All others are killed, as in a container, and `Completion` waits for them. The
   application can then reuse its streams and file systems.
-- **Programs that only compute.** Signals, including `SIGKILL`, take effect only at system calls. A started program in an
-  endless loop without system calls therefore never ends: neither `waitpid` of its parent nor `Completion` returns, and
-  `StopAsync` throws `TimeoutException`.
+- **Programs that only compute.** Signals, including `SIGKILL`, take effect only at system calls. A started program in
+  an endless loop without system calls therefore never ends: neither `waitpid` of its parent nor `Completion` returns,
+  and `StopAsync` throws `TimeoutException`.
 - **Failures.** An exception that would end a run with `ProgramFailedException` ends a started program as if by
   `SIGSEGV`, or by `SIGFPE` for a division by zero. The parent can handle this as on Linux, so the application is not
   told except by `Log`.
