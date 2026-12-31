@@ -123,6 +123,12 @@ segment's runtime address—recorded in relocations; see "Relocations" later in 
   definitions, the first pulled wins, matching `lld`.
   Tentative definitions (`-fcommon`) take the maximum size and alignment across files; any initialized strong definition
   overrides them regardless of size, while a weak one does not.
+- **[Archive indexes](../usage.md#archive-indexes).** The index stores each member's defined symbols and address
+  model in archive order. A member's position distinguishes duplicate file names. The linker uses the same candidate
+  ordering and priority queue for eager and deferred inputs. Only selection materializes the module, including its
+  assembly, so the linker discovers transitive references in the same order. The first target triple lets an
+  archive supply the startup target even before selection. The format version, archive SHA-256 and metadata checksum
+  are checked before using any entry. Bump the version when the reader or symbol selection rules change.
 - **Address-model-specific modules.** Module-level assembly `.ident "rilica.address-model=host"` (or `isolated`) tags a
   module for one address model (`Linker.ModelOf`). A single archive can ship variants for both: non-matching members are
   skipped, and matching members take precedence over model-agnostic ones. Passing a mismatched standalone object is an

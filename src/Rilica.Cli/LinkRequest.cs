@@ -42,6 +42,8 @@ internal sealed class LinkRequest
     /// <summary>What a pointer of the program is (<c>rilica compile</c> says it, and no link that a build kept).</summary>
     public AddressModel AddressModel { get; set; }
 
+    public bool UseArchiveIndexes { get; set; }
+
     public MachineCodeMode MachineCode { get; set; }
 
     /// <summary>What machine code is that is not translated yet, where the program has some.</summary>
@@ -80,12 +82,15 @@ internal sealed class LinkRequest
     /// <summary>Reads the inputs and links them.</summary>
     public LinkedProgram Link(ILogger logger) => Link(Load(logger), logger);
 
-    /// <summary>Reads the inputs.</summary>
+    /// <summary>Reads the inputs, optionally deferring indexed bitcode until archive selection.</summary>
     public List<LoadedInput> Load(ILogger logger)
     {
         var timer = System.Diagnostics.Stopwatch.StartNew();
         var assembly = new AssemblyOptions(Compiler.Compiler.IsCompiled, HasModuleLevel: MachineCode == MachineCodeMode.Lift);
-        var inputs = InputFiles.Load(Inputs, LinkedPasses, MachineCode, assembly);
+        var sources = UseArchiveIndexes && MachineCode == MachineCodeMode.Lift && LinkedPasses is null
+            ? Inputs.Select(source => ArchiveIndex.TryAttach(source, assembly, logger)).ToList()
+            : Inputs;
+        var inputs = InputFiles.Load(sources, LinkedPasses, MachineCode, assembly);
         if (LinkedPasses is not null)
         {
             logger.LogInformation("Read the modules, those that are certainly of the program as one that LLVM linked and ran '{Passes}' over, in {Elapsed} ms", LinkedPasses, timer.ElapsedMilliseconds);
@@ -131,7 +136,11 @@ internal sealed class LinkRequest
                 logger.LogWarning("{File} is {What}, and is left out of the link{Reason}", member.Name, member.What, member.Reason);
             }
 
-            if (input.Source.IsArchive && !input.Source.WholeArchive)
+            if (input.Source.Index is { } index)
+            {
+                linker.AddIndexedArchive(index.Members);
+            }
+            else if (input.Source.IsArchive && !input.Source.WholeArchive)
             {
                 linker.AddArchive(input.Modules);
             }
@@ -144,6 +153,16 @@ internal sealed class LinkRequest
             }
         }
 
-        return linker.Link();
+        var program = linker.Link();
+        foreach (var input in inputs)
+        {
+            if (input.Source.Index is { } index)
+            {
+                logger.LogInformation("Read {Read}/{Total} members of {File} using its index",
+                    index.LoadedCount, index.Members.Count, input.Source.Path);
+            }
+        }
+
+        return program;
     }
 }

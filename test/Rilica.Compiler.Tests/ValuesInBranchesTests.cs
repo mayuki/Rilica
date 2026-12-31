@@ -240,6 +240,30 @@ public unsafe class ValuesInBranchesTests
     }
 
     [Fact]
+    public void ABackEdgeAndAnExitBothNeedTheProduct()
+    {
+        using var program = Build("""
+            define i64 @run(i64 %n, i64 %factor) {
+            entry:
+              br label %loop
+            loop:
+              %i = phi i64 [ 0, %entry ], [ %next, %loop ]
+              %acc = phi i64 [ 1, %entry ], [ %product, %loop ]
+              %product = mul i64 %acc, %factor
+              %next = add i64 %i, 1
+              %again = icmp ult i64 %next, %n
+              br i1 %again, label %loop, label %done
+            done:
+              %r = add i64 %product, 7
+              ret i64 %r
+            }
+            """);
+        Assert.False(IsBehindAJump(program, "run", OpCodes.Mul));
+        Assert.Equal(10, program.Call<long>("run", 1L, 3L));
+        Assert.Equal(88, program.Call<long>("run", 4L, 3L));
+    }
+
+    [Fact]
     public void WhatALoopComputesForBehindItIsComputedThere()
     {
         // (the product of the last turn)

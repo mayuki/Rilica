@@ -36,15 +36,15 @@ internal sealed class ChoicesWithoutJumps : FunctionRewriting
     // By the condition: the blocks that have a mask of it
     private readonly Dictionary<Value, List<BasicBlock>> _masked = new(ReferenceEqualityComparer.Instance);
 
-    private ChoicesWithoutJumps(Function function) : base(function)
+    private ChoicesWithoutJumps(Function function, Dominators dominators) : base(function)
     {
-        _dominators = new Dominators(function);
-        var all = _dominators.Loops().ToArray();
+        _dominators = dominators;
+        var all = _dominators.Loops();
         foreach (var loop in all)
         {
             // (not one of another loop that this one follows)
             int before = _dominators[loop.Header];
-            while (before != _dominators[before] && Array.Exists(all, other => other.Blocks.Contains(before) && !other.Blocks.Contains(loop.Header)))
+            while (before != _dominators[before] && all.Any(other => other.Blocks.Contains(before) && !other.Blocks.Contains(loop.Header)))
             {
                 before = _dominators[before];
             }
@@ -79,11 +79,12 @@ internal sealed class ChoicesWithoutJumps : FunctionRewriting
         static bool IsPlace(Instruction user, Instruction choice) => user is GetElementPtrInst { Type: PointerType, SourceElementType: IntType { Bits: 8 }, Operands: [var pointer, not Constant] } && pointer == choice;
     }
 
-    public static void Run(ModuleCompiler module, Function function)
+    public static void Run(ModuleCompiler module, FunctionControlFlow flow)
     {
+        var function = flow.Function;
         if (module.UsesHostAddresses && function.Blocks.Any(static block => block.Instructions.Any(IsOfAKind)))
         {
-            var choices = new ChoicesWithoutJumps(function);
+            var choices = new ChoicesWithoutJumps(function, flow.Dominators);
             if (choices._loops.Count > 0)
             {
                 choices.ReplaceEach(choices.Replace);

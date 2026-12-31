@@ -676,6 +676,20 @@ reported as unsupported. Writing `tpidr_el0` (`msr`) is unsupported.
 
 Methods should minimize locals: the JIT tracks a fixed number well and optimizes the rest poorly.
 
+When a pass only needs live value counts, `ValuesAtUses.HeldInto` builds the successor lists directly. It skips
+the dominator tree and the map of instruction users. Both analyses preserve the first occurrence of each successor,
+including repeated switch destinations. During value placement, scratch collections are confined to a single pass
+and cleared between searches, including after a search runs out of budget.
+
+Passes that index tables by instruction call `FunctionCompiler.NumberInstructions` on entry. Moving an instruction
+preserves its number within the pass. Each subsequent pass that needs numbers assigns them again, including code
+generation. `ValuesAtUses` stores the first use directly and allocates a list when it needs to inspect or edit the
+uses or record a second occurrence. It tracks arguments and copies made during the pass separately by identity.
+
+`ValuesInBranches` keeps the common dominator of each value's uses. It records phi inputs on their incoming edges
+first, including loop back edges. It then walks the remaining uses before their definitions, recording each use
+in the block where the instruction ended up after sinking.
+
 ### At their uses
 
 - **On the evaluation stack.** A single-use value in the same block is evaluated inline at its use unless an intervening
@@ -724,6 +738,14 @@ Methods should minimize locals: the JIT tracks a fixed number well and optimizes
   operand, whereas Arm64 otherwise builds the variable's address first. Integers needing more than two instructions on
   Arm64, addresses (known only at load time), non-numeric data (whose bits need not be preserved), and variables with a
   custom section stay as loads. On Arm64, musl's `pow` runs 6 to 11% fewer instructions and `exp` 12% fewer.
+
+### Sharing control-flow analyses
+
+`CompileBodies` gives the optimization passes for one function a `FunctionControlFlow` instance. A pass that needs
+dominance information checks the current block count and the ordered, distinct successor indices of every block
+against the last graph. This catches retargeted jumps, switch cases changed in place and renumbered blocks. Changes to
+ordinary instructions leave the graph valid. Loop membership is computed on demand once per graph. Analyses that
+depend on instruction contents, such as value liveness and block frequencies, stay local to each pass.
 
 ### In loops
 

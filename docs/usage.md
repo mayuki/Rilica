@@ -452,6 +452,7 @@ wasi_snapshot_preview1=Rilica.Wasi.WasiSnapshotPreview1,Rilica.Wasi` instead of 
 | Category | Option | Summary |
 |---|---|---|
 | **Inputs & linking** | `-o, --output FILE` | Output `.dll` path (required). |
+| | `--no-archive-index` | Ignore [archive indexes](#archive-indexes) during this compilation. |
 | | `--whole-archive FILE` | Link every member of an archive (repeatable). |
 | | `-T, --script FILE` | GNU `ld` linker script for data layout. |
 | | `--export NAME` / `--export-if-defined NAME` / `--export-all` | Export symbols on `Exports`. |
@@ -479,8 +480,27 @@ wasi_snapshot_preview1=Rilica.Wasi.WasiSnapshotPreview1,Rilica.Wasi` instead of 
 | | `--debug none\|portable\|embedded` | Show C source files and lines in .NET stack traces: write a `.pdb` file or embed it (compile with `clang -g`; `--debug-inlined caller\|callee`). |
 | | `-v, --verbose` | Print compilation progress logs. |
 
+### Archive indexes
+
+When building many programs against the same library, run `rilica index path/to/lib.a` once. For musl,
+`eng/musl/build.sh --index` runs this step after creating `libc.a`. Set `RILICA` to the path of the CLI executable
+if it is outside your `PATH`. The ordinary sysroot build still works without the CLI.
+
+Keep the generated `lib.a.rilica-index` next to the archive. Use the same `rilica compile` command as before.
+The compiler reads the archive bytes, checks the index against them, and parses only selected bitcode members.
+Use `-v` to see the member count. Compilation never creates or refreshes indexes. Regenerate them when you
+replace an archive or change tool versions.
+
+Treat the index as a build input with the same trust requirements as the archive. Checksums detect stale or
+damaged files but do not authenticate their origin. Use `--no-archive-index` to ignore adjacent indexes.
+Missing, incompatible or damaged indexes fall back to the ordinary reader.
+
+Indexing supports regular archives containing only AArch64 Linux bitcode. Thin archives, machine-code members,
+`--whole-archive` inputs, link bundles, `--machine-code skip` and `--lto` use the ordinary reader.
+
 ### Other subcommands
 
+- `rilica index <archive>` — Write an [archive index](#archive-indexes) next to an AArch64 Linux bitcode archive.
 - `rilica inspect <inputs...>` — Summarize IR instruction and feature counts in bitcode/archives.
 - `rilica ld ...` — `wasm-ld`-compatible linker entry point (used by Kbuild for kernel builds; see [kernel.md](kernel.md)).
 - `rilica nm`, `rilica map`, `rilica section`, `rilica modules` — Inspect linked bundles, symbol maps, custom sections, and kernel modules.

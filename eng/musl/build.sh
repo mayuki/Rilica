@@ -2,10 +2,12 @@
 # Builds the C library that programs for AArch64 Linux are linked with: musl, as an archive of bitcode. It goes to
 # artifacts/musl-sysroot/aarch64, where the tests look for it; RILICA_MUSL_SYSROOT names another for them.
 #
-#   eng/musl/build.sh
+#   eng/musl/build.sh [--index]
 #
-# RILICA_MUSL_SOURCE names a tree of musl's sources that is there already; without it they are fetched. RILICA_CLANG
-# names the clang to use, and LLVM_AR the archiver.
+# --index also runs the Rilica CLI (RILICA can name the executable) to index libc.a.
+#
+# RILICA_MUSL_SOURCE can point to an unpacked source tree in place of the bundled release.
+# RILICA_CLANG names the clang to use, and LLVM_AR the archiver.
 #
 # musl's own configure and Makefile are not run: they build machine code, and what they do for the C files is little.
 # The files under arch/ and src/ here take the place of musl's of the same name, so that nothing is left of assembly.
@@ -24,9 +26,15 @@ if [ "${1:-}" = --compile ]; then
         -I"$4/include" -I"$RILICA_MUSL_TREE/include" -c -emit-llvm -o "$4/$2" "$3"
 fi
 
-version=1.2.5
-sha256=83ff394502d1c334b040ea9bc66ec48bba453585e25b05f4bde3741d8245d883
-release="https://codeload.github.com/kraj/musl/tar.gz/refs/tags/v$version"
+if [ "${1:-}" = --index ]; then
+    command -v "${RILICA:-rilica}" >/dev/null || {
+        echo "Set RILICA to the path of the rilica executable to build an index." >&2
+        exit 1
+    }
+fi
+
+version=1.2.6
+sha256=d585fd3b613c66151fc3249e8ed44f77020cb5e6c1e635a616d3f9f82460512a
 root="$(cd "$here/../.." && pwd)/artifacts/musl-sysroot"
 sysroot="$root/aarch64"
 
@@ -42,42 +50,34 @@ else
     command -v "$archiver" > /dev/null 2>&1 || archiver="$(command -v llvm-ar || command -v ar)"
 fi
 
-mkdir -p "$root"
+work="$root/build"
+rm -rf "$work"
+mkdir -p "$work/include/bits" "$work/internal" "$work/lib"
+
 if [ -n "${RILICA_MUSL_SOURCE:-}" ]; then
     musl="$(cd "$RILICA_MUSL_SOURCE" && pwd)"
 else
-    musl="$root/source/musl-$version"
-    if [ ! -d "$musl" ]; then
-        echo "Fetching $release"
-        rm -rf "$root/source"
-        mkdir -p "$root/source"
-        curl --fail --location --retry 3 --output "$root/musl.tar.gz" "$release"
-
-        # (macOS has shasum, Linux and Git Bash have sha256sum)
-        if command -v sha256sum > /dev/null; then
-            actual="$(sha256sum < "$root/musl.tar.gz")"
-        else
-            actual="$(shasum -a 256 < "$root/musl.tar.gz")"
-        fi
-
-        if [ "${actual%% *}" != "$sha256" ]; then
-            echo "The archive is not the one this script was written for (SHA-256 $sha256)" >&2
-            exit 1
-        fi
-
-        tar -xzf "$root/musl.tar.gz" -C "$root/source"
-        rm "$root/musl.tar.gz"
+    archive="$here/musl-$version.tar.gz"
+    # macOS has shasum, Linux and Git Bash have sha256sum.
+    if command -v sha256sum > /dev/null; then
+        actual="$(sha256sum < "$archive")"
+    else
+        actual="$(shasum -a 256 < "$archive")"
     fi
+
+    if [ "${actual%% *}" != "$sha256" ]; then
+        echo "Expected SHA-256 $sha256 for $archive" >&2
+        exit 1
+    fi
+
+    tar -xzf "$archive" -C "$work"
+    musl="$work/musl-$version"
 fi
 
 if [ "$(cat "$musl/VERSION")" != "$version" ]; then
     echo "$musl is not musl $version" >&2
     exit 1
 fi
-
-work="$root/build"
-rm -rf "$work"
-mkdir -p "$work/include/bits" "$work/internal" "$work/lib"
 
 # The headers that musl's Makefile makes. (sed's --sandbox, where it has one: the script is a file of the archive)
 sandbox=
@@ -194,5 +194,8 @@ for object in $objects; do
     cp "$work/$object.o" "$sysroot/lib/"
 done
 (cd "$work/lib" && "$archiver" rcS "$sysroot/lib/libc.a" *.o)
+if [ "${1:-}" = --index ]; then
+    "${RILICA:-rilica}" index "$sysroot/lib/libc.a"
+fi
 rm -rf "$work"
 echo "The sysroot is in $sysroot"

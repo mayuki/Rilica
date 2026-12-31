@@ -66,16 +66,19 @@ internal abstract class FunctionRewriting(Function function)
             return;
         }
 
+        Predicate<Instruction> dropped = _dropped.Contains;
+        Predicate<Value> replaced = _replaced.ContainsKey;
+        Converter<Value, Value> convert = Now;
         foreach (var block in function.Blocks)
         {
-            block.Instructions.RemoveAll(_dropped.Contains);
+            block.Instructions.RemoveAll(dropped);
         }
 
         foreach (var instruction in Instructions)
         {
-            if (Array.Exists(instruction.Operands, _replaced.ContainsKey))
+            if (Array.Exists(instruction.Operands, replaced))
             {
-                instruction.Operands = Array.ConvertAll(instruction.Operands, Now);
+                instruction.Operands = Array.ConvertAll(instruction.Operands, convert);
             }
 
             if (instruction is CallInst call)
@@ -86,7 +89,7 @@ internal abstract class FunctionRewriting(Function function)
 
         foreach (var block in function.Blocks)
         {
-            block.Instructions.RemoveAll(_replaced.ContainsKey);
+            block.Instructions.RemoveAll(replaced);
         }
 
         DropUnused();
@@ -115,7 +118,13 @@ internal abstract class FunctionRewriting(Function function)
             used.Clear();
             foreach (var instruction in Instructions)
             {
-                used.UnionWith(instruction.Operands);
+                foreach (var operand in instruction.Operands)
+                {
+                    if (operand is Instruction)
+                    {
+                        used.Add(operand);
+                    }
+                }
             }
 
             isDone = true;

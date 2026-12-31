@@ -22,8 +22,8 @@ The projects are in `src` and `test` under the repository root.
     SDK. It is not in Rilica.slnx, because it only builds when given such a program
 		- kbuild: the tools that a kernel's build runs for Rilica
 		- libcxx: the script that builds LLVM's libc++ as bitcode into the musl sysroot
-		- musl: the script that builds musl as bitcode for AArch64 Linux, the files that replace its assembly, and the list of
-    unsupported functions that its headers warn about
+		- musl: the musl source archive, the script that builds it as bitcode for AArch64 Linux, the files that replace
+    its assembly, and the list of unsupported functions that its headers warn about
 		- rust: the linker wrapper script for rustc, which calls `rilica compile`
 		- wasi: the script that fetches wasi-sdk's sysroot
 		- kernel: the script that builds a kernel
@@ -139,13 +139,13 @@ dotnet test
 
 ### Sysroots and toolchains
 
-Tests of whole programs need libraries that are not part of the repository. Without them the tests are skipped, so
-install them before a change that could affect a C library:
+Whole-program tests skip when required libraries or toolchains are missing. Prepare the relevant ones before a
+change that could affect a C library.
 
 | Tests | Needs | Script | Environment variable for another location |
 |---|---|---|---|
 | WASI programs (`Rilica.Wasi.Tests`) | wasi-libc as wasi-sdk ships it for LTO | `eng/wasi/fetch-sysroot.sh` downloads it to `artifacts/wasi-sysroot` | `RILICA_WASI_SYSROOT` |
-| AArch64 Linux programs (`Rilica.LinuxSyscalls.Tests`) | musl as bitcode | `eng/musl/build.sh` builds it in `artifacts/musl-sysroot` in 30 seconds. Run it again after changing `eng/musl` | `RILICA_MUSL_SYSROOT` (a sysroot built by the script), `RILICA_MUSL_SOURCE` (musl's sources; downloaded if not set) |
+| AArch64 Linux programs (`Rilica.LinuxSyscalls.Tests`) | musl as bitcode | `eng/musl/build.sh` builds the bundled sources in 30 seconds and writes the sysroot to `artifacts/musl-sysroot`. Run it again after changing `eng/musl` | `RILICA_MUSL_SYSROOT` (a sysroot built by the script), `RILICA_MUSL_SOURCE` (an unpacked source tree of the same version) |
 | C++ programs (`CxxLibraryTests`) | LLVM's libc++ as bitcode | `eng/libcxx/build.sh` adds it to the musl sysroot. Run it again each time `eng/musl/build.sh` has rebuilt the sysroot | `RILICA_LLVM_SOURCE` (LLVM's sources) |
 | Rust programs (`RustTests`) | A rustc whose LLVM is not newer than Rilica's, with the sources of its standard library | `rustup toolchain install 1.98.0 --component rust-src` | `RUSTUP_TOOLCHAIN=1.98.0`, if it is not the default toolchain |
 

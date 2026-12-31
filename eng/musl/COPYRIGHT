@@ -1,4 +1,4 @@
-The files under arch/ and src/ are made to replace files of musl 1.2.5 (https://musl.libc.org) when it is built for
+The files under arch/ and src/ are made to replace files of musl 1.2.6 (https://musl.libc.org) when it is built for
 Rilica (build.sh), and are derived from the files of the same names there. musl is licensed under the MIT license:
 
 Copyright © 2005-2020 Rich Felker, et al.

@@ -1,4 +1,3 @@
-using System.Runtime.InteropServices;
 using Rilica.IR;
 
 namespace Rilica.Compiler;
@@ -27,37 +26,81 @@ internal sealed class LateNumbersLast
     private const int Rounds = 4;
 
     private readonly Function _function;
-    private readonly Dictionary<Value, int> _uses = new(ReferenceEqualityComparer.Instance);
-    private readonly Dictionary<Value, int> _times = new(ReferenceEqualityComparer.Instance);
+    private readonly (int Uses, int Region, int Time)[] _values;
+    // Each region starts with a fresh schedule. A tag avoids clearing the
+    // whole table for every loop while keeping function-wide use counts.
+    private int _region;
 
-    private LateNumbersLast(Function function) => _function = function;
-
-    public static void Run(Function function)
+    private LateNumbersLast(Function function)
     {
-        if (function.Blocks.Exists(static block => block.Instructions.Exists(static instruction => IsOperation(instruction) && Array.Exists(instruction.Operands, operand => operand is Instruction part && IsSame(instruction, part)))))
+        _function = function;
+        _values = new (int, int, int)[FunctionCompiler.NumberInstructions(function)];
+    }
+
+    private int ReadyAt(Value value)
+    {
+        if (value is not Instruction instruction)
         {
-            new LateNumbersLast(function).Run();
+            return 0;
+        }
+
+        ref var entry = ref _values[instruction.Id];
+        return entry.Region == _region ? entry.Time : 0;
+    }
+
+    private static bool HasPart(Instruction instruction)
+    {
+        if (IsOperation(instruction))
+        {
+            foreach (var operand in instruction.Operands)
+            {
+                if (operand is Instruction part && IsSame(instruction, part))
+                {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    public static void Run(FunctionControlFlow flow)
+    {
+        var function = flow.Function;
+        if (function.Blocks.Exists(static block => block.Instructions.Exists(HasPart)))
+        {
+            new LateNumbersLast(function).Run(flow.Dominators);
         }
     }
 
-    private void Run()
+    private void Run(Dominators dominators)
     {
-        foreach (var operand in _function.Blocks.SelectMany(static block => block.Instructions).SelectMany(static instruction => instruction.Operands))
+        foreach (var block in _function.Blocks)
         {
-            CollectionsMarshal.GetValueRefOrAddDefault(_uses, operand, out _)++;
+            foreach (var instruction in block.Instructions)
+            {
+                foreach (var operand in instruction.Operands)
+                {
+                    if (operand is Instruction definition)
+                    {
+                        _values[definition.Id].Uses++;
+                    }
+                }
+            }
         }
 
-        var dominators = new Dominators(_function);
         foreach (var (header, blocks) in Regions(dominators))
         {
-            _times.Clear();
+            _region++;
             for (int round = 0; round < (header < 0 ? 1 : Rounds); round++)
             {
                 foreach (int block in blocks)
                 {
                     foreach (var instruction in _function.Blocks[block].Instructions)
                     {
-                        _times[instruction] = TimeOf(instruction);
+                        int time = TimeOf(instruction);
+                        _values[instruction.Id].Region = _region;
+                        _values[instruction.Id].Time = time;
                     }
                 }
             }
@@ -101,7 +144,7 @@ internal sealed class LateNumbersLast
         int time = 0;
         foreach (var operand in instruction.Operands)
         {
-            time = Math.Max(time, _times.GetValueOrDefault(operand));
+            time = Math.Max(time, ReadyAt(operand));
         }
 
         return time + Latency(instruction);
@@ -125,7 +168,7 @@ internal sealed class LateNumbersLast
 
     private static bool IsSame(Instruction operation, Instruction part) => part.Op == operation.Op && part.Parent == operation.Parent && part.Type.Equals(operation.Type);
 
-    private bool IsPart(Instruction operation, Value operand) => operand is Instruction part && IsSame(operation, part) && _uses[part] == 1;
+    private bool IsPart(Instruction operation, Value operand) => operand is Instruction part && IsSame(operation, part) && _values[part.Id].Uses == 1;
 
     private void Order(BasicBlock block)
     {
@@ -229,20 +272,20 @@ internal sealed class LateNumbersLast
         }
 
         // The first is one that no instruction of Arm64 takes along with the operation, where there is such a one: a product, or a number shifted by a constant
-        Value[] ordered = [.. numbers.OrderBy(number => _times.GetValueOrDefault(number))];
+        Value[] ordered = [.. numbers.OrderBy(ReadyAt)];
         int first = Array.FindIndex(ordered, number => !IsTakenAlong(whole, number));
         if (first > 0)
         {
             ordered = [ordered[first], .. ordered[..first], .. ordered[(first + 1)..]];
         }
 
-        int latency = Latency(whole), time = _times.GetValueOrDefault(ordered[0]);
+        int latency = Latency(whole), time = ReadyAt(ordered[0]);
         foreach (var number in ordered.AsSpan(1))
         {
-            time = Math.Max(time, _times.GetValueOrDefault(number)) + latency;
+            time = Math.Max(time, ReadyAt(number)) + latency;
         }
 
-        if (time + (constant is null ? 0 : latency) >= _times[whole])
+        if (time + (constant is null ? 0 : latency) >= _values[whole.Id].Time)
         {
             return;
         }
@@ -265,11 +308,12 @@ internal sealed class LateNumbersLast
             made = operation;
         }
 
-        _times[whole] = time;
+        _values[whole.Id].Time = time;
 
         int PlaceOf(Value value) => places.GetValueOrDefault(value, -1);
     }
 
     private bool IsTakenAlong(Instruction operation, Value number) =>
-        number is Instruction { Op: Opcode.Shl or Opcode.LShr or Opcode.AShr, Operands: [_, ConstantInt] } or Instruction { Op: Opcode.Mul } && operation.Op == Opcode.Add && _uses[number] == 1;
+        operation.Op == Opcode.Add && number is Instruction part &&
+        part is { Op: Opcode.Shl or Opcode.LShr or Opcode.AShr, Operands: [_, ConstantInt] } or { Op: Opcode.Mul } && _values[part.Id].Uses == 1;
 }

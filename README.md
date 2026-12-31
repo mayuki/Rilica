@@ -77,12 +77,17 @@ the [CLI options](docs/usage.md#common-cli-options).
 
 ### 1. Build the musl sysroot
 
-Build the AArch64 musl bitcode sysroot once before compiling Arm64 Linux targets:
+Build the AArch64 musl bitcode sysroot once before compiling Arm64 Linux targets. The repository includes the
+musl 1.2.6 source archive, so this step works offline.
 
 ```sh
 eng/musl/build.sh
 # Outputs to artifacts/musl-sysroot/aarch64 ($MUSL)
 ```
+
+For repeated links, run `eng/musl/build.sh --index` with `rilica` on your path, or run
+`rilica index artifacts/musl-sysroot/aarch64/lib/libc.a` once after building the sysroot.
+[Archive indexes](docs/usage.md#archive-indexes) let the compiler parse just the bitcode members it needs.
 
 ### 2. Compile a standalone executable
 

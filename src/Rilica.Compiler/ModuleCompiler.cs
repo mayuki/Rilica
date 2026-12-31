@@ -788,25 +788,26 @@ internal sealed partial class ModuleCompiler
                     WaysToSwitches.Run(target.Function);
                     PhisApart.Run(target.Function);
                     ValuesKnownOnWays.Run(target.Function);
-                    SteppedProducts.Run(this, target.Function);
-                    LateNumbersLast.Run(target.Function);
-                    ChoicesWithoutJumps.Run(this, target.Function);
+                    var flow = new FunctionControlFlow(target.Function);
+                    SteppedProducts.Run(this, flow);
+                    LateNumbersLast.Run(flow);
+                    ChoicesWithoutJumps.Run(this, flow);
                     if (UsesHostAddresses)
                     {
-                        EndsOfLoops.Run(target.Function);
+                        EndsOfLoops.Run(flow);
                     }
 
-                    ValuesAtUses.Run(this, target.Function);
-                    CutProducts.Run(target.Function);
-                    TablesBeforeLoops.Run(this, target.Function);
-                    ValuesInBranches.Run(this, target.Function);
+                    ValuesAtUses.Run(this, flow);
+                    CutProducts.Run(flow);
+                    TablesBeforeLoops.Run(this, flow);
+                    ValuesInBranches.Run(this, flow);
                     waysToPads?.Join();
                     JumpTargets.Run(this, target.Function);
 
                     // Again where the method has more locals than are good for it, and where it is past what the JIT
                     // optimizes: as several methods then
                     bool sharesLocals = !UsesHostAddresses || _compiling.CallsItself, isToBeInlined = false;
-                    var writtenOnce = sharesLocals ? null : ValuesWrittenOnce.Run(target.Function);
+                    var writtenOnce = sharesLocals ? null : ValuesWrittenOnce.Run(flow);
                     for (MethodPlan? plan = null; ;)
                     {
                         _compiling.Calls.Clear();
@@ -827,7 +828,7 @@ internal sealed partial class ModuleCompiler
                         else if (plan is null && sharesLocals && isToBeInlined && !IsOfInlinedSize(method.Body))
                         {
                             sharesLocals = false;
-                            writtenOnce = ValuesWrittenOnce.Run(target.Function);
+                            writtenOnce = ValuesWrittenOnce.Run(flow);
                             continue;
                         }
 

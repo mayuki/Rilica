@@ -15,6 +15,10 @@ internal sealed record InputMember(string Name, ReadOnlyMemory<byte> Data);
 /// </summary>
 internal sealed record InputSource(string Path, bool IsArchive, bool WholeArchive, List<InputMember> Members)
 {
+    // A thin archive does not contain the data of its members, so hashing it cannot validate an index.
+    public ReadOnlyMemory<byte> ArchiveData { get; init; }
+    public ArchiveIndex? Index { get; init; }
+
     /// <summary>Reads a file of the command line: an object, or an archive with its members.</summary>
     public static InputSource Read(string path, bool wholeArchive)
     {
@@ -22,7 +26,10 @@ internal sealed record InputSource(string Path, bool IsArchive, bool WholeArchiv
         if (Archive.IsArchive(data))
         {
             var members = Archive.Read(data, path).Select(member => new InputMember($"{path}({member.Name})", member.Data)).ToList();
-            return new InputSource(path, IsArchive: true, wholeArchive, members);
+            return new InputSource(path, IsArchive: true, wholeArchive, members)
+            {
+                ArchiveData = data.AsSpan().StartsWith("!<arch>\n"u8) ? data : default,
+            };
         }
 
         return new InputSource(path, IsArchive: false, WholeArchive: true, [new InputMember(path, data)]);
@@ -39,12 +46,32 @@ internal static class InputFiles
     /// What the program of the inputs is for: the first of its modules tells. (That all are for the same is the linker's to
     /// say, which also refuses what is not supported.)
     /// </summary>
-    public static ProgramTarget TargetOf(IEnumerable<LoadedInput> inputs) =>
-        inputs.OrderBy(static input => input.Source is { IsArchive: true, WholeArchive: false })
-            .SelectMany(static input => input.Modules)
-            .Where(static module => module.TargetTriple.Length > 0)
-            .Select(static module => ProgramTargets.Of(module.TargetTriple))
-            .FirstOrDefault() ?? ProgramTarget.Wasm;
+    public static ProgramTarget TargetOf(IEnumerable<LoadedInput> inputs)
+    {
+        string? triple = FirstTriple(inputs.Select(static input => (input.Source,
+            input.Modules.FirstOrDefault(static m => m.TargetTriple.Length > 0)?.TargetTriple)));
+        return triple is null ? ProgramTarget.Wasm : ProgramTargets.Of(triple) ?? ProgramTarget.Wasm;
+    }
+
+    // Before machine code is loaded and again when choosing the startup, prefer mandatory inputs.
+    // An archive still supplies a fallback target even when no member has been selected yet.
+    private static string? FirstTriple(IEnumerable<(InputSource Source, string? Triple)> inputs)
+    {
+        string? fallback = null;
+        foreach (var (source, triple) in inputs)
+        {
+            if (source is { IsArchive: true, WholeArchive: false })
+            {
+                fallback ??= source.Index?.TargetTriple ?? triple;
+            }
+            else if (triple is not null)
+            {
+                return triple;
+            }
+        }
+
+        return fallback;
+    }
 
     /// <summary>The name of the one module that LLVM links the modules of a program into.</summary>
     public const string LinkedModuleName = "lto.o";
@@ -94,6 +121,11 @@ internal static class InputFiles
         var linked = new List<int>();
         for (int i = 0; i < sources.Count; i++)
         {
+            if (sources[i].Index is not null)
+            {
+                continue;
+            }
+
             foreach (var member in sources[i].Members)
             {
                 if (linkedPasses is not null && (sources[i].WholeArchive || !sources[i].IsArchive) && IsIR(member.Data.Span))
@@ -136,8 +168,7 @@ internal static class InputFiles
                 }
                 else if (IsIR(data.Span))
                 {
-                    modules[n] = ModuleLoader.Load(data.Span, name, assembly);
-                    MachineCodeObject.ReadAssembly(modules[n]!);
+                    modules[n] = ReadIR(members[n].Member, assembly);
                 }
                 else if (machineCode == MachineCodeMode.Skip)
                 {
@@ -159,10 +190,9 @@ internal static class InputFiles
             }
             catch (ElfException e)
             {
-                // (of the assembly in a module of IR)
                 errors[n] = CannotBeRead(name, e);
             }
-            catch (Exception e) when (e is ModuleLoadException or WasmObjectException)
+            catch (Exception e) when (e is ModuleLoadException or WasmObjectException or LinkException)
             {
                 errors[n] = e;
             }
@@ -185,11 +215,25 @@ internal static class InputFiles
 
         // What the program is for is told by its own modules, as in TargetOf, before those that an archive may have. An object
         // of machine code is nothing to a program for another processor, and no reason to refuse it, whatever is in it.
-        var first = Enumerable.Range(0, members.Count)
-            .OrderBy(n => sources[members[n].Input] is { IsArchive: true, WholeArchive: false })
-            .Select(n => modules[n])
-            .FirstOrDefault(static module => module is { TargetTriple.Length: > 0 });
-        string? other = first is not null && ProgramTargets.Of(first.TargetTriple) != ProgramTarget.AArch64Linux ? first.TargetTriple : null;
+        string? other = null;
+        if (Array.Exists(isMachineCode, static value => value))
+        {
+            var triples = new string?[sources.Count];
+            for (int n = 0; n < members.Count; n++)
+            {
+                if (modules[n] is { TargetTriple.Length: > 0 } module)
+                {
+                    triples[members[n].Input] ??= module.TargetTriple;
+                }
+            }
+
+            string? first = FirstTriple(sources.Select((source, i) => (source, triples[i])));
+            if (first is not null && ProgramTargets.Of(first) != ProgramTarget.AArch64Linux)
+            {
+                other = first;
+            }
+        }
+
         Parallel.ForEach(Enumerable.Range(0, members.Count).Where(n => isMachineCode[n]), n =>
         {
             var (name, data) = members[n].Member;
@@ -229,6 +273,20 @@ internal static class InputFiles
         }
 
         return inputs;
+    }
+
+    internal static Module ReadIR(InputMember member, AssemblyOptions? assembly)
+    {
+        try
+        {
+            var module = ModuleLoader.Load(member.Data.Span, member.Name, assembly);
+            MachineCodeObject.ReadAssembly(module);
+            return module;
+        }
+        catch (ElfException e)
+        {
+            throw CannotBeRead(member.Name, e);
+        }
     }
 
     private static LinkException CannotBeRead(string name, ElfException error) => new($"{name} cannot be read: {error.Message}") { IsOfMachineCode = true };

@@ -78,6 +78,22 @@ internal sealed partial class FunctionCompiler
         _function = function;
         _type = module.Lowered(function.FunctionType);
 
+        int count = NumberInstructions(function);
+        _uses = new int[count];
+        _marks = module.WritesLines ? [] : null;
+        _addressBase = new Value?[count];
+        _displacement = new long[count];
+        _omittedConstant = new long[count];
+        FindJumps();
+        FindMachineStack();
+    }
+
+    /// <summary>
+    /// Assigns dense IDs for one pass. Renumber after changing the set of instructions
+    /// and before allocating the next pass's tables. Moving an instruction preserves its ID.
+    /// </summary>
+    internal static int NumberInstructions(Function function)
+    {
         int count = 0;
         foreach (var block in function.Blocks)
         {
@@ -87,13 +103,7 @@ internal sealed partial class FunctionCompiler
             }
         }
 
-        _uses = new int[count];
-        _marks = module.WritesLines ? [] : null;
-        _addressBase = new Value?[count];
-        _displacement = new long[count];
-        _omittedConstant = new long[count];
-        FindJumps();
-        FindMachineStack();
+        return count;
     }
 
     private int VarArgsParameter => _type.Params.Length;
