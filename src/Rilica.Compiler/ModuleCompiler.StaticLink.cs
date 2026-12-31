@@ -68,7 +68,7 @@ internal sealed partial class ModuleCompiler
         }
 
         var summary = AssemblyMerger.Merge(
-            program.ToArray(), symbols is null ? null : programSymbols.ToArray(), LinkedAssemblies, Options.PublicTypes, output, _symbols);
+            program.ToArray(), symbols is null ? null : programSymbols.ToArray(), LinkedAssemblies, Options.PublicTypes, Carry(), output, _symbols);
         _logger.LogInformation(
             "Put {Types} types with {Methods} methods of {Assemblies} into the assembly, which refers to {References}",
             summary.Types, summary.Methods, string.Join(", ", LinkedAssemblies.Select(static reference => reference.Name)), string.Join(", ", summary.References));
