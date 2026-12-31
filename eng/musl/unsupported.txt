@@ -72,5 +72,5 @@ warning: it always fails, since there is no other process to share it with
     sys/msg.h msgget
     mqueue.h mq_open
 
-warning: nothing that another process does with the semaphore ends a wait, and it always fails where there is no directory /dev/shm (Windows, macOS)
+warning: nothing that another process does with the semaphore ends a wait, and it always fails where no file can be mapped (macOS on x64, Windows with --address-model isolated)
     semaphore.h sem_open

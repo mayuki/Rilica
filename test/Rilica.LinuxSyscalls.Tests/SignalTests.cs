@@ -219,7 +219,7 @@ public sealed class SignalTests : IDisposable
             count++;
             if (count == writeAt) {
                 if (writes) write(ends[1], "x", 1);
-                sem_post(&semaphore);
+                else sem_post(&semaphore);
             }
         }
 
@@ -364,7 +364,7 @@ public sealed class SignalTests : IDisposable
         read 1 1
         recv 1 1
         recvmmsg 1 1
-        sem_wait 0 0
+        sem_wait 0 1
         recv with a limit EINTR 1 soon
         1 1 1
 

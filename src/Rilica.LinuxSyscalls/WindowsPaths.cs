@@ -8,7 +8,7 @@ namespace Rilica.LinuxSyscalls;
 /// </summary>
 /// <remarks>
 /// The program's <c>/</c> holds the drives (<c>/C:/Users</c>), the shares of other machines (<c>/UNC/server/share</c>),
-/// and <c>/tmp</c>, the directory for temporary files, which C libraries know by that name. A path as Windows writes it is
+/// <c>/tmp</c>, the directory for temporary files, which C libraries know by that name, and <c>/dev</c>. A path as Windows writes it is
 /// taken as well, since a user and the caller of a library have no other. But what a server is asked for, or an archive
 /// has in it, may look the same: a program for Linux has made sure that it leaves no directory as Linux has them, where
 /// <c>C:</c> and <c>..\x</c> are names. So a path is read as on Windows only as far as it is known who wrote it
@@ -30,7 +30,10 @@ internal static class WindowsPaths
     /// <summary>The directory in the program's root that holds the shares of other machines.</summary>
     public const string Shares = "UNC";
 
-    private const string Temporary = "tmp", Devices = "dev", Null = "null", ByNumber = "fd";
+    /// <summary>The directory of devices, and the one in it for memory that has a name (<see cref="LinuxSyscallHost.HasOwnNamedMemory"/>).</summary>
+    public const string Devices = "dev", NamedMemory = "shm";
+
+    private const string Temporary = "tmp", Null = "null", ByNumber = "fd";
     private const string ShareRoot = Root + Shares, DeviceRoot = $@"{Root}{Devices}\", HostNull = @"\\.\NUL";
     private static readonly string[] s_standard = ["stdin", "stdout", "stderr"];
 
@@ -159,7 +162,7 @@ internal static class WindowsPaths
     /// starts with: any other may be somebody's connection, which nobody is to have by a path.
     /// </summary>
     private static bool IsOfDevices(string[] names) =>
-        names is [Devices] or [Devices, Null] or [Devices, ByNumber, "0" or "1" or "2"] || (names is [Devices, var name] && s_standard.Contains(name));
+        names is [Devices] or [Devices, NamedMemory, ..] or [Devices, Null] or [Devices, ByNumber, "0" or "1" or "2"] || (names is [Devices, var name] && s_standard.Contains(name));
 
     /// <summary>Whether a path is one only here, and none of Linux's: with a <c>\</c>, or a drive that is not where the root holds it.</summary>
     public static bool IsWrittenAsOnWindows(string path)
@@ -223,7 +226,7 @@ internal static class WindowsPaths
     public static IEnumerable<string> EntriesOf(string hostPath) => hostPath switch
     {
         Root => [.. DriveInfo.GetDrives().Select(static drive => drive.Name[..2]), Shares, Devices, Temporary],
-        Root + Devices => [Null, .. s_standard],
+        Root + Devices => [Null, .. s_standard, NamedMemory],
         _ => [],
     };
 }
