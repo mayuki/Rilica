@@ -32,7 +32,7 @@ internal static class NamedInput
             throw new ToolchainException($"cannot open {path}: {e.Message}");
         }
 
-        if (!source.IsArchive && ProblemOf(source.Members[0].Data) is { } problem)
+        if (source is { IsArchive: false, Members: [var single] } && ProblemOf(single.Data) is { } problem)
         {
             throw new ToolchainException($"{path}{problem}");
         }

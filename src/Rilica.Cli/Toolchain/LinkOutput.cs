@@ -26,7 +26,10 @@ internal abstract class LinkOutput : IDisposable
     protected string Requested { get; }
 
     /// <summary>Whether that is the name of an assembly. Who asks for one wants that alone.</summary>
-    protected bool IsAssemblyRequested => Path.GetExtension(Requested) is ".dll" or ".exe";
+    /// <remarks>
+    /// Not <c>.exe</c>: Meson gives that name to the programs by which it tries a compiler, on every system, and starts them.
+    /// </remarks>
+    protected bool IsAssemblyRequested => Path.GetExtension(Requested) == ".dll";
 
     /// <summary>The path of the assembly.</summary>
     public abstract string Assembly { get; }

@@ -93,13 +93,19 @@ command, like `rilica cc`: `make` keeps the file descriptors and `MAKEFLAGS` of 
 
 | Group | Examples | Handling |
 |---|---|---|
-| Used | `-o`, `-L`, `-l`, `--sysroot`, `--whole-archive`, `--push-state`, `-shared`, `--version-script`, `--exclude-libs` | Changes the link |
+| Used | `-o`, `-L`, `-l`, `--sysroot`, `--whole-archive`, `--push-state`, `-shared`, `-r`, `--version-script`, `--exclude-libs` | Changes the link |
 | Without effect | `-z relro`, `--build-id`, `-dynamic-linker`, `-rpath`, `--gc-sections`, `-s`, `-Map`, `-E` | Describes only the ELF file. Ignored, and listed with `RILICA_VERBOSE=1` |
-| Refused | `-r`, `-T`, `--defsym`, `--wrap`, `-u`, `-e`, `--unresolved-symbols` | An error: ignoring it would make another program than the one requested |
+| Refused | `-T`, `--defsym`, `--wrap`, `-u`, `-e`, `--unresolved-symbols` | An error: ignoring it would make another program than the one requested |
 
 An argument in none of the groups is an error (`unknown argument '--foo'`, lld's wording). `configure` scripts try
 options to learn what a linker supports, so accepting everything would give them wrong answers. `--version` and `--help`
 contain the words that Autoconf, libtool, and Meson look for (`GNU`, `LLD`, `supported targets: elf`).
+
+**`-r` makes one object of several** (BusyBox: `built-in.o`). `JoinedObjects` writes an `ar` archive with a marker as its
+first member, and a later link takes all objects in it, as it does for an ELF object. They are not linked into one
+bitcode module, because some may be machine code, and clang's tools may be older than Rilica's LLVM and unable to read
+what it writes. Such a file inside another archive is an error: the link would take its objects one by one and leave
+out those that nothing refers to.
 
 `--rilica-*` options are Rilica's own ([usage](../usage.md#rilica-ldlld)). A build passes them through clang with
 `-Wl,`.
@@ -164,6 +170,8 @@ for, and may run it.
 - **An `app.dll` that is not an assembly named `app` made by Rilica is an error.** The build does not know that this
   file is written, so another rule may have made it. `LinkOutput` recognizes Rilica's assemblies by their types, also
   for the `.dll` of a library.
+- **Only `.dll` in the requested name prevents the script.** Meson links its test programs as `sanitycheckc.exe` on every
+  system and starts them, so `-o app.exe` writes `app.exe.dll` and a script.
 - **`-o /dev/null` links completely and discards the result**, because `configure` scripts use it to test whether a link
   works.
 

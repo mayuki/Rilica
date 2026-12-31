@@ -57,6 +57,7 @@ public sealed class GnuLdArgumentsTests : IDisposable
             "-EL", "-z", "relro", "-znow", "--hash-style=gnu", "--build-id", "--build-id=sha1", "-m", "aarch64linux", "-maarch64elf", "-pie", "-dynamic-linker", "/lib/ld.so",
             "-plugin-opt=O2", "-(", "-)", "-O1", "-O", "2", "-s", "-S", "-x", "-X", "-rpath", "/lib", "-rpath=/lib", "-soname", "libx.so.1", "-hlibx.so.1", "-E", "-export-dynamic",
             "--threads", "--threads=4", "-Map", "app.map", "-Map=app.map", "-M", "--color-diagnostics=always", "--icf=all", "--version-script=x.map", "-mllvm", "-x",
+            "--sort-common", "--sort-common=descending", "--sort-section", "alignment", "--sort-section=name", "--verbose", "--stats", "-t", "--trace", "--print-gc-sections", "-w",
         ];
         var arguments = Parse(words);
 
@@ -79,7 +80,6 @@ public sealed class GnuLdArgumentsTests : IDisposable
     [InlineData("--gc-sections=1: this argument takes no value", "--gc-sections=1")]
     [InlineData("-o: missing argument", "a.o", "-o")]
     [InlineData("--sysroot: missing argument", "--sysroot")]
-    [InlineData("-r is not supported: an object cannot be made of objects: put them into an archive (llvm-ar rcs)", "-r")]
     [InlineData("-T x.ld is not supported: the layout of a .NET assembly cannot be chosen", "-T", "x.ld")]
     [InlineData("-Ttext=0x1000 is not supported: the layout of a .NET assembly cannot be chosen", "-Ttext=0x1000")]
     [InlineData("--defsym=a=b is not supported", "--defsym=a=b")]

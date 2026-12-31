@@ -70,6 +70,12 @@ internal static class GnuLdCommand
             logger.LogInformation("These arguments have no effect on an assembly: {Arguments}", string.Join(' ', arguments.WithoutEffect));
         }
 
+        if (arguments.IsRelocatable)
+        {
+            Join(arguments, logger);
+            return;
+        }
+
         var settings = TargetSettings.Find(arguments.Output);
         if (settings is not null)
         {
@@ -109,6 +115,23 @@ internal static class GnuLdCommand
             output.Remove();
             throw;
         }
+    }
+
+    /// <summary>Makes one object of the inputs (<c>-r</c>), which is one of their link later.</summary>
+    private static void Join(GnuLdArguments arguments, ILogger logger)
+    {
+        if (arguments.IsShared)
+        {
+            throw new ToolchainException("-r and -shared may not be used together");
+        }
+
+        var inputs = GnuLdInputs.Read(arguments, Sysroot.Find(arguments.Sysroot, logger));
+        if (inputs.Sources.Find(static source => source is { IsArchive: true, WholeArchive: false }) is { } archive)
+        {
+            throw new ToolchainException($"-r takes all objects of an archive or none: give {archive.Path} to the link of the program, or put it between --whole-archive and --no-whole-archive");
+        }
+
+        JoinedObjects.Write(arguments.Output, inputs.Sources.SelectMany(static source => source.Members));
     }
 
     private static void Take(TargetSettings settings, GnuLdArguments arguments, ILogger logger)
@@ -206,6 +229,7 @@ internal static class GnuLdCommand
 
           -o FILE                      The program or library (a.out)
           -shared                      Make a library, of which the functions that the inputs define and do not hide are public
+          -r                           Make one object of the inputs, for a later link
           --version-script=FILE        The functions that are local by FILE are not public
           --sysroot=DIR                The sysroot of the C library
           -L DIR, -l NAME, -l :FILE    Search DIR for the archive libNAME.a, or for FILE

@@ -89,7 +89,7 @@ rilica cc main.o util.o -o app
 | `app.runtimeconfig.json` | What `dotnet` needs to start it. |
 | `app` | A shell script that starts `app.dll`, so that a build can run what it has linked. |
 
-- **`-o app.dll` and `-o app.exe`** write no script, only the assembly and `app.runtimeconfig.json`.
+- **`-o app.dll`** writes no script, only the assembly and `app.runtimeconfig.json`.
 - **`-Wl,--rilica-debug=portable`** adds `app.pdb`.
 
 ### Makefiles and `configure`
