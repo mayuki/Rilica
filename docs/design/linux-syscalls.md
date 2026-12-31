@@ -1551,9 +1551,9 @@ first bytes before they start a file. The code is in `LinuxSyscallHost.ProgramsI
   timer (`setitimer`), and the `SIGCHLD` of its children, as Linux does. `ReplaceInside` ends the threads of the old
   program as `exit` does. When all have ended, its first thread frees the memory, closes `FD_CLOEXEC` descriptors,
   resets signal handlers (`MakeWay`), and runs the new program. A signal that arrives in between waits for the new
-  program (`ThreadGroup.Successor`). A replacement takes about 0.2 ms. For a program of the OS, `execve` fails with `EACCES`,
-  so that `execvp` continues with the next directory in `PATH`. A thread that computes without system calls delays the
-  new program.
+  program (`ThreadGroup.Successor`). A replacement takes about 0.2 ms. For a program of the OS, `execve` fails with
+  `EACCES`, so that `execvp` continues with the next directory in `PATH`. A thread that computes without system calls
+  delays the new program.
 
 Differences from Linux:
 
