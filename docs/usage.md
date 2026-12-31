@@ -143,13 +143,15 @@ creates:
 - **Location:** `~/.local/share/rilica/toolchains/`, or `$RILICA_HOME/toolchains/`. `XDG_DATA_HOME` replaces
   `~/.local/share`. If the path contains spaces or quotes, `CC` is only the compiler's name, with a warning, because
   Makefiles do not quote it. Such a build works only through `rilica make` and `rilica env`.
-- **It stays when clang or `rilica` is updated**, so a configured build keeps its compiler.
+- **It stays when clang is updated**, so a configured build keeps its compiler. After an update of `rilica` that
+  removes the old version, as `dotnet tool update` does, configure the build again.
 - **LLVM's `ar`, `ranlib`, and `nm`** are also in it if they are installed and not older than clang (package `llvm` on
   Ubuntu and Debian). The host's `ar` works too.
 
 ### Shared libraries
 
-With `-shared`, `rilica cc` makes a .NET class library, so the Makefile of a C library also builds it for C#. For zlib:
+With `-shared`, `rilica cc` makes a .NET class library, so the Makefile of a C library also builds it for C#. For zlib
+1.3.1:
 
 ```sh
 rilica env ./configure
@@ -157,16 +159,17 @@ rilica env make libz.so.1.3.1
 ```
 
 This writes the same assembly twice: `libz.so.1.3.1`, which the Makefile expects, and `libz.dll`, which a C# project can
-reference. C# calls its functions as `libz.Exports.compress2(...)` ([Calling libraries from C#](#calling-libraries-from-c)).
+reference. The `.dll` needs no other files of Rilica. C# calls its functions as `libz.Exports.compress2(...)`
+([Calling libraries from C#](#calling-libraries-from-c)).
 
 - **Public functions** are those that a shared library would export: all that are not `static`, hidden
   (`-fvisibility=hidden`), or `local` in the version script (`--version-script`). Functions of an archive (`.a`) are
-  public only if it is linked with `--whole-archive`. To choose them yourself, use
-  [`--rilica-export`](#rilica-ldlld).
+  public only if it is linked with `--whole-archive`. Functions in assembly files (`.S`) and names that C# cannot write
+  are left out. To choose them yourself, use [`--rilica-export`](#rilica-ldlld).
 - **Programs cannot link against it.** They need the static library (`libz.a`), so build only the library, as above, or
   configure the project without shared libraries. For projects that use libtool:
   - For the library, build only its directory (`rilica env make -C lib`). The `.dll` is in `lib/.libs`.
-  - For the programs, use `./configure --disable-shared`.
+  - For the programs, use `rilica env ./configure --host=aarch64-unknown-linux-musl --disable-shared`.
 - **All functions that it uses must be linked into it**, except those of the C library, which is included. An undefined
   function is an error, so a plugin cannot call functions of the program that loads it.
 - **`make install` does not copy the `.dll`.** Copy it yourself, or with
@@ -221,14 +224,14 @@ All options go to clang unchanged, except these:
 |---|---|
 | `-flto=thin`, `-flto=auto`, `-flto=jobserver` | Compiled as `-flto=full`, with a note |
 | `-fno-lto`, `-ffat-lto-objects` | Ignored with a warning: objects compiled from C are always LLVM bitcode |
-| `--target=...` | An error unless it is AArch64 Linux with musl |
+| `--target=...`, `-mbig-endian`, `-EB` | An error, except `--target` for AArch64 Linux with musl |
 | `-fuse-ld=...`, `--ld-path=...` | Ignored |
 | `--sysroot=DIR` | Used instead of [the default sysroot](#where-the-sysroot-is-found). Ignored if `DIR` is empty |
 | `-print-prog-name=ld` | Prints the path of Rilica's linker |
 
 - **Host directories are kept out.** clang sees neither its configuration files nor variables such as `CPATH`,
   `C_INCLUDE_PATH`, and `LIBRARY_PATH`. Name directories for the target with `-I` and `-L`.
-- **Objects are not ELF files.** GNU `nm`, `objdump`, and `strip` cannot read them. Use LLVM's tools.
+- **Objects compiled from C are not ELF files.** GNU `nm`, `objdump`, and `strip` cannot read them. Use LLVM's tools.
 - **Not supported:** C++, programs that link against a `.so`, and hosts other than Linux.
 
 ### Environment variables
@@ -715,8 +718,8 @@ code. Name at least one function, or use `--list`.
 - **Listed functions:** `--list` omits functions that are `static`, hidden (`-fvisibility=hidden`), inline, or machine
   code, and names that C# cannot write (`foo.bar`). `--export` accepts hidden functions, and machine code that the
   library's C code declares and uses. For a variable, it makes a method that returns the variable's address.
-- **Functions defined twice:** as in other linkers, the first archive that defines a function supplies it. If it is hidden
-  there, `--list` omits it.
+- **Functions defined twice:** as in other linkers, the first archive that defines a function supplies it. If it is
+  hidden there, `--list` omits it.
 - **Namespace:** the default is the file name without `.dll` (`My.Lib.dll` → `My.Lib`). If that is not a valid
   C# namespace, each character that a C# name cannot contain, including `.`, becomes `_`, and a name that starts with a
   digit gets a `_` in front (`lua5.4.dll` → `lua5_4`, `7z.dll` → `_7z`).
@@ -741,7 +744,7 @@ clang --target=aarch64-unknown-linux-musl --sysroot="$(rilica sysroot)" -flto=fu
 | `-Wl,--rilica-lto` | As `--lto` of `rilica compile`. |
 | `-Wl,--rilica-debug[=embedded\|portable\|none]` | As `--debug` of `rilica compile`. Without a value: `embedded`. |
 
-With `-shared` only:
+With `-shared` only. They are an error for a program, so do not pass them to `configure` in `LDFLAGS`:
 
 | Option | Summary |
 |---|---|
@@ -756,7 +759,7 @@ With `-shared` only:
 - **`argv[0]` is the path of the `.dll`**, so a program that chooses its command by the name of a link (like BusyBox)
   does not work.
 - **Diagnostics:** see [Environment variables](#environment-variables). The equivalent `rilica compile` command is
-  among what `RILICA_VERBOSE=1` prints.
+  among what `RILICA_VERBOSE=1` prints (with the same exception as for [`rilica library`](#rilica-library)).
 
 See [Building C projects](design/toolchain.md) for how arguments, start files, and libraries are handled.
 

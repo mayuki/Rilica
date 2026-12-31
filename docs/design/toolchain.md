@@ -68,8 +68,8 @@ creates one with scripts that call `rilica` with the clang and the sysroot that 
   given as `CC`, because Autoconf prefers the host's `gcc` to a prefixed `cc` or `clang`.
 - **The directory name contains a hash of everything it depends on**: the scripts, the version of `rilica`, clang's
   path, size, and date, and the sysroot's description. A different clang gets a different directory, and an existing
-  directory never changes, so old build trees keep working. The exception is a link to a tool that was installed later:
-  `rilica env` and `rilica make` add it.
+  directory never changes, so old build trees keep working as long as that `rilica` exists. The exception is a link to a
+  tool that was installed later: `rilica env` and `rilica make` add it.
 - **It is created under a temporary name and then renamed**, because `make -j` may start several first compilers at
   once.
 - **The scripts contain no logic**, except `uname`, which replaces one word. Everything else is in C#, where it can be
@@ -137,11 +137,11 @@ With `-shared`, the functions on `Exports` should be those that the ELF file wou
 `LibraryExports` determines them before the link:
 
 1. `ExportCandidates`, which `rilica library --list` also uses, reads the functions and aliases that the objects on the
-   command line define, without `static` and hidden ones and names that C# cannot write. Of the archives, it reads only
-   those inside `--whole-archive` that `--exclude-libs` does not name.
+   command line define, without `static`, hidden, and machine-code functions and names that C# cannot write. Of the
+   archives, it reads only those inside `--whole-archive` that `--exclude-libs` does not name.
 2. `VersionScript` removes the names that are `local` in the version script.
 
-`--rilica-export` replaces both steps.
+`--rilica-export` and `--rilica-export-file` replace both steps.
 
 - **Before the link:** `--lto` merges the objects with the C library into one module, where the origin of a function is
   lost. The inputs are therefore read twice, which takes 0.4 s of the 3.2 s for SQLite.
@@ -162,7 +162,8 @@ for, and may run it.
 - **Old files are deleted before the link**, and a failed link leaves none of them. Otherwise a new script could
   start an old assembly.
 - **An `app.dll` that is not an assembly named `app` made by Rilica is an error.** The build does not know that this
-  file is written, so another rule may have made it. `ProgramOutput` recognizes Rilica's assemblies by their types.
+  file is written, so another rule may have made it. `LinkOutput` recognizes Rilica's assemblies by their types, also
+  for the `.dll` of a library.
 - **`-o /dev/null` links completely and discards the result**, because `configure` scripts use it to test whether a link
   works.
 
@@ -191,8 +192,6 @@ For `-shared -o libfoo.so.1.2`, `LibraryOutput` writes the assembly under that n
 - **The `.dll` of a program is not overwritten.** The `configure` script of zlib links `ztest.so` and then `ztest` in
   one directory, and takes any output of the linker as a failure. The conflict is therefore neither an error nor a
   warning: the program has the `.dll`, in either order, and `RILICA_VERBOSE=1` shows it.
-- **A later link that names the library as an input is an error**, because an assembly has no ELF symbols to link
-  against.
 
 ### Settings of an output
 
