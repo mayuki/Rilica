@@ -20,6 +20,7 @@ public sealed class MountTests(MountTests.PlacesProgram places) : IClassFixture<
             #include <stdlib.h>
             #include <string.h>
             #include <sys/file.h>
+            #include <sys/inotify.h>
             #include <sys/mman.h>
             #include <sys/socket.h>
             #include <sys/stat.h>
@@ -58,6 +59,19 @@ public sealed class MountTests(MountTests.PlacesProgram places) : IClassFixture<
 
                 if (d) closedir(d);
                 return isThere;
+            }
+
+            /* what is in memory cannot be watched, which programs take for a reason to look now and then */
+            static int watches(void)
+            {
+                int w = inotify_init1(IN_NONBLOCK);
+                char events[200];
+                CHECK(w >= 0 && !put("/memory/a", "one"));
+                FAILS(inotify_add_watch(w, "/memory", IN_MODIFY), ENOSPC);
+                FAILS(inotify_add_watch(w, "/memory/a", IN_MODIFY), ENOSPC);
+                FAILS(inotify_add_watch(w, "/memory/missing", IN_MODIFY), ENOENT);
+                CHECK(inotify_add_watch(w, "/directory", IN_MODIFY) > 0 && !put("/directory/a", "one") && read(w, events, sizeof events) > 0);
+                return 0;
             }
 
             /* /memory, /missing/one/two and /again (the same as /memory) are in memory, /only can only be read */
@@ -269,7 +283,8 @@ public sealed class MountTests(MountTests.PlacesProgram places) : IClassFixture<
             int main(int argc, char **argv)
             {
                 static const struct { const char *name; int (*run)(void); } all[] = {
-                    { "places", places }, { "reads", reads }, { "root", root }, { "shares", shares }, { "starts", starts }, { "locks", locks }, { "tries", triesLock }, { "where", where } };
+                    { "places", places }, { "reads", reads }, { "root", root }, { "shares", shares }, { "starts", starts }, { "locks", locks }, { "tries", triesLock }, { "where", where },
+                    { "watches", watches } };
                 for (int i = 0; i < sizeof all / sizeof *all; i++) if (!strcmp(argv[1], all[i].name)) return all[i].run();
                 return 98;
             }
@@ -354,6 +369,14 @@ public sealed class MountTests(MountTests.PlacesProgram places) : IClassFixture<
         File.WriteAllText(Path.Join(directory.FullName, "data", "file"), "of the root");
         Assert.Equal((0, "out\n"), await RunAsync("root", ("/", new DirectoryFileSystem(directory.FullName))));
         Assert.Equal("new", File.ReadAllText(Path.Join(directory.FullName, "data", "renamed")));
+    }
+
+    [Fact]
+    public async Task FilesInMemoryAreNotWatched()
+    {
+        Assert.SkipUnless(OperatingSystem.IsLinux(), "Other systems have no inotify.");
+        using var directory = new TemporaryDirectory();
+        Assert.Equal((0, ""), await RunAsync("watches", ("/memory", new MemoryFileSystem()), ("/directory", new DirectoryFileSystem(directory.FullName))));
     }
 
     [Fact]

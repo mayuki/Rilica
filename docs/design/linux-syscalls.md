@@ -1403,6 +1403,8 @@ in the usage guide has the API and an example. There are two types, both derived
   file of the operating system (`memfd` on Linux, a temporary file elsewhere). All later reads and writes use that file.
 - **Child processes** receive an open file in memory as a descriptor of that same unnamed file. On macOS, all
   descriptors of the file then share one offset.
+- **Watching (`inotify`)** is not available. `inotify_add_watch` returns `ENOSPC`, as when the user has no watches left,
+  because programs then check the files periodically instead.
 - **Not available:** named pipes, devices, and sockets. `mkfifo` and `bind` of a Unix socket fail with `EPERM`, as on
   file systems without them. Child processes cannot find files in memory by a path or start in such a directory
   (`ENOENT`).
