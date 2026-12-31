@@ -694,6 +694,51 @@ public abstract unsafe class WideVectorTests(int widest)
         }
     }
 
+    /// <summary>
+    /// What clang makes of a loop with <c>__builtin_isnormal</c>: whether each number is of one of the kinds that a mask names, of
+    /// which there are 1,024. The numbers are those of each kind with both signs, and those next to where a kind ends.
+    /// </summary>
+    [Theory]
+    [InlineData("float", 32, 23, 4, 1)]
+    [InlineData("float", 32, 23, 16, 37)]
+    [InlineData("half", 16, 10, 8, 37)]
+    [InlineData("half", 16, 10, 5, 37)]
+    [InlineData("double", 64, 52, 2, 37)]
+    [InlineData("double", 64, 52, 7, 37)]
+    [InlineData("fp128", 128, 112, 2, 37)]
+    public void EachNumberIsOfAKind(string element, int bits, int fraction, int count, int step)
+    {
+        int[] masks = [.. Enumerable.Range(0, 1024).Where(mask => mask % step == 0 || int.PopCount(mask) is 0 or 1 or 9 or 10)];
+        string numbers = $"<{count} x {element}>", truths = $"<{count} x i1>", name = $"@llvm.is.fpclass.v{count}f{bits}";
+        using var program = Build(
+            $"declare {truths} {name}({numbers}, i32 immarg)\n" +
+            string.Join('\n', masks.Select(mask => $$"""
+                define void @is_{{mask}}(ptr %to, ptr %from) {
+                  %x = load {{numbers}}, ptr %from, align 1
+                  %is = call {{truths}} {{name}}({{numbers}} %x, i32 {{mask}})
+                  %r = zext {{truths}} %is to <{{count}} x i8>
+                  store <{{count}} x i8> %r, ptr %to, align 1
+                  ret void
+                }
+                """)));
+
+        UInt128 one = UInt128.One, sign = one << (bits - 1), least = one << fraction, infinity = sign - least, quiet = infinity + (least >> 1);
+        (UInt128 Bits, int OfNegative, int OfPositive)[] kinds =
+        [
+            (0, 32, 64), (1, 16, 128), (least - 1, 16, 128), (least, 8, 256), (infinity - (3 * least) + 5, 8, 256), (infinity - 1, 8, 256),
+            (infinity, 4, 512), (infinity + 1, 1, 1), (quiet - 1, 1, 1), (quiet, 2, 2), (sign - 1, 2, 2),
+        ];
+        (UInt128 Bits, int Kind)[] all = [.. kinds.SelectMany(kind => new[] { (kind.Bits, kind.OfPositive), (kind.Bits | sign, kind.OfNegative) })];
+        foreach (var some in Enumerable.Range(0, (all.Length + count - 1) / count).Select(i => Enumerable.Range(i * count, count).Select(n => all[n % all.Length]).ToArray()))
+        {
+            byte[] taken = [.. some.SelectMany(number => BytesOf(number.Bits)[..(bits / 8)])];
+            foreach (int mask in masks)
+            {
+                Assert.Equal(some.Select(number => (byte)((number.Kind & mask) != 0 ? 1 : 0)), Made<byte>(program, $"is_{mask}", count, taken));
+            }
+        }
+    }
+
     /// <summary>What Rust's <c>f64::max</c> is in a loop: of a number and what is none, whichever that is, the number.</summary>
     [Theory]
     [InlineData("minimumnum", 2)]
