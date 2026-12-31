@@ -23,7 +23,7 @@ internal sealed partial class AssemblyMerger
     // The type parameters, whose table is in the order of their owners and not in the one in which these are written
     private readonly List<(EntityHandle Owner, MergedAssembly From, GenericParameterHandle Parameter)> _typeParameters = [];
 
-    private MergeSummary Write(Stream output, byte[]? programSymbols, SymbolsOutput? symbols)
+    private MergeSummary Write(Stream output, IEnumerable<(string Name, byte[] Content)> resources, byte[]? programSymbols, SymbolsOutput? symbols)
     {
         AssignRows();
 
@@ -57,10 +57,25 @@ internal sealed partial class AssemblyMerger
         AddTypeParameters();
 
         var debugDirectory = programSymbols is null || symbols is null ? null : WriteSymbols(programSymbols, symbols);
-        AssemblyImage.Write(_metadata, mvid, _code, _mappedData, resources: null, debugDirectory, _program.EntryPoint, output);
+        AssemblyImage.Write(_metadata, mvid, _code, _mappedData, AddResources(resources), debugDirectory, _program.EntryPoint, output);
 
         var added = _types.Where(type => type.Type.Assembly != _program).ToList();
         return new(added.Count, added.Sum(static type => type.Methods.Count), [.. _references.Keys.Order(StringComparer.Ordinal)]);
+    }
+
+    private BlobBuilder? AddResources(IEnumerable<(string Name, byte[] Content)> resources)
+    {
+        BlobBuilder? contents = null;
+        foreach (var (name, content) in resources)
+        {
+            contents ??= new BlobBuilder();
+            contents.Align(8);
+            _metadata.AddManifestResource(ManifestResourceAttributes.Public, _metadata.GetOrAddString(name), default, (uint)contents.Count);
+            contents.WriteInt32(content.Length);
+            contents.WriteBytes(content);
+        }
+
+        return contents;
     }
 
     /// <summary>The row that a table gets next.</summary>
@@ -158,6 +173,13 @@ internal sealed partial class AssemblyMerger
             // What the C# compiler makes for itself has the same name in each assembly
             if (!_names.Add((@namespace, name)))
             {
+                if (from == _program)
+                {
+                    // (the program's types come first: both are its own, and one is a class that somebody has asked for)
+                    string fullName = @namespace.Length == 0 ? name : $"{@namespace}.{name}";
+                    throw new CompileException($"the program cannot have a class {fullName}, since the compiler makes one of that name for itself: choose another name, or another namespace for what the compiler makes");
+                }
+
                 name = $"{name}#{from.Name}";
                 _names.Add((@namespace, name));
             }

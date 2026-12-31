@@ -17,7 +17,7 @@ internal static class BuildCommand
         {
             return Exec.IsSupported ? run(output, logger) : throw new ToolchainException("this command needs Linux");
         }
-        catch (ToolchainException e)
+        catch (Exception e) when (e is ToolchainException or IOException or UnauthorizedAccessException)
         {
             logger.LogError("{Message}", e.Message);
             return 1;

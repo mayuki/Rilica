@@ -106,13 +106,24 @@ public sealed unsafe partial class LinuxSyscallHost
         }
     }
 
+    /// <summary>
+    /// The state of a program that is all of the process (<see cref="IsTheProcess"/>), for its first thread to run. Nothing gives it
+    /// back: threads that compute use it until the process ends.
+    /// </summary>
+    internal ProgramInstance CreateInstance(delegate*<ProgramInstance> create)
+    {
+        _instance = create();
+        _instance.Host = this;
+        return _instance;
+    }
+
     private void RunHosted(delegate*<ProgramInstance> create)
     {
         try
         {
-            _instance = create();
-            _instance.Host = this;
-            _end = (Run(_instance.Run), null);
+            var program = CreateInstance(create);
+            program.Blocks = new ProgramBlocks();
+            _end = (Run(program.Run), null);
         }
         catch (Exception exception)
         {
@@ -127,8 +138,11 @@ public sealed unsafe partial class LinuxSyscallHost
     /// <summary>Gives back what the program had, and tells of its end: the last of its threads has ended.</summary>
     private void EndHosted()
     {
-        _instance?.GiveBack();
-        _whenGone?.Invoke(_end.ExitCode, _end.Error);
+        if (IsHosted)
+        {
+            _instance?.GiveBack();
+            _whenGone?.Invoke(_end.ExitCode, _end.Error);
+        }
     }
 
     /// <summary>Sends the program a signal from outside, or ends it.</summary>

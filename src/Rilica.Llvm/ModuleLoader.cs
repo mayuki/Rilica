@@ -112,8 +112,16 @@ public static class ModuleLoader
     /// <summary>The attributes by which a header says that a function is not to be called (clang's <c>warning</c> and <c>error</c>).</summary>
     private static readonly string[] s_marks = ["dontcall-warn", "dontcall-error"];
 
+    /// <summary>
+    /// The attribute that the section of a function stands for: its name is that of the attribute, a space, and the message. So
+    /// the headers of the sysroot say it (<c>eng/musl/build.sh</c>), since clang takes a section also from a second declaration of
+    /// a function, and the attribute only from the first.
+    /// </summary>
+    internal static (string Kind, string Message)? MarkOfSection(string? section) =>
+        section?.IndexOf(' ') is > 0 and int end && s_marks.Contains(section[..end]) ? (section[..end], section[(end + 1)..]) : null;
+
     /// <summary>The functions that a module declares with such a mark.</summary>
-    private static List<(string Function, LLVMAttributeRef Mark)> MarksOf(LLVMModuleRef module)
+    private static List<(string Function, LLVMAttributeRef Mark)> MarksOf(LLVMContextRef context, LLVMModuleRef module)
     {
         var marks = new List<(string, LLVMAttributeRef)>();
         for (var function = module.FirstFunction; function.Handle != 0; function = function.NextFunction)
@@ -123,6 +131,10 @@ public static class ModuleLoader
                 marks.AddRange(function.GetAttributesAtIndex(LLVMAttributeIndex.LLVMAttributeFunctionIndex)
                     .Where(static attribute => attribute.IsStringAttribute && s_marks.Contains(attribute.KindAsString))
                     .Select(attribute => (function.Name, attribute)));
+                if (MarkOfSection(function.Section) is var (kind, message))
+                {
+                    marks.Add((function.Name, context.CreateStringAttribute(kind, message)));
+                }
             }
         }
 
@@ -187,7 +199,7 @@ public static class ModuleLoader
                         continue;
                     }
 
-                    var marks = MarksOf(module);
+                    var marks = MarksOf(context, module);
 
                     // (the module that is linked in is LLVM's to dispose of, whether the link succeeds or not)
                     diagnostics.Take();

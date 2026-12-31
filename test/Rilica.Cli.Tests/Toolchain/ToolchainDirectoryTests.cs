@@ -39,9 +39,24 @@ public sealed class ToolchainDirectoryTests : IDisposable
         string Run(string tool) => _commandLine.Run(Path.Combine(toolchain.Path, tool), [], "-c", "a b").Succeeded().Output;
         Assert.Equal($"<cc><--rilica-clang={clang}><--rilica-sysroot={_sysroot.Directory}><--rilica-ld={toolchain.Path}/libexec/ld.lld><-c><a b>", Run($"bin/{Prefix}clang"));
         Assert.All([$"bin/{Prefix}cc", "shims/gcc", "shims/cc"], tool => Assert.Equal(Run($"bin/{Prefix}clang"), Run(tool)));
+        Assert.Equal(Run($"bin/{Prefix}clang").Replace("<cc>", "<c++>"), Run($"bin/{Prefix}clang++"));
+        Assert.All([$"bin/{Prefix}c++", "shims/g++", "shims/c++"], tool => Assert.Equal(Run($"bin/{Prefix}clang++"), Run(tool)));
+        Assert.All([$"bin/{Prefix}strip", "shims/strip"], tool => Assert.Equal("<strip><-c><a b>", Run(tool)));
         Assert.Equal("<ld.lld><-c><a b>", Run("libexec/ld.lld"));
         Assert.Equal($"<ld.lld><--sysroot={_sysroot.Directory}><-c><a b>", Run($"bin/{Prefix}ld"));
         Assert.Equal(Path.Combine(toolchain.Path, $"bin/{Prefix}ld"), ToolchainDirectory.LinkerToolOf(toolchain.Linker));
+    }
+
+    [Fact]
+    public void TellsMesonAndCMakeOfTheTools()
+    {
+        string clang = Clang("clang", "20.1.8");
+        var toolchain = ToolchainDirectory.Find(_sysroot, [_commandLine.At("rilica")], _commandLine.At("it's a home"), [clang], null, NullLogger.Instance);
+
+        string cross = File.ReadAllText(Path.Combine(toolchain.Data, "meson/cross/rilica"));
+        Assert.Contains($"\nc = '{Path.Combine(toolchain.Tools, Prefix + "clang").Replace("'", @"\'")}'\n", cross);
+        Assert.Contains($"\npkg_config_libdir = '{_sysroot.Directory}/lib/pkgconfig'\n", cross);
+        Assert.Contains($"  set(CMAKE_CXX_COMPILER [==[{Path.Combine(toolchain.Tools, Prefix + "clang++")}]==])\n", File.ReadAllText(toolchain.CMakeFile));
     }
 
     [Fact]
@@ -54,7 +69,7 @@ public sealed class ToolchainDirectoryTests : IDisposable
 
         // (it is not looked at again, and nothing is written)
         Assert.Equal(first, Find(clang));
-        Assert.Equal(["bin", "libexec", "mark", "shims", "toolchain.json"], Directory.GetFileSystemEntries(first.Path).Select(Path.GetFileName).Order(StringComparer.Ordinal));
+        Assert.Equal(["bin", "libexec", "mark", "share", "shims", "toolchain.json"], Directory.GetFileSystemEntries(first.Path).Select(Path.GetFileName).Order(StringComparer.Ordinal));
 
         // Another clang, one that was installed over it, another sysroot, and another tool are each another toolchain
         var paths = new List<string> { first.Path, Find(Clang("clang-20", "20.1.8")).Path };
@@ -119,7 +134,7 @@ public sealed class ToolchainDirectoryTests : IDisposable
         Assert.False(File.Exists(nm));
         Tool("path/llvm-nm-20", "20.1.8");
         toolchain.AddTools(_commandLine.At("path"));
-        Assert.Equal([$"{Prefix}ar", $"{Prefix}cc", $"{Prefix}clang", $"{Prefix}ld", $"{Prefix}nm", $"{Prefix}ranlib"], Directory.GetFileSystemEntries(toolchain.Tools).Select(Path.GetFileName).Order(StringComparer.Ordinal));
+        Assert.Equal([$"{Prefix}ar", $"{Prefix}c++", $"{Prefix}cc", $"{Prefix}clang", $"{Prefix}clang++", $"{Prefix}ld", $"{Prefix}nm", $"{Prefix}ranlib", $"{Prefix}strip"], Directory.GetFileSystemEntries(toolchain.Tools).Select(Path.GetFileName).Order(StringComparer.Ordinal));
     }
 
     [Fact]

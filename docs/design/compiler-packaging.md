@@ -193,7 +193,8 @@ dotnet program.dll ARGUMENTS
   `ProgramStart.Run`, which accepts a configuration callback as an extra argument. That host assembly is also merged
   into the output assembly.
 - **Rejected configurations**: programs without their C library's entry point, self-initializing libraries (`--start`),
-  programs with instance state, and programs for Rulidot's host (which launches them itself).
+  programs with instance state other than [hosted ones](#one-assembly-for-both-uses), and programs for Rulidot's host
+  (which launches them itself).
 
 ### Files that the system starts
 
@@ -269,7 +270,7 @@ API, and examples.
   table. The state class derives from the host's `ProgramInstance`, so the object passed to every compiled function also
   identifies the run to the host: C library imports bind to `HostedImports`, which accept it as a trailing parameter.
   System calls and `malloc` therefore need no per-thread host lookup. Storing program data in an instance object rather
-  than static fields adds no measurable overhead (zlib, LZ4, SQLite, Lua).
+  than static fields costs 0.4% on average under the JIT ([Cost](#one-assembly-for-both-uses)).
 - **Per-thread state.** Each thread of a run also gets its own object, copied from the run's state
   (`ProgramInstance.CreateThread`): all copies share the same data image and function table, while the thread pointer
   and the address of [thread-local variables](compiler-memory-and-calls.md#addresses-of-the-host) are fields initialized
@@ -285,8 +286,44 @@ API, and examples.
   either way.
 - **AOT and trimming.** Hosted programs can be compiled with Native AOT and trimmed alongside the application, since
   nothing looks up types by name.
-- **Rejected configurations**: everything `--executable` rejects, plus `--executable` itself, `--static-link`,
-  callbacks, linear-memory mode, and WebAssembly inputs.
+- **Rejected configurations**: everything `--executable` rejects, plus `--main`, `--static-link`, callbacks,
+  linear-memory mode, and WebAssembly inputs.
+
+### One assembly for both uses
+
+`--executable --hosted NAMESPACE.CLASS` (`CompilerOptions.Main` and `CompilerOptions.Hosted`) produces a hosted program
+that `dotnet program.dll` also runs as a process.
+
+- **State.** The program's state is an object in both uses, so the compiled functions exist only once. `Main` passes the
+  function that creates the state to `ProgramStart.Run(string[] arguments, delegate*<ProgramInstance> create)`. From
+  there on, the program owns the process like any [standalone executable](#a-program-that-starts-by-itself). Its memory
+  is never released, because threads may still be computing when the process exits, and `malloc` is that of standalone
+  executables, without the per-run lists that let the host free a hosted program's blocks.
+- **The host assembly is embedded, not merged.** The application, and every program it runs, must share the types of
+  `Rilica.LinuxSyscalls`. If two programs each contained them as public types, C# could not tell them apart (CS0433). So
+  the assembly references the host, and carries it and the `Rilica.Runtime` it needs as Brotli-compressed resources
+  (`ModuleCompiler.Carrying.cs`). Assemblies that `--import` binds are carried in the same way if `--reference` names
+  them.
+- **Finding it.** `Main` calls `CarriedAssemblies.Provide` (`Rilica.Runtime`), which handles
+  `AssemblyLoadContext.Resolving`, before the runtime compiles the method that calls the host. The event is raised only
+  for an assembly that is found nowhere else, so a host beside the program takes precedence. Applications never use the
+  embedded copies, because only `Main` calls `Provide`. They need both assemblies, as with `--hosted` alone.
+- **Trimming and Native AOT.** Applications published in these ways have the host in them, because they reference it,
+  and Native AOT could not load a copy at run time. An embedded `ILLink.Substitutions.xml` therefore removes the
+  compressed copies. For the program itself, `Executable.csproj` rejects `PublishAot` and `PublishTrimmed`: the host
+  would be missing, which neither the trimmer nor the AOT compiler reports, and the program would fail at startup. A
+  program compiled with `--executable` alone has its host merged.
+- **Cost** (Linux x64, .NET 11, a program that prints one line):
+
+  | | `--executable` | `--executable --hosted` | `--hosted` |
+  |---|---|---|---|
+  | Assembly | 485 KB | 323 KB (in an application, also the 660 KB) | 52 KB, and 660 KB for the two host assemblies |
+  | Start with `dotnet` | 60 ms | 67 ms (61 ms with the host assemblies beside it) | - |
+
+  Across 35 benchmark cases of seven libraries, the instance state costs 0.4% under the JIT; QuickJS, the most affected,
+  is 6% slower. Native AOT shows no difference.
+- **Compression** uses Brotli quality 9 rather than the maximum of 11, which would save another 19 KB but add 1.2
+  seconds to every compilation.
 
 ## An assembly for Rulidot's host
 
@@ -374,9 +411,11 @@ rilica: error: 3 functions have what is not supported (3 kinds):
 
 A program can call functions that exist and link cleanly yet cannot work in the target environment: `fork` in a .NET
 process compiles, links, and returns `ENOSYS`. To report this at build time, headers can annotate declarations with
-Clang's `warning("...")` and `error("...")` attributes, which appear in IR as `dontcall-warn` and `dontcall-error`.
-Clang defers reporting these to its code generator (which sees only calls surviving optimization) and does not run it
-under `-emit-llvm`; Rilica therefore reports them before compiling functions (`ModuleCompiler.CheckCalls`):
+Clang's `warning("...")` and `error("...")` attributes, which appear in IR as `dontcall-warn` and `dontcall-error`. The
+musl sysroot's headers use a section name with the same text, which `ModuleLoader.MarkOfSection` converts
+([why](linux-syscalls.md#musl-for-linux-on-aarch64-engmusl)). Clang defers reporting these to its code generator (which
+sees only calls surviving optimization) and does not run it under `-emit-llvm`; Rilica therefore reports them before
+compiling functions (`ModuleCompiler.CheckCalls`):
 
 ```text
 warn: rilica[0] start (program.c:8) calls fork: it cannot work, since the process is that of .NET and cannot be copied; posix_spawn, system and popen start another program
