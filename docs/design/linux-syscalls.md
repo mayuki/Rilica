@@ -630,15 +630,69 @@ current thread, and `LinuxSyscallHost.Run` returning the exit code.
   listings omit it. Underneath is an anonymous read-only file (`memfd_create` on Linux, or an immediately deleted
   temporary file elsewhere).
 - **Standard streams, clocks, random bytes, and sleep** default to the host process until overridden. A standard stream
-  appears as a terminal when the process's stream is a terminal (enabling line buffering in musl) and reports window
-  size (`TIOCGWINSZ`); no other terminal queries or settings are supported. Writing to a broken pipe returns `EPIPE`, or
-  terminates a program that [starts by itself](compiler-packaging.md#a-program-that-starts-by-itself). Standard input is
-  read directly as requested without .NET's `Console` buffering full lines and hiding unread bytes from `poll`.
-  `FIONREAD` on stdin returns `ENOTTY`. CPU time (`CLOCK_PROCESS_CPUTIME_ID` backing `clock`, thread CPU time,
+  appears as a terminal when the process's stream is a terminal (enabling line buffering in musl), and has that
+  [terminal's settings](#terminals). Writing to a broken pipe returns `EPIPE`, or terminates a program that [starts by
+  itself](compiler-packaging.md#a-program-that-starts-by-itself). Standard input is read directly as requested without
+  .NET's `Console` buffering full lines and hiding unread bytes from `poll`. `FIONREAD` on stdin returns `ENOTTY` unless
+  it is a terminal on Linux or Arm64 macOS. CPU time (`CLOCK_PROCESS_CPUTIME_ID` backing `clock`, thread CPU time,
   `getrusage`, `times`) and `getrusage` memory/resource stats report OS process totals, including .NET and other code in
   the process. Windows reports only peak memory and page faults (using process totals for threads too) and nothing for
   children. On macOS, all thread CPU time is reported as user time. When a `TimeProvider` is set, CPU time comes from it
   and the remaining metrics are 0 for deterministic runs.
+
+### Terminals
+
+Editors, pagers, and shells change their terminal settings (`termios`) to receive each key as it is pressed. On Linux and
+Arm64 macOS, the host passes these requests (`ioctl`) to the operating system (`LinuxSyscallHost.Terminals.cs`,
+`HostKernel.Terminals.cs`). On Linux, `less`, nano, vim, and busybox's `vi` show the same screens as their native builds,
+including after a resize and after Ctrl+Z and `fg`. On Windows and Intel macOS, a program can only tell whether a stream
+is a terminal and, on Windows, ask for the window size.
+
+- **Which descriptors are terminals.** The process's standard streams, `/dev/tty`, and any terminal opened by path. On
+  Linux programs can also create pseudo-terminals (`openpty`, `posix_openpt`). On macOS, `openpty`, `unlockpt`, and
+  `ptsname` fail (`ENOTTY`), because musl's versions rely on Linux's `/dev/pts`. Streams supplied by a caller
+  (`StandardInput`, etc.) are never terminals.
+- **Settings belong to the terminal, not to the program.** As in a native program, they stay as the program left them
+  when it ends, and other programs using the same terminal see them. The host restores nothing. For [hosted
+  programs](#a-program-inside-of-an-application) and libraries, the terminal belongs to the application. A hosted
+  program can always open it as `/dev/tty`; for a library, the caller's `RootDirectory` decides.
+- **.NET must not touch the terminal.** The host bypasses `Console`, which changes the settings itself when it is first
+  used for input. From the first `PosixSignalRegistration` on, .NET also restores the settings that it found at that
+  point whenever the process continues after Ctrl+Z. The program would lose its own settings, or find them changed a
+  moment after it set them. A standalone executable therefore registers for `SIGCONT` before any other signal and
+  cancels .NET's action. In a library or a hosted program this is the application's concern.
+- **Direct `read` and `write`.** On a terminal, `stdin`, `stdout`, and `stderr` are usually one open file. Programs rely
+  on this and read keys from `stdout` or `stderr` when `stdin` is a pipe (`cat file | less`), so any of the three can be
+  read and written. A write waits while output is paused (Ctrl+S).
+- **`O_NONBLOCK` on a standard stream** applies to the program only. The host does not set it on the stream itself,
+  because other processes share the open file. Instead, it opens the terminal a second time for the program's
+  nonblocking calls. If it cannot (another user owns the terminal), it checks for input before a read, and writes may
+  wait.
+- **Background programs.** The OS sends `SIGTTIN` or `SIGTTOU` to a program that reads from or changes a terminal while
+  another job is in the foreground, and sends it again each time the call is restarted. .NET reports signals only after
+  the interrupted call has returned, and reports more than one for a call if another thread of the process took the
+  first. The host therefore:
+  - if the program blocks or ignores the signal, blocks it natively for the duration of the call, so the call succeeds
+    (or a read fails with `EIO`), as on Linux;
+  - if the program has a handler, installs .NET's handler without `SA_RESTART` for these two signals. The interrupted
+    thread raises the signal in the program itself, and .NET's reports of it are dropped.
+
+  A program that does none of these is stopped by the OS, as on Linux. One difference remains: if it has a handler for
+  `SIGCONT` without `SA_RESTART`, an interrupted `tcsetattr` succeeds after `fg` instead of returning `EINTR`. The
+  handler runs slightly later, so the next `read` returns `EINTR`.
+- **Requests that affect the whole process** (`TIOCSCTTY`, `TIOCNOTTY`, and `TIOCSPGRP`, used by `tcsetpgrp`) work in
+  standalone executables. In other programs they return `EPERM`, because the terminal and its foreground job are the
+  application's. For the same reason, a terminal that such a program opens never becomes the controlling terminal of the
+  process (`O_NOCTTY`): closing it would end the application with `SIGHUP`.
+- **macOS differences.** `struct termios` has a different layout and different bit values, and speeds are plain numbers.
+  `MacOSTerminals.cs` translates in both directions; macOS-only settings keep their values. `poll` cannot watch
+  `/dev/tty` on macOS (it reports `POLLNVAL`), so the host reopens the terminal by its device path (such as
+  `/dev/ttys003`). If a standard stream is `/dev/tty`, or the terminal cannot be reopened, the host checks it every 10
+  ms instead. As in native macOS programs, `FIONREAD` reports typed bytes only once there are `VMIN` of them (Linux
+  counts them at once), and a nonblocking write to paused output succeeds and is shown later (`EAGAIN` on Linux).
+- **Not supported:** simulating typed input (`TIOCSTI`, which many Linux distributions disable), virtual console
+  requests (`TIOCLINUX`, `TIOCCONS`), the interface that preceded POSIX (`TCGETA`), and `TIOCGPTPEER`. `TCGETS2` for
+  arbitrary speeds works on Linux only. `forkpty` cannot work because it needs [`fork`](#other-programs).
 
 ### Threads
 

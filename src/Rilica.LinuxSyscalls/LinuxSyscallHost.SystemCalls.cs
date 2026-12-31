@@ -168,6 +168,9 @@ public sealed partial class LinuxSyscallHost
             case 267: // syncfs
                 return SynchronizeFileSystem(a);
 
+            case 29: // ioctl
+                return ControlTerminal(a, (uint)b, c);
+
             case 25 when b is SetLockAndWait or SetOpenFileLockAndWait: // fcntl
             case 32 or 71 or 202 or 203 or 206 or 207 or 211 or 212 or 242 or 243:
                 return WaitInSystem(number, a, b, c, d, e, f);

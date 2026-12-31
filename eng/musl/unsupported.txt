@@ -14,6 +14,7 @@
 
 warning: it cannot work, since the process is that of .NET and cannot be copied; posix_spawn, system and popen start another program
     unistd.h fork vfork _Fork daemon
+    pty.h forkpty
 
 warning: [one thread] it always fails, since one thread runs this program; one whose pointers are addresses of the host starts threads (--address-model host)
     pthread.h pthread_create

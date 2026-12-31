@@ -172,8 +172,9 @@ dotnet program.dll ARGUMENTS
     as text, so files with non-UTF-8 names cannot be found through them.
   - ANSI escape sequences (colors, bold text) work on the Windows console, which is restored to its prior mode on exit
     ([Windows paths and console](linux-syscalls.md#windows-paths-and-console)).
-  - On Linux, the user, groups, PID, file ownership ([Process information](linux-syscalls.md#process-information)), and
-    terminal size come from the OS.
+  - On Linux and Arm64 macOS, the user, groups, PID, file ownership
+    ([Process information](linux-syscalls.md#process-information)), and the
+    [terminal's settings and size](linux-syscalls.md#terminals) come from the OS.
 - **Address model.** Linux executables default to host addressing
   ([Addresses of the host](compiler-memory-and-calls.md#addresses-of-the-host)) unless `--address-model isolated` is
   specified. It is faster, and there is no caller code to isolate because the program owns the process like a native

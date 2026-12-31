@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Runtime.InteropServices;
+using Microsoft.Win32.SafeHandles;
 using Rilica.Runtime;
 
 namespace Rilica.LinuxSyscalls;
@@ -13,6 +14,7 @@ internal enum SystemKind
     Epoll,
     Timer,
     FileWatcher,
+    Terminal,
 }
 
 /// <summary>What a timer of a program's is set to (<c>timerfd_settime</c>), in nanoseconds.</summary>
@@ -35,8 +37,8 @@ internal readonly record struct HostTimerSetting
 }
 
 /// <summary>
-/// A socket, a pipe, a counter (<c>eventfd</c>), an epoll, a timer (<c>timerfd</c>) or a watcher of files (<c>inotify</c>) of a
-/// program's. Each call answers what Linux does, or an
+/// A socket, a pipe, a counter (<c>eventfd</c>), an epoll, a timer (<c>timerfd</c>), a watcher of files (<c>inotify</c>) or a
+/// terminal of a program's. Each call answers what Linux does, or an
 /// error's number as its negative, by Linux's numbers and structures. Several threads may call one at a time, and one
 /// that waits does not keep the others from it.
 /// </summary>
@@ -77,11 +79,11 @@ internal abstract unsafe class HostDescriptor(SystemKind kind)
     /// <param name="number">What no other has.</param>
     protected static HostKernel.FileStatus StatusOf(SystemKind kind, long number)
     {
-        const ushort Socket = 0xc1ff, Pipe = 0x1180, NoFile = 0x180;
+        const ushort Socket = 0xc1ff, Pipe = 0x1180, Terminal = 0x2180, NoFile = 0x180;
         return new()
         {
             Number = number,
-            Mode = kind switch { SystemKind.Socket => Socket, SystemKind.Pipe => Pipe, _ => NoFile },
+            Mode = kind switch { SystemKind.Socket => Socket, SystemKind.Pipe => Pipe, SystemKind.Terminal => Terminal, _ => NoFile },
             Links = 1,
             BlockSize = 4096,
         };
@@ -165,6 +167,9 @@ internal abstract class HostDescriptors : IDisposable
 
     /// <param name="flags">Those of the call without <c>O_CLOEXEC</c>, which is of the program's number alone.</param>
     public abstract long CreateCounter(uint value, int flags, out HostDescriptor? counter);
+
+    /// <summary>What a program has of a terminal that it has opened by a path (<c>/dev/tty</c>), and that the system has.</summary>
+    public abstract HostDescriptor TakeTerminal(SafeFileHandle terminal);
 
     public abstract long CreatePipe(bool nonBlocking, out HostDescriptor? read, out HostDescriptor? write);
 
