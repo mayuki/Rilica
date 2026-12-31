@@ -18,11 +18,16 @@ internal static unsafe partial class WindowsTimeZones
     private static readonly Lazy<List<string>> s_names = new(FindNames);
     private static readonly ConcurrentDictionary<string, byte[]> s_files = new(StringComparer.Ordinal);
 
-    /// <summary>The name of the zone of the local time. Where the user has turned its daylight saving time off, that is not the time of any place.</summary>
-    public static string NameOfLocal { get; } = OperatingSystem.IsWindows() && !IsWithoutDaylight(TimeZoneInfo.Local) && NameOf(TimeZoneInfo.Local.Id) is { } name ? name : Local;
+    /// <summary>The name of the zone of the local time.</summary>
+    public static string NameOfLocal { get; } = OperatingSystem.IsWindows() ? NameOf(TimeZoneInfo.Local) : Local;
 
-    private static bool IsWithoutDaylight(TimeZoneInfo local) =>
-        !local.SupportsDaylightSavingTime && TimeZoneInfo.TryFindSystemTimeZoneById(local.Id, out var zone) && zone.SupportsDaylightSavingTime;
+    /// <summary>
+    /// The name for a zone that the local time is of. Where the user has turned its daylight saving time off, .NET has it without any, and it is the time
+    /// of no place: the names of those are kept for the zone as it is, for programs that ask for one (<c>TZ</c>).
+    /// </summary>
+    internal static string NameOf(TimeZoneInfo local) =>
+        !local.SupportsDaylightSavingTime && TimeZoneInfo.TryFindSystemTimeZoneById(local.Id, out var zone) && zone.SupportsDaylightSavingTime ? Local
+        : NameOf(local.Id) ?? Local;
 
     /// <summary>The names of all zones that have a file (<see cref="FileOf"/>).</summary>
     public static IEnumerable<string> Names => s_names.Value.Where(IsOfZone);

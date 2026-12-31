@@ -191,7 +191,7 @@ internal static class TimeZoneFile
         var rule = Array.Find(zone.GetAdjustmentRules(), static rule => rule.DateStart.Year < LongAfter && rule.DateEnd.Year > LongAfter);
         int offset = (int)(zone.BaseUtcOffset + (rule?.BaseUtcOffsetDelta ?? TimeSpan.Zero)).TotalSeconds;
         string text = Quote(standard ?? NameOf(offset)) + OffsetOf(-offset);
-        if (rule is null || rule.DaylightDelta == TimeSpan.Zero || !zone.SupportsDaylightSavingTime)
+        if (rule is null || rule.DaylightDelta == TimeSpan.Zero)
         {
             return text;
         }

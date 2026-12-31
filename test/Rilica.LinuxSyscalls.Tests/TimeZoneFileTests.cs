@@ -65,7 +65,6 @@ public sealed class TimeZoneFileTests(TimeZoneFileTests.CompiledZones program) :
         { "in the south", "AEST-10AEDT-11,M10.1.0/2,M4.1.0/3" },
         { "until the end of a day", "<+02>-2<+03>-3,M3.5.4/24,M10.5.5/1" },
         { "on days of the year", "<-0330>3:30<-0230>2:30,J60/2,J305/2" },
-        { "without its daylight saving time", "EST5" },
         { "that became another", "MSK-3" },
         { "ahead by half an hour", "<+1030>-10:30<+11>-11,M10.1.0/2,M4.1.0/2" },
     };
@@ -80,8 +79,6 @@ public sealed class TimeZoneFileTests(TimeZoneFileTests.CompiledZones program) :
         "on days of the year" => (Zone(-3.5, Rule(1, 9999,
             TimeZoneInfo.TransitionTime.CreateFixedDateRule(DateTime.MinValue.AddHours(2), 3, 1),
             TimeZoneInfo.TransitionTime.CreateFixedDateRule(DateTime.MinValue.AddHours(2), 11, 1))), null, null),
-        "without its daylight saving time" => (TimeZoneInfo.CreateCustomTimeZone(
-            "zone", TimeSpan.FromHours(-5), null, null, null, [Rule(1, 9999, At(s_two, 3, 2), At(s_two, 11, 1))], disableDaylightSavingTime: true), "EST", "EDT"),
         "that became another" => (Zone(3, Rule(1, 2010, At(s_two, 3, 5), At(s_three, 10, 5)), Rule(2012, 2013, At(s_two, 1, 1), At(s_two, 1, 2), offset: 1, ahead: 0)), "MSK", null),
         "ahead by half an hour" => (Zone(10.5, Rule(1, 9999, At(s_two, 10, 1), At(s_two, 4, 1), ahead: 0.5)), null, null),
         _ => throw new ArgumentOutOfRangeException(nameof(name)),
@@ -102,6 +99,21 @@ public sealed class TimeZoneFileTests(TimeZoneFileTests.CompiledZones program) :
     {
         Assert.SkipUnless(OperatingSystem.IsWindows(), "Linux and macOS have files of their own, with more in them than .NET tells.");
         await AssertSameTimes([.. TimeZoneInfo.GetSystemTimeZones().Select(static zone => (zone, TimeZoneFile.Make(zone, null, null)))]);
+    }
+
+    /// <summary>
+    /// A user of Windows can turn off that the clock is changed for daylight saving time. .NET tells of such a zone so, and its time is not that of the
+    /// place by whose name a program finds the zone as it is.
+    /// </summary>
+    [Fact]
+    public void AZoneWithoutItsDaylightSavingTimeIsThatOfNoPlace()
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Linux and macOS have files of their own.");
+        const string Id = "Eastern Standard Time";
+        Assert.Equal("localtime", WindowsTimeZones.NameOf(TimeZoneInfo.CreateCustomTimeZone(Id, TimeSpan.FromHours(-5), null, null)));
+        Assert.SkipUnless(WindowsTimeZones.Names.Contains("Asia/Tokyo"), "This Windows does not know the names.");
+        Assert.Equal("America/New_York", WindowsTimeZones.NameOf(TimeZoneInfo.FindSystemTimeZoneById(Id)));
+        Assert.Equal("Asia/Tokyo", WindowsTimeZones.NameOf(TimeZoneInfo.FindSystemTimeZoneById("Tokyo Standard Time")));
     }
 
     private sealed class ZoneFiles((TimeZoneInfo Zone, byte[] File)[] zones) : CustomFileSystem
