@@ -25,7 +25,7 @@ jobs:
   publish:
     name: nuget.org
     needs: package
-    if: ${{ github.event_name == 'push' }}
+    if: ${{ github.event_name == 'push' && github.ref_type == 'tag' }}
     runs-on: ubuntu-26.04
     timeout-minutes: 100
     environment:
@@ -58,4 +58,4 @@ jobs:
       - name: Push
         env:
           NUGET_API_KEY: ${{ steps.login.outputs.NUGET_API_KEY }}
-        run: eng/package/push.sh
+        run: eng/package/push.sh "$GITHUB_REF_NAME"

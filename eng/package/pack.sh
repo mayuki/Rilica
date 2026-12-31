@@ -23,7 +23,11 @@ if [ "${1:-}" = --tag ]; then
     number="$(dotnet msbuild "$root/src/Rilica.Cli/Rilica.Cli.csproj" -getProperty:VersionPrefix)"
     case "$tag" in
         "v$number") ;;
-        "v$number-"?*) set -- --version-suffix "${tag#"v$number-"}" "$@" ;;
+        *[!0-9A-Za-z.-]* | "v$number-")
+            echo "The tag $tag has a suffix that no version can have: letters, digits, . and - are expected" >&2
+            exit 1
+            ;;
+        "v$number-"*) set -- --version-suffix "${tag#"v$number-"}" "$@" ;;
         *)
             echo "The tag $tag is not of the version $number (VersionPrefix in Directory.Build.props): v$number or v$number-SUFFIX is expected" >&2
             exit 1
