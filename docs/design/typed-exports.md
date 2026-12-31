@@ -222,7 +222,8 @@ the guide does not give:
   access: `((void**)&handle.reserved)[0]`. These structures are the exception to the explicit layout: the attribute
   does not allow a layout or a size.
 - **Alignments above 8 are not guaranteed** for local variables and arrays of C#. The size and offsets are correct,
-  but memory for such a type has to come from `NativeMemory.AlignedAlloc`.
+  but memory that C gets a pointer to has to come from `NativeMemory.AlignedAlloc`. The exported method aligns
+  [structures by value](#structures-by-value) itself.
 - **Constants are in a separate class**, so `using static Zlib.Constants;` makes `Z_OK` available without the
   functions.
 - **The hash of the description** is in the attribute `AssemblyMetadata("Rilica.Types", "sha256:…")`. It covers the
@@ -320,8 +321,9 @@ because enumerations are not compared.
 ### Structures in the debug information
 
 A header that is read without a `-D` of the build can give a structure too few fields. C then writes behind the
-structure of C#. Functions only have a pointer to it, so the IR shows the difference only in its debug information, if
-the program was compiled with `-g`.
+structure of C#. Most functions only have a pointer to it, so the IR shows the difference only in its debug information,
+if the program was compiled with `-g`. Only a structure that is passed by value also has
+[its form](#structures-by-value) in the IR.
 
 - **`RecordReader` (`Rilica.Llvm`) reads the layouts** into `Module.Records` when the program has a description. It
   follows the metadata from the compile units (types of variables and casts) and the functions (types of parameters and,
