@@ -69,7 +69,7 @@ public sealed class LibraryTypesTests : IDisposable
         words = [$"--rilica-clang={Clang.Path}", "--sysroot=<sysroot>", .. words];
         if (_settings is null)
         {
-            return _commandLine.Link(string.Join(' ', words));
+            return _commandLine.Link(words);
         }
 
         var (exitCode, output, error) = _commandLine.RilicaWith(
