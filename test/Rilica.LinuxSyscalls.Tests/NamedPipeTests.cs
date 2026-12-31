@@ -267,25 +267,28 @@ public sealed partial class NamedPipeTests : IDisposable
         SpinWait.SpinUntil(() => Volatile.Read(ref thread) != 0);
 
         // A busy machine may take long for all rounds, so the patience is for one of them
-        int error = 0, last = 0;
+        int error = 0, last = 0, sent = 0;
         long begun = Stopwatch.GetTimestamp();
         while (error == 0 && !Volatile.Read(ref isOver) && Stopwatch.GetElapsedTime(begun) < s_patience)
         {
             error = pthread_kill(thread, OperatingSystem.IsMacOS() ? 30 : 34);
-            if (error == 11 && OperatingSystem.IsLinux())
-            {
-                // (EAGAIN: Linux keeps each of these signals until the thread takes it, and no more fit)
-                error = 0;
-            }
-
             int now = Volatile.Read(ref opened);
             if (now != last)
             {
                 last = now;
+                sent = 0;
                 begun = Stopwatch.GetTimestamp();
             }
 
-            Thread.SpinWait(200);
+            // Linux keeps every one of these signals, and a thread that has them faster than it takes them does nothing else
+            if (++sent < 100)
+            {
+                Thread.SpinWait(200);
+            }
+            else
+            {
+                Thread.Sleep(1);
+            }
         }
 
         bool ends = Volatile.Read(ref isOver);
