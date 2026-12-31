@@ -693,6 +693,24 @@ internal sealed partial class ModuleCompiler
         }
     }
 
+    /// <summary>Puts the instructions of short pieces of inline assembly where the program calls them (<see cref="AssemblyInPlace"/>).</summary>
+    private void PutAssemblyInPlace()
+    {
+        if (Options.Inlining.Enabled && AssemblyInPlace.Run(Program, DefinedFunctions()) is > 0 and int calls)
+        {
+            _logger.LogInformation("{Calls} pieces of inline assembly are compiled as a part of the functions that they are in", calls);
+        }
+    }
+
+    /// <summary>Has functions that give two integers or pointers return them in registers (<see cref="ResultsInRegisters"/>).</summary>
+    private void ReturnInRegisters()
+    {
+        if (UsesHostAddresses && ResultsInRegisters.Run(Program, Aggregates, DefinedFunctions()) is > 0 and int functions)
+        {
+            _logger.LogInformation("{Functions} functions return two values in registers", functions);
+        }
+    }
+
     private Dictionary<CallInst, DefinedFunction[]>? _twoCallees;
 
     /// <summary>The two functions of which a call through a pointer calls one, where that is known.</summary>
@@ -896,6 +914,10 @@ internal sealed partial class ModuleCompiler
         CheckCalls();
         CheckImports();
         CallKnownPointers();
+        PutAssemblyInPlace();
+
+        // (after that: what a piece of assembly gives is taken from it as it is)
+        ReturnInRegisters();
         SignalLook = SignalLooks.Run(DefinedFunctions());
         var stateConstructor = DefineState();
 

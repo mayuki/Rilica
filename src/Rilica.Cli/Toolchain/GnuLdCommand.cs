@@ -96,7 +96,7 @@ internal static class GnuLdCommand
             var options = new CompilerOptions
             {
                 AssemblyName = output.Name,
-                Namespace = arguments.Namespace ?? AssemblyNames.NamespaceOf(output.Name),
+                Namespace = arguments.Namespace ?? (arguments.IsShared ? AssemblyNames.NamespaceOf(output.Name) : null),
                 DebugInformation = arguments.Debug ?? DebugInformation.None,
             };
             if (output is LibraryOutput library)

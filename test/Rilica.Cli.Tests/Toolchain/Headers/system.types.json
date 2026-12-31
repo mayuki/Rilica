@@ -3,6 +3,15 @@
   "target": "aarch64-unknown-linux-musl",
   "abi": { "pointer": 8, "long": 8, "charIsSigned": false },
   "functions": {
+    "fread": {
+      "returns": "u64",
+      "parameters": [
+        { "name": "to", "type": "void*", "c": "void *restrict" },
+        { "name": "size", "type": "u64", "c": "size_t" },
+        { "name": "count", "type": "u64", "c": "size_t" },
+        { "name": "from", "type": "FILE*", "c": "FILE *restrict" }
+      ]
+    },
     "act": {
       "returns": "i32",
       "parameters": [

@@ -215,12 +215,12 @@ public sealed class GnuLdCommandTests : IDisposable
         Assert.Equal("hello\n", Run("my-app.dll").Succeeded().Output);
         using var image = new PEReader(File.OpenRead(At("my-app.dll")));
         Assert.Contains(image.ReadDebugDirectory(), static entry => entry.Type == DebugDirectoryEntryType.EmbeddedPortablePdb);
-        Assert.Contains("My.App", NamespacesOf(image.GetMetadataReader()));
+        Assert.Contains("My.App.my_app", TypesOf(image.GetMetadataReader()));
         Assert.Equal(["my-app", "my-app.dll", "my-app.runtimeconfig.json"], _commandLine.Files.Where(static file => file.StartsWith("my-app", StringComparison.Ordinal)));
     }
 
-    private static IEnumerable<string> NamespacesOf(MetadataReader metadata) =>
-        metadata.TypeDefinitions.Select(handle => metadata.GetString(metadata.GetTypeDefinition(handle).Namespace)).Distinct();
+    private static IEnumerable<string> TypesOf(MetadataReader metadata) =>
+        metadata.TypeDefinitions.Select(metadata.GetTypeDefinition).Select(type => $"{metadata.GetString(type.Namespace)}.{metadata.GetString(type.Name)}");
 
     [Fact]
     public void WritesTheAssemblyAloneWhereItIsAskedFor()
@@ -230,7 +230,7 @@ public sealed class GnuLdCommandTests : IDisposable
 
         Assert.Equal(["hello.c", "hello.o", "my-app.dll", "my-app.runtimeconfig.json"], _commandLine.Files);
         using var image = new PEReader(File.OpenRead(At("my-app.dll")));
-        Assert.Contains("my_app", NamespacesOf(image.GetMetadataReader()));
+        Assert.Contains(".my_app", TypesOf(image.GetMetadataReader()));
     }
 
     /// <summary>Writes an assembly with nothing in it.</summary>

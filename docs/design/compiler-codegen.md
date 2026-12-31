@@ -44,16 +44,17 @@ arithmetic.
 
 **Conditional selects.** A `select` emits a branch over an assignment: the false value is stored into a local, and when
 the condition holds, the true value overwrites it (`FunctionCompiler.EmitSelect`). The JIT lowers this to a conditional
-move only outside loops; inside loops it keeps the branch because a conditional move can serialize iterations
-(`optIfConversion`, "Skipping if-conversion inside loop"), and the JIT has no other path to emit one (some in-loop
-selects use arithmetic instead: "Branchless selects in loops" under [Where values are held](#in-loops)). This matches
-the code the JIT produced when inlining the old `Ops.Select32` helper, but everywhere: once a method hits the JIT's
-local limit, it stops inlining helpers ("The JIT's limits" under [Inlining](#inlining)), which previously turned
-`select` into a call in the largest functions. All three operands are evaluated before the branch because an inline
-operand may be a call. 32- and 64-bit `llvm.umin`, `umax`, `smin`, and `smax` compile the same way, and constant-count
-funnel shifts (`llvm.fshl`, `fshr` with two values) compile to two shifts and an `or`. 8- and 16-bit min/max are
-branchless: the 32-bit difference is masked by its sign (`d = a - b; min = b + (d & (d >> 31))`). These operate on image
-pixels and audio samples whose ordering is unpredictable; a 9-point sorting filter runs in 0.35 of its previous time.
+move for integers and pointers, and only outside loops; inside loops it keeps the branch because a conditional move can
+serialize iterations (`optIfConversion`, "Skipping if-conversion inside loop"), and the JIT has no other path to emit
+one (some in-loop selects use arithmetic instead: "Branchless selects in loops" under [Where values are
+held](#in-loops)). This matches the code the JIT produced when inlining the old `Ops.Select32` helper, but everywhere:
+once a method hits the JIT's local limit, it stops inlining helpers ("The JIT's limits" under [Inlining](#inlining)),
+which previously turned `select` into a call in the largest functions. All three operands are evaluated before the
+branch because an inline operand may be a call. 32- and 64-bit `llvm.umin`, `umax`, `smin`, and `smax` compile the same
+way, and constant-count funnel shifts (`llvm.fshl`, `fshr` with two values) compile to two shifts and an `or`. 8- and
+16-bit min/max are branchless: the 32-bit difference is masked by its sign (`d = a - b; min = b + (d & (d >> 31))`).
+These operate on image pixels and audio samples whose ordering is unpredictable; a 9-point sorting filter runs in 0.35
+of its previous time.
 
 The target local is the value's own local (`FunctionCompiler.TryEmitChoice`), and selected values are never evaluated
 inline at their use ([Where values are held](#where-values-are-held)). The JIT spills non-empty evaluation stacks across
@@ -70,6 +71,16 @@ quantization threshold.
 
 A completely branchless select (`f ^ ((t ^ f) & -c)`) was benchmarked across [programs-benchmark.md](../programs-benchmark.md)
 and produced no net gain: well-predicted selects cost more than unpredictable ones save.
+
+**Floating-point selects.** The JIT compiles every choice between floating-point values to a branch, even outside loops
+(`optIfConversion`, "SELECT of type float"), while LLVM's backends use `fcsel`. In host-addressed mode,
+`ChoicesWithoutJumps` therefore turns a `select` between two `float` or two `double` values into a vector `select` if
+its condition is an `fcmp` of the same type. Scalars are in vector registers anyway, so `x > y ? a : b` takes two
+instructions on Arm64 (`fcmgt` and `bsl`), as many as in native code (`fcmp` and `fcsel`). If one of the values is +0.0,
+the mask alone gives the result (`and` or `bic`), as it does for every vector `select` with zeros. On an Apple M4,
+Vorbis encodes in 0.88 of its previous time and LAME in 0.95. With any other condition, the `select` remains a branch:
+the mask of an integer comparison would have to be moved into a vector register, and that of the other floating-point
+type has another width.
 
 **Unsigned saturating subtraction** (`llvm.usub.sat`, generated from `a > b ? a - b : 0`) for widths under 64 bits
 computes the 64-bit difference masked by its inverted sign (`d & ~(d >> 63)`); for 64 bits, it masks with a comparison
@@ -135,17 +146,18 @@ zero or its sign, and operations with zero simplify away; multiplication uses `M
 and `umulh` on Arm64) plus only non-zero cross terms; a load becomes two loads. Unused halves (like the lower word of a
 product when only the upper word is needed) are dropped.
 
-Values are reassembled (`Ops.Create128`) for arguments, return values, and operations that remain helpers: division,
-floating-point conversions, intrinsics, and conversions to/from other integer widths; helper results are split again
-afterward. On Arm64, libsodium signatures and key exchange execute 0.5 to 0.6 of their previous instruction count (1.41
-to 1.49x native). Because CIL has no carry flag, a 128-bit addition takes five instructions vs. two natively (`adds` and
-`adc`). Most sums accumulate four or more numbers (partial products for one limb), so carries can be recovered in bulk
-at the end: alongside summing the lower words, subtract each lower word without its lowest *k* bits from 0 and add the
-lower-word sum without its lowest *k* bits. Dropped carries leave a multiple of 2^(64 - *k*) missing, while the omitted
-bits contribute less than 1 per summand, so the top *k* bits hold the negated carry count. This costs three instructions
-per summand (Arm64 folds the shift into subtraction). A limb-to-limb carry-in does not count toward the four-summand
-threshold because limbs wait sequentially on one another: with three products plus a carry-in, the longer critical path
-costs more than the instruction reduction saves (Poly1305: 2% slower on Apple M4).
+Values are reassembled by writing both words through the address of a local, which needs no inlining, for arguments,
+return values, and operations that remain helpers: division, floating-point conversions, intrinsics, and conversions
+to/from other integer widths; helper results are split again afterward. On Arm64, libsodium signatures and key exchange
+execute 0.5 to 0.6 of their previous instruction count (1.41 to 1.49x native). Because CIL has no carry flag, a 128-bit
+addition takes five instructions vs. two natively (`adds` and `adc`). Most sums accumulate four or more numbers (partial
+products for one limb), so carries can be recovered in bulk at the end: alongside summing the lower words, subtract each
+lower word without its lowest *k* bits from 0 and add the lower-word sum without its lowest *k* bits. Dropped carries
+leave a multiple of 2^(64 - *k*) missing, while the omitted bits contribute less than 1 per summand, so the top *k* bits
+hold the negated carry count. This costs three instructions per summand (Arm64 folds the shift into subtraction). A
+limb-to-limb carry-in does not count toward the four-summand threshold because limbs wait sequentially on one another:
+with three products plus a carry-in, the longer critical path costs more than the instruction reduction saves (Poly1305:
+2% slower on Apple M4).
 
 LLVM places all products in such functions before the first sum, relying on its backend to reschedule; the JIT preserves
 input order, spilling 24 words of the 25 products to memory. Moving each product to its first sum use brings Arm64
@@ -661,8 +673,9 @@ Spin loops re-read shared state after each pause using plain loads (relying on t
 JIT would otherwise hoist out of the loop, causing an infinite spin. `Ops.Pause` therefore includes a load barrier
 (`Volatile.ReadBarrier`), which is a no-op on x64 and `dmb ishld` on Arm64.
 
-Loops containing only a C compiler barrier (`__asm__("" ::: "memory")`, or a hint lowered to no-op) also emit
-`Volatile.ReadBarrier`, but only when multiple threads can call the program: `--address-model host` with static state
+Loops whose only barrier is one of the C compiler (`__asm__("" ::: "memory")`, a hint lowered to no-op, or [other
+assembly with a `"memory"` clobber](aarch64.md#assembly-in-c)) also emit `Volatile.ReadBarrier`, but only when multiple
+threads can run the program: `--address-model host` with static state, and programs that an application can run
 (`ModuleCompiler.KeepsCompilerBarriers`). Elsewhere they are no-ops — a kernel has thousands of them and uses volatile
 loads for cross-thread reads, which the JIT preserves. Empty assembly templates without a `"memory"` clobber (used only
 to hide a value from the optimizer) are no-ops everywhere.

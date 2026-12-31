@@ -148,6 +148,34 @@ public sealed class UnwindingTests
         Assert.Throws<TrapException>(() => program.Call("passes", 3));
     }
 
+    /// <summary>What a function returns in two registers (<c>ResultsInRegisters</c>) is there on the way on, and what was there before on the way to the pad.</summary>
+    [Theory]
+    [MemberData(nameof(Targets))]
+    public void AFunctionThatThrowsReturnsTwoValues(AddressModel model, string optimization)
+    {
+        using var program = Build(
+            """
+            struct Both { const int *at; long value; };
+            static const int all[] = {0, 1, 0, 2, 0, 0x100, 0};
+            static NOINLINE Both next(Both from) { from.value += thrower(*from.at, 3); from.at++; return from; }
+            static NOINLINE Both outer(Both from) { Cleaned c(9); return next(from); }
+            extern "C" long both(int n) {
+              Both now{all, 100};
+              for (int i = 0; i < n; i++) {
+                try { now = i & 1 ? outer(now) : next(now); }
+                catch (int e) { now.at++; now.value += e * 1000; }
+                catch (Error &e) { now = {now.at + 1, now.value * 2}; }
+              }
+              return now.value * 10 + (now.at - all);
+            }
+            """,
+            model, optimization);
+
+        Assert.Equal([1000, 1061, 31062, 31123, 62244, 62305, 62366, 62427], Enumerable.Range(0, 8).Select(n => program.Call<long>("both", n)));
+        Assert.Equal(model == AddressModel.Host ? typeof(UInt128) : typeof(void), program.Type("F0").GetMethods().Single(static method => method.Name.Contains("next")).ReturnType);
+        Assert.Equal(0, program.Call<int>("exceptions_alive"));
+    }
+
     [Theory]
     [MemberData(nameof(Targets))]
     public void APadHasTheValuesThatWereThereWhenItsCallThrew(AddressModel model, string optimization)

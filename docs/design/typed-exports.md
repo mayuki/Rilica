@@ -110,7 +110,13 @@ Rilica contains no C parser and does not use libclang: the types come from clang
   system repeats at the link differ from project to project. The user names those that matter (`--header-flag`), and
   [the comparison](#the-comparison-with-the-program) finds most mistakes.
 - **Names are undefined before they are used in a question** (`#undef`), because they are names after preprocessing.
-  musl, for example, has a field `sa_handler` and a macro of the same name.
+  musl, for example, has a field `sa_handler` and a macro of the same name. The same goes for the words of C in the
+  questions, such as `char`.
+- **Options for what clang writes are left out** (`-o`, `-MMD`, `-P`), because a user may pass the options of a build.
+  With `-P`, for example, the preprocessor would not say which file a line is from.
+- **The types of parameters as C has them** (`c` in the description) are those of the first declaration in the headers.
+  The type of the function has others for functions that clang knows itself, such as `fread`, and they depend on the
+  version of clang.
 - **The syntax tree does not contain everything directly.** It does not state the value of an enumerator without an
   initializer, and it names a file only where it differs from the last one that was written, in the order of all
   locations. `ClangAst` describes what it relies on. This form of the output is not stable between versions of clang:
