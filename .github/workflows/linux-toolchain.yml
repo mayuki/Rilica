@@ -1,0 +1,128 @@
+# The tests of what builds C programs with Rilica on Linux (docs/Guidelines.md, "Tests on GitHub's machines"): the
+# commands of src/Rilica.Cli/Toolchain, with a clang and a musl that have to be there. All other tests run on Windows.
+# It makes the NuGet packages of the tool too, and publishes nothing.
+name: Linux toolchain
+
+on:
+  # (as in windows-tests.yml)
+  pull_request:
+    paths-ignore: ['docs/**', '**.md']
+  push:
+    branches: [main]
+    paths-ignore: ['docs/**', '**.md']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: linux-toolchain-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  DOTNET_NOLOGO: 'true'
+  DOTNET_CLI_TELEMETRY_OPTOUT: 'true'
+
+# Named, bash has `-o pipefail`: a script that fails before a `| tee` fails the step
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  changes:
+    name: Changes
+    uses: ./.github/workflows/changes.yml
+    permissions:
+      contents: read
+      actions: read
+    with:
+      workflow: linux-toolchain.yml
+
+  test:
+    name: Toolchain
+    needs: changes
+    if: ${{ needs.changes.outputs.tests == 'true' }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    env:
+      # (the version of the tests on Windows)
+      RILICA_CLANG: clang-20
+      # Without this, the tests are skipped where one of the two is missing, and all is well
+      RILICA_TESTS_REQUIRE_TOOLCHAIN: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: 10.0.x
+
+      # NuGet's libLLVM needs libxml2.so.2, and this system has a later one. The system's own LLVM is taken before it
+      - name: Install LLVM
+        run: sudo apt-get update -qq && sudo apt-get install -qq -y libllvm22
+
+      - name: Build musl
+        run: eng/musl/build.sh
+
+      - name: Build
+        run: dotnet build test/Rilica.Cli.Tests -c Release
+
+      - name: Test
+        timeout-minutes: 10
+        run: |
+          mkdir results
+          dotnet exec test/Rilica.Cli.Tests/bin/Release/net10.0/linux-x64/Rilica.Cli.Tests.dll \
+            -namespace Rilica.Cli.Tests.Toolchain -noColor -longRunning 60 \
+            -result-trx results/toolchain.trx -result-markdown results/toolchain.md
+
+          # (a filter that no test matches is no failure)
+          grep -qE '<Counters total="[1-9]' results/toolchain.trx
+
+      - name: Report
+        if: ${{ !cancelled() && hashFiles('results/toolchain.md') != '' }}
+        run: cat results/toolchain.md >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: toolchain-${{ github.run_attempt }}
+          path: results
+          retention-days: 14
+
+  # The tool as one installs it from NuGet. On an older system than the tests: Native AOT writes a program for systems as
+  # old as the one that it is made on, and libLLVM is content with glibc 2.38
+  package:
+    name: Package
+    needs: changes
+    if: ${{ needs.changes.outputs.tests == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      # (the oldest clang that Rilica is used with)
+      RILICA_CLANG: clang-18
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Install what libLLVM needs
+        run: sudo apt-get update -qq && sudo apt-get install -qq -y libz3-4
+
+      - name: Pack
+        run: eng/package/pack.sh --version-suffix "ci.$GITHUB_RUN_NUMBER"
+
+      - name: Install and use it
+        run: eng/package/check.sh | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: packages-${{ github.run_attempt }}
+          path: artifacts/packages
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 14

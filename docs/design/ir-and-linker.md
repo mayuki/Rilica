@@ -34,11 +34,13 @@ offsets).
   the end of the block runs after the call and is skipped on unwind, which the compiler handles. `landingpad`
   (`LandingPadInst`) and `resume` remain in the model until the linker lowers them
   ([Exceptions](compiler-memory-and-calls.md#exceptions-of-the-programs-language)).
-- **libLLVM version.** libLLVM must be at least as new as the `clang` that produced the bitcode. It is pinned to
-  22.1.8, matching the `clang` used for Rulidot's kernel (`Directory.Packages.props`); the LLVM 23 package requires a
-  `libxml2` absent on current LTS distributions. On macOS, the NuGet package fails to load because it links a Homebrew
-  `z3` version no longer shipped; `LlvmLibrary` falls back to Homebrew's `llvm@22` (the same release) and prints
-  install instructions if that is missing too.
+- **libLLVM version.** libLLVM must be at least as new as the `clang` that produced the bitcode. It is pinned to 22.1.8,
+  matching the `clang` used for Rulidot's kernel (`Directory.Packages.props`); the LLVM 23 package requires a `libxml2`
+  absent on current LTS distributions. On Linux, LLVMSharp loads the system's LLVM 22 first if it is installed, which
+  systems without `libxml2.so.2` need (Ubuntu 26.04). If no libLLVM can be loaded, `LlvmLibrary` reports the missing
+  library and the packages to install. On macOS, the NuGet package fails to load because it links a Homebrew `z3`
+  version no longer shipped; `LlvmLibrary` falls back to Homebrew's `llvm@22` (the same release) and prints install
+  instructions if that is missing too.
 
 ### Link-time optimization
 

@@ -115,7 +115,7 @@ public sealed partial class LinuxSyscallHost
     /// <summary>The group of processes that the program is in, and its session. One that the application has started is in those of the application's process.</summary>
     private long _group, _session;
 
-    private long OwnGroup => _family is null ? HostKernel.GetGroup(0) : _group;
+    private long OwnGroup => _family is not null ? _group : HostKernel.HasProcesses ? HostKernel.GetGroup(0) : _processId;
 
     /// <summary>Is told that the program has ended.</summary>
     private void EndStartedPrograms()

@@ -187,7 +187,7 @@ public sealed partial class ExecutableTests
     [InlineData("isolated")]
     public void ReadsKeysFromItsTerminal(string model)
     {
-        Assert.SkipWhen(OperatingSystem.IsWindows(), "A console of Windows has no settings yet.");
+        Assert.SkipWhen(OperatingSystem.IsWindows(), "What a console of Windows does is in ExecutableTests.Consoles.cs.");
         Assert.Equal(0, Compile(Library.Musl, UsesItsTerminal, "--executable", "--address-model", model));
         Assert.Equal(
             (0, """
@@ -547,7 +547,7 @@ public sealed partial class ExecutableTests
                 return 0;
             }
             """;
-        Assert.SkipWhen(OperatingSystem.IsWindows(), "A console of Windows has no settings yet.");
+        Assert.SkipWhen(OperatingSystem.IsWindows(), "What a console of Windows does is in ExecutableTests.Consoles.cs.");
         Assert.Equal(0, Compile(Library.Musl, Source, "--executable"));
 
         // (macOS takes what is written to a terminal that stands still, and shows it later: natively as well)
