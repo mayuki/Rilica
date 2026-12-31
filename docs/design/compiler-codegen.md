@@ -830,7 +830,8 @@ depend on instruction contents, such as value liveness and block frequencies, st
   extensions, but the JIT compiles them as written. `Widenings` therefore restores the sign extension, also of the low
   8 or 16 bits, and where the second shift is smaller (`(x << 32) >> 28`, which keeps a left shift). It takes one
   instruction (`movsxd` on x64, `sxtw` on Arm64), or none where an Arm64 operand can include it (`cmp x0, w0, sxtw`).
-  On Arm64, QuickJS's calls run 0.988x as many instructions, LZ4 at level 9 0.996x, and Opus speech 0.998x.
+  On Arm64, QuickJS's `calls` benchmark runs 0.988x as many instructions, LZ4 at level 9 0.996x, and Opus speech
+  0.998x.
 - **Shifted bit fields.** LLVM shifts before masking: `(x << 1) & 0x1fffffffe` is twice the low half of `x`. The JIT
   emits Arm64's single `ubfiz` only when truncation precedes the shift via a conversion, so `EmitCutAndShift` truncates
   to 8, 16, or 32 bits before shifting (Argon2 runs 0.91x instructions). Bitfield-indexed lookups
