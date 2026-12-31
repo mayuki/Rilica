@@ -191,10 +191,17 @@ compile.SetAction(result =>
     }
 
     string outputPath = result.GetRequiredValue(output);
+    string? givenNamespace = result.GetValue(@namespace);
+    if (givenNamespace is not null && AssemblyNames.ReadNamespace(givenNamespace) is null)
+    {
+        Console.Error.WriteLine($"rilica: error: --namespace takes names of C# with dots between them, not '{givenNamespace}'");
+        return 2;
+    }
+
     var options = new CompilerOptions
     {
         AssemblyName = result.GetValue(assemblyName) ?? Path.GetFileNameWithoutExtension(outputPath),
-        Namespace = result.GetValue(@namespace),
+        Namespace = givenNamespace is null ? null : AssemblyNames.ReadNamespace(givenNamespace),
         Atomics = result.GetValue(atomics) || request.SharedMemory,
         UnusedLowMemory = result.GetValue(unusedLowMemory),
         CallbackSlots = result.GetValue(callbackSlots),

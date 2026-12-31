@@ -166,6 +166,7 @@ public sealed partial class ExecutableTests
         foreach (string name in (string[])["", "A..B", "1Tool", "A.B-C"])
         {
             Assert.Equal(Usage, Compile(Library.Musl, Nothing, "--hosted", name));
+            Assert.Equal(Usage, Compile(Library.Musl, Nothing, "--executable", "--namespace", name));
         }
     }
 

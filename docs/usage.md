@@ -504,7 +504,7 @@ dotnet Tools.App.dll arg1 arg2
   costs](design/compiler-packaging.md#one-assembly-for-both-uses)). If the DLLs are beside it, they are used instead.
   They must not be older than the copies, or the program can end with a `MissingMethodException`.
 - **Assemblies of `--import`** are also included, so `--reference` must name their files, and those of the assemblies
-  that they use.
+  that they use. An application must reference these assemblies too.
 - **Native AOT and trimming:** an application that uses the class can be published in this way; the compressed copies
   are left out. The program itself [can be published](#publishing-with-the-net-sdk) too.
 
@@ -513,6 +513,11 @@ compressed copies, and exposes only `Exports`. With `dotnet`, it starts about 9 
 (QuickJS by 6%). With Native AOT, there is no difference. Options that the class does not support have the same effect:
 `--main`, `--address-model isolated`, `--state static`, `--callback-slots`, `--public-type`, `--export`, and an
 `--import` for the module `env`. WebAssembly programs never have the class.
+
+A program linked by a build has the class. To leave it out, link the program again: with `RILICA_VERBOSE=1`, the
+build prints the `rilica compile` command that does the same, and you add `--static-link` to it. The command needs the
+object files of the build. If one command compiles and links (`rilica cc a.c -o a`), they are temporary, so compile with
+`-c` first.
 
 ### Generated class API
 
