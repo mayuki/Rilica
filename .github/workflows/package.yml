@@ -12,7 +12,7 @@ env:
   DOTNET_NOLOGO: 'true'
   DOTNET_CLI_TELEMETRY_OPTOUT: 'true'
   # A tag names the version. All other runs are of a pull request or of main
-  VERSION: ${{ github.ref_type == 'tag' && format('--tag {0}', github.ref_name) || format('--version-suffix ci.{0}', github.run_number) }}
+  PACK_VERSION: ${{ github.ref_type == 'tag' && format('--tag {0}', github.ref_name) || format('--version-suffix ci.{0}', github.run_number) }}
 
 # Named, bash has `-o pipefail`: a script that fails before a `| tee` fails the step
 defaults:
@@ -42,7 +42,7 @@ jobs:
         run: sudo apt-get update -qq && sudo apt-get install -qq -y libz3-4
 
       - name: Pack
-        run: eng/package/pack.sh $VERSION
+        run: eng/package/pack.sh $PACK_VERSION
 
       - name: Install and use it
         run: eng/package/check.sh "$RUNNER_TEMP/tool" | tee -a "$GITHUB_STEP_SUMMARY"
@@ -90,7 +90,7 @@ jobs:
           path: artifacts/package/sysroot/aarch64
 
       - name: Pack
-        run: eng/package/pack.sh --sysroot artifacts/package/sysroot/aarch64 $VERSION
+        run: eng/package/pack.sh --sysroot artifacts/package/sysroot/aarch64 $PACK_VERSION
 
       - name: Install and use it
         run: eng/package/check.sh "$RUNNER_TEMP/tool" | tee -a "$GITHUB_STEP_SUMMARY"
