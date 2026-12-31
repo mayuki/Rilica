@@ -264,8 +264,9 @@ public static CURLcode curl_easy_setopt(void* curl, CURLoption option, params Re
 - **`VariableArgument` is a structure of 8 bytes** in the library's namespace. It exists only if a described export has
   variable arguments, but its name is always one of the compiler's own.
 - **Its implicit conversions decide what C# can pass:** `void*`, `bool`, every integer type, `double`, and each
-  enumeration of the description. Every integer type has its own conversion, because C# finds a `byte` ambiguous that
-  converts to both `int` and `uint`. Integers are widened to 8 bytes, so C can read a `long` where C# passes an `int`.
+  enumeration of the description. Every integer type has its own conversion. Otherwise, a `byte` would be ambiguous,
+  because C# can convert it to both `int` and `uint`. Integers are widened to 8 bytes, so C can read a `long` where C#
+  passes an `int`.
 - **No overload takes the address of an area.** With a `void*` overload, C# would choose it for every argument that is a
   pointer, and C would read its arguments from the wrong memory. With a pointer to a type of its own, `null` would be
   ambiguous. Neither is needed: the area consists of 8-byte slots, so the span can describe every area, also one with

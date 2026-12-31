@@ -1115,17 +1115,26 @@ fixed (byte* url = "https://www.example.com\0"u8)
 }
 curl_easy_setopt(curl, CURLoption.CURLOPT_FOLLOWLOCATION, 1);
 curl_easy_setopt(curl, CURLoption.CURLOPT_USERAGENT, null);
+
+// static readonly void* s_write = Callbacks.Create((delegate*<void*, long, long, void*, long>)&Write);
+curl_easy_setopt(curl, CURLoption.CURLOPT_WRITEFUNCTION, s_write);
 ```
 
-The parameter is `params ReadOnlySpan<VariableArgument>`, and these types convert to `VariableArgument`:
+The parameter is `params ReadOnlySpan<VariableArgument>`. Pointers, integers, `bool`, `float` (as a `double`, like in
+C), `double`, and the enumerations of the headers convert to `VariableArgument`. Others are an error of the C# compiler:
+pass a text as a `byte*`, a method as a [callback](#callbacks-and-function-pointers), and another enumeration as its
+integer type.
 
-- Pointers, integers, `bool`, `float` (as a `double`, like in C), `double`, and the enumerations of the headers.
-- Others are an error of the C# compiler. Pass a text as a `byte*` as above, and cast other enumerations to `int`.
-- `long double` and `__int128` have 16 bytes: pass them as two `ulong`, the lower half first. The first one has to be at
-  an even position among the variable arguments, counted from 0. Pass a `0` before it if it is not.
-
-**Nothing checks that an argument has the type that the function reads**, because the header does not say which one that
-is. Only the size of integers does not matter: `1` is right where C needs `1L`.
+- **C# code that passes an [area](#types-of-exported-functions) still compiles, but is wrong,** for example after you
+  add `--header`: C gets the address of the area as the first argument. Pass the arguments instead of the area.
+- **Nothing checks that an argument has the type that the function reads**, because the header does not say which one
+  that is. Integers may have another size and keep their value: `1` is right where C needs `1L`, but for `-1L`, pass
+  `-1` and not `uint.MaxValue`.
+- **`long double` and `__int128`** have 16 bytes: pass them as two `ulong`, the lower half first. The first one has to
+  be at an even position among the variable arguments, counted from 0. Pass a `0` before it if it is not.
+- **If the number of arguments is known only at run time,** pass a `VariableArgument[]`.
+- **C# 12 and older** need brackets around the arguments: `[url]`.
+- **A function that keeps the types of the program** (`-v` lists them) also keeps the `void*` to an area.
 
 ### Callbacks and function pointers
 
