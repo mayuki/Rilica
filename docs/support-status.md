@@ -30,7 +30,7 @@ this was found](#how-this-was-found) describes how to repeat that.
 | Precompiled static C libraries | Partly | Libraries with `setjmp`, constructors, or thread-local variables; more is not planned. 26 of 39 tested libraries compile ([Objects of other compilers](#objects-of-other-compilers)) |
 | Threads | Partly | Only in host-addressed programs |
 | Files, memory, sockets, `epoll`, signals | Yes | Small things ([System calls](#system-calls)) |
-| Starting programs (`posix_spawn`, `execve`) | Partly | Windows |
+| Starting programs (`posix_spawn`, `execve`) | Partly | Windows, except [programs that an application registers](design/linux-syscalls.md#programs-as-files) |
 | `fork` | Not planned | |
 | `dlopen` | No | |
 | Terminal settings (`tcgetattr`) | Partly | Windows and Intel macOS: programs cannot read raw keypresses |
@@ -204,7 +204,7 @@ other 152 return `ENOSYS`; each one was called to check.
 | Watching files | `inotify_init1`, `inotify_add_watch`, `inotify_rm_watch` | Only on Linux |
 | Pipes and sockets | `pipe2`, `socket`, `socketpair`, `bind`, `listen`, `accept`, `accept4`, `connect`, `getsockname`, `getpeername`, `sendto`, `recvfrom`, `sendmsg`, `recvmsg`, `recvmmsg`, `setsockopt`, `getsockopt`, `shutdown` | Descriptors cannot be sent through a socket (`SCM_RIGHTS`). Unknown options are refused |
 | Signals | `rt_sigaction`, `rt_sigprocmask`, `rt_sigpending`, `rt_sigsuspend`, `rt_sigtimedwait`, `rt_sigqueueinfo`, `sigaltstack`, `kill`, `tkill`, `tgkill`, `setitimer`, `getitimer` | [Signals that the program sends itself](design/linux-syscalls.md#signals) and, in standalone executables, [signals from other processes](design/linux-syscalls.md#signals-of-other-processes), which depend on the [OS](#by-system). The only timer is `ITIMER_REAL` |
-| Processes | `execve`, `execveat`, `wait4`, `waitid`, `getpid`, `getppid`, `getpgid`, `getsid`, `exit`, `exit_group`; `posix_spawn` through a call number of the host's own | [Not on Windows](design/linux-syscalls.md#other-programs). `execveat` only with `AT_EMPTY_PATH` |
+| Processes | `execve`, `execveat`, `wait4`, `waitid`, `getpid`, `getppid`, `getpgid`, `getsid`, `exit`, `exit_group`; `posix_spawn` through a call number of the host's own | [Not on Windows](design/linux-syscalls.md#other-programs), except [programs that an application registers](design/linux-syscalls.md#programs-as-files). `execveat` only with `AT_EMPTY_PATH` |
 | Users | `getuid`, `geteuid`, `getgid`, `getegid`, `getresuid`, `getresgid`, `getgroups` | |
 | Limits and usage | `prlimit64`, `getrusage`, `times`, `sysinfo` | Only the number of descriptors and the size of core files can be changed. Other limits accept their current value, otherwise `EPERM` |
 | Scheduling | `getpriority`, `setpriority`, `sched_getscheduler`, `sched_setscheduler`, `sched_getparam`, `sched_setparam`, `sched_get_priority_max`, `sched_get_priority_min`, `sched_rr_get_interval`, `sched_getaffinity`, `getcpu`, `sched_yield`, `membarrier` | [What the OS supports](#by-system). musl uses `sched_setscheduler` and related calls for threads (`pthread_setschedparam`); its functions of those names always fail, on Linux too |
@@ -258,7 +258,8 @@ one of each family.
 | Watching files (`inotify`) | The system's | No: `ENOSYS`, without a compiler warning | The same | The same |
 | Network interfaces, `AF_NETLINK`, `AF_PACKET`, `cmsg` | Yes, except in a program with a `ProgramNetwork` | No | No | No |
 | [In-process network](design/linux-syscalls.md#a-network-inside-of-an-application) | TCP; UDP uses the system's network | The same | The same, but only for connections inside the process | The same |
-| [File systems of the application](design/linux-syscalls.md#file-systems-that-an-application-provides) (`ProgramOptions.Mounts`): files in memory, directories at other paths, overlays. In memory and in overlays: no named pipes, devices, sockets, or `inotify`. Child processes do not see mounts | Yes | Yes | Yes, except `MAP_SHARED` of files in memory and any `mmap` of files in directories (also as layers of an overlay) | Yes |
+| [File systems of the application](design/linux-syscalls.md#file-systems-that-an-application-provides) (`ProgramOptions.Mounts`): files in memory, directories at other paths, overlays. In memory and in overlays: no named pipes, devices, sockets, or `inotify`. OS child processes do not see mounts | Yes | Yes | Yes, except `MAP_SHARED` of files in memory and any `mmap` of files in directories (also as layers of an overlay) | Yes |
+| [Programs as files](design/linux-syscalls.md#programs-as-files) (`MemoryFileSystem.AddProgram`), started with `posix_spawn`, `system`, or `popen`. Not with `execve`; no stop signals | Yes | Yes | Yes (not run) | Yes |
 | File modes and owners | Yes | Yes | Yes | Only whether a file is writable |
 | Named pipes (`mkfifo`) | Yes | Yes | Yes | No: `EPERM` |
 | File system space (`statfs`) | Yes | Yes | No: `ENOSYS` | Yes, except the number of files |
@@ -312,9 +313,9 @@ The owner chose these as stages, so the rest is not decided against.
 and have their own streams (first stage, 2026-12-27).
 [An in-process network](design/linux-syscalls.md#a-network-inside-of-an-application) was the second (2026-12-28).
 [File systems of the application](design/linux-syscalls.md#file-systems-that-an-application-provides) are the third
-(requested 2026-12-31): in-memory files, mounted directories, and overlays exist; programs registered as executable
-files and file systems that an application implements itself are being added. A memory limit is a later stage that waits
-for a request.
+(requested 2026-12-31): in-memory files, mounted directories, overlays, and programs registered as executable files
+exist; `execve` of such programs and file systems that an application implements itself are being added. A memory limit
+is a later stage that waits for a request.
 
 The following were chosen during implementation. The owner was not asked, or not about this alone, so each can change:
 

@@ -107,7 +107,7 @@ public abstract class ProgramFileSystem
     /// <exception cref="IOException">There is a file by one of the names.</exception>
     public void CreateDirectory(string path)
     {
-        string[] names = NamesOf(path);
+        string[] names = NamesOfPath(path);
         for (int i = 1; i <= names.Length; i++)
         {
             string[] directory = Find("/" + string.Join('/', names[..i]), isThere: false);
@@ -190,7 +190,7 @@ public abstract class ProgramFileSystem
         return error == 0 && GetStatus(names, out var status) == 0 ? status : null;
     }
 
-    private static string[] NamesOf(string path)
+    private protected static string[] NamesOfPath(string path)
     {
         ArgumentNullException.ThrowIfNull(path);
         string[] names = [.. path.Split('/').Where(static name => name is not ("" or "."))];
@@ -198,7 +198,7 @@ public abstract class ProgramFileSystem
     }
 
     /// <summary>The names from the root down that a path is of, once all links in it are followed.</summary>
-    private string[] Find(string path, bool isThere, bool followsLast = true)
+    private protected string[] Find(string path, bool isThere, bool followsLast = true)
     {
         Check(Follow(path, isThere, followsLast, out string[] names), path);
         return names;
@@ -209,7 +209,7 @@ public abstract class ProgramFileSystem
         const int MostLinks = 40;
         Refresh();
         var names = new List<string>();
-        var left = new Stack<string>(NamesOf(path).Reverse());
+        var left = new Stack<string>(NamesOfPath(path).Reverse());
         for (int links = 0; left.TryPop(out string? name);)
         {
             if (name == "..")
@@ -257,7 +257,7 @@ public abstract class ProgramFileSystem
     }
 
     /// <summary>Says by an exception of .NET's what went wrong.</summary>
-    private static void Check(long result, string path)
+    private protected static void Check(long result, string path)
     {
         if (result >= 0)
         {
@@ -272,6 +272,7 @@ public abstract class ProgramFileSystem
             LinuxErrno.ReadOnly => new UnauthorizedAccessException($"The file system with '{path}' can only be read."),
             LinuxErrno.IsDirectory => new UnauthorizedAccessException($"'{path}' is a directory."),
             LinuxErrno.Access or LinuxErrno.NotPermitted => new UnauthorizedAccessException($"The access to '{path}' was refused."),
+            LinuxErrno.BusyProgram => new UnauthorizedAccessException($"'{path}' is a program, which is not to be written."),
             LinuxErrno.NoSpace => new IOException($"There is no room for '{path}'."),
             var errno => new IOException($"'{path}' cannot be used: {errno}."),
         };
@@ -301,6 +302,9 @@ public abstract class ProgramFileSystem
 
     /// <summary>The names in a directory, in an order that is always the same.</summary>
     internal abstract long List(ReadOnlySpan<string> names, out List<string> entries);
+
+    /// <summary>What an application has put there as a file that can be started (<see cref="MemoryFileSystem.AddProgram"/>), or null for anything else.</summary>
+    internal virtual HostedProgram? FindProgram(ReadOnlySpan<string> names) => null;
 
     /// <summary>
     /// Opens a file, or makes it. A symbolic link is not followed (<see cref="LinuxErrno.TooManyLinks"/>). The host does not ask

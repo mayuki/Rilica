@@ -18,6 +18,7 @@ Use it to:
   Linux, Windows, and macOS.
 - **Host programs in-process** (`--hosted`) with managed `Stream` I/O, cancellation, concurrent instances, in-memory
   files (`MemoryFileSystem`), and optional in-process networking (`ProgramNetwork`), without spawning subprocesses.
+  Programs can start each other as well.
 - **Compile C/C++/Rust libraries for C#** (`--address-model host`, `--static-link`) with zero-copy buffers, callbacks,
   threads, and no P/Invoke or native binaries.
 
@@ -177,6 +178,15 @@ await Tools.Ffmpeg.RunAsync(new ProgramOptions
     },
 });
 byte[] mp3 = files.ReadAllBytes("/out.mp3");
+```
+
+`AddProgram` makes a hosted program an executable file, which other hosted programs start by its path. Both run inside
+of your application:
+
+```csharp
+var bin = new MemoryFileSystem();
+bin.AddProgram("/ls", Tools.Ls.Program);
+await Tools.Report.RunAsync(new ProgramOptions { Mounts = { ["/bin"] = bin } }); // Can start /bin/ls
 ```
 
 Reference the generated assembly with `Rilica.LinuxSyscalls.dll` (and `Rilica.Runtime.dll` beside it). Multiple

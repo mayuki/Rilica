@@ -5,11 +5,26 @@ namespace Rilica.LinuxSyscalls;
 // What is in the files.
 public sealed unsafe partial class MemoryFileSystem
 {
+    private const int ModeOfProgram = 0x1ed;
+
+    /// <summary>
+    /// What a program reads of a file that is one: the beginning of a file of Linux's for this processor (<c>ELF</c>), by which some tell programs
+    /// from other files. It says that nothing of it is to be loaded, and so a system that is to start it finds an error.
+    /// </summary>
+    private static byte[] HeaderOfProgram =>
+    [
+        0x7f, (byte)'E', (byte)'L', (byte)'F', 2, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, // 64 bits, little-endian
+        2, 0, 183, 0, 1, 0, 0, 0, // ET_EXEC, EM_AARCH64
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 64, 0, 56, 0, 0, 0, 64, 0, 0, 0, 0, 0,
+    ];
+
     /// <summary>
     /// A file. What is in it is in pieces of one size, so that one that grows is not copied again and again. The first is only as
     /// large as it has to be, since most files are small, and one that nothing was written to is a hole and is not there.
     /// </summary>
-    private sealed class FileNode(long number, int permissions) : Node(number, permissions)
+    /// <param name="program">What is started by it, or null for a file that only has something in it.</param>
+    private sealed class FileNode(long number, int permissions, HostedProgram? program = null) : Node(number, permissions)
     {
         private const int PieceSize = 1 << 17, LeastSize = 1 << 8;
 
@@ -20,8 +35,8 @@ public sealed unsafe partial class MemoryFileSystem
         private readonly Lock _lock = new();
 
         /// <summary>What is behind the end of the file, or the end of a piece, is zero.</summary>
-        private byte[]?[] _pieces = [];
-        private long _length;
+        private byte[]?[] _pieces = program is null ? [] : [HeaderOfProgram];
+        private long _length = program is null ? 0 : HeaderOfProgram.Length;
 
         /// <summary>What has the contents in place of the pieces, once a program or a process has to have them from the system.</summary>
         private SafeFileHandle? _system;
@@ -33,6 +48,8 @@ public sealed unsafe partial class MemoryFileSystem
         public FileLocks OfAll => field ?? Interlocked.CompareExchange(ref field, new(), null) ?? field;
 
         public override int Kind => ModeRegularFile;
+
+        public HostedProgram? Program => program;
 
         public override (long Size, long Blocks) Size
         {
@@ -375,6 +392,12 @@ public sealed unsafe partial class MemoryFileSystem
 
         public override long OpenAgain(FileAccess access, out OpenedFile? another)
         {
+            if (_node.Program is not null && access != FileAccess.Read)
+            {
+                another = null;
+                return Answer(LinuxErrno.BusyProgram);
+            }
+
             another = new Opened(_files, _node);
             return 0;
         }

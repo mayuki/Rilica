@@ -1095,7 +1095,8 @@ nginx `master_process off`).
 Programs can spawn child processes on Linux (x64 and Arm64) and macOS (Arm64) via `posix_spawn` and the libc functions
 built on it (`posix_spawnp`, `system`, `popen`). Children run concurrently as they would beside a native program; the
 parent can wait on them (`wait4`, `waitid`), send signals (`kill`), and query their process groups and sessions
-(`getpgid`, `getsid`). On Windows, spawning returns `ENOSYS`.
+(`getpgid`, `getsid`). On Windows, spawning returns `ENOSYS`. Programs that an application registers in a file system
+run inside its process instead, on every OS ([Programs as files](#programs-as-files)).
 
 **Why not `fork`.** The process belongs to .NET, and forking copies only the calling thread—leaving behind GC threads,
 JIT threads, and any thread holding a runtime lock. `fork`, `vfork`, and functions built on them (`daemon`) therefore
@@ -1215,7 +1216,7 @@ like `LinuxSyscallHost.Run` except as follows:
   [an in-process network](#a-network-inside-of-an-application) and
   [other file systems](#file-systems-that-an-application-provides)). Environment variables and working directory remain
   isolated to the run regardless of changes. Two differences from a child process: `stdin` defaults to empty unless
-  provided (the console belongs to the application), and child spawning requires `StartsProcesses`.
+  provided (the console belongs to the application), and starting programs of the OS requires `StartsProcesses`.
 - **Dedicated thread:** Runs on its own thread with a 256 MiB stack (matching standalone executables, or 8 MiB if the OS
   refuses). `Completion` never resumes continuations on that thread, so subsequent application work cannot retain the
   program's stack.
@@ -1407,12 +1408,12 @@ in the usage guide has the API and an example. There are three types, all derive
 - **`mmap` with `MAP_SHARED`** needs pages of the OS. The first such call moves the contents to an unnamed file of the
   OS (`memfd` on Linux, a temporary file elsewhere). All later reads and writes use that file. On Windows, a mapped file
   cannot be shortened (`EBUSY`).
-- **Child processes** receive an open file in memory as a descriptor of that same unnamed file. On macOS, all
+- **OS child processes** receive an open file in memory as a descriptor of that same unnamed file. On macOS, all
   descriptors of the file then share one offset.
 - **Watching (`inotify`)** is not available. `inotify_add_watch` returns `ENOSPC`, as when the user has no watches left,
   because programs then check the files periodically instead.
 - **Not available:** named pipes, devices, and sockets. `mkfifo` and `bind` of a Unix socket fail with `EPERM`, as on
-  file systems without them. Child processes cannot find files in memory by a path or start in such a directory
+  file systems without them. OS child processes cannot find files in memory by a path or start in such a directory
   (`ENOENT`).
 
 #### Overlays
@@ -1447,6 +1448,47 @@ in the usage guide has the API and an example. There are three types, all derive
 - **Not available:** the same as in memory. A named pipe, socket, or device in a layer is visible, but opening it fails
   with `ENXIO`.
 
+#### Programs as files
+
+`MemoryFileSystem.AddProgram` makes a `HostedProgram` a file with mode `0755`
+([usage](../usage.md#programs-as-files)). Its content is an ELF header without code, because some programs look at the
+first bytes before they start a file. The code is in `LinuxSyscallHost.ProgramsInside.cs`.
+
+- **Which program is started.** With mounts, the host resolves the path of `posix_spawn` itself (`FindToStart`). For a
+  registered program it creates a second `LinuxSyscallHost` in the process, with its own memory. Any other file outside
+  of memory and overlays is started by the OS under the rules of [Other programs](#other-programs). With a mount at `/`
+  this fails with `EACCES`, because an OS program would see files that the program itself cannot see.
+- **Speed.** Starting a registered program and waiting for it takes about 0.35 ms, and 0.8 ms for `/bin/true` of the OS
+  (Linux x64).
+- **Descriptors** are shared as on Linux: parent and child have the same file offset, and a `flock` lock ends when both
+  have closed the file. A `Descriptor` therefore counts the programs that hold it. Descriptors of the OS, such as
+  sockets, are duplicated instead. `fcntl` locks belong to one program and are not inherited.
+- **Processes.** `ProgramFamily` lists the program that the application started and all programs started from it. Each
+  has its own process ID, process group, and session. `kill` and `wait4` look there first and then at the children that
+  the OS knows. A program whose parent has ended gets the first program as its parent, as in a container. No program
+  waits for it then, so its exit status is lost.
+- **End of the first program.** All others are killed, as in a container, and `Completion` waits for them. The
+  application can then reuse its streams and file systems. A program that computes without system calls delays this, as
+  it delays `StopAsync`.
+- **Failures.** An exception that would end a run with `ProgramFailedException` ends a started program as if by
+  `SIGSEGV`, or by `SIGFPE` for a division by zero. The parent can handle this as on Linux, so the application is not
+  told except by `Log`.
+- **Scripts.** For a script (`#!`) in memory or in an overlay, the host starts the interpreter if it is a registered
+  program. An interpreter of the OS could not find the script, so the host returns `EACCES`. Scripts can name other
+  scripts as their interpreter up to four times.
+
+Differences from Linux:
+
+- **`fork` is missing,** so a program that starts others with it cannot start registered programs either. `dash` forks
+  even for `sh -c "ls -l"`.
+- **`execve`** of a registered program returns `ENOSYS`.
+- **Stop signals** (`SIGSTOP`, `SIGTSTP`) to a registered program fail with `ENOSYS`, because .NET cannot stop its
+  threads.
+- **`signalfd` descriptors** are closed in the started program.
+- **In an overlay,** a program stays registered when it is copied to the upper layer, but only in this
+  `OverlayFileSystem` object. A new overlay with the same upper layer has a file there that cannot be started
+  (`ENOEXEC`).
+
 #### Tests
 
 - `MountedFileTests` runs a C program with about 400 file operations on each type of file system and compares the
@@ -1454,6 +1496,8 @@ in the usage guide has the API and an example. There are three types, all derive
 - `OverlayTests` compares about 280 results of a C program on an overlay with two lower layers with those of the same
   program on Linux's `overlayfs`.
 - `MountTests` covers mount points, links across mounts, and access from the application.
+- `ProgramFileTests` runs a C program that starts itself in many ways and compares about 230 results with those of the
+  same program on Linux.
 
 ### Where the system is not Linux
 

@@ -45,8 +45,9 @@ public sealed partial class LinuxSyscallHost
     /// <remarks>
     /// No more is taken from the stream than the program has asked for, since the rest is its owner's to read. Only where the
     /// program waits for something to read (<c>poll</c>, <c>epoll</c>), a piece is read to know of it, and kept for the
-    /// program.
+    /// program. Those that the program starts have the streams too, and so any of them may be the one that reads or writes.
     /// </remarks>
+    /// <param name="host">That of the program which the application has started.</param>
     private sealed class StreamChannel(LinuxSyscallHost host, Stream stream)
     {
         private readonly Lock _lock = new();
@@ -115,7 +116,7 @@ public sealed partial class LinuxSyscallHost
                     return Error(LinuxErrno.Again);
                 }
 
-                if (!host.WaitFor(reading))
+                if (!Current.WaitFor(reading))
                 {
                     return Error(LinuxErrno.Interrupted);
                 }
@@ -289,12 +290,12 @@ public sealed partial class LinuxSyscallHost
             Look();
         }
 
-        /// <summary>The program has closed all of its epolls.</summary>
-        public void EndWatches()
+        /// <summary>The program has closed all of its epolls, which watched one of its descriptors.</summary>
+        public void EndWatches(StreamDescriptor descriptor)
         {
             lock (_lock)
             {
-                _watches.Clear();
+                _watches.RemoveWhere(watch => watch.Descriptor == descriptor);
             }
         }
 
@@ -322,7 +323,7 @@ public sealed partial class LinuxSyscallHost
         {
             lock (_writes)
             {
-                if (host.CurrentSignals.Group.HasEnded)
+                if (Current.CurrentSignals.Group.HasEnded)
                 {
                     // (while the thread waited for another one's write)
                     return Error(LinuxErrno.Interrupted);
@@ -379,11 +380,12 @@ public sealed partial class LinuxSyscallHost
         private bool Finish(Task task)
         {
             _writing = task;
+            var program = Current;
             try
             {
-                while (!host.WaitFor(task))
+                while (!program.WaitFor(task))
                 {
-                    if (host.CurrentSignals.Group.HasEnded)
+                    if (program.CurrentSignals.Group.HasEnded)
                     {
                         return false;
                     }

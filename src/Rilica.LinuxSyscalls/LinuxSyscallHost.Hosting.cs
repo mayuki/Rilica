@@ -35,13 +35,16 @@ public sealed unsafe partial class LinuxSyscallHost
     /// <summary>A host for one run of a program (<see cref="StartHosted"/>).</summary>
     internal static LinuxSyscallHost CreateForHosted() => new(new HostProgramMemory(), readsProcessInput: false);
 
+    private static int NextHostedProcess() => FirstHostedProcess + (Interlocked.Increment(ref s_hosted) & (FirstHostedProcess - 1));
+
     /// <summary>Starts a program on a thread of its own.</summary>
     /// <param name="create">What makes the program's data.</param>
     /// <param name="whenGone">What is told of the program's end. It is not called where this throws.</param>
     internal void StartHosted(string name, delegate*<ProgramInstance> create, ProgramOptions options, Action<int, Exception?> whenGone)
     {
         TakeSurroundings();
-        _processId = FirstHostedProcess + (Interlocked.Increment(ref s_hosted) & (FirstHostedProcess - 1));
+        (_family, _processId) = (new ProgramFamily(this), NextHostedProcess());
+        (_group, _session) = HostKernel.HasProcesses ? (HostKernel.GetGroup(0), HostKernel.GetSession(0)) : (_processId, _processId);
         (HasNetwork, StartsProcesses) = (options.HasNetwork, options.StartsProcesses);
         if (options.Network is { } network)
         {
@@ -79,15 +82,20 @@ public sealed unsafe partial class LinuxSyscallHost
         }
 
         _hosted = new ThreadGroup(this);
-        UnwindOnce();
-        if (HostKernel.HasLimitOfAddresses || !TryStart(LargestEnlargedStackSize))
+        if (!TryBegin(name, create, whenGone))
         {
-            // (as with the program's own threads, there may be a thread with a smaller stack where one with a larger is refused)
-            if (!TryStart(LeastStackSize))
-            {
-                throw new InvalidOperationException($"The system has no thread for the program {name}.");
-            }
+            throw new InvalidOperationException($"The system has no thread for the program {name}.");
         }
+    }
+
+    /// <summary>Has the program begin on a thread of its own: false where the system has none.</summary>
+    /// <inheritdoc cref="StartHosted" path="/param"/>
+    private bool TryBegin(string name, delegate*<ProgramInstance> create, Action<int, Exception?> whenGone)
+    {
+        UnwindOnce();
+
+        // (as with the program's own threads, there may be a thread with a smaller stack where one with a larger is refused)
+        return (!HostKernel.HasLimitOfAddresses && TryStart(LargestEnlargedStackSize)) || TryStart(LeastStackSize);
 
         bool TryStart(int stackSize)
         {
@@ -119,6 +127,11 @@ public sealed unsafe partial class LinuxSyscallHost
             _end = (0, exception);
         }
 
+        if (!HasParent)
+        {
+            _family!.EndOthers();
+        }
+
         // (the application goes on with its streams once it is told of the end)
         EndStreams(s_streamPatience);
         Dispose();
@@ -132,7 +145,9 @@ public sealed unsafe partial class LinuxSyscallHost
     }
 
     /// <summary>Sends the program a signal from outside, or ends it.</summary>
-    internal void SendToHosted(int signal)
+    internal void SendToHosted(int signal) => SendToHosted(new SignalInfo(signal, SignalInfo.ByUser, Environment.ProcessId, _user.User));
+
+    private void SendToHosted(in SignalInfo signal)
     {
         var program = _hosted!;
         if (program.HasEnded)
@@ -140,12 +155,12 @@ public sealed unsafe partial class LinuxSyscallHost
             return;
         }
 
-        if (signal == SignalSet.Kill)
+        if (signal.Number == SignalSet.Kill)
         {
-            program.End(128 + signal);
+            program.End(128 + signal.Number, signal: signal.Number);
             return;
         }
 
-        Raise(new SignalInfo(signal, SignalInfo.ByUser, Environment.ProcessId, _user.User), program);
+        Raise(signal, program);
     }
 }

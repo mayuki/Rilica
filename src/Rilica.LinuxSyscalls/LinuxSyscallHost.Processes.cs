@@ -42,7 +42,7 @@ public sealed partial class LinuxSyscallHost
         public bool IsForgotten { get; set; }
     }
 
-    private readonly HashSet<string> _toldOfPrograms = [];
+    private HashSet<string> _toldOfPrograms = [];
 
     private void LogOnce(string message)
     {
@@ -112,37 +112,63 @@ public sealed partial class LinuxSyscallHost
         return 0;
     }
 
+    /// <summary>What another program has, once all is done that is to be done before it begins.</summary>
+    /// <param name="Given">What it has open.</param>
+    /// <param name="Closed">Which of these are closed when it begins, and those that it has not been given at all.</param>
+    private readonly record struct PreparedProgram(Dictionary<int, Descriptor> Given, HashSet<int> Closed, string[] Directory);
+
+    /// <summary>Starts the program at a path: its number, or an error.</summary>
+    private unsafe delegate long Starter(byte* path, int length);
+
     private unsafe long StartProgram(long program)
     {
-        long refusal = Refusal();
+        // (where the program has files that the system does not know, it depends on what is to be started)
+        long refusal = _mounts is null ? Refusal() : 0;
         if (refusal < 0)
         {
             return refusal;
         }
 
         var asked = MemoryMarshal.Read<AskedProgram>(_memory.GetSpan(program, Unsafe.SizeOf<AskedProgram>()));
-        fixed (byte** arguments = PointersTo(asked.Arguments), variables = PointersTo(asked.Variables))
+        var used = new List<IDisposable>();
+        try
         {
-            var process = new HostKernel.NewProgram();
-            var used = new List<IDisposable>();
-            try
+            if (_mounts is not null)
             {
-                long result;
+                PreparedProgram prepared;
                 lock (_lock)
                 {
-                    result = Prepare(process, in asked, used);
+                    long result = Prepare(in asked, used, out prepared);
+                    if (result < 0)
+                    {
+                        return result;
+                    }
                 }
 
-                return result < 0 ? result
-                    : asked.Directories == 0 ? Start(process, in asked, StringAt(asked.Path, out _), arguments, variables)
-                    : StartByName(process, in asked, arguments, variables);
+                return StartByName(in asked, (path, length) => StartInMounts(in asked, in prepared, new(path, length), used));
             }
-            finally
+
+            fixed (byte** arguments = PointersTo(asked.Arguments), variables = PointersTo(asked.Variables))
             {
-                foreach (var one in used)
+                var process = new HostKernel.NewProgram();
+                lock (_lock)
                 {
-                    one.Dispose();
+                    long result = Prepare(in asked, used, out var prepared);
+                    if (result < 0 || (result = Complete(process, in asked, in prepared, used)) < 0)
+                    {
+                        return result;
+                    }
                 }
+
+                var (given, environment) = ((nint)arguments, (nint)variables);
+                return StartByName(in asked, (path, _) => Start(process, in asked, path, (byte**)given, (byte**)environment));
+            }
+        }
+        finally
+        {
+            foreach (var one in used)
+            {
+                one.Dispose();
             }
         }
     }
@@ -173,7 +199,8 @@ public sealed partial class LinuxSyscallHost
                 bool isOfThisProcess = false;
                 lock (_lock)
                 {
-                    long result = Prepare(program, default, used);
+                    long result = Prepare(default, used, out var prepared);
+                    result = result < 0 ? result : Complete(program, default, in prepared, used);
                     if (result == 0 && path == 0)
                     {
                         result = DescriptorForProgram((int)opened, used, out descriptor, out isOfThisProcess);
@@ -247,19 +274,19 @@ public sealed partial class LinuxSyscallHost
     }
 
     /// <summary>
-    /// Looks for a program in the directories of <c>PATH</c>, as musl does: what is no program there does not end the search.
+    /// Starts a program by its path, or looks for it in the directories of <c>PATH</c>, as musl does: what is no program there does not end the search.
     /// </summary>
     /// <remarks>
     /// The system's own <c>posix_spawnp</c> would look in the <c>PATH</c> of this process, which the program may have changed for itself.
     /// </remarks>
-    private unsafe long StartByName(HostKernel.NewProgram process, in AskedProgram asked, byte** arguments, byte** variables)
+    private unsafe long StartByName(in AskedProgram asked, Starter starter)
     {
         const int LongestName = 255, LongestPath = 4096;
         byte* start = StringAt(asked.Path, out int length);
         var name = new ReadOnlySpan<byte>(start, length);
-        if (name.Contains((byte)'/'))
+        if (asked.Directories == 0 || name.Contains((byte)'/'))
         {
-            return Start(process, in asked, start, arguments, variables);
+            return starter(start, length);
         }
 
         if (length is 0 or > LongestName)
@@ -280,7 +307,7 @@ public sealed partial class LinuxSyscallHost
             byte[] path = directory.IsEmpty ? [.. name, 0] : [.. directory, (byte)'/', .. name, 0];
             fixed (byte* first = path)
             {
-                long result = Start(process, in asked, first, arguments, variables);
+                long result = starter(first, path.Length - 1);
                 switch (-result)
                 {
                     case (long)LinuxErrno.Access:
@@ -298,11 +325,11 @@ public sealed partial class LinuxSyscallHost
     }
 
     /// <summary>
-    /// Has another program have what this one has, after all that is to be done before: what it says of descriptors and of
-    /// directories is done here, on a list of what this program has open, and the system is told how that has ended.
+    /// Finds what another program has of this one, after all that is to be done before: what it says of descriptors and of
+    /// directories is done here, on a list of what this program has open.
     /// </summary>
     /// <param name="used">What is not to be closed before the other program has started.</param>
-    private long Prepare(HostKernel.NewProgram process, in AskedProgram asked, List<IDisposable> used)
+    private long Prepare(in AskedProgram asked, List<IDisposable> used, out PreparedProgram prepared)
     {
         var given = new Dictionary<int, Descriptor>();
         for (int i = 0; i < _descriptors.Count; i++)
@@ -314,6 +341,14 @@ public sealed partial class LinuxSyscallHost
         }
 
         var closed = new HashSet<int>(_closedOnExecute);
+        prepared = new(given, closed, _currentDirectory);
+        foreach (var open in given.Values.Distinct())
+        {
+            // (another thread may close it before the other program has it)
+            open.Share();
+            used.Add(new Taken(open));
+        }
+
         string[] directory = _currentDirectory;
         try
         {
@@ -329,25 +364,38 @@ public sealed partial class LinuxSyscallHost
                 at = action.Next;
             }
 
-            string from = directory == _currentDirectory && IsInDirectoryOfProcess(directory) ? "" : HostPathOf(_currentDirectory);
-            if (from.Length > 0)
-            {
-                if (!HostKernel.NewProgram.HasDirectory)
-                {
-                    LogOnce("a program cannot be started in another directory than the process is in (ENOSYS): the system's C library is too old for that");
-                    return Error(LinuxErrno.NotImplemented);
-                }
-
-                process.BeginIn(from);
-            }
+            prepared = prepared with { Directory = _currentDirectory };
+            return 0;
         }
         finally
         {
             _currentDirectory = directory;
         }
+    }
+
+    /// <summary>What nobody has any more is closed with it.</summary>
+    private sealed class Taken(Descriptor open) : IDisposable
+    {
+        public void Dispose() => open.Release();
+    }
+
+    /// <summary>Tells the system what a program of its own is to have.</summary>
+    private long Complete(HostKernel.NewProgram process, in AskedProgram asked, in PreparedProgram prepared, List<IDisposable> used)
+    {
+        string from = prepared.Directory == _currentDirectory && IsInDirectoryOfProcess(_currentDirectory) ? "" : HostPathOf(prepared.Directory);
+        if (from.Length > 0)
+        {
+            if (!HostKernel.NewProgram.HasDirectory)
+            {
+                LogOnce("a program cannot be started in another directory than the process is in (ENOSYS): the system's C library is too old for that");
+                return Error(LinuxErrno.NotImplemented);
+            }
+
+            process.BeginIn(from);
+        }
 
         SetSignals(process, in asked);
-        return Give(process, given, closed, used);
+        return Give(process, prepared.Given, prepared.Closed, used);
     }
 
     /// <summary>Does one of the things that are asked for: 0, or an error, with which no program is started.</summary>
@@ -386,7 +434,7 @@ public sealed partial class LinuxSyscallHost
                     return result;
                 }
 
-                used.Add(opened!);
+                used.Add(new Taken(opened!));
                 given[number] = opened!;
                 closed.Remove(number);
                 return 0;
@@ -628,8 +676,16 @@ public sealed partial class LinuxSyscallHost
         int* told = status == 0 ? null : (int*)_memory.PointerTo(status, sizeof(int), writes: true);
         void* used = usage == 0 ? null : _memory.PointerTo(usage, UsageSize, writes: true);
         int found = 0;
-        long result = WaitForChild((int)process, (options & NoHang) != 0, (child, waits) =>
-            HostKernel.Wait(child, (int)(waits ? options & ~NoHang : options | NoHang), out found, used));
+        long result = WaitForChild(
+            (int)process,
+            (options & NoHang) != 0,
+            (child, waits) => HostKernel.Wait(child, (int)(waits ? options & ~NoHang : options | NoHang), out found, used),
+            end =>
+            {
+                found = StatusOf(in end);
+                new Span<byte>(used, used is null ? 0 : UsageSize).Clear();
+            },
+            stays: false);
         if (result > 0)
         {
             if (told is not null)
@@ -670,7 +726,7 @@ public sealed partial class LinuxSyscallHost
         const int NoGroup = int.MinValue;
         var told = news == 0 ? null : (HostKernel.ProcessNews*)_memory.PointerTo(news, sizeof(HostKernel.ProcessNews), writes: true);
         int asked = kind == Any ? -1 : kind == Process ? (int)number
-            : (int)number != 1 ? -(int)number : HostKernel.GetGroup(0) == 1 ? 0 : NoGroup;
+            : (int)number != 1 ? -(int)number : OwnGroup == 1 ? 0 : NoGroup;
         HostKernel.ProcessNews found = default;
         long result = WaitForChild(asked, (options & NoHang) != 0, (child, waits) =>
         {
@@ -692,10 +748,21 @@ public sealed partial class LinuxSyscallHost
             }
 
             return found.Process;
-        });
+        }, (options & Exited) == 0 ? null : end =>
+        {
+            if (told is not null)
+            {
+                *told = new() { Signal = end.Number, Code = end.Code, Process = end.Process, User = end.User, Status = (int)end.Value };
+            }
+        }, (options & NoWait) != 0);
         if (result > 0)
         {
             NoteCollected(CurrentSignals, NewsOf(in found), (options & NoWait) != 0);
+        }
+        else if (told is not null)
+        {
+            // (Linux writes it in case of an error too)
+            *told = default;
         }
 
         return Math.Min(result, 0);
@@ -722,32 +789,33 @@ public sealed partial class LinuxSyscallHost
     /// </summary>
     /// <param name="process">Which one, as <c>wait4</c> has it: one, any (-1), or any of a group (0 for the program's own, or less than -1).</param>
     /// <param name="ask">Asks the system for one or several, and waits if it is to.</param>
+    /// <param name="tell">Tells the program of the end of one that runs in this process, or null where it does not ask for ends.</param>
+    /// <param name="stays">Whether the next wait tells the same again.</param>
     /// <remarks>
     /// A library is in a process that may have others too, of .NET's <c>Process</c> for one, which are not to know that
     /// somebody else has waited for theirs: so only those are asked for that the program has started.
     /// </remarks>
-    private long WaitForChild(int process, bool returnsAtOnce, Func<int, bool, long> ask)
+    private long WaitForChild(int process, bool returnsAtOnce, Func<int, bool, long> ask, Action<SignalInfo>? tell, bool stays)
     {
-        if (!HostKernel.HasProcesses)
+        if (!HostKernel.HasProcesses && _family is null)
         {
             return Error(LinuxErrno.NoChild);
         }
 
         var thread = CurrentSignals;
-        if (IsTheProcess || process > 0)
+        if (IsTheProcess || (process > 0 && IsChild(process)))
         {
-            return !IsTheProcess && !IsChild(process)
-                ? Error(LinuxErrno.NoChild)
-                : WaitInSystem(thread, returnsAtOnce ? TimeSpan.Zero : null, (Ask: ask, Process: process), static (state, time) => state.Ask(state.Process, time is null));
+            return WaitInSystem(thread, returnsAtOnce ? TimeSpan.Zero : null, (Ask: ask, Process: process), static (state, time) => state.Ask(state.Process, time is null));
         }
 
         const int Longest = 16;
         for (int pause = 1; ; pause = Math.Min(pause * 2, Longest))
         {
-            var children = ChildrenOf(process);
-            if (children.Count == 0)
+            long ended = FindEnded(process, tell, stays, out bool hasStarted, out var news);
+            var children = ended > 0 || process > 0 || !HostKernel.HasProcesses ? [] : ChildrenOf(process);
+            if (ended > 0 || (!hasStarted && children.Count == 0))
             {
-                return Error(LinuxErrno.NoChild);
+                return ended > 0 ? ended : Error(LinuxErrno.NoChild);
             }
 
             foreach (int child in children)
@@ -774,10 +842,14 @@ public sealed partial class LinuxSyscallHost
                 return 0;
             }
 
+            // (those that run in this process say so when they end)
             EndWithProgram();
-            if ((HasSignals && TakeHandler(thread, endsWait: true)) || (!thread.Waits.Sleep(TimeSpan.FromMilliseconds(pause)) && thread.EndsWait()))
+            if ((HasSignals && TakeHandler(thread, endsWait: true))
+                || (children.Count > 0 ? !thread.Waits.Sleep(TimeSpan.FromMilliseconds(pause)) && thread.EndsWait() : !WaitFor(news)))
             {
-                return Error(LinuxErrno.Interrupted);
+                // (the signal may be that of the very end that is waited for, which is told then all the same)
+                ended = FindEnded(process, tell, stays, out _, out _);
+                return ended > 0 ? ended : Error(LinuxErrno.Interrupted);
             }
         }
     }
@@ -847,12 +919,14 @@ public sealed partial class LinuxSyscallHost
             return null;
         }
 
+        long? sent = SendToFamily(to, SentByProgram(signal, SignalInfo.ByUser));
+        bool isForItself = to is 0 or -1 || (to < 0 && OwnGroup == -(long)to);
         if (!HostKernel.HasProcesses)
         {
-            return to is 0 or -1 ? null : Error(LinuxErrno.NoProcess);
+            return isForItself ? null : sent ?? Error(LinuxErrno.NoProcess);
         }
 
-        if (to is 0 or -1 || (to < 0 && HostKernel.GetGroup(0) == -(long)to))
+        if (isForItself)
         {
             // All of the user's (-1) are none of the program's business, and neither are those of its group that it has not started
             foreach (int child in ChildrenOf(to))
@@ -863,6 +937,6 @@ public sealed partial class LinuxSyscallHost
             return null;
         }
 
-        return to != int.MinValue && (IsTheProcess || IsChild(Math.Abs(to))) ? HostKernel.SendSignal(to, (int)signal) : Error(LinuxErrno.NoProcess);
+        return sent is not null ? sent : to != int.MinValue && (IsTheProcess || IsChild(Math.Abs(to))) ? HostKernel.SendSignal(to, (int)signal) : Error(LinuxErrno.NoProcess);
     }
 }
