@@ -1519,26 +1519,29 @@ in the usage guide has the API and an example. There are four types, all derived
   set of methods with paths, `Stream`, and exceptions. The internal methods can therefore still change. No other class
   outside the library can derive from `ProgramFileSystem`.
 - **Checks in the host.** Before it calls a method that changes names, `CustomFileSystem` checks with `GetInfo` that a
-  file exists (or does not) and has the right type, and that a directory is empty. It holds a lock from the check to the
-  change, so two programs cannot both create a file with `O_EXCL`. Opening and reading existing files does not take this
-  lock, because a slow source would otherwise block all programs.
+  file exists (or does not) and has the right type, and with `GetNames` that a directory is empty. It holds a lock from
+  the check to the change, so two programs cannot both create a file with `O_EXCL`. Opening an existing file takes this
+  lock only for `O_TRUNC`, because a slow source would otherwise block all programs. If the file is renamed or replaced
+  meanwhile, the host opens it again.
 - **Inode numbers** are a hash of the path (56 bits), so they stay the same between runs without a list of all files. An
   open file keeps its number when it is renamed. Another file at its old path then gets the next free number.
 - **Open files.** `Node` belongs to all descriptors of a file and has its locks and current path. Each `open` has its
-  own stream. `fstat` takes the length from the stream if it can seek, because `GetInfo` may not know yet what was
-  written. After the file is removed, `fstat` returns the last known information.
+  own stream. Only one of them writes at a time, so that `O_APPEND` works. `fstat` takes the length from the stream if
+  it can seek, because `GetInfo` may not know yet what was written. After the file is removed, `fstat` returns the last
+  known information.
 - **Streams that cannot seek** are read in order. When a program maps such a file, the host first copies it to an
   unnamed file of the OS, and later reads use this copy.
-- **`mmap` and OS child processes** need a file of the OS. For a file that is open only for reading, the host makes a
-  copy. For writing, a copy would lose the changes, so `MAP_SHARED` fails with `ENODEV`, and the descriptor is closed in
-  the child process.
+- **`MAP_SHARED` and OS child processes** need a file of the OS. For a file that is open only for reading, the host
+  makes a copy, and updates it at the next `mmap` if the length or the time of the file has changed. For writing, a copy
+  would lose the changes, so `MAP_SHARED` fails with `ENODEV`, and the descriptor is closed in the child process.
 - **Exceptions that are not related to I/O** (`ArgumentException`, `InvalidOperationException`) are probably bugs in the
   class. The host does not translate them into errors such as `EINVAL`, because the program would then hide the bug. It
   wraps them, which ends the program.
-- **Closing.** A stream often stores its content when it is closed. If this fails, `close` returns `EIO`. When a program
-  ends, or a descriptor is replaced (`dup2`), nobody gets the error, so only `Log` does.
-- **Not available:** hard links and creating symbolic links (`EPERM`), changing the owner (no effect), and what files in
-  memory do not have. Access times are the same as modification times.
+- **Closing.** A stream often stores its content when it is closed. If this fails, `close` returns the error, such as
+  `EIO`. When a program ends, or a descriptor is replaced (`dup2`), nobody gets the error, so only `Log` does. The host
+  does not hold its lock while a running program closes a file, because that may take long.
+- **Not available:** hard links and creating symbolic links (`EPERM`), changing the owner (no effect), and, as in
+  memory, named pipes, devices, sockets, and `inotify`. Access times are the same as modification times.
 
 #### Programs as files
 
@@ -1601,7 +1604,9 @@ Differences from Linux:
 #### Tests
 
 - `MountedFileTests` runs a C program with about 400 file operations on each type of file system and compares the
-  results with those of the same program on Linux's `tmpfs`.
+  results with those of the same program on Linux's `tmpfs`. For custom file systems, it leaves out links and `mmap`.
+- `CustomFileSystemTests` covers the calls to the class of the application: their order, threads, streams, and
+  exceptions. It uses the example from [usage.md](../usage.md#custom-file-systems), too.
 - `OverlayTests` compares about 280 results of a C program on an overlay with two lower layers with those of the same
   program on Linux's `overlayfs`.
 - `MountTests` covers mount points, links across mounts, and access from the application.

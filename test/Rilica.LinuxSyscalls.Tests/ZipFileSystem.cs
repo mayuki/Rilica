@@ -17,12 +17,13 @@ internal sealed class ZipFileSystem : CustomFileSystem
         {
             string name = "/" + entry.FullName.TrimEnd('/');
             bool isDirectory = entry.FullName.EndsWith('/');
-            _infos[name] = new() { IsDirectory = isDirectory, Length = entry.Length, LastWriteTime = entry.LastWriteTime };
+            var time = entry.LastWriteTime;
+            _infos[name] = new() { IsDirectory = isDirectory, Length = entry.Length, LastWriteTime = time };
 
             // Many archives do not list their directories.
             while ((name = name[..name.LastIndexOf('/')]) != "")
             {
-                _infos.TryAdd(name, new() { IsDirectory = true, LastWriteTime = entry.LastWriteTime });
+                _infos.TryAdd(name, new() { IsDirectory = true, LastWriteTime = time });
             }
         }
 

@@ -149,8 +149,9 @@ public sealed partial class OverlayFileSystem
                 Forget(state);
             }
 
-            state.Copy?.Dispose();
+            var copy = state.Copy;
             state.Copy = null;
+            copy?.Dispose();
         }
     }
 
@@ -366,10 +367,23 @@ public sealed partial class OverlayFileSystem
                 _isClosed = true;
             }
 
-            // (first, since the number may be another file's as soon as this is closed)
-            files.EndUse(state);
-            _file.Dispose();
-            _former?.Dispose();
+            // (each although another fails, which a file of the application's own may)
+            try
+            {
+                // (first, since the number may be another file's as soon as this is closed)
+                files.EndUse(state);
+            }
+            finally
+            {
+                try
+                {
+                    _file.Dispose();
+                }
+                finally
+                {
+                    _former?.Dispose();
+                }
+            }
         }
     }
 }

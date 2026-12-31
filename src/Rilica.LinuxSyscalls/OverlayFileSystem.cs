@@ -419,7 +419,7 @@ public sealed partial class OverlayFileSystem : ProgramFileSystem
         try
         {
             result = status.IsDirectory ? upper.MakeDirectory(made, 0x1c0)
-                : kind == ModeRegularFile ? CopyFile(_layers[found.Layer], names, made, withContents ? status.Size : 0)
+                : kind == ModeRegularFile ? CopyFile(_layers[found.Layer], names, made, status.Size, withContents)
                 : _layers[found.Layer].ReadLink(names, out string target) is < 0 and var error ? error : upper.MakeSymbolicLink(made, target);
             if (result == 0)
             {
@@ -476,9 +476,10 @@ public sealed partial class OverlayFileSystem : ProgramFileSystem
     /// </summary>
     private bool HasOtherLetters(string[] names) => !OperatingSystem.IsLinux() && _layers[0] is DirectoryFileSystem && IsThere(0, names);
 
-    private unsafe long CopyFile(ProgramFileSystem layer, string[] names, string[] made, long length)
+    /// <param name="length">How long the file seems to be. It is copied to its end, wherever that is.</param>
+    private unsafe long CopyFile(ProgramFileSystem layer, string[] names, string[] made, long length, bool withContents)
     {
-        const int Most = 1 << 17;
+        const int Least = 1 << 12, Most = 1 << 17;
         long result = layer.Open(names, FileMode.Open, FileAccess.Read, 0, out var source);
         if (result < 0)
         {
@@ -495,11 +496,11 @@ public sealed partial class OverlayFileSystem : ProgramFileSystem
 
             using (target)
             {
-                byte[] bytes = new byte[(int)Math.Min(length, Most)];
+                byte[] bytes = new byte[withContents ? (int)Math.Clamp(length, Least, Most) : 0];
                 fixed (byte* start = bytes)
                 {
                     long place = 0;
-                    while (place < length)
+                    while (withContents)
                     {
                         result = source!.Read([new HostKernel.Buffer(start, (nuint)bytes.Length)], place);
                         if (result <= 0)

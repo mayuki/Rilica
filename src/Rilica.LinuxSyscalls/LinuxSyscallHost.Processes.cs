@@ -190,7 +190,7 @@ public sealed partial class LinuxSyscallHost
         {
             foreach (var one in used)
             {
-                one.Dispose();
+                CloseUnasked(one.Dispose);
             }
         }
     }
@@ -265,7 +265,7 @@ public sealed partial class LinuxSyscallHost
             {
                 foreach (var one in used)
                 {
-                    one.Dispose();
+                    CloseUnasked(one.Dispose);
                 }
             }
         }

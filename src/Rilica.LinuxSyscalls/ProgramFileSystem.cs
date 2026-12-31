@@ -69,7 +69,22 @@ public abstract class ProgramFileSystem
     private protected virtual long OpenStream(string[] names, FileMode mode, FileAccess access, int permissions, out Stream? stream)
     {
         long result = Open(names, mode == FileMode.Append ? FileMode.OpenOrCreate : mode, access, permissions, out var file);
-        stream = file is null ? null : new ContentStream(file, access, isAtEnd: mode == FileMode.Append);
+        stream = null;
+        if (file is not null)
+        {
+            try
+            {
+                stream = new ContentStream(file, access, isAtEnd: mode == FileMode.Append);
+            }
+            finally
+            {
+                if (stream is null)
+                {
+                    file.Dispose();
+                }
+            }
+        }
+
         return result;
     }
 

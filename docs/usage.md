@@ -715,12 +715,13 @@ sealed class ZipFileSystem : CustomFileSystem
         {
             string name = "/" + entry.FullName.TrimEnd('/');
             bool isDirectory = entry.FullName.EndsWith('/');
-            _infos[name] = new() { IsDirectory = isDirectory, Length = entry.Length, LastWriteTime = entry.LastWriteTime };
+            var time = entry.LastWriteTime;
+            _infos[name] = new() { IsDirectory = isDirectory, Length = entry.Length, LastWriteTime = time };
 
             // Many archives do not list their directories.
             while ((name = name[..name.LastIndexOf('/')]) != "")
             {
-                _infos.TryAdd(name, new() { IsDirectory = true, LastWriteTime = entry.LastWriteTime });
+                _infos.TryAdd(name, new() { IsDirectory = true, LastWriteTime = time });
             }
         }
 
@@ -756,30 +757,43 @@ await Tools.Generator.RunAsync(new ProgramOptions { Mounts = { ["/archive"] = ar
 
 | Method | Description |
 |---|---|
-| `GetInfo(string path)` | Type, length, time, mode, and link target of a file or directory; `null` if it does not exist. |
+| `GetInfo(string path)` | Information about a file or directory (`ProgramFileInfo`), or `null` if it does not exist. |
 | `GetNames(string path)` | Names in a directory. |
 | `OpenFile(string path, FileAccess access)` | Opens an existing file as a `Stream`. The host closes the stream when the program closes the file. |
 | `CreateFile(string path, FileAccess access, UnixFileMode mode)` | Creates a file, or empties an existing one, and opens it. |
-| `MakeDirectory`, `Remove`, `Move` | Change names. `Remove` gets files and empty directories. `Move` replaces a file or an empty directory at the new path. |
-| `SetMode`, `SetLastWriteTime` | Change the information that `GetInfo` returns. |
+| `MakeDirectory(string path, UnixFileMode mode)` | Creates a directory. |
+| `Remove(string path)` | Deletes a file or an empty directory. |
+| `Move(string from, string to)` | Renames a file or directory. Replaces a file or an empty directory at the new path. |
+| `SetMode(string path, UnixFileMode mode)`, `SetLastWriteTime(string path, DateTimeOffset time)` | Change the information that `GetInfo` returns. |
 
+- **`ProgramFileInfo`** has `IsDirectory`, `Length`, `LastWriteTime` (default: 1970), `Mode` (default: `0755` for
+  directories, `0644` for files), and `LinkTarget` for a symbolic link. Always set `Length` for files. A link target
+  that starts with `/` is a path of the program, not of this file system, and can lead to files of the OS.
 - **Files that programs write:** Pass `isReadOnly: false` to the constructor of the base class and override the methods
   from `CreateFile` on as needed. By default, `CreateFile`, `MakeDirectory`, and `Remove` fail with `EPERM`, `Move`
   fails with `EXDEV` (commands such as `mv` then copy the file), and `SetMode` and `SetLastWriteTime` do nothing.
+  `OpenFile` is then also called for writing. Its stream should support `SetLength` (`ftruncate`) and must store its
+  content at the latest when it is closed. If that fails, throw an `IOException`, so that `close` returns the error.
 - **Paths** start at the root of the file system and are normalized (`/a/b.txt`, without `.` or `..`). `GetInfo` is not
   called for the root, which always exists. Names come from the program and can contain any character except `/` and
   NUL. If you map them to paths of the OS, check them first: on Windows, for example, a name can contain `\` or `:`.
 - **Performance:** The host does not cache anything. It calls `GetInfo` for each directory in a path, on every access.
   Keep this information in memory if the source is slow.
-- **Streams:** If a stream can seek, programs can read and write at any position. Otherwise, they can only read from
-  start to end, or map the file; other accesses fail with `ESPIPE`. A stream must stay usable after its file has been
-  removed, moved, or replaced, as on Linux.
-- **Threads:** Methods are called on the threads of the programs, also at the same time. Only `CreateFile`,
-  `MakeDirectory`, `Remove`, and `Move` are called one at a time. The host uses each stream from one thread at a time.
+- **Streams:** If a stream can seek, programs can read and write at any position. Otherwise, they can only read or
+  write from start to end (`ESPIPE`), or map a file that is open only for reading before they read it. A stream must
+  stay usable after its file has been removed, moved, or replaced, as on Linux.
+- **Several streams of a file:** What a program writes must be visible in all other streams of the same file at once.
+  For example, open a `FileStream` with `bufferSize: 0`.
+- **Threads:** Methods are called on the threads of the programs, several at once. Only `CreateFile`, `MakeDirectory`,
+  `Remove`, and `Move` are called one at a time. Do not wait in them for a program that uses the same file system, which
+  causes a deadlock. The host uses each stream from one thread at a time. A program that is stopped waits until a
+  running method returns, so use timeouts.
 - **Errors:** The program gets `ENOENT` for a `FileNotFoundException` or `DirectoryNotFoundException`, `EACCES` for an
-  `UnauthorizedAccessException`, and `EIO` for other `IOException`s, which also go to `ProgramOptions.Log`. An
-  `IOException` caused by the OS keeps its error, such as `ENOSPC`. Exceptions that are not related to I/O end the
-  program with a `ProgramFailedException`.
+  `UnauthorizedAccessException`, `EPERM` for a `NotSupportedException` (`EXDEV` from `Move`), and `EIO` for an
+  `InvalidDataException` or another `IOException`. `ProgramOptions.Log` gets the exception for `EIO`. An `IOException`
+  caused by the OS keeps its error, such as `ENOSPC`.
+- **Other exceptions** end the program with a `ProgramFailedException`. Catch those of a database or network client,
+  such as `DbException`, `HttpRequestException`, and `TimeoutException`, and throw an `IOException` instead.
 - **Not supported:** creating links (`GetInfo` can return existing symbolic links), `mmap` with `MAP_SHARED` of a file
   that is open for writing (`ENODEV`), and passing such a file to an OS child process (it is closed there). Programs
   that need this can use the files through an overlay with a `MemoryFileSystem` on top.

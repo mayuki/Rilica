@@ -15,6 +15,7 @@ public sealed class CustomFileSystemTests(CustomFileSystemTests.CallsProgram cal
             MountedFileTests.ReadResource("FileCalls.h") +
             """
 
+            #include <pthread.h>
             #include <spawn.h>
             #include <sys/wait.h>
 
@@ -27,6 +28,14 @@ public sealed class CustomFileSystemTests(CustomFileSystemTests.CallsProgram cal
             {
                 int flags = strchr(letters, 'b') ? O_RDWR : strchr(letters, 'w') ? O_WRONLY : O_RDONLY;
                 return flags | (strchr(letters, 'c') ? O_CREAT : 0) | (strchr(letters, 't') ? O_TRUNC : 0) | (strchr(letters, 'x') ? O_EXCL : 0) | (strchr(letters, 'a') ? O_APPEND : 0);
+            }
+
+            static volatile int is_over;
+
+            static void *put_over(void *both)
+            {
+                is_over = dup2(((int *)both)[1], ((int *)both)[0]) < 0 ? -1 : 1;
+                return NULL;
             }
 
             int main(int count, char **words)
@@ -54,10 +63,31 @@ public sealed class CustomFileSystemTests(CustomFileSystemTests.CallsProgram cal
                     else if (!strcmp(what, "cut")) result = ftruncate(f, x);
                     else if (!strcmp(what, "sync")) result = fsync(f);
                     else if (!strcmp(what, "over")) result = dup2(files[(int)w[2][0]], f) < 0 ? -1 : 0;
-                    else if (!strcmp(what, "map") || !strcmp(what, "share"))
+                    else if (!strcmp(what, "during"))
+                    {
+                        /* reads one file for as long as another thread puts a file in the place of another */
+                        pthread_t thread;
+                        int both[] = { f, files[(int)w[2][0]] };
+                        is_over = 0;
+                        CHECK(!pthread_create(&thread, NULL, put_over, both));
+                        do CHECK(pread(files[(int)w[3][0]], text, 1, 0) == 1); while (!is_over);
+                        CHECK(!pthread_join(thread, NULL));
+                        *text = 0, result = is_over;
+                    }
+                    else if (!strcmp(what, "start"))
+                    {
+                        /* a program of the system's, for which the file is opened, and closed before it begins */
+                        pid_t child;
+                        posix_spawn_file_actions_t actions;
+                        posix_spawn_file_actions_init(&actions);
+                        for (int k = 0; k < 2; k++) posix_spawn_file_actions_addopen(&actions, 50 + k, w[1], O_RDONLY, 0), posix_spawn_file_actions_addclose(&actions, 50 + k);
+                        result = (errno = posix_spawnp(&child, "true", &actions, NULL, (char *[]){ "true", NULL }, environ)) ? -1 : 0;
+                        if (!result) CHECK(waitpid(child, &n, 0) == child && (result = n) >= 0);
+                    }
+                    else if (!strcmp(what, "map") || !strcmp(what, "share") || !strcmp(what, "look"))
                     {
                         CHECK(!fstat(f, &s));
-                        char *map = mmap(NULL, s.st_size, what[0] == 'm' ? PROT_READ : PROT_READ | PROT_WRITE, what[0] == 'm' ? MAP_PRIVATE : MAP_SHARED, f, 0);
+                        char *map = mmap(NULL, s.st_size, what[0] == 's' ? PROT_READ | PROT_WRITE : PROT_READ, what[0] == 'm' ? MAP_PRIVATE : MAP_SHARED, f, 0);
                         if (map == MAP_FAILED) result = -1;
                         else memcpy(text, map, s.st_size < 599 ? s.st_size : 599);
                     }
@@ -90,7 +120,9 @@ public sealed class CustomFileSystemTests(CustomFileSystemTests.CallsProgram cal
                         posix_spawn_file_actions_init(&actions);
                         posix_spawn_file_actions_adddup2(&actions, f, 0);
                         posix_spawn_file_actions_adddup2(&actions, ends[1], 1);
-                        errno = posix_spawnp(&child, "cat", &actions, NULL, (char *[]){ "cat", NULL }, environ);
+
+                        /* (some cat take a standard input that is closed for an empty one, and the shell does not) */
+                        errno = posix_spawnp(&child, "sh", &actions, NULL, (char *[]){ "sh", "-c", "cat 3<&0 || exit 1", NULL }, environ);
                         result = errno ? -1 : 0;
                         close(ends[1]);
                         while (!result && (n = read(ends[0], text + strlen(text), 100)) > 0);
@@ -330,6 +362,7 @@ public sealed class CustomFileSystemTests(CustomFileSystemTests.CallsProgram cal
             // (what is at its first name now is another one)
             "mkdir d: 0",
             "open b d/file bc: 0",
+            "move d/file d: ENOTEMPTY",
             "same a d/file: 0",
             "same b d/file: 1",
             "move d/file file: 0",
@@ -389,6 +422,108 @@ public sealed class CustomFileSystemTests(CustomFileSystemTests.CallsProgram cal
             "read b 4: 0123",
             "pread b 100 8: 89",
             "pread b 1 10: 0");
+    }
+
+    [Fact]
+    public async Task WhatWasReadBeforeAnErrorIsNotLost()
+    {
+        int reads = 0;
+        var files = new FakeFileSystem { Opens = (_, _) => new FakeStream(canSeek: false) { OnRead = () => _ = ++reads == 2 ? throw new IOException("the store is away") : 0 } };
+        await AssertAnswersAsync(files, "open a file r: 0", "read a 10: 012", "read a 4: 3456", "read a 10: 789");
+    }
+
+    [Fact]
+    public async Task SeveralWriteBehindTheEndOfAFile()
+    {
+        // (whoever looks where the end is lets others go on before it writes there)
+        const int Programs = 4, Writes = 200;
+        var files = new StoredFileSystem { Before = static _ => Thread.Yield() };
+        files.WriteAllBytes("/file", []);
+        await Task.WhenAll(Enumerable.Range(0, Programs).Select(_ => AssertAnswersAsync(files,
+            ["open a file wa: 0", .. Enumerable.Range(0, Writes).Select(static i => $"write a {i:000}.: 4")])));
+        string text = TextOf(files, "/file");
+        Assert.Equal(Programs * Writes * 4, text.Length);
+        Assert.All(text.Split('.')[..^1].CountBy(static each => each), static each => Assert.Equal(Programs, each.Value));
+    }
+
+    [Fact]
+    public async Task ACopyOfAFileIsNotOlderThanTheFile()
+    {
+        var files = new StoredFileSystem();
+        files.WriteAllBytes("/file", "0123456789"u8);
+        await AssertAnswersAsync(files,
+            "open a file r: 0",
+            "open b file w: 0",
+            "look a: 0123456789",
+            "write b abc: 3",
+            "look a: abc3456789",
+            "cut b 2: 0",
+            "look a: ab",
+            "cut b 4: 0",
+            "end b: 4",
+            "write b more: 4",
+            "pread a 2 6: re",
+            "go /: 0",
+            "cat a: ab");
+    }
+
+    [Fact]
+    public async Task AFileThatComesInThePlaceOfAnotherIsAllOfTheNewOne()
+    {
+        ProgramFileSystem? moved = null;
+        var files = new StoredFileSystem
+        {
+            Before = call =>
+            {
+                if (call == "open /file")
+                {
+                    _ = Interlocked.Exchange(ref moved, null)?.Rename(["new"], ["file"], replaces: true);
+                }
+            },
+        };
+        files.WriteAllBytes("/file", "old"u8);
+        files.WriteAllBytes("/new", "the new one"u8);
+        files.Calls.Clear();
+        moved = files;
+        await AssertAnswersAsync(files, "open a file r: 0", "same a file: 1", "read a 20: the new one");
+        Assert.Null(moved);
+        Assert.Equal(files.Calls.Count(static call => call.StartsWith("open ", StringComparison.Ordinal)), files.Calls.Count(static call => call == "close /file"));
+    }
+
+    [Fact]
+    public async Task OtherThreadsGoOnWhileAFileIsClosed()
+    {
+        // (the closing waits for a read that begins after it, as it may for what another thread of the program does)
+        using ManualResetEventSlim closing = new(), read = new();
+        bool wasRead = false;
+        var files = new FakeFileSystem
+        {
+            Info = static _ => new() { Length = 10 },
+            Opens = (path, _) => path switch
+            {
+                "/slow" => new FakeStream
+                {
+                    OnClose = () =>
+                    {
+                        closing.Set();
+                        wasRead = read.Wait(TimeSpan.FromSeconds(10), Cancellation);
+                    },
+                },
+                "/read" => new FakeStream
+                {
+                    OnRead = () =>
+                    {
+                        if (closing.IsSet)
+                        {
+                            read.Set();
+                        }
+                    },
+                },
+                _ => new FakeStream(),
+            },
+        };
+        await AssertAnswersAsync(files, "open a slow r: 0", "open b other r: 0", "open c read r: 0", "during a b c: 1", "read a 3: 012");
+        Assert.True(wasRead);
     }
 
     [Fact]
@@ -482,7 +617,7 @@ public sealed class CustomFileSystemTests(CustomFileSystemTests.CallsProgram cal
     {
         var logged = new ConcurrentQueue<string>();
         int closed = 0;
-        var files = new FakeFileSystem { Opens = (_, _) => new FakeStream { OnClose = () => throw new IOException($"not stored {++closed}") } };
+        var files = new FakeFileSystem { Opens = (_, _) => new FakeStream { OnClose = () => throw (closed++ == 0 ? new InvalidDataException("not stored 1") : new IOException($"not stored {closed}")) } };
         await AssertAnswersAsync(files, logged.Enqueue,
             "open a file r: 0",
             "close a: EIO",
@@ -497,6 +632,64 @@ public sealed class CustomFileSystemTests(CustomFileSystemTests.CallsProgram cal
         Assert.Equal([1, 2, 3], logged.Select(static text => text[text.IndexOf("not stored ", StringComparison.Ordinal) + "not stored ".Length] - '0'));
         var exception = Assert.Throws<IOException>(() => ((ProgramFileSystem)files).ReadAllBytes("/file"));
         Assert.Equal("not stored 4", exception.Message);
+    }
+
+    [Fact]
+    public async Task AProgramHasStartedAlthoughClosingAFileFailsForIt()
+    {
+        Assert.SkipWhen(OperatingSystem.IsWindows(), "There are no programs that a C program could start.");
+        var logged = new ConcurrentQueue<string>();
+        var files = new FakeFileSystem { Opens = static (_, _) => new FakeStream { OnClose = static () => throw new IOException("not stored") } };
+        await AssertAnswersAsync(files, logged.Enqueue, "go /: 0", "start /data/file: 0");
+        Assert.Equal(2, logged.Count(static text => text.Contains("not stored", StringComparison.Ordinal)));
+    }
+
+    [Fact]
+    public async Task AllLayersOfAFileAreClosedAlthoughOneFails()
+    {
+        var lower = new StoredFileSystem();
+        lower.WriteAllBytes("/file", "text"u8);
+        int closed = lower.Calls.Count(static call => call == "close /file");
+        var upper = new StoredFileSystem { OnClose = static path => _ = path == "/file" ? throw new IOException("not stored") : 0 };
+
+        // (the first one has the file of the lower layer, and that of the upper one since there is one)
+        await AssertAnswersAsync(new OverlayFileSystem(upper, lower), static _ => { },
+            "open a file r: 0",
+            "open b file wa: 0",
+            "write b more: 4",
+            "read a 20: textmore",
+            "close b: EIO",
+            "close a: EIO");
+        Assert.Equal(lower.Calls.Count(static call => call.StartsWith("open /file ", StringComparison.Ordinal)), lower.Calls.Count(static call => call == "close /file") - closed);
+    }
+
+    [Fact]
+    public async Task WhatTellsNoLengthIsCopiedAllTheSame()
+    {
+        var upper = new MemoryFileSystem();
+        await AssertAnswersAsync(new OverlayFileSystem(upper, new FakeFileSystem { Info = static path => path == "/file" ? new() : null }),
+            "open a file ba: 0",
+            "write a more: 4",
+            "pread a 100 0: 0123456789more");
+        Assert.Equal("0123456789more", TextOf(upper, "/file"));
+    }
+
+    [Fact]
+    public void AStreamIsClosedWhoseEndIsNotFound()
+    {
+        int closed = 0;
+        ProgramFileSystem files = new FakeFileSystem(isReadOnly: false) { Opens = (_, _) => new StreamWithoutLength { OnClose = () => closed++ } };
+        Assert.Throws<IOException>(() => files.Open("/file", FileMode.Append));
+        Assert.Equal(1, closed);
+    }
+
+    private sealed class StreamWithoutLength : MemoryStream
+    {
+        public Action? OnClose { get; init; }
+
+        public override long Length => throw new IOException("the store is away");
+
+        protected override void Dispose(bool disposing) => OnClose?.Invoke();
     }
 
     [Fact]

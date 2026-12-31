@@ -1114,55 +1114,62 @@ public sealed partial class LinuxSyscallHost
 
     private long Close(long descriptor)
     {
-        Descriptor? open;
+        Descriptor? last;
         lock (_lock)
         {
-            open = Get(descriptor);
-            if (open is null)
+            if (Get(descriptor) is null)
             {
                 return Error(LinuxErrno.BadDescriptor);
             }
 
-            _descriptors[(int)descriptor] = null;
-            _lowestFree = Math.Min(_lowestFree, (int)descriptor);
-            _closedOnExecute.Remove((int)descriptor);
-            if (open is StreamDescriptor { Channel: null } standard && standard.Stream.CanWrite)
-            {
-                // The stream is the host's: it stays open
-                standard.Stream.Flush();
-            }
-
-            // (one of the system's own, or of an application's stream, is of one number alone, and a server has many)
-            if (open is SystemDescriptor or StreamDescriptor { Channel: not null })
-            {
-                open.Leave(this);
-                if (open is SystemDescriptor { Kind: SystemKind.Epoll }
-                    && !_descriptors.Exists(static other => other is SystemDescriptor { Kind: SystemKind.Epoll }))
-                {
-                    // (of one that is left it is not known what it watches: it may be another descriptor of the same epoll)
-                    foreach (var stream in _descriptors.OfType<StreamDescriptor>())
-                    {
-                        stream.Channel?.EndWatches(stream);
-                    }
-                }
-
-                return 0;
-            }
-
-            if (_descriptors.Contains(open))
-            {
-                if (open is FileDescriptor file)
-                {
-                    file.EndLocks(staysOpen: true, LockingProgram);
-                }
-
-                return 0;
-            }
+            last = TakeAway((int)descriptor);
         }
 
-        // (nobody else finds it any more, and Windows takes its time to close a file)
-        open.Leave(this);
+        last?.Leave(this);
         return 0;
+    }
+
+    /// <summary>Has a number that is one stand for nothing any more. With the host's lock.</summary>
+    /// <returns>
+    /// What is to be closed (<see cref="Descriptor.Leave"/>) once the lock is given back, or null. Nobody else finds it any more, and it may take long: Windows
+    /// takes its time to close a file, and a file of the application's own may even wait for what another thread of the program does.
+    /// </returns>
+    private Descriptor? TakeAway(int descriptor)
+    {
+        var open = _descriptors[descriptor]!;
+        _descriptors[descriptor] = null;
+        _lowestFree = Math.Min(_lowestFree, descriptor);
+        _closedOnExecute.Remove(descriptor);
+        if (open is StreamDescriptor { Channel: null } standard && standard.Stream.CanWrite)
+        {
+            // The stream is the host's: it stays open
+            standard.Stream.Flush();
+        }
+
+        // (one of the system's own, or of an application's stream, is of one number alone, and a server has many)
+        if (open is SystemDescriptor or StreamDescriptor { Channel: not null })
+        {
+            open.Leave(this);
+            if (open is SystemDescriptor { Kind: SystemKind.Epoll }
+                && !_descriptors.Exists(static other => other is SystemDescriptor { Kind: SystemKind.Epoll }))
+            {
+                // (of one that is left it is not known what it watches: it may be another descriptor of the same epoll)
+                foreach (var stream in _descriptors.OfType<StreamDescriptor>())
+                {
+                    stream.Channel?.EndWatches(stream);
+                }
+            }
+
+            return null;
+        }
+
+        if (!_descriptors.Contains(open))
+        {
+            return open;
+        }
+
+        (open as FileDescriptor)?.EndLocks(staysOpen: true, LockingProgram);
+        return null;
     }
 
     /// <summary>One more descriptor of what one is of: the first that is free from a number on (<c>dup</c>, <c>F_DUPFD</c>).</summary>
@@ -1232,23 +1239,35 @@ public sealed partial class LinuxSyscallHost
             return Error(LinuxErrno.Invalid);
         }
 
-        if (Get(descriptor) is not { } open || (ulong)to >= Math.Min(MaximumDescriptors, _descriptorLimit))
+        Descriptor? last = null;
+        long result;
+        lock (_lock)
         {
-            return Error(LinuxErrno.BadDescriptor);
+            if (Get(descriptor) is not { } open || (ulong)to >= Math.Min(MaximumDescriptors, _descriptorLimit))
+            {
+                return Error(LinuxErrno.BadDescriptor);
+            }
+
+            result = Another(open, out var another);
+            if (result < 0)
+            {
+                return result;
+            }
+
+            if (Get(to) is not null)
+            {
+                CloseUnasked(() => last = TakeAway((int)to));
+            }
+
+            result = Allocate(another, (flags & OpenCloseOnExecute) != 0, (int)to);
         }
 
-        long result = Another(open, out var another);
-        if (result < 0)
+        if (last is not null)
         {
-            return result;
+            CloseUnasked(() => last.Leave(this));
         }
 
-        if (Get(to) is not null)
-        {
-            CloseUnasked(() => Close(to));
-        }
-
-        return Allocate(another, (flags & OpenCloseOnExecute) != 0, (int)to);
+        return result;
     }
 
     // ---- Reading and writing ----

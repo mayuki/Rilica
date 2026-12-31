@@ -19,6 +19,12 @@ internal class StoredFileSystem(bool isReadOnly = false) : CustomFileSystem(isRe
     /// <summary>Runs as a name changes, without a lock.</summary>
     public Action? Between { get; init; }
 
+    /// <summary>Runs before a file is opened, or something is written, without a lock.</summary>
+    public Action<string>? Before { get; set; }
+
+    /// <summary>Runs as a file is closed.</summary>
+    public Action<string>? OnClose { get; init; }
+
     private T Locked<T>(string? call, Func<T> answer)
     {
         lock (_entries)
@@ -41,7 +47,11 @@ internal class StoredFileSystem(bool isReadOnly = false) : CustomFileSystem(isRe
         return Locked(null, () => _entries.Keys.Where(key => key.StartsWith(start, StringComparison.Ordinal)).Select(key => key[start.Length..].Split('/')[0]).ToArray());
     }
 
-    protected override Stream OpenFile(string path, FileAccess access) => Locked($"open {path} {access}", () => new Contents(this, _entries[path], path));
+    protected override Stream OpenFile(string path, FileAccess access)
+    {
+        Before?.Invoke("open " + path);
+        return Locked($"open {path} {access}", () => new Contents(this, _entries[path], path));
+    }
 
     protected override Stream CreateFile(string path, FileAccess access, UnixFileMode mode)
     {
@@ -108,14 +118,18 @@ internal class StoredFileSystem(bool isReadOnly = false) : CustomFileSystem(isRe
             return read;
         });
 
-        public override void Write(byte[] buffer, int offset, int count) => files.Locked<object?>(null, () =>
+        public override void Write(byte[] buffer, int offset, int count)
         {
-            entry.Contents.Position = Position;
-            entry.Contents.Write(buffer, offset, count);
-            Position += count;
-            entry.Time = DateTimeOffset.UtcNow;
-            return null;
-        });
+            files.Before?.Invoke("write " + path);
+            files.Locked<object?>(null, () =>
+            {
+                entry.Contents.Position = Position;
+                entry.Contents.Write(buffer, offset, count);
+                Position += count;
+                entry.Time = DateTimeOffset.UtcNow;
+                return null;
+            });
+        }
 
         public override void SetLength(long value) => files.Locked<object?>(null, () =>
         {
@@ -134,6 +148,7 @@ internal class StoredFileSystem(bool isReadOnly = false) : CustomFileSystem(isRe
             {
                 _isClosed = true;
                 files.Locked<object?>($"close {path}", static () => null);
+                files.OnClose?.Invoke(path);
             }
         }
     }

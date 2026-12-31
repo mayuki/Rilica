@@ -21,6 +21,9 @@ public abstract partial class CustomFileSystem
 
         public FileLocks OfRanges { get; } = new();
         public FileLocks OfAll { get; } = new();
+
+        /// <summary>For writing, by whichever stream: who writes behind the end is to find it where it is.</summary>
+        public Lock Contents { get; } = new();
     }
 
     private readonly Dictionary<string, Node> _open = new(StringComparer.Ordinal);
@@ -60,9 +63,10 @@ public abstract partial class CustomFileSystem
         return (long)number;
     }
 
-    private long Open(string path, Func<Stream> open, FileAccess access, out OpenedFile? file)
+    /// <param name="isOther">Whether the file has got another name meanwhile, or none: what was opened may be what is at the path since.</param>
+    private long Open(string path, Func<Stream> open, FileAccess access, out OpenedFile? file, out bool isOther)
     {
-        file = null;
+        (file, isOther) = (null, false);
         Node? node;
         lock (_open)
         {
@@ -78,6 +82,11 @@ public abstract partial class CustomFileSystem
         try
         {
             file = new Opened(this, node, open() ?? throw new ArgumentNullException(null, $"There is no stream for '{path}'."), access);
+            lock (_open)
+            {
+                isOther = node.Path != path;
+            }
+
             return 0;
         }
         catch (Exception exception)
@@ -143,8 +152,9 @@ public abstract partial class CustomFileSystem
         /// <summary>Where a stream is that cannot seek.</summary>
         private long _place;
 
-        /// <summary>What the system was given to read, or null.</summary>
+        /// <summary>What the system was given to read, or null, and what was known of the file then.</summary>
         private SafeFileHandle? _copy;
+        private (long Length, DateTimeOffset Time) _copied;
         private bool _isClosed;
 
         private string? Path
@@ -186,6 +196,7 @@ public abstract partial class CustomFileSystem
 
         public override long SetLength(long length)
         {
+            using var alone = node.Contents.EnterScope();
             lock (_lock)
             {
                 try
@@ -230,13 +241,19 @@ public abstract partial class CustomFileSystem
 
                     foreach (var buffer in buffers)
                     {
-                        int size = (int)Math.Min((long)buffer.Length, Array.MaxLength);
-                        int count = stream.ReadAtLeast(new Span<byte>((void*)buffer.Start, size), size, throwOnEndOfStream: false);
-                        total += count;
-                        _place += count;
-                        if (count < size)
+                        var rest = new Span<byte>((void*)buffer.Start, (int)Math.Min((long)buffer.Length, Array.MaxLength));
+                        while (!rest.IsEmpty)
                         {
-                            break;
+                            // (each by itself: what there was before an error is not to be lost)
+                            int count = stream.Read(rest);
+                            if (count == 0)
+                            {
+                                return total;
+                            }
+
+                            total += count;
+                            _place += count;
+                            rest = rest[count..];
                         }
                     }
 
@@ -267,6 +284,7 @@ public abstract partial class CustomFileSystem
 
         public override long Write(ReadOnlySpan<HostKernel.Buffer> buffers, ref long place, bool appends)
         {
+            using var alone = node.Contents.EnterScope();
             lock (_lock)
             {
                 long total = 0;
@@ -361,7 +379,7 @@ public abstract partial class CustomFileSystem
             }
 
             // (what another thread writes behind it meanwhile is not to be cut off)
-            lock (_lock)
+            lock (node.Contents)
             {
                 long now = GetLength();
                 return now < 0 || now >= offset + length ? Math.Min(now, 0) : SetLength(offset + length);
@@ -438,35 +456,55 @@ public abstract partial class CustomFileSystem
 
             lock (_lock)
             {
-                if (_copy is null)
+                SafeFileHandle? copy = null;
+                try
                 {
-                    var copy = HostKernel.OpenNameless([]);
-                    try
+                    _ = Find(out var info);
+                    var known = (Length(in info), info.LastWriteTime);
+                    if (_copy is null || (stream.CanSeek && _copied != known))
                     {
                         if (GoTo(0) != 0)
                         {
-                            copy.Dispose();
                             return Error(LinuxErrno.NoDevice);
                         }
 
-                        byte[] bytes = new byte[1 << 16];
-                        for (long at = 0; stream.Read(bytes) is > 0 and var count; at += count)
-                        {
-                            RandomAccess.Write(copy, bytes.AsSpan(0, count), at);
-                            _place += count;
-                        }
+                        copy = _copy ?? HostKernel.OpenNameless([]);
+                        Copy(copy);
+                        (_copy, _copied) = (copy, known);
+                    }
 
-                        _copy = copy;
-                    }
-                    catch (Exception exception)
-                    {
-                        copy.Dispose();
-                        return ErrorOf(exception);
-                    }
+                    handle = _copy;
+                    return 0;
                 }
+                catch (Exception exception)
+                {
+                    // (one that was there before may be another thread's to map just now)
+                    if (copy != _copy)
+                    {
+                        copy?.Dispose();
+                    }
 
-                handle = _copy;
-                return 0;
+                    return ErrorOf(exception);
+                }
+            }
+        }
+
+        /// <summary>Has a file of the system's be as the stream is, which is at its beginning.</summary>
+        private void Copy(SafeFileHandle copy)
+        {
+            byte[] bytes = new byte[1 << 16];
+            long at = 0;
+            for (; stream.Read(bytes) is > 0 and var count; at += count)
+            {
+                RandomAccess.Write(copy, bytes.AsSpan(0, count), at);
+                _place += count;
+            }
+
+            // (it may be mapped as it was before, whose pages are to stay, and which Windows does not cut then)
+            bytes.AsSpan().Clear();
+            for (long before = RandomAccess.GetLength(copy); at < before; at += bytes.Length)
+            {
+                RandomAccess.Write(copy, bytes.AsSpan(0, (int)Math.Min(bytes.Length, before - at)), at);
             }
         }
 
@@ -497,6 +535,12 @@ public abstract partial class CustomFileSystem
             {
                 // (what fails here is told to who closes the file: it may be now that the contents are stored)
                 stream.Dispose();
+            }
+            catch (InvalidDataException exception)
+            {
+                // (none of input and output by its class)
+                _ = ErrorOf(exception);
+                throw new IOException(exception.Message, exception);
             }
             catch (Exception exception)
             {

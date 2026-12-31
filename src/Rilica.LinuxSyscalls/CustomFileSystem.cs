@@ -13,13 +13,15 @@ namespace Rilica.LinuxSyscalls;
 /// </para>
 /// <para>
 /// The methods run on the threads of the programs, several at the same time. Only those that change names (<see cref="CreateFile"/>,
-/// <see cref="MakeDirectory"/>, <see cref="Remove"/>, <see cref="Move"/>) are called one at a time. A program that ends waits for them.
+/// <see cref="MakeDirectory"/>, <see cref="Remove"/>, <see cref="Move"/>) are called one at a time, and must not wait for a program that uses the
+/// same file system. A program that ends waits for all of them.
 /// </para>
 /// <para>
 /// A program is told of an exception by an error: of <see cref="FileNotFoundException"/> and <see cref="DirectoryNotFoundException"/> by
-/// <c>ENOENT</c>, of <see cref="UnauthorizedAccessException"/> by <c>EACCES</c>, and of any other <see cref="IOException"/> by <c>EIO</c>, which
-/// <see cref="ProgramOptions.Log"/> is told as well. Exceptions that are none of input and output end the program
-/// (<see cref="ProgramFailedException"/>).
+/// <c>ENOENT</c>, of <see cref="UnauthorizedAccessException"/> by <c>EACCES</c>, of <see cref="NotSupportedException"/> by <c>EPERM</c>, and of
+/// <see cref="InvalidDataException"/> and any other <see cref="IOException"/> by <c>EIO</c>, which <see cref="ProgramOptions.Log"/> is told as well.
+/// Exceptions that are none of input and output end the program (<see cref="ProgramFailedException"/>), those of a database or of the network too: an
+/// <see cref="IOException"/> is to be thrown in their place.
 /// </para>
 /// </remarks>
 public abstract partial class CustomFileSystem : ProgramFileSystem
@@ -53,6 +55,7 @@ public abstract partial class CustomFileSystem : ProgramFileSystem
     /// <returns>
     /// A stream of the file's contents, which is closed when the program closes the file. It is used by one thread at a time. A program reads and writes at
     /// any place by <see cref="Stream.Position"/>; by a stream that cannot seek only from the beginning to the end, and has an error else (<c>ESPIPE</c>).
+    /// What is written to one stream is there for all others of the same file at once.
     /// </returns>
     protected abstract Stream OpenFile(string path, FileAccess access);
 
@@ -237,16 +240,34 @@ public abstract partial class CustomFileSystem : ProgramFileSystem
             }
 
             var modeOfFile = isNew ? (UnixFileMode)(permissions & ModePermissions) : info.Mode ?? (UnixFileMode)UsualOfFile;
-            return Open(path, () => CreateFile(path, access, modeOfFile), access, out file);
+            return Open(path, () => CreateFile(path, access, modeOfFile), access, out file, out _);
         }
     }
 
     private long OpenThere(string path, FileAccess access, out OpenedFile? file)
     {
         file = null;
-        long result = Find(path, out var info);
-        result = result == 0 ? RefuseToOpen(in info, access) : result;
-        return result == 0 ? Open(path, () => OpenFile(path, access), access, out file) : result;
+        while (true)
+        {
+            long result = Find(path, out var info);
+            result = result == 0 ? RefuseToOpen(in info, access) : result;
+            if (result != 0 || (result = Open(path, () => OpenFile(path, access), access, out file, out bool isOther)) != 0 || !isOther)
+            {
+                return result;
+            }
+
+            // (it would have the number, the locks and the mode of the one, and the contents of the other)
+            try
+            {
+                file!.Dispose();
+                file = null;
+            }
+            catch (Exception exception)
+            {
+                file = null;
+                return ErrorOf(exception);
+            }
+        }
     }
 
     private long RefuseToOpen(in ProgramFileInfo info, FileAccess access) =>
@@ -310,6 +331,11 @@ public abstract partial class CustomFileSystem : ProgramFileSystem
             if (IsDirectory(in info) && newPath.StartsWith(path + "/", StringComparison.Ordinal))
             {
                 return Error(LinuxErrno.Invalid);
+            }
+
+            if (path.StartsWith(newPath + "/", StringComparison.Ordinal))
+            {
+                return Error(LinuxErrno.NotEmpty);
             }
 
             if (there == 0)
