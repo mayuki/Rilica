@@ -50,6 +50,12 @@ public class WideningTests
             Assert.Equal(1, code.CountOf(OpCodes.Conv_I4));
             foreach (long x in s_values)
             {
+                if (sum.Contains("nsw") && x is < int.MinValue or > long.MaxValue - (1L << 31))
+                {
+                    // (the sum overflows or is of another sign than what it is compared with, so that LLVM says nothing of the result)
+                    continue;
+                }
+
                 Assert.Equal((x == (int)x) == fits ? 1 : 0, program.Call<long>("run", x - 5, 5L));
             }
         }
@@ -68,6 +74,36 @@ public class WideningTests
         {
             Assert.Equal((ulong)(x + moved) < limit ? 1 : 0, program.Call<long>("run", x - 5, 5L));
         }
+    }
+
+    /// <summary>What a pass takes out of a function that it has changed is not what a call only calls.</summary>
+    [Fact]
+    public void APointerOutOfAVectorIsCalled()
+    {
+        using var program = CompiledProgram.Build(
+            [ModuleLoader.Load(Encoding.UTF8.GetBytes("""
+                target datalayout = "e-m:e-i8:8:32-i16:16:32-i64:64-i128:128-n32:64-S128"
+                target triple = "aarch64-unknown-linux-musl"
+                @both = global <2 x ptr> <ptr @twice, ptr @next>
+                define i64 @twice(i64 %x) {
+                  %r = shl i64 %x, 1
+                  ret i64 %r
+                }
+                define i64 @next(i64 %x) {
+                  %r = add i64 %x, 1
+                  ret i64 %r
+                }
+                define i64 @run(i64 %x) {
+                  %functions = load <2 x ptr>, ptr @both
+                  %up = shl i64 %x, 32
+                  %low = ashr i64 %up, 32
+                  %second = extractelement <2 x ptr> %functions, i64 1
+                  %r = call i64 %second(i64 %low)
+                  ret i64 %r
+                }
+                """), "called.ll")],
+            new CompiledProgram.Options { Link = static options => (options.ExportAllFunctions, options.AddressModel) = (true, AddressModel.Host) });
+        Assert.Equal(-6L, program.Call<long>("run", 0x1_FFFF_FFF9));
     }
 
     [Fact]
