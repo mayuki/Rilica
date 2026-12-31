@@ -134,7 +134,7 @@ internal static class LibraryCommand
     {
         if (arguments.IsList)
         {
-            return arguments.Output is not null || arguments.NamesExports || arguments.HasTypes ? "--list writes no assembly: it goes with neither -o nor --export nor --header" : null;
+            return arguments.Output is not null || arguments.NamesExports || arguments.HasTypes || arguments.HeaderFlags.Length + arguments.Untyped.Length > 0 ? "--list writes no assembly: it goes with neither -o nor --export nor --header" : null;
         }
 
         return
@@ -243,7 +243,11 @@ internal static class LibraryCommand
         {
             // (what the headers declare and nobody defines can be of another system, or of another build of the library)
             var candidatesOfTypes = ExportCandidates.Of(sources);
-            string[] declared = [.. candidatesOfTypes.Names.Select(static candidate => candidate.Name).Where(name => types!.Functions.ContainsKey(name) || types.Skipped.ContainsKey(name))];
+            string[] declared =
+            [
+                .. candidatesOfTypes.Names.Select(static candidate => candidate.Name).Union(candidatesOfTypes.HiddenNames, StringComparer.Ordinal)
+                    .Where(name => types!.Functions.ContainsKey(name) || types.Skipped.ContainsKey(name)),
+            ];
             return declared.Length > 0 ? declared : throw new ToolchainException(MessageForNoExports(candidatesOfTypes, types));
         }
 

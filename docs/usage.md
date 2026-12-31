@@ -976,7 +976,8 @@ int code = libcurl.Exports.curl_easy_setopt(handle, 10002, arguments);
 ### Types from C headers
 
 Name the headers of the library, and its functions get the types that the headers declare. `rilica library` makes all
-functions public that the headers declare and the library defines, unless you name some with `--export`:
+functions public that the headers declare and the library defines (also hidden ones), unless you name some with
+`--export`:
 
 ```sh
 rilica library libz.a --header zlib.h -o Zlib.dll
@@ -1032,9 +1033,9 @@ static unsafe int Compress(ReadOnlySpan<byte> input, Span<byte> output)
 - **The headers are not read with the options of the build.** Repeat those that change the declarations with
   `--header-flag` (`"headerFlags"`): `-D` and `-I`, and also `-fsigned-char`, `-fshort-enums`, `-fpack-struct`, and
   `-fshort-wchar`.
-- **A header that does not match is an error** if it declares another number of parameters, or a parameter, a result, or
-  a variable of another size or kind (pointer, integer, or floating point). Differences in the fields of a structure and
-  in signs [cannot be found](design/typed-exports.md#the-comparison-with-the-program).
+- **A header that does not match is an error** if it declares another number of parameters, a parameter or a result of
+  another size or kind (pointer, integer, or floating point), or a variable of another size. Differences in the fields of
+  a structure and in signs [cannot be found](design/typed-exports.md#the-comparison-with-the-program).
 - **A header that declares none of the public functions is an error too.** Therefore, pass header options to `make`, not
   to `configure`, which links test libraries. If a build links several shared libraries, use `rilica.json`: `LDFLAGS`
   would give all of them the same headers.
@@ -1257,7 +1258,7 @@ code. Name at least one function or a header, or use `--list`.
 | `--export FUNCTION` | Make a function public as `<namespace>.Exports.FUNCTION` (repeatable). |
 | `--export-file FILE` | Read function names from a file, one per line (repeatable). `#` begins a comment. |
 | `--export-pattern GLOB` | Make every function public that `--list` prints and that matches (`*`, `?`, `[a-z]`; repeatable). |
-| `--header FILE` | Give the public functions the [types that they have in this header](#types-from-c-headers) (repeatable). Without an `--export` option, make all functions public that the headers declare and the inputs define. |
+| `--header FILE` | Give the public functions the [types that they have in this header](#types-from-c-headers) (repeatable). Without an `--export` option, make all functions public that the headers declare and the inputs define, also hidden ones. |
 | `--header-flag=FLAG` | An option for the clang that reads the headers, such as `-DNAME` or `-Iinclude` (repeatable). |
 | `--types FILE` | A [type description](#rilica-types) to use instead of `--header`. It selects functions in the same way. |
 | `--untyped FUNCTION` | With `--header` or `--types`: leave this function the types of the program (repeatable). |

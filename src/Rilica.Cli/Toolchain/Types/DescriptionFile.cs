@@ -22,6 +22,11 @@ internal static class DescriptionFile
     /// <exception cref="ToolchainException">It is.</exception>
     public static void CheckRoom(string path, string library)
     {
+        if (Directory.Exists(path))
+        {
+            throw new ToolchainException($"cannot write the types of the headers to {path}: Is a directory");
+        }
+
         if (File.Exists(path) && !IsWritten(path, library))
         {
             throw new ToolchainException($"{path} already exists and was not made by this link, which writes the types of the headers there: remove it, or give it another name");
@@ -39,12 +44,10 @@ internal static class DescriptionFile
     /// <param name="given">The path of the description that this link is given, which stays, or null.</param>
     public static void Remove(string path, string library, string? given)
     {
-        if (File.Exists(path) && (given is null || FileOf(given) != FileOf(path)) && IsWritten(path, library))
+        if (File.Exists(path) && (given is null || !FileSystem.AreSame(given, path)) && IsWritten(path, library))
         {
             File.Delete(path);
         }
-
-        static string FileOf(string path) => FileSystem.PathWithoutLinks(FileSystem.RealPathOf(path));
     }
 
     private static bool IsWritten(string path, string library)
@@ -57,8 +60,9 @@ internal static class DescriptionFile
                 root.TryGetProperty("source", out var source) && source.ValueKind == JsonValueKind.Object &&
                 source.TryGetProperty("library", out var name) && name.ValueKind == JsonValueKind.String && name.ValueEquals(library);
         }
-        catch (JsonException)
+        catch (Exception e) when (e is JsonException or IOException or UnauthorizedAccessException)
         {
+            // (one that cannot be read is of somebody else, and nothing to a link that writes none)
             return false;
         }
     }
