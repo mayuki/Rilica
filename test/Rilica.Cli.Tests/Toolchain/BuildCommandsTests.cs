@@ -133,6 +133,10 @@ public sealed class BuildCommandsTests : IDisposable
         var result = _commandLine.Rilica("env", "no-such-command", "x");
         Assert.Equal((127, "", "rilica env: error: cannot run no-such-command: No such file or directory\n"), (result.ExitCode, result.Output, result.Error));
 
+        File.WriteAllText(At("no-program"), "");
+        result = _commandLine.Rilica("env", "./no-program");
+        Assert.Equal((126, "rilica env: error: cannot run ./no-program: Permission denied\n"), (result.ExitCode, result.Error));
+
         result = _commandLine.Rilica("env", "--shim", "make");
         Assert.Equal((1, "", "rilica env: error: unknown option '--shim': rilica env [--shims] [--] [COMMAND [ARG...]]\n"), (result.ExitCode, result.Output, result.Error));
         Assert.StartsWith("Usage: rilica env ", _commandLine.Rilica("env", "--help").Succeeded().Output);

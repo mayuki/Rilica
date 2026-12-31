@@ -67,29 +67,36 @@ internal abstract class LinkOutput : IDisposable
 
     public void Dispose() => _temporary?.Delete(recursive: true);
 
-    /// <summary>What an assembly is that an earlier link has written.</summary>
+    /// <summary>What a file is that has the name of an assembly to write.</summary>
     protected enum Earlier
     {
+        /// <summary>One that Rilica has not made, or not under this name.</summary>
+        Other,
         Library,
         Program,
     }
 
     /// <summary>
     /// What the file is that has the name of this link's assembly, or null if there is none. The build knows nothing of the
-    /// file: one that is no assembly of that name is of another rule.
+    /// file: one that is no assembly of Rilica's of that name is of another rule.
     /// </summary>
     /// <exception cref="ToolchainException">It is not of such a link.</exception>
-    protected Earlier? EarlierAt(string path)
-    {
-        if (!File.Exists(path))
-        {
-            return null;
-        }
+    protected Earlier? EarlierAt(string path) =>
+        !File.Exists(path) ? null :
+        KindOf(path) is not Earlier.Other and var kind ? kind :
+        throw new ToolchainException($"{path} already exists and was not made by this link: remove it, or give the output another name");
 
+    /// <summary>What a file is that is there.</summary>
+    /// <remarks>An assembly of Rilica's is known by its types: an attribute would be one more thing in all of them.</remarks>
+    protected Earlier KindOf(string path)
+    {
         try
         {
             using var image = new PEReader(File.OpenRead(path));
-            if (image.HasMetadata && image.GetMetadataReader() is { IsAssembly: true } metadata && metadata.GetString(metadata.GetAssemblyDefinition().Name) == Name)
+            if (image.HasMetadata && image.GetMetadataReader() is { IsAssembly: true } metadata &&
+                metadata.GetString(metadata.GetAssemblyDefinition().Name) == Name &&
+                metadata.TypeDefinitions.Select(handle => metadata.GetString(metadata.GetTypeDefinition(handle).Name)).ToHashSet(StringComparer.Ordinal)
+                    .IsSupersetOf(["State", "Imports", "Exports", "DataImage", "DataRelocations"]))
             {
                 return image.PEHeaders.CorHeader!.EntryPointTokenOrRelativeVirtualAddress != 0 ? Earlier.Program : Earlier.Library;
             }
@@ -98,6 +105,6 @@ internal abstract class LinkOutput : IDisposable
         {
         }
 
-        throw new ToolchainException($"{path} already exists and was not made by this link: remove it, or give the output another name");
+        return Earlier.Other;
     }
 }

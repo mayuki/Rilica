@@ -236,6 +236,12 @@ public sealed class SharedLibraryTests : IDisposable
         _commandLine.Links(link);
         Assert.Equal(["libf.dll", "libf.so"], FilesOf("libf"));
 
+        // An assembly that was asked for itself is replaced whatever it is, but not what is beside another's
+        File.WriteAllText(At("Other.dll"), "something else");
+        File.WriteAllText(At("Other.pdb"), "its symbols");
+        Links("Other.dll", "<dir>/f.o");
+        Assert.Equal("its symbols", File.ReadAllText(At("Other.pdb")));
+
         // Nothing is left of the last link when one fails
         _commandLine.Compile("f.o", "int g(void); int f(void) { return g(); }");
         ErrorOf(link);

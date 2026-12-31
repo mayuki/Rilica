@@ -105,6 +105,25 @@ public sealed class CcCommandTests : IDisposable
         Assert.Contains("rilica cc: clang does not see these variables, which are for programs of the host: CPATH C_INCLUDE_PATH\n", result.Error);
         // (the path of the clang, which may have been given by its name)
         Assert.Matches($"rilica cc: /.*{Regex.Escape(Path.GetFileName(Clang.Path!))} --no-default-config --target=aarch64-unknown-linux-musl ", result.Error);
+
+        // (clang's own variable for more arguments, and a sysroot that a Makefile leaves empty)
+        _commandLine.Run(compiler, [("CCC_OVERRIDE_OPTIONS", "+-fno-lto")], "--sysroot=", "-c", "ask.c", "-H", "-include", "stdio.h", "-o", "ask.o").Succeeded();
+        Assert.Equal("BC", KindOf("ask.o"));
+        Assert.DoesNotContain(" /usr/include", _commandLine.Run(compiler, [], "--sysroot=", "-c", "ask.c", "-H", "-include", "stdio.h").Error);
+    }
+
+    [Fact]
+    public void DoesNotRunItselfAsClang()
+    {
+        _commandLine.Script("clang-script", $"exec '{CommandLine.Dotnet}' '{CommandLine.Tool}' cc \"$@\"");
+        var result = _commandLine.RilicaWith([("RILICA_CLANG", At("clang-script"))], "cc", "-c", "hello.c");
+        Assert.Equal((1, ""), (result.ExitCode, result.Output));
+        Assert.Contains("is no clang", result.Error);
+
+        // (one that says a version, and so is taken for clang)
+        _commandLine.Script("clang-script", $"[ \"$1\" != --version ] || {{ echo clang version 20.1.0; exit; }}\nexec '{CommandLine.Dotnet}' '{CommandLine.Tool}' cc \"$@\"");
+        result = _commandLine.RilicaWith([("RILICA_CLANG", At("clang-script"))], "cc", "-c", "hello.c");
+        Assert.Equal((1, "rilica cc: error: the clang that this command runs has run it again: RILICA_CLANG has to name clang itself\n"), (result.ExitCode, result.Error));
     }
 
     [Fact]

@@ -22,6 +22,8 @@ public sealed class ToolchainDirectoryTests : IDisposable
 
     private string Clang(string name, string version) => _commandLine.Script(name, $"echo 'Some clang version {version} (x)'");
 
+    private void Tool(string name, string version) => _commandLine.Script(name, $"echo 'a tool\nSome LLVM version {version}'");
+
     private ToolchainDirectory Find(params string[] compilers) =>
         ToolchainDirectory.Find(_sysroot, [_commandLine.At("rilica")], _commandLine.At("home"), compilers, _commandLine.At("path"), NullLogger.Instance);
 
@@ -83,7 +85,7 @@ public sealed class ToolchainDirectoryTests : IDisposable
         File.CreateSymbolicLink(_commandLine.At("clang"), "llvm/bin/clang");
         foreach (string tool in (string[])["llvm-ar", "llvm-ranlib"])
         {
-            _commandLine.Script("llvm/bin/" + tool, "");
+            Tool("llvm/bin/" + tool, "20.1.8");
         }
 
         var toolchain = Find(_commandLine.At("clang"));
@@ -94,17 +96,29 @@ public sealed class ToolchainDirectoryTests : IDisposable
         Assert.False(File.Exists(nm));
 
         // Tools that are installed later are found, and other ones for those that have gone, in the directory that a build knows
-        // (one of another version may not read what the compiler writes)
-        _commandLine.Script("path/llvm-nm-20", "");
-        _commandLine.Script("path/llvm-ranlib", "");
+        // (one that is older may not read what the compiler writes)
+        Tool("path/llvm-nm-20", "20.1.0");
+        Tool("path/llvm-ranlib", "19.1.7");
         File.Delete(_commandLine.At("llvm/bin/llvm-ranlib"));
         toolchain.AddTools(_commandLine.At("path"));
         Assert.Equal(_commandLine.At("path/llvm-nm-20"), new FileInfo(nm).LinkTarget);
         Assert.Equal(_commandLine.At("llvm/bin/llvm-ranlib"), new FileInfo(ranlib).LinkTarget);
 
-        _commandLine.Script("path/llvm-ranlib-20", "");
+        Tool("path/llvm-ranlib-20", "20.1.8");
         toolchain.AddTools(_commandLine.At("path"));
         Assert.Equal(_commandLine.At("path/llvm-ranlib-20"), new FileInfo(ranlib).LinkTarget);
+        // (what is asked is the tool, and neither its place nor its name)
+        File.Delete(ranlib);
+        File.Delete(nm);
+        Tool("llvm/bin/llvm-ranlib", "17.0.6");
+        Tool("path/llvm-ranlib-20", "19.1.7");
+        Tool("path/llvm-ranlib", "21.1.0");
+        Tool("path/llvm-nm-20", "no");
+        toolchain.AddTools(_commandLine.At("path"));
+        Assert.Equal(_commandLine.At("path/llvm-ranlib"), new FileInfo(ranlib).LinkTarget);
+        Assert.False(File.Exists(nm));
+        Tool("path/llvm-nm-20", "20.1.8");
+        toolchain.AddTools(_commandLine.At("path"));
         Assert.Equal([$"{Prefix}ar", $"{Prefix}cc", $"{Prefix}clang", $"{Prefix}ld", $"{Prefix}nm", $"{Prefix}ranlib"], Directory.GetFileSystemEntries(toolchain.Tools).Select(Path.GetFileName).Order(StringComparer.Ordinal));
     }
 

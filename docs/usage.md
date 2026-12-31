@@ -115,6 +115,8 @@ rilica env make -j4
 - **Use `rilica env make` afterwards.** The Makefile already names the compiler, possibly with options that `configure`
   added and `rilica make` would replace. Plain `make` does not find tools such as `aarch64-unknown-linux-musl-ar`.
 - **For a whole shell session,** run `eval "$(rilica env)"`. Without a command, `rilica env` prints the variables.
+- **Installed programs need two more files.** `make install` copies `app`, but not `app.dll` and
+  `app.runtimeconfig.json`. Copy them to the same directory yourself.
 
 With `rilica env --shims`, the names `gcc`, `cc`, and `uname` in `PATH` are Rilica's too. Use it if a build:
 
@@ -131,7 +133,7 @@ Both commands set these variables:
 |---|---|
 | `CC` | The path of the compiler |
 | `PATH` | Starts with the directory of the compiler, and with `--shims` with that of `gcc`, `cc`, and `uname` |
-| `PKG_CONFIG_LIBDIR` | The sysroot's `lib/pkgconfig`, so that `pkg-config` does not find the host's libraries. Not changed if set |
+| `PKG_CONFIG_LIBDIR` | The sysroot's `lib/pkgconfig`, so that `pkg-config` does not find the host's libraries. Not changed if set, and neither is `PKG_CONFIG_PATH` |
 | `RILICA_TOOLCHAIN` | The toolchain directory |
 
 The compiler is a script in a [toolchain directory](design/toolchain.md#the-directory-of-a-toolchain), which `rilica`
@@ -141,7 +143,7 @@ creates:
   `~/.local/share`. If the path contains spaces or quotes, `CC` is only the compiler's name, with a warning, because
   Makefiles do not quote it. Such a build works only through `rilica make` and `rilica env`.
 - **It stays when clang or `rilica` is updated**, so a configured build keeps its compiler.
-- **LLVM's `ar`, `ranlib`, and `nm`** are also in it if they are installed in the version of clang (package `llvm` on
+- **LLVM's `ar`, `ranlib`, and `nm`** are also in it if they are installed and not older than clang (package `llvm` on
   Ubuntu and Debian). The host's `ar` works too.
 
 ### Shared libraries
@@ -177,10 +179,10 @@ All options go to clang unchanged, except these:
 | Option | Effect |
 |---|---|
 | `-flto=thin`, `-flto=auto`, `-flto=jobserver` | Compiled as `-flto=full`, with a note |
-| `-fno-lto`, `-ffat-lto-objects` | Ignored with a warning: objects are always LLVM bitcode |
+| `-fno-lto`, `-ffat-lto-objects` | Ignored with a warning: objects compiled from C are always LLVM bitcode |
 | `--target=...` | An error unless it is AArch64 Linux with musl |
 | `-fuse-ld=...`, `--ld-path=...` | Ignored |
-| `--sysroot=DIR` | Used instead of [the default sysroot](#where-the-sysroot-is-found) |
+| `--sysroot=DIR` | Used instead of [the default sysroot](#where-the-sysroot-is-found). Ignored if `DIR` is empty |
 | `-print-prog-name=ld` | Prints the path of Rilica's linker |
 
 - **Host directories are kept out.** clang sees neither its configuration files nor variables such as `CPATH`,
@@ -706,6 +708,9 @@ With `-shared` only:
 | `-Wl,--rilica-assembly-name=NAME` | Name of the assembly and of the `.dll`. Default: the file name up to `.so` (`libz.so.1.3.1` → `libz`). |
 
 - **Not supported:** a `.so` as an input, linker scripts, and `-r`.
+- **An undefined function is an error** even if only unused functions call it. `--gc-sections` does not change that.
+- **`argv[0]` is the path of the `.dll`**, so a program that chooses its command by the name of a link (like BusyBox)
+  does not work.
 - **Diagnostics:** see [Environment variables](#environment-variables). The equivalent `rilica compile` command is
   among what `RILICA_VERBOSE=1` prints.
 

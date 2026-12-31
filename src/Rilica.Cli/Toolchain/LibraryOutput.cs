@@ -72,16 +72,15 @@ internal sealed class LibraryOutput : LinkOutput
 
     public override void Remove()
     {
+        // (the symbols are only known by the assembly to be of one of ours)
+        string assembly = _copy ?? Requested;
+        if (File.Exists(assembly) && KindOf(assembly) == Earlier.Library)
+        {
+            File.Delete(Symbols);
+            File.Delete(assembly);
+        }
+
         File.Delete(Requested);
-        if (_copy is null)
-        {
-            File.Delete(Symbols);
-        }
-        else if (EarlierAt(_copy) == Earlier.Library)
-        {
-            File.Delete(_copy);
-            File.Delete(Symbols);
-        }
     }
 
     public override void Finish(ILogger logger)

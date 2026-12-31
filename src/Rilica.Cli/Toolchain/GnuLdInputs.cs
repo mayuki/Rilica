@@ -101,10 +101,10 @@ internal sealed record GnuLdInputs(List<InputSource> Sources, List<InputSource> 
             return ToolchainFile.None;
         }
 
-        // By the names alone, a program's own start would go: clang gives the name only where the sysroot has no such file
+        // By the names alone, a program's own start would go: clang gives the bare name only where the sysroot has no such file
         bool startsProgram = IsStartOfProgram(name);
         if (!(startsProgram || name is "crti.o" or "crtn.o") ||
-            (File.Exists(path) && FileSystem.RealPathOf(Path.GetDirectoryName(Path.GetFullPath(path))!) != FileSystem.RealPathOf(Path.Combine(sysroot.Directory, "lib"))))
+            ((path != name || File.Exists(path)) && FileSystem.RealPathOf(Path.GetDirectoryName(Path.GetFullPath(path))!) != FileSystem.RealPathOf(Path.Combine(sysroot.Directory, "lib"))))
         {
             return null;
         }

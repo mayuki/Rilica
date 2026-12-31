@@ -15,16 +15,21 @@ internal static class CcCommand
     public const string ClangOption = "--rilica-clang=", SysrootOption = "--rilica-sysroot=", LinkerOption = "--rilica-ld=";
 
     /// <summary>
-    /// The variables that name directories to clang. They are for programs of the host, whose headers and libraries clang
-    /// would take also with a sysroot.
+    /// The variables that name directories to clang, or change its arguments. They are for programs of the host, whose headers
+    /// and libraries clang would take also with a sysroot.
     /// </summary>
     private static readonly string[] s_variablesOfHost =
-        ["CPATH", "C_INCLUDE_PATH", "CPLUS_INCLUDE_PATH", "OBJC_INCLUDE_PATH", "OBJCPLUS_INCLUDE_PATH", "LIBRARY_PATH"];
+        ["CPATH", "C_INCLUDE_PATH", "CPLUS_INCLUDE_PATH", "OBJC_INCLUDE_PATH", "OBJCPLUS_INCLUDE_PATH", "LIBRARY_PATH", "CCC_OVERRIDE_OPTIONS"];
 
     public static int Run(IReadOnlyList<string> commandLine) => BuildCommand.Run(Name, (output, logger) => Run(commandLine, output, logger));
 
     private static int Run(IReadOnlyList<string> commandLine, StreamWriter output, MessageLogger logger)
     {
+        if (Environment.GetEnvironmentVariable(ClangLocator.Mark) is not null)
+        {
+            throw new ToolchainException($"the clang that this command runs has run it again: {ClangLocator.Variable} has to name clang itself");
+        }
+
         string? clang = null, sysroot = null, linker = null;
         int own = 0;
         for (; own < commandLine.Count; own++)
@@ -99,6 +104,6 @@ internal static class CcCommand
             logger.LogInformation("clang does not see these variables, which are for programs of the host: {Variables}", string.Join(' ', variables));
         }
 
-        return BuildCommand.Become(clang, words, variables.Select(static name => (name, (string?)null)), logger);
+        return BuildCommand.Become(clang, words, [(ClangLocator.Mark, "1"), .. variables.Select(static name => (name, (string?)null))], logger);
     }
 }

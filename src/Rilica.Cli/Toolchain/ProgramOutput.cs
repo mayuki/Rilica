@@ -36,11 +36,15 @@ internal sealed class ProgramOutput(string requested) : LinkOutput(requested)
             File.Delete(Requested);
         }
 
-        // (without the assembly, files of these names are not known to be of one)
+        // (the other files are only known by the assembly to be of one of ours)
         if (File.Exists(Assembly))
         {
-            File.Delete(RuntimeConfiguration);
-            File.Delete(Symbols);
+            if (KindOf(Assembly) != Earlier.Other)
+            {
+                File.Delete(RuntimeConfiguration);
+                File.Delete(Symbols);
+            }
+
             File.Delete(Assembly);
         }
     }
@@ -49,7 +53,7 @@ internal sealed class ProgramOutput(string requested) : LinkOutput(requested)
     {
         if (!IsAssemblyRequested)
         {
-            Launcher.Write(Requested, Name);
+            Launcher.Write(Requested, Assembly);
         }
     }
 }

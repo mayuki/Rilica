@@ -11,7 +11,8 @@ namespace Rilica.Cli.Toolchain;
 /// </remarks>
 internal static partial class Exec
 {
-    private const int ExitCodeOfNoProgram = 127; // (as a shell has it)
+    /// <summary>The exit codes of a shell for a program that is not there, and for one that cannot be run.</summary>
+    private const int ExitCodeOfNoProgram = 127, ExitCodeOfNoRun = 126;
 
     /// <summary>Whether the system has what this needs.</summary>
     public static bool IsSupported => OperatingSystem.IsLinux();
@@ -41,8 +42,10 @@ internal static partial class Exec
 
         nint[] words = [Marshal.StringToCoTaskMemUTF8(file), .. arguments.Select(Marshal.StringToCoTaskMemUTF8), 0];
         _ = execvp(file, words);
-        error = $"cannot run {file}: {Marshal.GetLastPInvokeErrorMessage()}";
-        return ExitCodeOfNoProgram;
+        const int noEntry = 2;
+        int problem = Marshal.GetLastPInvokeError();
+        error = $"cannot run {file}: {Marshal.GetPInvokeErrorMessage(problem)}";
+        return problem == noEntry ? ExitCodeOfNoProgram : ExitCodeOfNoRun;
     }
 
     /// <summary>
