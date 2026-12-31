@@ -138,7 +138,9 @@ what it writes. Such a file inside another archive is an error: the link would t
 those that nothing refers to.
 
 `--rilica-*` options are Rilica's own ([usage](../usage.md#rilica-ldlld)). A build passes them through clang with
-`-Wl,`.
+`-Wl,`. A program ignores `--rilica-header` and the options that belong to it, because `LDFLAGS` reaches all links of a
+build, and these options only add types. `--rilica-export` is an error for a program: whoever names public functions
+wants a library.
 
 ## Start files and libraries
 
@@ -231,6 +233,10 @@ For `-shared -o libfoo.so.1.2`, `LibraryOutput` writes the assembly under that n
   (`libfoo.so.1` → `libfoo.so.1.2`), without knowing about the other one.
 - **A failed link keeps the `.dll` of another version.** `libfoo.dll` is only deleted together with the `.so` file that
   it is a copy of, so `libfoo.so.2` keeps its copy if the link of `libfoo.so.1` fails.
+- **`libfoo.types.json` is written if the library has headers** ([C types in the exports](typed-exports.md)). A link
+  without them removes it, because it no longer describes the assembly. Somebody may have written a description of that
+  name by hand. `DescriptionFile` therefore only touches files whose `source` says that a link of this library made
+  them (`"library": "libfoo"`): any other is an error if the link has to write there.
 - **The `.dll` of a program is not overwritten.** The `configure` script of zlib links `ztest.so` and then `ztest` in
   one directory, and takes any output of the linker as a failure. The conflict is therefore neither an error nor a
   warning: the program has the `.dll`, in either order, and `RILICA_VERBOSE=1` shows it.
@@ -246,9 +252,12 @@ For `-shared -o libfoo.so.1.2`, `LibraryOutput` writes the assembly under that n
 - **Every link checks the whole file.** An unknown item, a wrong type, or two outputs with the same `copyTo` then stops
   the build at the first link. A wrong path in `targets` cannot be found this way, because a link knows only its own
   output.
-- **`copyTo` replaces any file** except an input of the link, unlike the outputs beside a program, because the user
-  named the path. A failed link leaves the previous copy, just as a failed build leaves installed files. All files are
-  first copied under temporary names and then renamed, so that a full disk does not leave a mix of old and new files.
+- **`headers` for a program is an error**, unlike [on the command line](#arguments-of-the-linker), because the file
+  names the output.
+- **`copyTo` replaces any file**, unlike the outputs beside a program, because the user named the path. Only an input of
+  the link and a type description that no link made are errors. A failed link leaves the previous copy, just as a failed
+  build leaves installed files. All files are first copied under temporary names and then renamed, so that a full disk
+  does not leave a mix of old and new files.
 
 ## `rilica` as a .NET tool
 

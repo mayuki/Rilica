@@ -119,6 +119,34 @@ public sealed class GnuLdArgumentsTests : IDisposable
     }
 
     [Fact]
+    public void ReadsWhatHasTheTypesOfALibrary()
+    {
+        string[] words = ["--rilica-header=a.h", "--rilica-header", "b.h", "--rilica-header-flag=-DX=1", "--rilica-header-flag=-Iinc", "--rilica-untyped=f"];
+        var arguments = Parse(["-shared", "--rilica-clang=/bin/clang", .. words]);
+
+        Assert.Equal("/bin/clang", arguments.Clang);
+        Assert.Empty(arguments.WithoutEffect);
+        var types = arguments.TypesOfLibrary()!;
+        Assert.Equal(["a.h", "b.h"], types.Headers);
+        Assert.Equal(["-DX=1", "-Iinc"], types.HeaderFlags);
+        Assert.Equal((null, Directory.GetCurrentDirectory()), (types.File, types.Directory));
+        Assert.Equal(["f"], arguments.Untyped);
+        Assert.Equal(Path.GetFullPath("a.json"), Parse("-shared", "--rilica-types=a.json").TypesOfLibrary()!.FullPath);
+        Assert.Null(Parse("-shared").TypesOfLibrary());
+
+        // (LDFLAGS are of the programs too)
+        Assert.Equal(["--rilica-header=a.h", "--rilica-header b.h", .. words[3..]], Parse(words).WithoutEffect);
+    }
+
+    [Theory]
+    [InlineData("--rilica-types names the types that are made of headers, and --rilica-header the headers: only one of them can be", "--rilica-header=a.h", "--rilica-types=a.json")]
+    [InlineData("--rilica-header-flag is for --rilica-header: there is no header to read", "--rilica-header-flag=-DX")]
+    [InlineData("--rilica-header-flag is for --rilica-header: there is no header to read", "--rilica-header-flag=-DX", "--rilica-types=a.json")]
+    [InlineData("--rilica-untyped is for --rilica-header or --rilica-types: without them, every function has the types of the program", "--rilica-untyped=f")]
+    public void RefusesTypesThatContradictEachOther(string message, params string[] arguments) =>
+        Assert.Equal(message, Assert.Throws<ToolchainException>(() => Parse(["-shared", .. arguments]).TypesOfLibrary()).Message);
+
+    [Fact]
     public void TakesARuntimePathForADirectoryAndRefusesASymbolFile()
     {
         File.WriteAllText(_commandLine.At("symbols"), "");

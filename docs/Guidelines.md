@@ -48,7 +48,8 @@ The projects are in `src` and `test` under the repository root.
 		- Rilica.Wasi: the WASI host (files, clocks, and arguments for wasi-libc)
 		- Rilica.Cli: the `rilica` command
 			- Toolchain: the commands that build C programs and libraries with a sysroot (`rilica cc`, `rilica c++`,
-    `rilica env`, `rilica make`, `rilica strip`, `rilica ld.lld`, `rilica library`, `rilica sysroot`)
+    `rilica env`, `rilica make`, `rilica strip`, `rilica ld.lld`, `rilica library`, `rilica sysroot`), and the reader of
+    C headers (`rilica types`)
 	- test
 		- Rilica.*.Tests
 		- Rilica.TestSupport: code shared by the tests (clang, a compiled program, a program started as Rulidot's host starts
@@ -187,9 +188,9 @@ change that could affect a C library.
 
 `.github/workflows/windows-tests.yml` runs all tests on Windows, in three configurations: Debug and Release on .NET 11,
 and Release on .NET 10. `.github/workflows/linux-toolchain.yml` runs the tests of `src/Rilica.Cli/Toolchain`
-(`test/Rilica.Cli.Tests/Toolchain`) on Linux; the other tests do not run on Linux there. It also makes the NuGet packages
-of the tool, installs them, compiles a library and a program with the installed tool, and keeps the packages as an
-artifact of the run.
+(`test/Rilica.Cli.Tests/Toolchain`) on Linux, and those that read C headers with each version of clang from 18 to 22;
+the other tests do not run on Linux there. It also makes the NuGet packages of the tool, installs them, compiles a
+library and a program with the installed tool, and keeps the packages as an artifact of the run.
 
 - **When:** for every pull request and for `main` after a merge, unless only documentation changed.
 - **What:** the pull request merged into `main`, not its newest commit alone. A pull request that conflicts with `main`

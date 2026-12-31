@@ -104,7 +104,9 @@ public sealed class TargetSettingsTests : IDisposable
               "targets": {
                 "lib/libfoo.so.1.2": {
                   "assemblyName": "Foo", "namespace": "Example.Foo", "exports": ["foo_init", "foo_run"], "lto": false, "debug": true, "copyTo": "dist/Foo.dll",
+                  "headers": ["foo.h", "more/foo.h"], "headerFlags": ["-Iinc"], "untyped": ["foo_run"],
                 },
+                "lib/libbar.so": { "types": "bar.types.json" },
               },
             }
             """);
@@ -114,6 +116,9 @@ public sealed class TargetSettingsTests : IDisposable
         Assert.Equal(("Foo", "Example.Foo", false, DebugInformation.Embedded), (settings.AssemblyName, settings.Namespace, settings.LinkTimeOptimization, settings.Debug));
         Assert.Equal(["foo_init", "foo_run"], settings.Exports);
         Assert.Equal(At("dist/Foo.dll"), settings.CopyTo);
+        Assert.Equal(["foo.h", "more/foo.h"], settings.Headers);
+        Assert.Equal((null, "-Iinc", "foo_run"), (settings.Types, Assert.Single(settings.HeaderFlags), Assert.Single(settings.Untyped)));
+        Assert.Equal("bar.types.json", Find("lib/libbar.so")!.Types);
 
         var others = Find("conftest")!;
         Assert.Equal((null, "All", true, DebugInformation.Portable, null), (others.AssemblyName, others.Namespace, others.LinkTimeOptimization, others.Debug, others.CopyTo));
@@ -137,6 +142,17 @@ public sealed class TargetSettingsTests : IDisposable
     [InlineData("""{ "targets": { "src/app": { "copyto": "app.dll" } } }""", "targets: src/app: unknown item 'copyto'")]
     [InlineData("""{ "defaults": { "optimize": true } }""", "defaults: unknown item 'optimize'")]
     [InlineData("""{ "defaults": { "copyTo": "app.dll" } }""", "defaults: copyTo is of one target, and not of all")]
+    [InlineData("""{ "defaults": { "headers": ["a.h"] } }""", "defaults: headers is of one target, and not of all")]
+    [InlineData("""{ "defaults": { "untyped": ["f"] } }""", "defaults: untyped is of one target, and not of all")]
+    [InlineData("""{ "targets": { "a": { "headers": "a.h" } } }""", "targets: a: headers has to be a list of the paths of headers")]
+    [InlineData("""{ "targets": { "a": { "headers": ["a.h"], "headerFlags": "-DX" } } }""", "targets: a: headerFlags has to be a list of options for clang")]
+    [InlineData("""{ "targets": { "a": { "headers": ["a\u0000.h"] } } }""", "targets: a: headers has to be without the character \\u0000")]
+    [InlineData("""{ "targets": { "a": { "types": "\u0000" } } }""", "targets: a: types has to be without the character \\u0000")]
+    [InlineData("""{ "targets": { "a\u0000": {} } }""", "targets: the path of a target has the character \\u0000")]
+    [InlineData("""{ "targets": { "a": { "types": ["a.json"] } } }""", "targets: a: types has to be a string")]
+    [InlineData("""{ "targets": { "a": { "headers": ["a.h"], "types": "a.json" } } }""", "targets: a: types names the types that are made of headers, and headers the headers: only one of them can be")]
+    [InlineData("""{ "targets": { "a": { "headerFlags": ["-DX"], "types": "a.json" } } }""", "targets: a: headerFlags is for headers")]
+    [InlineData("""{ "targets": { "a": { "untyped": ["f"] } } }""", "targets: a: untyped is for headers or types: without them, every function has the types of the program")]
     [InlineData("""{ "defaults": { "lto": "yes" } }""", "defaults: lto has to be true or false")]
     [InlineData("""{ "defaults": { "debug": "full" } }""", "defaults: debug has to be portable, embedded, none, true or false")]
     [InlineData("""{ "defaults": { "namespace": "a-b" } }""", "defaults: namespace has to be names of C# with dots between them, not 'a-b'")]
@@ -266,7 +282,7 @@ public sealed class TargetSettingsTests : IDisposable
         Write("rilica.json", """
             {
               "targets": {
-                "app": { "exports": ["f"] },
+                "app": { "exports": ["f"], "headers": ["f.h"] },
                 "liba.so": { "copyTo": "dist/A.dll" },
                 "libb.so": { "copyTo": "libb.dll" },
                 "libc.so": { "copyTo": "dir.dll", "assemblyName": "dir" },
@@ -277,7 +293,7 @@ public sealed class TargetSettingsTests : IDisposable
         Directory.CreateDirectory(At("dir.dll"));
 
         Assert.Equal(
-            $"rilica ld.lld: error: {At("rilica.json")}: assemblyName and exports are for libraries, and app is linked as a program (without -shared)",
+            $"rilica ld.lld: error: {At("rilica.json")}: exports and headers are for libraries, and app is linked as a program (without -shared)",
             ErrorOfLink("-o app crt1.o crti.o f.o -lc crtn.o"));
         Assert.Equal(
             $"rilica ld.lld: error: cannot copy the assembly to {At("dist/A.dll")}: its name is liba, so the file has to be liba.dll, or assemblyName has to be set",

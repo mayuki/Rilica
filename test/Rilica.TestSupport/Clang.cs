@@ -116,6 +116,6 @@ public static class Clang
     public static Module CompileToModule(string source, params string[] options) => CompileToModule(source, Triple, options);
 
     /// <summary>Compiles C source for a triple and reads the module.</summary>
-    public static Module CompileToModule(string source, string triple, string[] options) =>
-        ModuleLoader.Load(CompileToBitcode(source, triple, options), "input.c");
+    public static Module CompileToModule(string source, string triple, string[] options, bool withRecords = false) =>
+        ModuleLoader.Load(CompileToBitcode(source, triple, options), "input.c", withRecords: withRecords);
 }

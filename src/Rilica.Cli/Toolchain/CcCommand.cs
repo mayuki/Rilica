@@ -21,7 +21,7 @@ internal static class CcCommand
     /// The variables that name directories to clang, or change its arguments. They are for programs of the host, whose headers
     /// and libraries clang would take also with a sysroot.
     /// </summary>
-    private static readonly string[] s_variablesOfHost =
+    public static string[] VariablesOfHost { get; } =
         ["CPATH", "C_INCLUDE_PATH", "CPLUS_INCLUDE_PATH", "OBJC_INCLUDE_PATH", "OBJCPLUS_INCLUDE_PATH", "LIBRARY_PATH", "CCC_OVERRIDE_OPTIONS"];
 
     /// <param name="name">Which of the two it is.</param>
@@ -105,7 +105,7 @@ internal static class CcCommand
             "--end-no-unused-arguments",
             .. arguments.Arguments,
         ];
-        string[] variables = [.. s_variablesOfHost.Where(static name => Environment.GetEnvironmentVariable(name) is not null)];
+        string[] variables = [.. VariablesOfHost.Where(static name => Environment.GetEnvironmentVariable(name) is not null)];
         if (variables.Length > 0)
         {
             logger.LogInformation("clang does not see these variables, which are for programs of the host: {Variables}", string.Join(' ', variables));

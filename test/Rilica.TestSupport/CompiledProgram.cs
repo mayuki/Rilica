@@ -49,6 +49,9 @@ public sealed class CompiledProgram : IDisposable
 
         /// <summary>The triple the sources are compiled for: <see cref="Clang.Triple"/> or <see cref="Clang.Triple32"/>.</summary>
         public string Triple { get; set; } = Clang.Triple;
+
+        /// <summary>Whether the layouts of structures are read from the debug information of the sources.</summary>
+        public bool WithRecords { get; set; }
         public Action<LinkOptions>? Link { get; set; }
 
         /// <summary>Archives (a C library): a member is part of the program where the program needs it.</summary>
@@ -71,7 +74,7 @@ public sealed class CompiledProgram : IDisposable
     public static CompiledProgram Build(string[] sources, Options? options = null)
     {
         options ??= new Options();
-        return Build(sources.Select(source => Clang.CompileToModule(source, options.Triple, options.ClangOptions)), options);
+        return Build(sources.Select(source => Clang.CompileToModule(source, options.Triple, options.ClangOptions, options.WithRecords)), options);
     }
 
     /// <summary>Links modules that were read already, compiles the program and loads it.</summary>
