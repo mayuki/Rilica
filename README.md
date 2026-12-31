@@ -105,9 +105,9 @@ rilica make -j4
 src/lua -e 'print("Hello from " .. _VERSION)'
 ```
 
-See [Building existing C projects](docs/usage.md#building-existing-c-projects), also for `configure` scripts. To run the
-steps yourself, on any system, compile C to LLVM bitcode for `aarch64-unknown-linux-musl`, link with `crt1.o` and
-`libc.a`, and pass `--executable`:
+See [Building existing C projects](docs/usage.md#building-existing-c-projects) for Makefiles and `configure` scripts. To
+run the steps yourself, on any system, compile C to LLVM bitcode for `aarch64-unknown-linux-musl`, link with `crt1.o`
+and `libc.a`, and pass `--executable`:
 
 ```sh
 MUSL=artifacts/musl-sysroot/aarch64

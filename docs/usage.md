@@ -107,17 +107,16 @@ would not.
 
 ```sh
 rilica env ./configure --host=aarch64-unknown-linux-musl
-rilica make -j4
+rilica env make -j4
 ```
 
 - **Test programs run:** `configure` starts the programs that it compiles, and uses their results. If you also pass
   `--build=x86_64-pc-linux-gnu`, it cross-compiles and guesses these results instead.
-- **Use `rilica make` or `rilica env make` afterwards.** The Makefile calls tools by names such as
-  `aarch64-unknown-linux-musl-ar`, which plain `make` does not find.
+- **Use `rilica env make` afterwards.** The Makefile already names the compiler, possibly with options that `configure`
+  added and `rilica make` would replace. Plain `make` does not find tools such as `aarch64-unknown-linux-musl-ar`.
 - **For a whole shell session,** run `eval "$(rilica env)"`. Without a command, `rilica env` prints the variables.
-- **Tested with** Lua 5.4.8, GNU hello 2.12.1, and Expat 2.7.1 (with `--disable-shared`).
 
-With `--shims`, the names `gcc`, `cc`, and `uname` in `PATH` are Rilica's too. Use it if a build:
+With `rilica env --shims`, the names `gcc`, `cc`, and `uname` in `PATH` are Rilica's too. Use it if a build:
 
 - needs the options in `CC = gcc -std=gnu99`, which `rilica make` replaces together with the name, or calls `gcc`
   itself: `rilica env --shims make -j4`.
@@ -126,21 +125,24 @@ With `--shims`, the names `gcc`, `cc`, and `uname` in `PATH` are Rilica's too. U
 
 Tools that a build compiles for the host then need the host's compiler by its path: `HOSTCC=/usr/bin/gcc`.
 
+Both commands set these variables:
+
 | Variable | Value |
 |---|---|
 | `CC` | The path of the compiler |
 | `PATH` | Starts with the directory of the compiler, and with `--shims` with that of `gcc`, `cc`, and `uname` |
-| `PKG_CONFIG_LIBDIR` | A directory of the sysroot, so that `pkg-config` does not find the host's libraries. Not changed if set |
-| `RILICA_TOOLCHAIN` | The directory that contains all of this |
+| `PKG_CONFIG_LIBDIR` | The sysroot's `lib/pkgconfig`, so that `pkg-config` does not find the host's libraries. Not changed if set |
+| `RILICA_TOOLCHAIN` | The toolchain directory |
 
-The compiler is a script with a fixed path, because builds store the path of their compiler:
+The compiler is a script in a [toolchain directory](design/toolchain.md#the-directory-of-a-toolchain), which `rilica`
+creates:
 
 - **Location:** `~/.local/share/rilica/toolchains/`, or `$RILICA_HOME/toolchains/`. `XDG_DATA_HOME` replaces
-  `~/.local/share`. The path must not contain spaces: Makefiles do not quote `CC`.
-- **Contents:** `aarch64-unknown-linux-musl-clang`, `-cc`, and `-ld`, and links to LLVM's `ar`, `ranlib`, and `nm` if
-  they are installed in the version of clang (`apt-get install llvm` on Ubuntu and Debian). The host's `ar` works too.
-- **One directory for each combination** of clang, sysroot, and `rilica` version. The scripts in it never change, so a
-  configured build keeps its compiler.
+  `~/.local/share`. If the path contains spaces or quotes, `CC` is only the compiler's name, with a warning, because
+  Makefiles do not quote it. Such a build works only through `rilica make` and `rilica env`.
+- **It stays when clang or `rilica` is updated**, so a configured build keeps its compiler.
+- **LLVM's `ar`, `ranlib`, and `nm`** are also in it if they are installed in the version of clang (package `llvm` on
+  Ubuntu and Debian). The host's `ar` works too.
 
 ### How options are handled
 
@@ -169,7 +171,7 @@ All options go to clang unchanged, except these:
 | `RILICA_HOME` | Where compilers for builds are created |
 | `RILICA_MAKE` | The `make` that `rilica make` runs |
 | `RILICA_VERBOSE=1` | Print the commands that run, ignored linker arguments, and progress logs |
-| `RILICA_LOG=FILE` | Append all of this, notes, and warnings to a file instead, also without `RILICA_VERBOSE`. Errors go to the file and to standard error. Use it with `configure` scripts, which treat any message as a failure |
+| `RILICA_LOG=FILE` | Append all of this, notes, and warnings to a file instead, also without `RILICA_VERBOSE`. Errors go to the file and to standard error. Useful if a `configure` script takes such a message for a failure |
 | `DOTNET_ROOT` | The .NET directory for the scripts that start programs, if `dotnet` is not on `PATH` |
 
 ## Standalone executables (`--executable`)
@@ -669,7 +671,7 @@ See [Building C projects](design/toolchain.md) for how arguments, start files, a
 
 ### Where the sysroot is found
 
-`rilica cc`, `rilica library`, `rilica ld.lld`, and `rilica sysroot` use the first of these:
+The commands that use a sysroot take the first of these:
 
 1. `--sysroot DIR`
 2. The environment variable `RILICA_MUSL_SYSROOT`

@@ -71,7 +71,8 @@ creates one with scripts that call `rilica` with the clang and the sysroot that 
   `rilica env` and `rilica make` add it.
 - **It is created under a temporary name and then renamed**, because `make -j` may start several first compilers at
   once.
-- **The scripts contain no logic.** Everything that can be tested is in C#.
+- **The scripts contain no logic**, except `uname`, which replaces one word. Everything else is in C#, where it can be
+  tested.
 
 ### `rilica env` and `rilica make`
 
