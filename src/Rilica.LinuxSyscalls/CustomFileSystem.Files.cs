@@ -155,6 +155,9 @@ public abstract partial class CustomFileSystem
         /// <summary>What the system was given to read, or null, and what was known of the file then.</summary>
         private SafeFileHandle? _copy;
         private (long Length, DateTimeOffset Time) _copied;
+
+        /// <summary>Copies that were longer than the file became.</summary>
+        private List<SafeFileHandle>? _formerCopies;
         private bool _isClosed;
 
         private string? Path
@@ -468,8 +471,16 @@ public abstract partial class CustomFileSystem
                             return Error(LinuxErrno.NoDevice);
                         }
 
-                        copy = _copy ?? HostKernel.OpenNameless([]);
+                        // (one that is longer is not cut: it may be mapped, and its pages are to stay. Nor is it closed before the file is,
+                        // since another thread may be about to map it)
+                        bool isLonger = _copy is not null && RandomAccess.GetLength(_copy) > known.Item1;
+                        copy = _copy is null || isLonger ? HostKernel.OpenNameless([]) : _copy;
                         Copy(copy);
+                        if (isLonger)
+                        {
+                            (_formerCopies ??= []).Add(_copy!);
+                        }
+
                         (_copy, _copied) = (copy, known);
                     }
 
@@ -499,13 +510,6 @@ public abstract partial class CustomFileSystem
                 RandomAccess.Write(copy, bytes.AsSpan(0, count), at);
                 _place += count;
             }
-
-            // (it may be mapped as it was before, whose pages are to stay, and which Windows does not cut then)
-            bytes.AsSpan().Clear();
-            for (long before = RandomAccess.GetLength(copy); at < before; at += bytes.Length)
-            {
-                RandomAccess.Write(copy, bytes.AsSpan(0, (int)Math.Min(bytes.Length, before - at)), at);
-            }
         }
 
         public override (FileLocks OfRanges, FileLocks OfAll) Locks => (node.OfRanges, node.OfAll);
@@ -531,6 +535,7 @@ public abstract partial class CustomFileSystem
             }
 
             _copy?.Dispose();
+            _formerCopies?.ForEach(static copy => copy.Dispose());
             try
             {
                 // (what fails here is told to who closes the file: it may be now that the contents are stored)

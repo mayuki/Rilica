@@ -1532,8 +1532,10 @@ in the usage guide has the API and an example. There are four types, all derived
 - **Streams that cannot seek** are read in order. When a program maps such a file, the host first copies it to an
   unnamed file of the OS, and later reads use this copy.
 - **`MAP_SHARED` and OS child processes** need a file of the OS. For a file that is open only for reading, the host
-  makes a copy, and updates it at the next `mmap` if the length or the time of the file has changed. For writing, a copy
-  would lose the changes, so `MAP_SHARED` fails with `ENODEV`, and the descriptor is closed in the child process.
+  makes a copy, and updates it at the next `mmap` if the length or the time of the file has changed. If the file has
+  become shorter, the host makes a new copy instead, because the pages of the old one can still be mapped. A descriptor
+  that a child process has received keeps the copy from that time. For writing, a copy would lose the changes, so
+  `MAP_SHARED` fails with `ENODEV`, and the descriptor is closed in the child process.
 - **Exceptions that are not related to I/O** (`ArgumentException`, `InvalidOperationException`) are probably bugs in the
   class. The host does not translate them into errors such as `EINVAL`, because the program would then hide the bug. It
   wraps them, which ends the program.

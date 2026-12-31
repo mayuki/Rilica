@@ -125,7 +125,9 @@ public sealed class CustomFileSystemTests(CustomFileSystemTests.CallsProgram cal
                         errno = posix_spawnp(&child, "sh", &actions, NULL, (char *[]){ "sh", "-c", "cat 3<&0 || exit 1", NULL }, environ);
                         result = errno ? -1 : 0;
                         close(ends[1]);
-                        while (!result && (n = read(ends[0], text + strlen(text), 100)) > 0);
+
+                        /* (a byte of 0 is shown as a point, which else would be the end of the text) */
+                        for (char *at = text; !result && (n = read(ends[0], at, 100)) > 0;) for (; n; n--, at++) if (!*at) *at = '.';
                         if (!result) CHECK(waitpid(child, &n, 0) == child && (result = n) >= 0);
                         close(ends[0]);
                     }
@@ -462,9 +464,7 @@ public sealed class CustomFileSystemTests(CustomFileSystemTests.CallsProgram cal
             "cut b 4: 0",
             "end b: 4",
             "write b more: 4",
-            "pread a 2 6: re",
-            "go /: 0",
-            "cat a: ab");
+            "pread a 2 6: re");
     }
 
     [Fact]
@@ -818,5 +818,21 @@ public sealed class CustomFileSystemTests(CustomFileSystemTests.CallsProgram cal
             "open b /data/file w: 0",
             "cat b: 256");
         Assert.Contains(logged, static text => text.Contains(nameof(CustomFileSystem)));
+    }
+
+    [Fact]
+    public async Task AProgramOfTheSystemReadsAFileAsItHasBecome()
+    {
+        Assert.SkipWhen(OperatingSystem.IsWindows(), "There is no cat.");
+        var files = new StoredFileSystem();
+        files.WriteAllBytes("/file", "0123456789"u8);
+        await AssertAnswersAsync(files,
+            "open a file r: 0",
+            "open b file w: 0",
+            "look a: 0123456789",
+            "write b abc: 3",
+            "cut b 5: 0",
+            "go /: 0",
+            "cat a: abc34");
     }
 }
