@@ -492,8 +492,8 @@ dotnet Tools.App.dll arg1 arg2
 - **Native AOT and trimming:** an application that uses the class can be published in this way; the compressed copies
   are left out.
 - **To publish the program itself**, see [Publishing with the .NET SDK](#publishing-with-the-net-sdk). Native AOT,
-  trimming, and ReadyToRun need the two DLLs that `--hosted` writes, and any assemblies of `--import`, beside the
-  assembly.
+  trimming, and ReadyToRun need more files beside the assembly: the two DLLs, which `--hosted` writes there, and the
+  assemblies of `--import`, which you must copy there. Compile the program with `--reference` for each of the latter.
 - `--main` cannot be combined with `--hosted`.
 
 ### Generated class API
