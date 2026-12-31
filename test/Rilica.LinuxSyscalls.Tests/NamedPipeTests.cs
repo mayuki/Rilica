@@ -117,11 +117,19 @@ public sealed partial class NamedPipeTests : IDisposable
         #include <pthread.h>
         #include <signal.h>
         #include <stdio.h>
+        #include <sys/stat.h>
         #include <unistd.h>
 
         static volatile int begun, ended;
 
         static void handler(int signal) { }
+
+        // (a process that another test starts has the closed ends of the old pipe open for a moment)
+        static void make_another_pipe(void)
+        {
+            unlink("/pipe");
+            mkfifo("/pipe", 0600);
+        }
 
         static void *reads(void *unused)
         {
@@ -149,6 +157,7 @@ public sealed partial class NamedPipeTests : IDisposable
             // The two ends are opened by two threads, one of which waits for the other
             int right = 0;
             for (int i = 0; i < 100; i++) {
+                make_another_pipe();
                 pthread_create(&thread, 0, reads, 0);
                 if (i % 2) usleep(500);
                 int fd = open("/pipe", O_WRONLY);
@@ -161,6 +170,7 @@ public sealed partial class NamedPipeTests : IDisposable
 
             // What waits keeps no other from its files, and a signal for it ends the wait
             sigaction(SIGUSR1, &(struct sigaction) { .sa_handler = handler }, 0);
+            make_another_pipe();
             pthread_create(&thread, 0, waits, 0);
             while (!begun) { }
             usleep(20000);
@@ -245,7 +255,11 @@ public sealed partial class NamedPipeTests : IDisposable
 
         // (macOS needs many: it lost somebody in rounds 701 and 1,483)
         int count = OperatingSystem.IsMacOS() ? 3000 : 300;
-        string pipe = MakePipe();
+
+        // Each round has a pipe of its own: a process that another test starts has a copy of every descriptor for a moment. In the pipe of the round
+        // before, it would be taken for somebody at the other end
+        string[] pipes = [.. Enumerable.Range(0, count).Select(i => Path.Combine(_directory, $"pipe{i}"))];
+        Assert.All(pipes, pipe => Assert.Equal(0, HostKernel.MakeNamedPipe(pipe, 0b110_000_000)));
         nint thread = 0;
         int opened = 0, right = 0;
         bool isOver = false, isReleased = false;
@@ -304,7 +318,7 @@ public sealed partial class NamedPipeTests : IDisposable
             for (int i = 0; i < count; i++)
             {
                 rounds.SignalAndWait(CancellationToken.None);
-                long result = HostKernel.Open(pipe, FileMode.Open, end, append: false, nonBlocking: false, followsLink: true, 0, out var file);
+                long result = HostKernel.Open(pipes[i], FileMode.Open, end, append: false, nonBlocking: false, followsLink: true, 0, out var file);
                 using (file)
                 {
                     if (end == FileAccess.Write)
