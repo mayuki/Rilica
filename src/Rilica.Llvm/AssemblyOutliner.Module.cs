@@ -22,6 +22,13 @@ internal sealed unsafe partial class AssemblyOutliner
         var function = _module.AddFunction(piece.Name, type);
         function.Visibility = LLVMVisibility.LLVMHiddenVisibility;
         using var builder = context.CreateBuilder();
+
+        // What says that memory changes says it of the place, and not of what is in the function: .NET's JIT has that in place of the call, and may see that
+        // it stores nothing. So the word stays there, with nothing else.
+        var nothing = LLVMTypeRef.CreateFunction(context.VoidType, []);
+        var barrier = CalledValue(piece.Site).InlineAsmConstraintString.Split(',').Contains("~{memory}")
+            ? LLVMValueRef.CreateConstInlineAsm(nothing, "", "~{memory}", HasSideEffects: true, IsAlignStack: false)
+            : default;
         foreach (var call in piece.Calls)
         {
             bool[] stays = StayingOperands(call);
@@ -30,6 +37,11 @@ internal sealed unsafe partial class AssemblyOutliner
             // (what is built is from the line that the call is from, too)
             builder.PositionBefore(call);
             var result = builder.BuildCall2(type, function, arguments);
+            if (barrier.Handle != 0)
+            {
+                builder.BuildCall2(nothing, barrier, []);
+            }
+
             bool isVoid = call.TypeOf.Kind == LLVMTypeKind.LLVMVoidTypeKind;
             if (call.InstructionOpcode == LLVMOpcode.LLVMCallBr)
             {

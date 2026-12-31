@@ -69,6 +69,10 @@ public sealed class MachineCodeObject
     /// <summary>Whether there is assembly in it that is in a function of C.</summary>
     internal bool HasInlineAssembly => _texts.Count > 0;
 
+    /// <summary>Whether a piece of inline assembly begins at a place.</summary>
+    internal bool IsInlineAssembly(CodePlace place) => _texts.Count > 0 && Code.Object.Symbols.Any(symbol =>
+        ReferenceEquals(symbol.Section, place.Section) && (long)symbol.Value == place.Offset && _texts.ContainsKey(symbol.Name));
+
     private SeparateFunctions? _separateFunctions;
 
     private MachineCodeObject(string name, MachineCode code)

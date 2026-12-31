@@ -195,6 +195,34 @@ public class StoredFlagTests
         Assert.Equal(1, MethodCode.Of(program, "chosen").CountOf(OpCodes.Volatile, OpCodes.Stind_R8));
     }
 
+    /// <summary>Of a function that gives two values in registers (<c>ResultsInRegisters</c>), which the JIT inlines, either may be a comparison.</summary>
+    [Fact]
+    public void ComparisonsThatOneFunctionGivesAreStoredBesideEachOther()
+    {
+        using var program = Build(
+            """
+            struct both { long first, second; };
+            __attribute__((noinline)) static struct both compared(long a, long b, long c, long d) { return (struct both){ a == b && c < d, a % 2 }; }
+            __attribute__((noinline)) static struct both computed(long a, long b, long c, long d) { return (struct both){ a + b, c * d }; }
+            __attribute__((noinline)) void compares(long *p, long a, long b, long c, long d) { struct both r = compared(a, b, c, d); p[0] = r.first; p[1] = r.second; }
+            __attribute__((noinline)) void computes(long *p, long a, long b, long c, long d) { struct both r = computed(a, b, c, d); p[0] = r.first; p[1] = r.second; }
+            int check(long a, long b, long c, long d)
+            {
+                volatile long first = a == b && c < d, second = a % 2;
+                long p[2];
+                compares(p, a, b, c, d);
+                if (p[0] != first || p[1] != second) return 1;
+                computes(p, a, b, c, d);
+                return p[0] != a + b || p[1] != c * d ? 2 : 0;
+            }
+            """);
+        Assert.Equal(typeof(UInt128), program.Type("F0").GetMethod("compared")!.ReturnType);
+
+        // (in the function that gives them: its callers have a local then)
+        Assert.Equal((2, 0), (TakenTwice(program, "compared"), TakenTwice(program, "computed")));
+        Check(program);
+    }
+
     /// <summary>A pointer that holds one of two functions is a comparison with one of them, and two calls that the JIT inlines.</summary>
     [Fact]
     public void WhatEitherOfTwoFunctionsGivesIsTakenForAComparison()
