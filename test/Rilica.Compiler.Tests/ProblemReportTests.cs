@@ -1,3 +1,4 @@
+using Rilica.Llvm;
 using Rilica.TestSupport;
 
 namespace Rilica.Compiler.Tests;
@@ -61,6 +62,24 @@ public class ProblemReportTests
         Assert.Contains(error.Problems, p => p.Function == "moves" && p.Message.Contains("bfloat"));
         Assert.Contains(error.Problems, p => p.Function == "asks" && p.Message.Contains("bfloat"));
         Assert.DoesNotContain(error.Problems, p => p.Function == "fine");
+    }
+
+    [Fact]
+    public void ReportsAVectorOfSuchATypeWhoseKindsAreAskedFor()
+    {
+        var module = ModuleLoader.Load(
+            """
+            target datalayout = "e-m:e-i8:8:32-i16:16:32-i64:64-i128:128-n32:64-S128"
+            target triple = "aarch64-unknown-linux-musl"
+            define <4 x i1> @kinds(<4 x bfloat> %v) {
+              %is = call <4 x i1> @llvm.is.fpclass.v4bf16(<4 x bfloat> %v, i32 3)
+              ret <4 x i1> %is
+            }
+            declare <4 x i1> @llvm.is.fpclass.v4bf16(<4 x bfloat>, i32 immarg)
+            """u8.ToArray(),
+            "kinds.ll");
+        var error = Assert.Throws<CompileException>(() => CompiledProgram.Build([module]));
+        Assert.Contains(error.Problems, p => p.Function == "kinds" && p.Message.Contains("bfloat"));
     }
 
     [Fact]
