@@ -49,9 +49,10 @@ public sealed partial record TypeDescription
             {
                 var parameter = function.Parameters[i];
                 string whereItIs = $"{where}: parameter {i + 1} '{parameter.Name}'";
-                if (parameter.Name.Length == 0 || !names.Add(parameter.Name))
+                CheckName(parameter.Name, whereItIs);
+                if (!names.Add(parameter.Name))
                 {
-                    throw Wrong(whereItIs, parameter.Name.Length == 0 ? "it has to have a name" : "another parameter has this name");
+                    throw Wrong(whereItIs, "another parameter has this name");
                 }
 
                 CheckValue(parameter.Type, whereItIs);
@@ -65,6 +66,20 @@ public sealed partial record TypeDescription
             {
                 CheckValueOrArray(type, $"variables: {name}");
             }
+        }
+
+        foreach (string name in Constants.Keys)
+        {
+            CheckName(name, $"constants: '{name}'");
+        }
+    }
+
+    /// <summary>Looks at a name that the assembly gets as it is: a zero would end it there, so that two names could be one.</summary>
+    private void CheckName(string name, string where)
+    {
+        if (!CType.IsName(name))
+        {
+            throw Wrong(where, name.Length == 0 ? "it has to have a name" : "this is no name of C");
         }
     }
 
@@ -80,9 +95,10 @@ public sealed partial record TypeDescription
         foreach (var field in record.Fields)
         {
             string whereItIs = $"{where}: field '{field.Name}'";
-            if (field.Name.Length == 0 || !names.Add(field.Name))
+            CheckName(field.Name, whereItIs);
+            if (!names.Add(field.Name))
             {
-                throw Wrong(whereItIs, field.Name.Length == 0 ? "it has to have a name" : "another field has this name");
+                throw Wrong(whereItIs, "another field has this name");
             }
 
             CheckValueOrArray(field.Type, whereItIs);
@@ -113,6 +129,7 @@ public sealed partial record TypeDescription
 
         foreach (var (name, value) in enumeration.Members)
         {
+            CheckName(name, $"{where}: '{name}'");
             if (value < least || value > most)
             {
                 throw Wrong($"{where}: {name}", $"{value} is no value of {new CType.Basic(enumeration.Type)}");
