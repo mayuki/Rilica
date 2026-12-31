@@ -92,10 +92,11 @@ internal sealed class LinkRequest
     {
         var timer = System.Diagnostics.Stopwatch.StartNew();
         var assembly = new AssemblyOptions(Compiler.Compiler.IsCompiled, HasModuleLevel: MachineCode == MachineCodeMode.Lift);
+        bool withRecords = Types is not null;
         var sources = UseArchiveIndexes && MachineCode == MachineCodeMode.Lift && LinkedPasses is null
-            ? Inputs.Select(source => ArchiveIndex.TryAttach(source, assembly, logger)).ToList()
+            ? Inputs.Select(source => ArchiveIndex.TryAttach(source, assembly, withRecords, logger)).ToList()
             : Inputs;
-        var inputs = InputFiles.Load(sources, LinkedPasses, MachineCode, assembly);
+        var inputs = InputFiles.Load(sources, LinkedPasses, MachineCode, assembly, withRecords);
         if (LinkedPasses is not null)
         {
             logger.LogInformation("Read the modules, those that are certainly of the program as one that LLVM linked and ran '{Passes}' over, in {Elapsed} ms", LinkedPasses, timer.ElapsedMilliseconds);

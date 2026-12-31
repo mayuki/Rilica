@@ -27,7 +27,7 @@ internal sealed record LibraryTypes
 
     /// <summary>How a command is told what a message advises.</summary>
     /// <param name="Flags">What gives an option to the clang that reads the headers.</param>
-    /// <param name="Untyped">What leaves a function without types of C.</param>
+    /// <param name="Untyped">What leaves a function without types of C, and a structure without fields.</param>
     /// <param name="Namespace">What gives the types a namespace.</param>
     public sealed record WaysToSay(string Flags, string Untyped, string Namespace);
 
@@ -38,7 +38,7 @@ internal sealed record LibraryTypes
     public string? AdviceFor(TypesError error)
     {
         string? flags = Headers.Count > 0 ? $"{Ways.Flags} gives clang an option to read the headers with" : null;
-        string? untyped = error == TypesError.Disagreement ? $"{Ways.Untyped} leaves a function or a variable the types that it has in the program" : null;
+        string? untyped = error == TypesError.Disagreement ? $"{Ways.Untyped} leaves out the types of a function or a variable, or the fields of a structure" : null;
         return flags is null ? untyped : untyped is null ? flags : $"{flags}, and {untyped}";
     }
 

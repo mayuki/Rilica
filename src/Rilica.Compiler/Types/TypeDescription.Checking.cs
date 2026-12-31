@@ -35,6 +35,11 @@ public sealed partial record TypeDescription
             }
         }
 
+        if (Functions.Keys.FirstOrDefault(Skipped.ContainsKey) is { } twice)
+        {
+            throw Wrong($"functions: {twice}", "it is in 'skipped' too");
+        }
+
         CheckThatNoneContainsItself();
         foreach (var (name, function) in Functions)
         {
@@ -100,6 +105,11 @@ public sealed partial record TypeDescription
             if (!names.Add(field.Name))
             {
                 throw Wrong(whereItIs, "another field has this name");
+            }
+
+            if (record.Omitted.ContainsKey(field.Name))
+            {
+                throw Wrong(whereItIs, "it is in 'omitted' too");
             }
 
             CheckValueOrArray(field.Type, whereItIs);

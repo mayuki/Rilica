@@ -268,8 +268,9 @@ public sealed class CompilerOptions
     public TypeDescription? Types { get; set; }
 
     /// <summary>
-    /// The exported functions and variables whose methods have no types of <see cref="Types"/>, whatever that says of them. A name that it
-    /// does not have is an error.
+    /// The exported functions and variables whose methods have no types of <see cref="Types"/>, whatever that says of them, and the
+    /// structures and unions that have no fields. None of them is compared with the program. A name that <see cref="Types"/> does not
+    /// have is an error.
     /// </summary>
     public HashSet<string> Untyped { get; } = new(StringComparer.Ordinal);
 

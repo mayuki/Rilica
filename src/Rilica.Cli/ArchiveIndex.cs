@@ -75,7 +75,7 @@ internal sealed record ArchiveIndex(string TargetTriple, List<Candidate> Members
         }
     }
 
-    public static InputSource TryAttach(InputSource source, AssemblyOptions assembly, ILogger logger)
+    public static InputSource TryAttach(InputSource source, AssemblyOptions assembly, bool withRecords, ILogger logger)
     {
         string path = source.Path + Suffix;
         if (source.WholeArchive || source.ArchiveData.IsEmpty || !File.Exists(path) || !CanIndex(source))
@@ -131,7 +131,7 @@ internal sealed record ArchiveIndex(string TargetTriple, List<Candidate> Members
                 }
 
                 candidates.Add(new Candidate(model == -1 ? null : (AddressModel)model, names,
-                    () => InputFiles.ReadIR(member, assembly)));
+                    () => InputFiles.ReadIR(member, assembly, withRecords)));
             }
 
             if (stream.Position != stream.Length)
