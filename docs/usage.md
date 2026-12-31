@@ -203,6 +203,7 @@ rilica library build/libarchive/libarchive.a "$P/lib/libz.a" --export-pattern 'a
 ```
 
 - **Autoconf** needs the directory in two variables: `CPPFLAGS="-I$P/include" LDFLAGS="-L$P/lib"`.
+- **Projects that use `pkg-config`**, such as those with Meson, need `PKG_CONFIG_PATH="$P/lib/pkgconfig"`.
 - **`rilica library`** links several archives into one DLL ([Calling libraries from C#](#calling-libraries-from-c)).
   libarchive needs `setlocale` for [file names that are not ASCII](#text-that-is-not-ascii).
 
@@ -218,8 +219,8 @@ rilica library build/libarchive/libarchive.a "$P/lib/libz.a" --export-pattern 'a
 
 - **Servers that `fork`:** `fork` is not supported and returns an error (`ENOSYS`). Run a server in the foreground and
   in one process. For nginx, that is `-g 'daemon off; master_process off;'`.
-- **Other calls of `fork` and `vfork`** fail too, such as those of `find -exec` in BusyBox. The linker warns about each
-  one, but some builds hide its output: BusyBox's writes it to `busybox_unstripped.out`.
+- **Other calls to `fork` and `vfork`** fail too, such as those of `find -exec` in BusyBox. The linker warns about each
+  one, but some builds hide its output: BusyBox's build writes it to `busybox_unstripped.out`.
 - **Programs that choose their command by the name of a link**, like BusyBox, need the command as an argument
   (`./busybox ls`), because `argv[0]` is the path of the `.dll`.
 

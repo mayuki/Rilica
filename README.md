@@ -398,10 +398,11 @@ dotnet test
   (`eng/wasi/fetch-sysroot.sh`), for C++ tests `eng/libcxx/build.sh`, and for Rust tests rustc 1.98 with `rust-src`
   ([docs/Guidelines.md](docs/Guidelines.md#building-and-testing)); skipped automatically when absent.
 
-Publish `rilica` itself with Native AOT:
+Publish `rilica` itself with Native AOT, and put it in `PATH`:
 
 ```sh
 dotnet publish src/Rilica.Cli -c Release -r linux-x64 -p:PublishAot=true
+export PATH="$PWD/src/Rilica.Cli/bin/Release/net10.0/linux-x64/publish:$PATH"
 ```
 
 Package it as a [.NET tool](docs/usage.md#installing-rilica-as-a-net-tool) for x64 Linux, with the musl sysroot inside:
