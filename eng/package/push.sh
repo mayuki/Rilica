@@ -4,7 +4,8 @@
 #
 #   eng/package/push.sh TAG        v0.1.0-preview.1
 #
-# TAG is the tag that the packages were made for (pack.sh --tag). Packages of another version are not published.
+# TAG is the tag that the packages were made for (pack.sh --tag). Packages of another version are not published, nor those of
+# a commit that the tag does not name any more at the origin of this repository, or that is not in main there.
 # NUGET_API_KEY is the key. NUGET_SOURCE names another feed than nuget.org, to try this script.
 #
 # The packages of the systems go first, and Rilica, which names them, once they can be downloaded: nuget.org examines a
@@ -40,6 +41,12 @@ version="${version#Rilica.}"
 [ "$tag" = "v$version" ] || fail "the packages are of the version $version, and the tag is $tag"
 commit="$(unzip -p "$tool" Rilica.nuspec | commit_of)"
 [ -n "$commit" ] || fail "$tool does not say which commit it was made of"
+
+# (A tag can be moved while a run waits for an approval. Of one with a message the last line has the commit)
+tagged="$(git -C "$root" ls-remote origin "refs/tags/$tag" "refs/tags/$tag^{}" | tail -1 | cut -f1)"
+[ "$tagged" = "$commit" ] || fail "the packages are of the commit $commit, and the tag $tag names ${tagged:-(none)}"
+git -C "$root" fetch --quiet --filter=tree:0 origin main
+git -C "$root" merge-base --is-ancestor "$commit" FETCH_HEAD || fail "the commit $commit is not in main"
 
 # Those of the systems are the ones that it names
 parts="$(unzip -p "$tool" '*/DotnetToolSettings.xml' | sed -n 's/.*<RuntimeIdentifierPackage [^>]*Id="\([^"]*\)".*/\1/p')"

@@ -166,7 +166,8 @@ change that could affect a C library.
 - **Requiring clang and musl:** with `RILICA_TESTS_REQUIRE_TOOLCHAIN=1`, tests fail instead of skipping when clang or the
   musl sysroot is missing.
 - **libc++** is built from the version of the clang in use (18 to 22). The script downloads all of LLVM's sources for
-  that version once (130 to 170 MB, of which 60 MB are kept); the build itself takes 10 seconds.
+  that version once (130 to 170 MB, of which 60 MB are kept); the build itself takes 10 seconds. `eng/package/pack.sh`
+  builds one of its own, version 20.
 - **Rust:** the first test run compiles the standard library to `artifacts/rust-tests` (30 seconds). Nothing is
   downloaded.
 - **Publishing tests** (`ExecutableTests.Publish.cs`): the .NET SDK downloads what it needs for single-file and Native
@@ -191,8 +192,8 @@ change that could affect a C library.
 and Release on .NET 10. `.github/workflows/linux-toolchain.yml` runs the tests of `src/Rilica.Cli/Toolchain`
 (`test/Rilica.Cli.Tests/Toolchain`) on Linux, and those that read C headers with each version of clang from 18 to 22;
 the other tests do not run on Linux there. It also calls `package.yml`, which makes the NuGet packages of the tool,
-installs them, compiles a library and a program with the installed tool, and keeps the packages as an artifact of the
-run.
+installs them, compiles a library and programs with the installed tool, and keeps the packages as an artifact of the
+run. The Linux package is also tried with each version of clang.
 
 - **When:** for every pull request and for `main` after a merge, unless only documentation changed.
 - **What:** the pull request merged into `main`, not its newest commit alone. A pull request that conflicts with `main`
@@ -239,7 +240,8 @@ publish, and GitHub creates an environment without rules when a run names one th
 1. Set `VersionPrefix` in `Directory.Build.props` to the version, merge that to `main`, and wait for the tests of
    `main`. The workflow does not look at them.
 2. Tag that commit of `main` and push the tag: `v0.1.0` for a release, or `v0.1.0-preview.1` for a prerelease. A
-   tag with another number than `VersionPrefix` fails.
+   tag with another number than `VersionPrefix`, or of a commit that is not in `main`, fails. If you move a tag before
+   you approve its run, approve the new run: the old one fails.
 3. Approve the job "nuget.org". The packages it will publish are an artifact of the run.
 
 - **A published version is final.** nuget.org can hide it, but not delete or replace it.

@@ -1,7 +1,7 @@
 #!/bin/sh
 # Makes the NuGet packages of the tool, in artifacts/packages: Rilica, which is what one installs, and the one that it names
 # for this system (Rilica.linux-x64 or, in Git Bash, Rilica.win-x64). That has the CLI compiled by Native AOT, libLLVM,
-# Rilica's assemblies that go into what the CLI writes, and musl's sysroot. Nothing is published.
+# Rilica's assemblies that go into what the CLI writes, and the sysroot: musl and libc++. Nothing is published.
 #
 #   eng/package/pack.sh [--tag TAG] [--sysroot DIRECTORY] [option of dotnet pack...]        --version-suffix ci.7
 #
@@ -9,8 +9,8 @@
 # Directory.Build.props, so that a tag on another commit than the intended one is not published.
 #
 # --sysroot names the sysroot to pack, as this script leaves one in artifacts/package/sysroot/aarch64: it is the same for all
-# systems, and need not be built on each. Otherwise RILICA_CLANG names the clang that compiles musl, which must not be newer
-# than Rilica's libLLVM.
+# systems, and need not be built on each. Otherwise RILICA_CLANG names the clang that compiles it, which must not be newer than
+# Rilica's libLLVM, and RILICA_LLVM_SOURCE the sources of LLVM 20, which are fetched if it is not set.
 #
 # Native AOT writes a program that runs on Linux as old as the one it was made on, or newer. libLLVM needs glibc 2.38,
 # so a system with a glibc no later than about that is the one to run this on (Ubuntu 24.04).
@@ -54,12 +54,15 @@ cd "$root"
 
 system="$(dotnet msbuild "$project" -getProperty:NETCoreSdkRuntimeIdentifier | tr -d '\r')"
 if [ -z "$sysroot" ]; then
-    # The sysroot has an index of libc.a in it, which the CLI writes. It is not the one of the tests, which may have the
-    # library of C++ too
+    # The sysroot has an index of libc.a in it, which the CLI writes. It is not the one of the tests, whose libc++ is of the
+    # version of the clang that is there. This one is for all of clang 18 to 22, which take the headers of libc++ 20
     dotnet build "$project" -c Release
     rilica="$(ls -d "$root"/src/Rilica.Cli/bin/Release/net*/"$system")/rilica"
     [ "$system" != win-x64 ] || rilica="$rilica.exe"
-    RILICA_MUSL_OUTPUT="$root/artifacts/package/sysroot" RILICA="$rilica" eng/musl/build.sh --index
+    RILICA_MUSL_OUTPUT="$root/artifacts/package/sysroot"
+    export RILICA_MUSL_OUTPUT
+    RILICA="$rilica" eng/musl/build.sh --index
+    RILICA_LIBCXX_VERSION=20 eng/libcxx/build.sh
     sysroot="$root/artifacts/package/sysroot/aarch64"
 fi
 

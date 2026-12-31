@@ -116,7 +116,8 @@ jobs:
           dotnet-version: 10.0.x
 
       # (the system has the first of them, and LLVM's own archive the others)
-      - name: Install clang
+      - &install-clang
+        name: Install clang
         run: |
           key=/etc/apt/keyrings/llvm.asc
           sudo curl --fail --silent --show-error --location --retry 3 --output "$key" https://apt.llvm.org/llvm-snapshot.gpg.key
@@ -164,9 +165,39 @@ jobs:
           path: results
           retention-days: 14
 
-  # The tool as one installs it from NuGet
+  # The tool as one installs it from NuGet. (It is made and tried with clang 18)
   package:
     name: Package
     needs: changes
     if: ${{ needs.changes.outputs.tests == 'true' }}
     uses: ./.github/workflows/package.yml
+
+  # Its libc++ is of one version for all of clang, and LLVM promises that for three of them alone
+  package-clangs:
+    name: Package with each clang
+    needs: package
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      VERSIONS: '18 19 20 21 22'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: 10.0.x
+
+      - *install-clang
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: packages-linux-x64
+          path: artifacts/packages
+
+      - name: Install and use it
+        run: |
+          for version in $VERSIONS; do
+            RILICA_CLANG="clang-$version" eng/package/check.sh | tail -1 | tee -a "$GITHUB_STEP_SUMMARY"
+          done

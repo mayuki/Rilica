@@ -20,7 +20,7 @@ compiles runs on Linux, Windows, and macOS with .NET 10 or later.
 [compile with clang](https://github.com/mayuki/Rilica/blob/main/docs/usage.md#compiling-to-bitcode), and link with
 `rilica compile` or `rilica library`.
 
-The C library (musl) comes with the tool. C++ and Rust programs need files from the
+The C library (musl) and the C++ standard library (LLVM's libc++) come with the tool. Rust programs need files from the
 [repository](https://github.com/mayuki/Rilica) as well.
 
 ```sh
@@ -29,7 +29,7 @@ dotnet tool install --global Rilica --prerelease
 
 ## Compile a C program
 
-`rilica cc` takes the options of clang:
+`rilica cc` takes the options of clang, and `rilica c++` does the same for C++:
 
 ```sh
 rilica cc -O2 hello.c -o hello
@@ -75,5 +75,5 @@ The project needs a reference to `Zlib.dll` and `AllowUnsafeBlocks`
 - [Source code and issues](https://github.com/mayuki/Rilica)
 
 Rilica is licensed under the MIT License. The packages of the systems (`Rilica.linux-x64`, `Rilica.win-x64`) also
-contain LLVM, LLVMSharp, parts of .NET, and musl, with their licenses:
+contain LLVM, LLVMSharp, parts of .NET, musl, and libc++, with their licenses:
 [THIRD-PARTY-NOTICES.md](https://github.com/mayuki/Rilica/blob/main/THIRD-PARTY-NOTICES.md).
