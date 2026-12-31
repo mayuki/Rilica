@@ -49,18 +49,19 @@ A 16- or 32-bit integer widened to a larger type is byte-swapped at full width a
 it, as LZO does to copy 8 bytes at a time. This is undefined in C, and the IR claims that the address is aligned, but
 native code works because it uses an ordinary `ldr` or `str`. For a `volatile.` access to an integer or pointer, the
 .NET JIT emits `ldapr` or `stlr` on Arm64, which fault on unaligned addresses (`DataMisalignedException`). Volatile
-accesses therefore have the prefix `unaligned. 1`, with which the JIT emits `ldr` or `str` and a barrier (`dmb`). On
-x64, the prefix changes nothing. Floating-point accesses need it too: without it, optimized code has `ldr` and `str`,
-but tier-0 code has `ldapr` or `stlr`.
+accesses of more than one byte therefore have the prefix `unaligned. 1`, with which the JIT emits `ldr` or `str` and a
+barrier (`dmb`). On x64, the prefix changes nothing. Floating-point accesses need it too: without it, optimized code has
+`ldr` and `str`, but tier-0 code has `ldapr` or `stlr`.
 
-On an Apple M4, the two instructions take no longer than the one: with the prefix on every volatile access, Lua ran in
-1.00 of its previous time, and Mbed TLS in 1.01. Other Arm64 processors have not been measured. Checking the address at
-run time and choosing between the two was slower: LZO decompresses in 0.84 of that time. Integers and pointers keep
-`ldapr` and `stlr` in atomic accesses, which must be aligned, and in programs for Rulidot's host, where all volatile
-accesses are.
+On an Apple M4, the second instruction makes no measurable difference: with the prefix on every volatile access, Lua
+took 1.003 of its previous time and Mbed TLS 1.005, and the position of the code in memory changes as much. Other Arm64
+processors have not been measured. Checking the address at run time and choosing between the two was slower: LZO
+decompresses in 0.84 of that time. Integers and pointers keep `ldapr` and `stlr` in atomic accesses, which must be
+aligned, and in programs for Rulidot's host, where all volatile accesses are.
 
-The JIT drops a volatile load whose value is not used if the method has just accessed memory through the same pointer
-(`*p = 5; *p;`). This matters only for memory that does something when it is read, such as the registers of a device.
+**Volatile loads whose value is not used.** The JIT drops such a load if the method has already accessed memory through
+the same pointer, also at a nearby offset (`device->control = 1; device->status;`). This matters only for memory that
+does something when it is read, such as the registers of a device.
 
 **Stores of values computed from the flags.** .NET 10's JIT for Arm64 pairs two stores to adjacent addresses into one
 `stp` by moving the computation of the second value ahead of the first store. If that computation reads the processor's
