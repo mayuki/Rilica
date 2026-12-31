@@ -2,7 +2,7 @@ using System.Runtime.InteropServices;
 
 namespace Rilica.LinuxSyscalls;
 
-/// <summary>What the process is to the system: its user, and the window that it is in.</summary>
+/// <summary>What the process is to the system: its user.</summary>
 internal static unsafe partial class HostKernel
 {
     /// <summary>Whether the system has numbers for users, and tells whose a file is.</summary>
@@ -18,25 +18,6 @@ internal static unsafe partial class HostKernel
         fixed (uint* start = groups)
         {
             return Answer(getgroups(groups.Length, start));
-        }
-    }
-
-    /// <summary>The size of the console's window, or zeros where the process has none, and on a system whose terminals are not known.</summary>
-    public static (ushort Rows, ushort Columns) GetWindowSize()
-    {
-        if (!OperatingSystem.IsWindows())
-        {
-            return default;
-        }
-
-        try
-        {
-            return ((ushort)Console.WindowHeight, (ushort)Console.WindowWidth);
-        }
-        catch (IOException)
-        {
-            // The process has no console but for this descriptor
-            return default;
         }
     }
 

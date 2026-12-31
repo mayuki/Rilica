@@ -515,14 +515,15 @@ current thread, and `LinuxSyscallHost.Run` returning the exit code.
   `/tmp` (expected by C libraries) maps to the temporary directory (`TMP`, snapshotted on first lookup), and `/dev`
   provides standard device entries; nothing else exists at `/` (`/etc/passwd` is not found). Case sensitivity follows
   the filesystem. None of these virtual paths exist under a custom `RootDirectory`.
-- **`/dev` on Windows** provides `null` (discarding writes), `stdin`, `stdout`, and `stderr` (also as `fd/0`–`fd/2`),
-  and `shm` for named memory ([Memory](#memory)). Opening any of the three duplicates (`dup`) the existing descriptor,
-  as on macOS: `access_log /dev/stdout` writes after existing output, and open flags (`O_TRUNC`, `O_APPEND`,
-  `O_NONBLOCK`) do not alter the existing descriptor. (Linux opens the underlying file anew and overwrites from offset
-  0.) `stat` reports the same metadata as `fstat`, and none of these entries can be created, renamed, or deleted. Other
-  descriptors have no paths, since a descriptor may be someone else's connection and must not be reachable by path.
-  There is no `/dev/tty`, `/dev/urandom` (use `getrandom`), or `/proc` (except `/proc/self/auxv`, see
-  [Process information](#process-information)).
+- **`/dev` on Windows** provides `null` (discarding writes), `tty` ([the console](#the-windows-console), or `ENXIO` if
+  the process has none), `stdin`, `stdout`, and `stderr` (also as `fd/0`–`fd/2`), and `shm` for named memory
+  ([Memory](#memory)). Opening `stdin`, `stdout`, or `stderr` duplicates (`dup`) the existing descriptor, as on macOS:
+  `access_log /dev/stdout` writes after existing output, and open flags (`O_TRUNC`, `O_APPEND`, `O_NONBLOCK`) do not
+  alter the existing descriptor. (Linux opens the underlying file anew and overwrites from offset 0.) `stat` reports the
+  same metadata as `fstat`, and none of these entries can be created, renamed, or deleted. Other descriptors have no
+  paths, since a descriptor may be someone else's connection and must not be reachable by path. There is no
+  `/dev/urandom` (use `getrandom`) or `/proc` (except `/proc/self/auxv`, see [Process
+  information](#process-information)).
 - **Windows-style paths** (`C:\data`, `..\x`) come from users and library callers, but untrusted input can carry the
   same text (a server appending a request path after checking for `..`, or `tar` extracting archive names). To a Linux
   program, `C:` and `..\x` are ordinary names. Windows syntax is therefore parsed only when its origin is known;
@@ -583,9 +584,10 @@ current thread, and `LinuxSyscallHost.Run` returning the exit code.
   reserved names vary by Windows version: Windows 11 allows `con` and `con.txt` as ordinary files, though not `nul`.
   Exact `nul` from a user or C# caller maps to `/dev/null`.
 - **Windows console encoding.** Windows consoles use UTF-16 while byte streams default to a non-UTF-8 code page. The
-  host reads and writes console text directly (`ConsoleStream`) so UTF-8 works regardless of code page and lines end
-  with LF as on a terminal. Changing the console code page would be simpler, but it affects every program in the console
-  window and persists after exit or termination. [WASI](runtime-and-wasi.md#the-host-of-wasi-rilicawasi) does the same.
+  host reads and writes console text directly (`ConsoleStream`, and `ConsoleTerminal` for input) so UTF-8 works
+  regardless of code page and lines end with LF as on a terminal. Changing the console code page would be simpler, but
+  it affects every program in the console window and persists after exit or termination.
+  [WASI](runtime-and-wasi.md#the-host-of-wasi-rilicawasi) does the same.
 - **Windows console ANSI escape sequences** (`ESC [1m` and other Linux terminal sequences) print as raw characters until
   `ENABLE_VIRTUAL_TERMINAL_PROCESSING` is enabled—another shared console setting. A program that
   [starts by itself](compiler-packaging.md#a-program-that-starts-by-itself) enables it lazily (`ConsoleEscapes`) on the
@@ -637,7 +639,7 @@ current thread, and `LinuxSyscallHost.Run` returning the exit code.
   [terminal's settings](#terminals). Writing to a broken pipe returns `EPIPE`, or terminates a program that [starts by
   itself](compiler-packaging.md#a-program-that-starts-by-itself). Standard input is read directly as requested without
   .NET's `Console` buffering full lines and hiding unread bytes from `poll`. `FIONREAD` on stdin returns `ENOTTY` unless
-  it is a terminal on Linux or Arm64 macOS. CPU time (`CLOCK_PROCESS_CPUTIME_ID` backing `clock`, thread CPU time,
+  it is a terminal (on Intel macOS, always). CPU time (`CLOCK_PROCESS_CPUTIME_ID` backing `clock`, thread CPU time,
   `getrusage`, `times`) and `getrusage` memory/resource stats report OS process totals, including .NET and other code in
   the process. Windows reports only peak memory and page faults (using process totals for threads too) and nothing for
   children. On macOS, all thread CPU time is reported as user time. When a `TimeProvider` is set, CPU time comes from it
@@ -645,11 +647,14 @@ current thread, and `LinuxSyscallHost.Run` returning the exit code.
 
 ### Terminals
 
-Editors, pagers, and shells change their terminal settings (`termios`) to receive each key as it is pressed. On Linux and
-Arm64 macOS, the host passes these requests (`ioctl`) to the operating system (`LinuxSyscallHost.Terminals.cs`,
-`HostKernel.Terminals.cs`). On Linux, `less`, nano, vim, and busybox's `vi` show the same screens as their native builds,
-including after a resize and after Ctrl+Z and `fg`. On Windows and Intel macOS, a program can only tell whether a stream
-is a terminal and, on Windows, ask for the window size.
+Editors, pagers, and shells change their terminal settings (`termios`) to receive each key as it is pressed. On Linux
+and Arm64 macOS, the host passes these requests (`ioctl`) to the operating system (`LinuxSyscallHost.Terminals.cs`,
+`HostKernel.Terminals.cs`). On Linux, `less`, nano, vim, and busybox's `vi` show the same screens as their native
+builds, including after a resize and after Ctrl+Z and `fg`. Windows consoles have only a few such settings, so the host
+provides the rest ([The Windows console](#the-windows-console)). On Intel macOS, a program can only tell whether a
+stream is a terminal.
+
+This list describes Linux and macOS:
 
 - **Which descriptors are terminals.** The process's standard streams, `/dev/tty`, and any terminal opened by path. On
   Linux programs can also create pseudo-terminals (`openpty`, `posix_openpt`). On macOS, `openpty`, `unlockpt`, and
@@ -696,6 +701,46 @@ is a terminal and, on Windows, ask for the window size.
 - **Not supported:** simulating typed input (`TIOCSTI`, which many Linux distributions disable), virtual console
   requests (`TIOCLINUX`, `TIOCCONS`), the interface that preceded POSIX (`TCGETA`), and `TIOCGPTPEER`. `TCGETS2` for
   arbitrary speeds works on Linux only. `forkpty` cannot work because it needs [`fork`](#other-programs).
+
+### The Windows console
+
+The host makes a console behave like a Linux terminal (`ConsoleTerminal.cs`). It sets the console's own modes where they
+match a setting: Ctrl+C as a signal (`ISIG`), escape sequences for arrow and function keys, and line feeds that return
+to the first column (`ONLCR`). It does the rest itself, as the Linux kernel does between the keyboard and a program
+(`TerminalInput.cs`): lines, echo, editing keys, and the number of bytes or the time that a read waits for (`VMIN`,
+`VTIME`). `less`, nano, and vim show the same screens as native builds on Linux, including after a resize.
+
+- **Who edits a line.** With default settings, the console reads and edits the line itself (`ReadConsoleW`), because it
+  offers more than Linux does (cursor keys, history). Only Ctrl+C can interrupt such a read, and it does not show
+  whether a line is ready. If the program has a signal handler, uses `O_NONBLOCK`, or has changed how lines work or
+  which keys edit or end them (such as `VERASE` and `VEOF`), the host therefore edits the line, with the keys that the
+  settings name (by default those of Linux: Backspace, Ctrl+U, Ctrl+W, Ctrl+V, Ctrl+R). It also does so for a line that
+  is typed while the program waits in `poll`. By default, both ways end the input at Ctrl+D, as on Linux, and at Ctrl+Z
+  at the start of a line followed by Enter, as usual on Windows. In a line that the console edits, Ctrl+U, Ctrl+W,
+  Ctrl+V, and Ctrl+R do not have these functions; Ctrl+U and Ctrl+W type a character.
+- **When keys take effect.** The console keeps typed keys until the program reads or polls. Only then are they echoed
+  and edited, with the settings of that moment, whereas Linux does this as they are typed. For example, a Backspace that
+  was typed before a program switched to raw mode without `TCSAFLUSH` reaches that program as a character.
+- **Modes are restored at the end.** All programs in a console window share its modes. If another program changes them,
+  `tcgetattr` reports it, and modes that a program leaves changed also affect the shell and later programs. A standalone
+  executable therefore restores them when it ends, at the same times as for [escape
+  sequences](#windows-paths-and-console). After that, changes have no effect.
+- **`TERM`** is `xterm-256color` if it is not set and `stdout` is a console, because Windows never sets it and programs
+  would otherwise assume a terminal without cursor movement. (Hosted programs find only the variables that the
+  application gives them.)
+- **Window size.** Windows reports a resize only to a program that reads its input events. While a standalone executable
+  handles, blocks, or waits for `SIGWINCH`, the host compares the size every 100 ms. `TIOCSWINSZ` fails (`EINVAL`)
+  unless it sets the current size.
+- **No job control.** The program is always in the foreground: `tcgetpgrp` and `tcgetsid` return its own process ID, and
+  so do `getpgid` and `getsid` for itself. Ctrl+Z does not stop the program, and Ctrl+\\ does not send `SIGQUIT`
+  (Ctrl+Break does), so `VSUSP` and `VQUIT` are unset and have no effect.
+- **Limits.** Only Ctrl+C can be the interrupt key: with any other `VINTR`, no key interrupts. Ctrl+V before Ctrl+C does
+  not make it a character. Of the input and output flags, only `ICRNL`, `INLCR`, `IGNCR`, `OPOST`, and `ONLCR` have an
+  effect. `tcflow` succeeds but does not pause output, and no keys are set for that (`VSTOP`, `VSTART`). A line may be
+  longer than the 4,095 bytes that Linux allows. `openpty` is not available.
+- **Hosted programs and libraries** use the application's console if they have one of the process's standard streams
+  (hosted programs have `stdout` and `stderr` by default) or open `/dev/tty`. They change its modes in the same way, but
+  nothing restores these at their end.
 
 ### Threads
 
@@ -961,7 +1006,8 @@ behavior: `kill` and Ctrl+C terminate it without running a handler.
 - **The Windows console** provides four equivalents: Ctrl+C (`SIGINT`), Ctrl+Break (`SIGQUIT`), closing the window
   (`SIGHUP`), and system shutdown (`SIGTERM`). After the last two, Windows terminates the process as soon as the
   notification returns, or after a few seconds. The host therefore does not return from it, leaving the program that
-  time to exit. Windows has no way for another process to send these signals, and does not report console resizes.
+  time to exit. Windows has no way for another process to send these signals. `SIGWINCH` comes from
+  [the host](#the-windows-console), which watches the window size.
 
 Differences from native behavior:
 
@@ -975,8 +1021,8 @@ Differences from native behavior:
   would have merged the two signals into one.
 - **`SIGCHLD` sent by another process** via `kill` is dropped once the program has started any children, because it
   reports nothing about them. `SA_NOCLDWAIT` has no effect; the program must reap its children.
-- **Windows console reads** that began before the program installed any handler (which another thread then did) are
-  not interrupted by Ctrl+C. Characters typed on a line before Ctrl+C remain in it.
+- **Characters typed before Ctrl+C** in a Windows console remain in the input if the program was not reading or polling
+  at that time ([when keys take effect](#the-windows-console)). Linux discards them.
 - **Signals in quick succession may coalesce.** Linux also coalesces `SIGCHLD`, so programs reap in a loop (`waitpid`
   with `WNOHANG`). State changes of a child that has since exited (stopped, continued) may go unreported.
 - **Signals within a millisecond of each other may be reordered**, because .NET reports each on a separate thread. A
@@ -1407,13 +1453,12 @@ Differences from Linux:
   return `ENOPROTOOPT` so programs do not rely on them.
 - **`close` never blocks** waiting for pending sends, even with `SO_LINGER` timeout set: the OS flushes asynchronously.
 - **Windows `stdin` polling** (`WatchedInputStream`): `WSAPoll` cannot watch `stdin` and Windows provides no readiness
-  notification, so the host polls every 10 ms while a program waits. A console reports readable once Enter is pressed
-  (`PeekConsoleInputW`, since console reads deliver full lines); a pipe when bytes are queued, and `POLLHUP` when closed
-  and drained (`PeekNamedPipe`); a file always. While one program thread reads `stdin`, other threads see it as
-  unready so Windows does not stall them behind that read. If other code in the process reads the same pipe without the
-  host knowing, `poll` blocks indefinitely regardless of timeout along with all descriptor waits. A socket used as
-  `stdin` always reports ready (so reads may still block), as can a console read in rare cases (Ctrl+Enter after Enter,
-  or immediately after switching back from character mode to line mode). Zero-byte pipe messages are invisible until a
-  byte arrives.
+  notification, so the host polls every 10 ms while a program waits. A pipe reports readable when bytes are queued, and
+  `POLLHUP` when closed and drained (`PeekNamedPipe`); a file always. While one program thread reads `stdin`, other
+  threads see it as unready so Windows does not stall them behind that read. If other code in the process reads the same
+  pipe without the host knowing, `poll` blocks indefinitely regardless of timeout along with all descriptor waits. A
+  socket used as `stdin` always reports ready (so reads may still block). Zero-byte pipe messages are invisible until a
+  byte arrives. [Consoles](#the-windows-console) are polled at the same interval. They are readable once a line is
+  complete or, without `ICANON`, once `VMIN` bytes were typed (one byte if `VMIN` is 0 or `VTIME` is set).
 - **Windows before version 2004** (including Windows Server 2019) fails to report refused connections to `WSAPoll`, so
   waiting connects time out instead.

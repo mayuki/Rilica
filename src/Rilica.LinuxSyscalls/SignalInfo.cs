@@ -132,7 +132,7 @@ internal readonly record struct SignalAction(long Handler, long Flags, long Rest
         not Default => SignalEffect.Handler,
         _ => signal switch
         {
-            SignalSet.Child or SignalSet.Continue or 23 or 28 => SignalEffect.None, // and SIGURG, SIGWINCH
+            SignalSet.Child or SignalSet.Continue or SignalSet.WindowChanged or 23 => SignalEffect.None, // and SIGURG
             SignalSet.Stop or 20 or 21 or 22 => SignalEffect.Stop, // and SIGTSTP, SIGTTIN, SIGTTOU
             _ => SignalEffect.End,
         },
@@ -158,7 +158,8 @@ internal sealed class SignalActions
 /// <summary>Sets of signals: a bit for each, from 1 on.</summary>
 internal static class SignalSet
 {
-    public const int Count = 64, HangUp = 1, Kill = 9, Pipe = 13, Alarm = 14, Child = 17, Continue = 18, Stop = 19, ReadsInBackground = 21, WritesInBackground = 22;
+    public const int Count = 64, HangUp = 1, Interrupt = 2, Kill = 9, Pipe = 13, Alarm = 14, Child = 17, Continue = 18, Stop = 19,
+        ReadsInBackground = 21, WritesInBackground = 22, WindowChanged = 28;
 
     /// <summary>The first of the signals of which as many wait as were sent. Of one before it no more than one does.</summary>
     public const int FirstQueued = 32;
