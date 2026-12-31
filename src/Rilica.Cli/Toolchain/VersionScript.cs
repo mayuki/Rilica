@@ -93,9 +93,21 @@ internal sealed class VersionScript
     {
         var tokens = Tokens(path, text);
         int next = 0;
+        int versions = 0;
+        Token? unnamed = null;
         while (next < tokens.Count)
         {
             // (NAME { ... } PARENT;)
+            if (IsSign(tokens[next]))
+            {
+                unnamed ??= tokens[next];
+            }
+
+            if (++versions > 1 && unnamed is { } first)
+            {
+                throw Problem(first, "a version without a name is the only one of its version script");
+            }
+
             if (!IsSign(tokens[next]))
             {
                 next++;
@@ -123,14 +135,20 @@ internal sealed class VersionScript
                     Expect("{");
                     while (!Accept("}"))
                     {
+                        // (the last one there may do without a ;)
                         TakePattern(patterns);
+                        if (!Peek().Is("}"))
+                        {
+                            Expect(";");
+                        }
                     }
 
-                    Accept(";");
+                    Expect(";");
                 }
                 else
                 {
                     TakePattern(patterns);
+                    Expect(";");
                 }
             }
 
@@ -183,12 +201,6 @@ internal sealed class VersionScript
             catch (ToolchainException e)
             {
                 throw Problem(token, e.Message);
-            }
-
-            // (the last one may do without)
-            if (!Peek().Is("}"))
-            {
-                Expect(";");
             }
         }
     }
