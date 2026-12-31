@@ -16,6 +16,12 @@ internal sealed class TypeDef
     /// <summary>The size of an explicit layout in bytes, or -1.</summary>
     public int LayoutSize { get; init; } = -1;
 
+    /// <summary>
+    /// The greatest alignment that a type of <see cref="LayoutSize"/> has, or 0 for the runtime's default. The runtime makes the size a multiple
+    /// of the alignment, so that a type which is only a size has 1.
+    /// </summary>
+    public int LayoutPack { get; init; } = 1;
+
     public List<FieldDef> Fields { get; } = [];
     public List<MethodDef> Methods { get; } = [];
     public List<PropertyDef> Properties { get; } = [];
@@ -268,14 +274,14 @@ internal sealed class AssemblyWriter
         }
     }
 
-    public TypeDef DefineType(string @namespace, string name, TypeAttributes attributes, EntityHandle baseType, int layoutSize = -1)
+    public TypeDef DefineType(string @namespace, string name, TypeAttributes attributes, EntityHandle baseType, int layoutSize = -1, int layoutPack = 1)
     {
         if (_handlesAssigned)
         {
             throw new InvalidOperationException("types are declared before code is generated");
         }
 
-        var type = new TypeDef { Namespace = @namespace, Name = name, Attributes = attributes, BaseType = baseType, LayoutSize = layoutSize };
+        var type = new TypeDef { Namespace = @namespace, Name = name, Attributes = attributes, BaseType = baseType, LayoutSize = layoutSize, LayoutPack = layoutPack };
 
         // Row 1 of the table is <Module>
         type.Handle = MetadataTokens.TypeDefinitionHandle(_types.Count + 2);
@@ -391,7 +397,7 @@ internal sealed class AssemblyWriter
 
             if (type.LayoutSize >= 0)
             {
-                _metadata.AddTypeLayout(handle, 1, (uint)type.LayoutSize);
+                _metadata.AddTypeLayout(handle, (ushort)type.LayoutPack, (uint)type.LayoutSize);
             }
 
             foreach (var field in type.Fields)

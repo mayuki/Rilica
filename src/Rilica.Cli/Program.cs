@@ -5,6 +5,7 @@ using Rilica.Cli;
 using Rilica.Cli.Toolchain;
 using Rilica.Compiler;
 using Rilica.Compiler.Rulidot;
+using Rilica.Compiler.Types;
 using Rilica.Linker;
 
 // The command lines of these are those of other tools, whose options are not this tool's own (`rilica cc --version` is clang's)
@@ -100,6 +101,8 @@ var unsupportedCalls = new Option<string?>("--unsupported-calls") { Description 
 var machineCode = new Option<string?>("--machine-code") { Description = "What is done with objects of AArch64's machine code, which assembly is made into (clang -c of a .S file), for a program of Linux on AArch64. lift (default): they are linked like any other object, and the functions of them that the program calls are translated, as is the assembly between the functions of a C file; skip: they are left out, and the functions in them are missing to the program. (Assembly in a function is translated in either case.)" };
 var missingMachineCode = new Option<string?>("--machine-code-missing") { Description = "What machine code is that is not translated yet, of objects and of assembly in C. error (default): the program is not compiled, and the error names all of it; trap: the program ends if it comes to it" };
 var machineCpu = new Option<string?>("--machine-cpu") { Description = "With --executable or --main: instructions for ciphers that a program of Linux on AArch64 is to find, or not to find, whatever the processor has that it runs on: +aes (AES and the products of GCM), +sha2 (SHA-1 and SHA-256), +crypto for both, and the same with -, several with commas (--machine-cpu=-aes,+sha2). The default is those that this processor has something like. Of any other program it is the setting Rilica.MachineCpu of the process (runtimeconfig.json)" };
+var types = new Option<string?>("--types") { Description = "A type description, a JSON file with what the library's C headers declare: the exported functions that it has get the types of C, and its structures and enumerations are types of the assembly. A description that does not fit the program is an error. With --address-model host" };
+var untyped = new Option<string[]>("--untyped") { Description = "With --types: an exported function that keeps the types it has without a description" };
 var debug = new Option<string?>("--debug") { Description = "Write which line of the source each method's code is from, so that a stack trace names the C file and line (the program is compiled with clang -g). portable: a Portable PDB beside the assembly; embedded: inside the assembly's file; none (default)" };
 var debugInlined = new Option<string?>("--debug-inlined") { Description = "The line that code of a function the C compiler inlined is said to be from. caller (default): the line of the call, in the function the code is in; callee: the line the code was written at" };
 var verbose = new Option<bool>("--verbose", "-v") { Description = "Say what is done" };
@@ -107,7 +110,7 @@ var verbose = new Option<bool>("--verbose", "-v") { Description = "Say what is d
 var compile = new Command("compile", "Link modules of LLVM IR and compile them to an assembly")
 {
     inputs, output, wholeArchives, script, exports, exportsIfDefined, exportAll, imports, references, staticLink, publicTypes, start, executable, main, hosted, callbackSlots, widestVector, assemblyName, @namespace, stateMode, addressModel, atomics, baseAddress, stackSize,
-    maxMemory, unusedLowMemory, noInlining, wholeFunctions, lto, noArchiveIndex, host, rulidotRuntime, providers, customSections, unsupportedCalls, machineCode, missingMachineCode, machineCpu, debug, debugInlined, verbose,
+    maxMemory, unusedLowMemory, noInlining, wholeFunctions, lto, noArchiveIndex, host, rulidotRuntime, providers, customSections, unsupportedCalls, machineCode, missingMachineCode, machineCpu, types, untyped, debug, debugInlined, verbose,
 };
 compile.SetAction(result =>
 {
@@ -376,8 +379,20 @@ compile.SetAction(result =>
         ? new ImportBinding(value[(comma + 1)..].Trim(), value[..comma].Trim())
         : null;
 
+    options.Untyped.UnionWith(result.GetValue(untyped) ?? []);
+    if (options.Untyped.Count > 0 && result.GetValue(types) is null)
+    {
+        Console.Error.WriteLine("rilica: error: --untyped is for --types: without it, every function keeps the types that it has");
+        return 2;
+    }
+
     try
     {
+        if (result.GetValue(types) is { } typesPath)
+        {
+            options.Types = TypeDescription.Read(File.ReadAllBytes(typesPath), Path.GetFileName(typesPath));
+        }
+
         string[] referencePaths = result.GetValue(references) ?? [];
         foreach (string reference in referencePaths)
         {
