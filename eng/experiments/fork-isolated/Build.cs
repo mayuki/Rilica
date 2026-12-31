@@ -20,7 +20,7 @@ static class Build
         if (int.TryParse(Environment.GetEnvironmentVariable("FORKLAB_STACK_MIB"), out int stack))
             link.DefaultStackSize = checked(stack * 1024 * 1024);
         link.Exports.AddRange(["_start_c", "poc_app", "exit", "poc_set_replay", "poc_thread_start"]);
-        for (int i = 0; i < pass.AutoCount; ++i) link.Exports.Add($"poc_auto_{i}");
+        link.Exports.AddRange(pass.ReplayEntries);
         for (int i = 0; i < workers; ++i) link.Exports.Add($"poc_worker_{i}");
         link.Exports.Add("poc_request");
         var linker = new Linker(link);

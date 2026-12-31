@@ -101,9 +101,10 @@ sealed partial class ForkPass(Module module)
             ?? throw new NotSupportedException("No fork declaration in input");
         if (fork.FunctionType.Return is not IntType { Bits: 64 } || fork.FunctionType.Params.Length != 0)
             throw new NotSupportedException("Expected long poc_clone(void)");
-        if (Environment.GetEnvironmentVariable("FORKLAB_PASS") == "auto")
+        string? mode = Environment.GetEnvironmentVariable("FORKLAB_PASS");
+        if (mode is "auto" or "hybrid")
         {
-            FindRoots(definitions, fork);
+            FindRoots(definitions, fork, mode == "hybrid" ? main : null);
             return 0;
         }
         var targets = new HashSet<Function> { fork };

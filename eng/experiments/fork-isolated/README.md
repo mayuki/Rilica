@@ -2,7 +2,7 @@
 
 This standalone harness compiles small AArch64 Linux programs to CIL and resumes a
 child in a separate `LinearMemory`. The [technical note](../../../docs/design/fork-isolated.md)
-covers the design, Valkey and PostgreSQL results, costs, and limitations. The harness is outside
+covers the design, nginx, Valkey and PostgreSQL results, costs, and limitations. The harness is outside
 `Rilica.slnx`. Building the CLI or an ordinary host-addressed application does not
 enable it.
 
@@ -10,7 +10,7 @@ enable it.
 
 Use Linux x86-64 with 4 KiB pages, the .NET 10 SDK (runtime 10.0.16 or later),
 Clang and LLVM 19, GCC, Python 3, Bash and GNU userland tools. Make sure `clang`, `llvm-ar`,
-`llvm-dis`, `llvm-as` and `llvm-link` are on PATH. Start at the repository root.
+`llvm-dis`, `llvm-as`, `opt` and `llvm-link` are on PATH. Start at the repository root.
 
 ```bash
 dotnet build src/Rilica.Cli -c Release -r linux-x64
@@ -50,9 +50,10 @@ to a callback or event loop. The compiler follows the zero return from `fork`
 through direct calls and prints the selected functions as `auto[N]`. Match
 those numbers to `entry=poc_auto_N` in a run with `FORKLAB_TRACE=1`.
 The default pass above can also resume a child that returns to its callers.
-The two passes are separate experiments.
+Use `FORKLAB_PASS=hybrid` to keep short child exit paths and add replay
+from `main` for remaining fork sites reachable by direct calls.
 
-Both server builds below call the same helper. To use it with another program,
+The PostgreSQL and Valkey builds below call the same helper. To use it with another program,
 put the absolute paths from the final link in a file, one bitcode `.o` or
 `.a` per line, without spaces or linker flags.
 
@@ -89,6 +90,39 @@ The script builds the same portable C sources with `ZSTD_MULTITHREAD` for the
 guest and native Linux. The test compresses and verifies 4 MiB twice, reusing
 a three-worker pool in the parent after a fork between the two operations. The
 child reads the snapshot and exits. Only the parent uses the existing pool.
+
+## Run the nginx experiment
+
+Use GNU make and the [nginx 1.28.0 source archive](https://nginx.org/download/nginx-1.28.0.tar.gz).
+Start with a new absolute build directory without spaces. Run `./build`
+first if you have not already run `./verify.sh`.
+
+```bash
+export NGINX_SOURCE=/absolute/path/to/nginx-1.28.0.tar.gz
+export NGX="$PWD/work/nginx"
+./nginx/prepare
+python3 nginx/run.py single worker multi daemon
+```
+
+The script verifies the archive hash and runs the native 64-bit Linux
+configure probes. It adjusts the generated feature header and make rules
+for Clang targeting AArch64 musl, then links the bitcode with the hybrid
+pass. See `$NGX/build.log` and `$NGX/link.log`. The build excludes PCRE,
+HTTP rewrite, gzip and basic authentication. It disables the optional
+core dump setting because the guest does not implement it.
+
+Use only trusted inputs. The tests start a temporary static HTTP server
+on an ephemeral IPv4 loopback port with access to the host filesystem.
+They use one assembly, temporary configuration and content directories
+and virtual guest signals. Logs remain in `$NGX/<mode>.log`.
+With no arguments the test runs all four modes.
+
+- `single` disables the master. `worker` starts one worker.
+- `multi` starts two workers, terminates one, checks its replacement,
+  updates the configuration and reloads with SIGHUP.
+- `daemon` repeats that sequence with guest daemonization enabled.
+  It waits seven seconds after startup before checking HTTP responses.
+  The .NET runner stays in the foreground until the last guest exits.
 
 ## Run the Valkey experiment
 

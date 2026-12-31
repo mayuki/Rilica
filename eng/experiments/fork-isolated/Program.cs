@@ -84,8 +84,8 @@ public static partial class Bridge
         sp = user.GetType("Guest.State", true)!.GetField("__stack_pointer")!;
         ConfigureThreads(module, sp.DeclaringType!, exports);
         attach = module.GetMethod("Attach")!;
-        roots = exports.GetMethods().Where(m => m.Name.StartsWith("poc_auto_", StringComparison.Ordinal))
-            .OrderBy(m => int.Parse(m.Name["poc_auto_".Length..])).ToArray();
+        roots = exports.GetMethods().Where(m => m.Name == "poc_main_resume" || m.Name.StartsWith("poc_auto_", StringComparison.Ordinal))
+            .OrderBy(m => m.Name == "poc_main_resume" ? -1 : int.Parse(m.Name["poc_auto_".Length..])).ToArray();
         replay = exports.GetMethod("poc_set_replay");
         entry = exports.GetMethod("poc_app")!;
         exit = exports.GetMethod("exit")!;
@@ -118,13 +118,22 @@ public static partial class Bridge
                 while (!token.IsCancellationRequested)
                 {
                     if (File.Exists(trigger)) { Send(1, root.Pid, 2); return; }
+                    // Tests atomically rename a "pid signal" file into place.
+                    var signal = trigger + ".signal";
+                    if (File.Exists(signal))
+                    {
+                        string[] fields = File.ReadAllText(signal).Trim().Split(' ');
+                        if (fields.Length == 2 && int.TryParse(fields[0], out int pid) && int.TryParse(fields[1], out int number))
+                            Console.Error.WriteLine($"signal pid={pid} signo={number} result={Send(1, pid, number)}");
+                        File.Delete(signal);
+                    }
                     await Task.Delay(25, token);
                 }
             }, token);
         }
         int result = RunMain(root, () => host.Run(ptr => Invoke(start, ptr, root.State)));
-        stop.Cancel();
         CheckFinished(root);
+        stop.Cancel();
         return result;
     }
 
@@ -145,7 +154,9 @@ public static partial class Bridge
         // A child may rely on EOF from a pipe held until its parent exits.
         // Drop this process's descriptors before draining outstanding tasks.
         p.Host.Dispose();
-        if (!Task.WhenAll(p.Children.Values).Wait(TimeSpan.FromSeconds(6)))
+        var timeout = Environment.GetEnvironmentVariable("FORKLAB_WAIT_CHILDREN") == "1"
+            ? Timeout.InfiniteTimeSpan : TimeSpan.FromSeconds(6);
+        if (!Task.WhenAll(p.Children.Values).Wait(timeout))
             throw new TimeoutException("unreaped children still running after parent exit");
         foreach (var (pid, child) in p.Children)
         {
@@ -174,9 +185,9 @@ public static partial class Bridge
         object[] args = [a, b, c, d, e, f];
         var p = current;
         var w = worker;
-        var method = roots[index];
+        var method = roots[index < 0 ? ~index : index];
         int previous = expected;
-        expected = index + 1;
+        expected = index < 0 ? 0 : index + 1;
         object state = w?.State ?? p.State;
         var saved = w == null ? (p.Boundary, p.EntrySP) : (w.Boundary, w.EntrySP);
         long stack = (long)sp.GetValue(state)!;
@@ -335,9 +346,10 @@ public static partial class Bridge
                 if (child.Boundary is { } boundary)
                 {
                     expected = Array.IndexOf(roots, boundary.Entry) + 1;
-                    Invoke(boundary.Entry, [.. boundary.Arguments, child.State]);
-                    if (roots.Length != 0) throw new InvalidDataException("child returned from an exit boundary");
-                    Invoke(exit, 0, child.State);
+                    object code = Invoke(boundary.Entry, [.. boundary.Arguments, child.State]);
+                    if (roots.Length != 0 && boundary.Entry.Name != "poc_main_resume")
+                        throw new InvalidDataException("child returned from an exit boundary");
+                    Invoke(exit, roots.Length == 0 ? 0 : unchecked((int)(long)code), child.State);
                     return;
                 }
                 int result = MainBody(child);
@@ -414,6 +426,10 @@ public static partial class Bridge
 
     public static long __rilica_syscall(long n, long a, long b, long c, long d, long e, long f) => n switch
     {
+        199 when channels && (b & 15) == 1 && a == 1 => TrackPair(a, b, c, d),
+        29 when channels && b == 0x5452 => current.Host.SetChannelAsync(a, c),
+        25 when channels && b is 8 or 9 => current.Host.ChannelOwner(a, b, c, current.Pid),
+        211 or 212 when channels => ChannelMessage(n, a, b, c),
         172 => current.Pid,
         long.MinValue + 2 => StackBounds(a),
         long.MinValue + 3 => CreateWorker(a, b, c),
@@ -427,4 +443,22 @@ public static partial class Bridge
         260 => Wait((int)a, b, (int)c, d),
         _ => CallHost(n, a, b, c, d, e, f)
     };
+
+    static readonly bool channels = Environment.GetEnvironmentVariable("FORKLAB_CHANNELS") == "1";
+
+    static long ChannelMessage(long syscall, long fd, long header, long flags)
+    {
+        if (current.Host.PairMessage(fd, header, flags, syscall == 211, out int notify, out int right) is not long result)
+            return CallHost(syscall, fd, header, flags, 0, 0, 0);
+        if (trace && right >= 0) Console.Error.WriteLine($"rights pid={current.Pid} syscall={syscall} fd={right}");
+        if (notify != 0) Send(current.Pid, notify, 29);
+        return result;
+    }
+
+    static long TrackPair(long family, long type, long protocol, long addresses)
+    {
+        var result = CallHost(199, family, type, protocol, addresses, 0, 0);
+        if (result == 0) current.Host.TrackPair(current.Mem.ReadInt32(addresses), current.Mem.ReadInt32(addresses + 4));
+        return result;
+    }
 }

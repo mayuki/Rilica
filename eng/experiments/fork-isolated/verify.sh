@@ -67,3 +67,21 @@ done
 if FORKLAB_PASS=auto ./lab build "$S" work/root.bc work/returns-O0.bc work/unsafe.dll 2>work/unsafe.link; then exit 1; fi
 grep -q 'No child exit boundary' work/unsafe.link
 say "automatic PASS (child returning to caller rejected)"
+FORKLAB_PASS=hybrid ./lab build "$S" work/root.bc work/returns-O0.bc work/hybrid.dll 2>work/hybrid.link
+timeout 20 dotnet "$runner" run work/hybrid.dll >work/hybrid.out
+diff -u work/returns.expected work/hybrid.out
+say "hybrid PASS (return through caller to main)"
+# Promote arguments to SSA without specializing the known direct call.
+clang "${ccargs[@]}" -O0 -Xclang -disable-O0-optnone cases/callback.c -o - | opt -passes=mem2reg -o work/callback.bc
+FORKLAB_PASS=auto ./lab build "$S" work/root.bc work/callback.bc work/callback.dll 2>work/callback.link
+grep -q 'guard dispatch' work/callback.link
+timeout 20 dotnet "$runner" run work/callback.dll >work/callback.out
+grep -q 'known callback resumed, returning callback refused' work/callback.out
+say "callback PASS (guarded indirect call)"
+gcc -O2 -Wall cases/rights.c -o work/rights.native
+timeout 15 work/rights.native >work/rights.expected
+clang "${ccargs[@]}" -O1 cases/rights.c -o work/rights.bc
+./lab build "$S" work/root.bc work/rights.bc work/rights.dll 2>work/rights.link
+FORKLAB_CHANNELS=1 timeout 20 dotnet "$runner" run work/rights.dll >work/rights.out
+diff -u work/rights.expected work/rights.out
+say "rights PASS (SIGIO and socket transfer after fork)"

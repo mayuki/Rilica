@@ -7,7 +7,9 @@ sealed partial class ForkPass
 {
     enum ChildPath { Exits, ReturnsZero, Unknown }
 
-    static ChildPath OnZero(Function function, CallInst site, HashSet<Function> stops)
+    sealed record Callback(int Index, Function[] Targets);
+
+    static ChildPath OnZero(Function function, CallInst site, HashSet<Function> stops, Argument? callback = null)
     {
         var code = function.Blocks.SelectMany(b => b.Instructions).ToArray();
         // Track only non-escaping scalar slots with plain loads and stores.
@@ -48,6 +50,7 @@ sealed partial class ForkPass
             {
                 if (i == site) return ChildPath.Unknown;
                 if (i is PhiInst) continue;
+                if (callback != null && i is CallInst call && call.Callee == callback) break;
                 if (i is CallInst { Callee: Function f } && (f.IsNoReturn || stops.Contains(f))) break;
                 zero.Remove(i);
                 switch (i)
@@ -99,7 +102,7 @@ sealed partial class ForkPass
 
     // Leave references (including function pointers) to the original intact.
     // Both the initial call and child replay enter the same generated export.
-    void Wrap(Function original, int id)
+    void Wrap(Function original, int id, Callback? guard, bool isMain)
     {
         var signature = original.FunctionType;
         var implementation = Import($"poc_body_{id}", signature.Return, signature.Params);
@@ -119,7 +122,9 @@ sealed partial class ForkPass
             });
         }
 
-        var entry = Import($"poc_auto_{id}", I64, I64, I64, I64, I64, I64, I64);
+        string name = isMain ? "poc_main_resume" : $"poc_auto_{id}";
+        ReplayEntries.Add(name);
+        var entry = Import(name, I64, I64, I64, I64, I64, I64, I64);
         var body = entry.AddBlock(Block());
         var args = signature.Params.Select((t, i) => Convert(body, entry.Arguments[i], t)).ToArray();
         var result = Emit(body, Call(implementation, args));
@@ -130,21 +135,36 @@ sealed partial class ForkPass
         var block = original.AddBlock(Block());
         var invoke = Import("poc_invoke", I64, I32, I64, I64, I64, I64, I64, I64);
         Value[] parameters = [Num(id), none, none, none, none, none, none];
+        if (guard != null)
+        {
+            // An indirect call is a stop only for an actual non-returning
+            // target. The negative entry number disables fork on a miss.
+            var bit = new IntType { Bits = 1, Size = 1, StoreSize = 1, Align = 1 };
+            parameters[0] = Num(~id);
+            foreach (var target in guard.Targets)
+            {
+                var same = Emit(block, new ICmpInst { Type = bit, Op = Opcode.ICmp,
+                    Predicate = IntPredicate.Eq, Operands = [original.Arguments[guard.Index], target] });
+                parameters[0] = Emit(block, new Instruction { Type = I32, Op = Opcode.Select,
+                    Operands = [same, Num(id), parameters[0]] });
+            }
+        }
         foreach (var a in original.Arguments) parameters[1 + a.Index] = Convert(block, a, I64);
         var call = Emit(block, Call(invoke, parameters));
         Emit(block, new Instruction { Op = Opcode.Ret, Type = Void,
             Operands = signature.Return is VoidType ? [] : [Convert(block, call, signature.Return)] });
     }
 
-    public int AutoCount { get; private set; }
+    public List<string> ReplayEntries { get; } = [];
 
-    void FindRoots(Function[] definitions, Function clone)
+    void FindRoots(Function[] definitions, Function clone, Function? main)
     {
         var stops = definitions.Where(f => f.Blocks.All(b => b.Terminator.Op != Opcode.Ret)).ToHashSet();
         var pid = definitions.Where(f => f.Name is "fork" or "_Fork").ToHashSet();
         var callers = definitions.SelectMany(f => Calls(f).Where(c => c.Callee is Function)
             .Select(c => (Caller: f, Site: c))).ToLookup(p => (Function)p.Site.Callee);
         var paths = new Dictionary<Function, Dictionary<CallInst, ChildPath>>();
+        var guards = new Dictionary<Function, Callback>();
         var queue = new Queue<Function>(pid);
         while (queue.TryDequeue(out var target))
         {
@@ -152,6 +172,22 @@ sealed partial class ForkPass
             {
                 if (caller.Name is "fork" or "_Fork") continue;
                 var path = OnZero(caller, site, stops);
+                if (path != ChildPath.Exits)
+                {
+                    foreach (var arg in Calls(caller).Select(c => c.Callee).OfType<Argument>().Distinct())
+                    {
+                        if (guards.TryGetValue(caller, out var prior) && prior.Index != arg.Index) continue;
+                        if (OnZero(caller, site, stops, arg) != ChildPath.Exits) continue;
+                        var targets = callers[caller].Where(p => p.Site.Operands.Length > arg.Index)
+                            .Select(p => p.Site.Operands[arg.Index]).OfType<Function>()
+                            .Where(f => f.IsNoReturn || stops.Contains(f)).Distinct().ToArray();
+                        if (targets.Length == 0) continue;
+                        guards[caller] = new Callback(arg.Index, targets);
+                        Console.Error.WriteLine($"  guard {caller.Name} arg={arg.Index} targets={string.Join(',', targets.Select(f => f.Name))}");
+                        path = ChildPath.Exits;
+                        break;
+                    }
+                }
                 Console.Error.WriteLine($"  {caller.Name} -> {target.Name}: {path}");
                 if (!paths.TryGetValue(caller, out var sites)) paths[caller] = sites = [];
                 sites.Add(site, path);
@@ -162,13 +198,28 @@ sealed partial class ForkPass
             .Select(p => p.Key).Where(f => !f.FunctionType.IsVarArg && f.Arguments.Length <= 6 &&
                 (f.FunctionType.Return is VoidType || Scalar(f.FunctionType.Return)) &&
                 f.Arguments.All(a => Scalar(a.Type) && !a.Attributes.IsStructReturn && a.Attributes.ByValType == null)).ToArray();
+        // Keep short exit paths separate. Only fallback paths reaching main
+        // through direct edges need the caller frames above the fork helper.
+        var resumable = new HashSet<Function>(pid);
+        if (main != null && roots.Contains(main))
+            roots = [main, .. roots.Where(f => f != main)];
+        else if (main != null)
+        {
+            var upstream = new Queue<Function>(pid);
+            while (upstream.TryDequeue(out var callee))
+                foreach (var (caller, _) in callers[callee])
+                    if (caller != main && !roots.Contains(caller) && resumable.Add(caller))
+                        upstream.Enqueue(caller);
+            if (Calls(main).Any(c => c.Callee is Function f && resumable.Contains(f)))
+                roots = [main, .. roots];
+        }
         if (roots.Length == 0) throw new NotSupportedException("No child exit boundary found");
         // Only rewrite forwarders that actually lead to a selected entry.
         var needed = new HashSet<Function>(roots);
         var pending = new Queue<Function>(roots);
         while (pending.TryDequeue(out var caller))
             foreach (var call in Calls(caller))
-                if (call.Callee is Function f && pid.Contains(f) && needed.Add(f)) pending.Enqueue(f);
+                if (call.Callee is Function f && resumable.Contains(f) && needed.Add(f)) pending.Enqueue(f);
         if (!needed.Any(f => Calls(f).Any(c => c.Callee == clone))) throw new NotSupportedException("missing clone path");
         var ids = roots.Concat(definitions.Where(needed.Contains)).Distinct()
             .Select((f, index) => (f, id: index + 1)).ToDictionary(pair => pair.f, pair => pair.id);
@@ -178,7 +229,9 @@ sealed partial class ForkPass
         {
             if (pid.Contains(f) && paths.TryGetValue(f, out var uses) && uses.Values.Contains(ChildPath.Unknown))
                 throw new NotSupportedException($"uncertain PID propagation in {f.Name}");
-            var edges = Calls(f).Where(c => c.Callee is Function callee && (callee == clone || pid.Contains(callee))).ToArray();
+            if (!roots.Contains(f) && guards.ContainsKey(f) && pid.Contains(f))
+                throw new NotSupportedException($"conditional PID propagation in {f.Name}");
+            var edges = Calls(f).Where(c => c.Callee is Function callee && (callee == clone || resumable.Contains(callee))).ToArray();
             Rewrite(f, id, edges);
             foreach (var edge in edges)
             {
@@ -194,9 +247,9 @@ sealed partial class ForkPass
         }
         foreach (var f in roots)
         {
-            Console.Error.WriteLine($"  auto[{AutoCount}]={f.Name}");
-            Wrap(f, AutoCount++);
+            Console.Error.WriteLine($"  auto[{ReplayEntries.Count}]={f.Name}");
+            Wrap(f, ReplayEntries.Count, guards.GetValueOrDefault(f), f == main);
         }
-        Console.Error.WriteLine($"rewritten={ids.Count}/{definitions.Length} entries={AutoCount}");
+        Console.Error.WriteLine($"rewritten={ids.Count}/{definitions.Length} entries={ReplayEntries.Count}");
     }
 }

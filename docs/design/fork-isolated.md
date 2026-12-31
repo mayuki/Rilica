@@ -3,8 +3,10 @@
 The [experiment](../../eng/experiments/fork-isolated/README.md) ran PostgreSQL 16.6
 as a CIL server, serviced two simultaneous libpq connections, and recovered the
 committed data after a clean restart. Valkey 8.0.2 completed `BGSAVE`, an
-AOF rewrite and diskless synchronization between two CIL servers. Both server
-builds used the same analysis to find replay entries from control flow. Neither
+AOF rewrite and diskless synchronization between two CIL servers. nginx 1.28.0
+served static files with two workers, replaced a worker, reloaded its
+configuration and ran with guest daemonization enabled. The server builds
+use control flow to find replay entries. Neither
 the compiler nor the runner needs a list of application functions. A separate
 test runs zstd 1.5.7 with a live pthread pool across a fork.
 
@@ -76,6 +78,22 @@ known equality tests and switches, and intersects facts at merges.
 - A possible return of another value prevents selection. With no suitable
   entries the build fails. The original direct-call pass remains available
   for children that return through their callers.
+
+An indirect call through a function argument may also end a child path.
+The pass tries that assumption and looks for non-returning functions
+supplied as that argument at direct call sites. It emits a pointer comparison
+against those targets in the entry wrapper. On a mismatch the caller can still
+execute, but a fork on this path gets `ENOSYS`. This permits the same callback
+to be loaded dynamically later, as happens when a server replaces a worker.
+The [callback test](../../eng/experiments/fork-isolated/cases/callback.c)
+also supplies a returning function to check that the guard refuses it.
+
+With `FORKLAB_PASS=hybrid`, the pass also traces direct calls from remaining
+fork sites up to `main`, stopping at selected exit boundaries. The extra
+entry `poc_main_resume` can return a status to libc's exit path. This
+preserves a child that returns from a helper and needs the rest of `main`.
+The [return test](../../eng/experiments/fork-isolated/cases/returns.c)
+checks the child's computed result and the parent's copy of a global.
 
 Each selected function retains its original name and signature, including
 references held in function pointers. A generated wrapper saves the guest
@@ -181,10 +199,66 @@ grows with the number and size of snapshots. A large guest can exhaust memory.
 The harness reserves 64 slots across the process tree. Reaping releases a
 slot. A test creates and waits for 80 children in sequence. Guest PIDs increase
 monotonically below the separate range for worker TIDs. On parent exit the
-runner closes the parent's descriptors and gives remaining children up to six
-seconds to finish. This lets a logging child observe EOF on its pipe. General
+runner closes the parent's descriptors and by default gives remaining children
+up to six seconds to finish. This lets a logging child observe EOF on its pipe.
+`FORKLAB_WAIT_CHILDREN=1` keeps the runner alive until they finish. General
 reparenting is still missing. The harness provides no security boundary
 between guest and host.
+
+## nginx workers and daemonization
+
+The [build](../../eng/experiments/fork-isolated/nginx/prepare) uses upstream
+nginx 1.28.0 C sources, Clang 19 at `-O1`, AArch64 musl and a 32 MiB initial
+guest on x86-64 Linux. The original experiment could serve a static file with
+the fork pass disabled and `master_process off`. Its automatic pass failed to
+find a child exit boundary because the worker entry is a function pointer.
+With the new callback check it rewrote three of 1,171 functions. Hybrid mode
+rewrote five, using two different paths in the same assembly.
+
+| Path | Resumed calls | Result |
+|---|---|---|
+| Start or replace a worker | `ngx_spawn_process → fork → _Fork` | The child enters the worker loop through the checked callback. |
+| Detach the master | `main → ngx_daemon → fork → _Fork` | The original guest exits. The child returns from `ngx_daemon` into `main`, then starts workers of its own. |
+
+The first worker launch failed before fork at `ioctl(FIOASYNC)`. With two
+workers, HTTP responses alone hid a failed `sendmsg` for the new worker's
+control socket. Parallel requests also exposed a race in the epoll watch list
+for the inherited listener. Each guest has its own descriptor table lock.
+The private build now serializes watch-list updates and duplication on the
+shared descriptor itself.
+
+The opt-in [channel experiment](../../eng/experiments/fork-isolated/host/Channels.cs)
+tracks `FIOASYNC` and `F_SETOWN` for guest Unix stream socket pairs. It can
+signal the guest owner with SIGIO on a peer's `sendmsg`. Payload and readiness
+use the underlying socket. A queue associates the byte count with one
+duplicated guest socket. The receiver installs that right in its own table.
+The [separate test](../../eng/experiments/fork-isolated/cases/rights.c) creates
+a socket pair **after** fork, sends one end to the parent and verifies a
+reply through it. This subset requires nonblocking control channels using
+only `sendmsg` and `recvmsg`, one buffer and no flags. Mixing other reads or
+writes, general descriptor passing and all sources of asynchronous I/O
+notifications remain outside its scope.
+
+The [HTTP test](../../eng/experiments/fork-isolated/nginx/run.py) ran three
+times from fresh temporary directories. All 384 loopback requests returned
+200 with the expected body, worker PID and configuration generation. Each
+batch used eight client threads. The request counts describe these runs and
+are not throughput measurements.
+
+| Configuration | Checks in each run | Responses across three runs |
+|---|---|---:|
+| No master | The initial guest served the file using epoll. | 48 |
+| One worker | A child served the file. The master reaped it with status zero. | 48 |
+| Two workers | Both responded. After SIGTERM a replacement responded. After SIGHUP two new workers served the updated configuration. | 144 |
+| Guest daemon and two workers | The same sequence passed after a seven-second wait beyond the usual drain deadline. | 144 |
+
+Each two-worker test observed seven matching descriptor transfers and five
+workers reaped with status zero. SIGQUIT requested graceful shutdown. Signals
+target guest PIDs inside the runner. The .NET process remains in the foreground
+even after the initial guest exits. This does not test a detached host service,
+TLS, upstream proxying, binary upgrades or uninterrupted requests during reload.
+The generated feature header disables the optional `PR_SET_DUMPABLE` call
+that gave `ENOSYS` in the first run. The host's dump policy is unchanged.
 
 ## Saving and restoring a Valkey database
 

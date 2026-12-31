@@ -52,6 +52,8 @@ for folder in (".", "Emit", "Rulidot", "Merging"):
 
 syscalls = src / "Rilica.LinuxSyscalls"
 stage(syscalls / "LinuxSyscallHost.Files.cs", Path("work/Files.cs"), [
+    ("long result = system.Underlying.Duplicate(out var made);",
+     "long result; HostDescriptor made;\n        lock (system) result = system.Underlying.Duplicate(out made);"),
     ("private bool _appends;", """private bool _appends;
         private int owners = 1;
         public void Retain() => Interlocked.Increment(ref owners);"""),
@@ -77,6 +79,9 @@ host = {
         if (advice != AdviceDontNeed)"""),
     ],
     "Descriptors": [
+        # Separate guest descriptor tables have distinct locks, but their
+        # inherited descriptor has one shared list of epoll watchers.
+        ("long result = !CanBeWaitedFor(watched)", "long result;\n            lock (watched) result = !CanBeWaitedFor(watched)"),
         ("return write ? open.Write(buffers) : open.Read(buffers);",
          "return TransferWhileParked(open, buffers, write);"),
         ("(Epoll: open.Underlying, Found: found,", "(Host: this, Epoll: open.Underlying, Found: found,"),

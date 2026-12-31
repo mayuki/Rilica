@@ -1,0 +1,23 @@
+#!/bin/bash
+source ./setup.sh
+: "${NGINX_SOURCE:?path to nginx-1.28.0.tar.gz from nginx.org}"
+export NGX="${NGX:-$PWD/work/nginx}"
+echo "c6b5c6b086c0df9d3ca3ff5e084c1d0ef909e6038279c71c1c3e985f576ff76a  $NGINX_SOURCE" | sha256sum -c -
+mkdir "$NGX"
+NGX=$(realpath "$NGX")
+tar -xzf "$NGINX_SOURCE" -C "$NGX"
+(
+    cd "$NGX/nginx-1.28.0"
+    # Use the 64-bit Linux configure probes for the make rules. Remove
+    # features unavailable in the musl sysroot or in this syscall host.
+    ./configure --prefix="$NGX/root" --without-http_rewrite_module \
+        --without-http_gzip_module --without-http_auth_basic_module --without-pcre
+    sed -Ei '/^#define NGX_HAVE_(CAPABILITIES|GNU_CRYPT_R|BPF|STRERRORDESC_NP|LEVEL1_DCACHE_LINESIZE|UDP_SEGMENT|CRYPT|PR_SET_DUMPABLE) /s/ 1$/ 0/
+             s/^#define NGX_COMPILER .*/#define NGX_COMPILER "Clang (AArch64 Linux musl)"/' objs/ngx_auto_config.h
+    # The native configure opted into Linux BPF and dynamic exports.
+    sed -i -e '/^[[:space:]]*objs\/src\/core\/ngx_bpf\.o /d' -e 's/-Wl,-E//g' objs/Makefile
+    make -f objs/Makefile -j3 CC="clang --target=aarch64-unknown-linux-musl --sysroot=$S -emit-llvm -fno-discard-value-names" \
+        CFLAGS=-O1 LINK=llvm-link objs/nginx
+) >"$NGX/build.log" 2>&1
+FORKLAB_STACK_MIB=4 FORKLAB_PASS=hybrid ./lab build "$S" work/root.bc \
+    "$NGX/nginx-1.28.0/objs/nginx" "$NGX/nginx.dll" 2>&1 | tee "$NGX/link.log"
