@@ -13,8 +13,8 @@ internals, see [design.md](design.md); for supported features and limitations, s
 
 ### Installing `rilica` as a .NET tool
 
-The tool contains the musl sysroot (without libc++), so it works without the repository. It is not on nuget.org:
-`eng/package/pack.sh` writes its packages to `artifacts/packages`.
+The tool contains the sysroot with musl and LLVM's libc++, so it works without the repository. It is not on nuget.org:
+`eng/package/pack.sh` writes its packages to `artifacts/packages`. The first time, it downloads LLVM's sources (150 MB).
 
 - **Systems:**
   - x64 Linux with glibc 2.38 or later, such as Ubuntu 24.04 and Debian 13. Ubuntu 22.04, Debian 12, and Alpine cannot
@@ -140,8 +140,8 @@ rilica env make -j4
   `app.runtimeconfig.json`. Copy them to the same directory yourself, or collect the assemblies with
   [`copyTo`](#settings-for-an-output-rilicajson).
 
-With `rilica env --shims`, the names `gcc`, `cc`, `g++`, `c++`, `strip`, and `uname` in `PATH` are Rilica's too. Use it
-if a build:
+With `rilica env --shims`, the names `gcc`, `cc`, `g++`, `c++`, and `uname` in `PATH` are Rilica's too. Use it if a
+build:
 
 - needs the options in `CC = gcc -std=gnu99`, which `rilica make` replaces together with the name, or calls `gcc`
   itself: `rilica env --shims make -j4`.
@@ -157,7 +157,7 @@ Both commands set these variables:
 |---|---|
 | `CC`, `CXX` | The paths of the compilers for C and [C++](#c-projects) |
 | `STRIP` | The path of a `strip` that leaves Rilica's files unchanged, because they have no symbols to remove, and runs the system's `strip` for other files |
-| `PATH` | Starts with the directory of the compiler, and with `--shims` with that of `gcc` and the other names |
+| `PATH` | Starts with the directory of the compiler, and with `--shims` with that of `gcc` and the other names. `strip` is always Rilica's, for builds that do not use `STRIP` (such as FFmpeg's) and for `install -s` |
 | `PKG_CONFIG_LIBDIR` | The sysroot's `lib/pkgconfig`, so that `pkg-config` does not find the host's libraries. Not changed if set, and neither is `PKG_CONFIG_PATH` |
 | `CMAKE_TOOLCHAIN_FILE` | The [toolchain file](#cmake-and-meson) for CMake. Not changed if set |
 | `XDG_DATA_DIRS` | Starts with the directory in which Meson finds the cross file `rilica` |
@@ -235,12 +235,18 @@ rilica library build/libarchive/libarchive.a "$P/lib/libz.a" --export-pattern 'a
 
 ### C++ projects
 
-`rilica c++` compiles C++ like `rilica cc` compiles C. The C++ standard library (libc++) must be in the sysroot:
+`rilica c++` compiles C++ like `rilica cc` compiles C:
 
-- **In the repository,** `eng/libcxx/build.sh` builds it into the sysroot.
-- **The .NET tool does not contain it.** To use libc++ with the tool, build the sysroot in the repository and name it
-  with `RILICA_MUSL_SYSROOT`. Otherwise, only code without its headers compiles. `#include <string>` ends in an error
-  that says so, and `configure` scripts and CMake projects that look for a C++ compiler still find one.
+```sh
+rilica c++ -std=c++20 -O2 main.cc -o app
+```
+
+The C++ standard library is LLVM's libc++ in the sysroot:
+
+- **The .NET tool contains libc++ 20** for all supported versions of clang.
+- **In the repository,** `eng/libcxx/build.sh` builds it into the sysroot. Without it, only code without its headers
+  compiles. `#include <string>` ends in an error that says so, and `configure` scripts and CMake projects that look for
+  a C++ compiler still find one.
 
 ### Shared libraries
 

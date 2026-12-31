@@ -31,7 +31,7 @@ var root = new RootCommand("Rilica: LLVM IR to CIL");
 
 // (those of above, for the list of the commands alone)
 root.Add(new Command(CcCommand.Name, "Compile and link C as a compiler of a build does: clang, for the C library that programs are linked with"));
-root.Add(new Command(CcCommand.CxxName, "The same for C++, of which the toolchain has the compiler and no standard library"));
+root.Add(new Command(CcCommand.CxxName, "The same for C++, with LLVM's standard library (libc++)"));
 root.Add(new Command(StripCommand.Name, "Leave the files of this toolchain as they are, and run the system's strip for others"));
 root.Add(new Command(EnvCommand.Name, "Run a command, such as ./configure, with that compiler in CC and PATH, or print the variables for a shell: rilica env [--shims] [--] [COMMAND...]"));
 root.Add(new Command(MakeCommand.Name, "Run make with that compiler, whatever the Makefile says that CC is"));

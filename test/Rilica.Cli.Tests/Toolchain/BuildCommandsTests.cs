@@ -174,6 +174,95 @@ public sealed class BuildCommandsTests : IDisposable
     }
 
     /// <summary>
+    /// The <c>configure</c> of FFmpeg does not read <c>STRIP</c> and writes <c>strip</c> into its Makefiles, and <c>install -s</c> runs
+    /// the <c>strip</c> of the path.
+    /// </summary>
+    [Fact]
+    public void StripsNothingWithoutTheVariable()
+    {
+        File.WriteAllText(At("hello.c"), "#include <stdio.h>\nint main(void) { puts(\"hello\"); return 0; }\n");
+        File.WriteAllText(At("Makefile"), "STRIPS = strip\nhello: hello_g\n\t$(STRIPS) -o $@ $<\nhello_g: hello.c\n\t$(CC) -o $@ $<\n");
+        _commandLine.Rilica("env", "make").Succeeded();
+        Assert.Equal("hello\n", _commandLine.Run(At("hello"), []).Succeeded().Output);
+        File.Delete(At("hello"));
+        _commandLine.Rilica("make").Succeeded();
+        Assert.Equal("hello\n", _commandLine.Run(At("hello"), []).Succeeded().Output);
+
+        _commandLine.Rilica("env", "install", "-s", "hello", "installed").Succeeded();
+        Assert.Equal("hello\n", _commandLine.Run(At("installed"), []).Succeeded().Output);
+
+        // A program of the host is given to the strip that the build finds without this one
+        _commandLine.Script("path/strip", "echo \"mine $*\"");
+        (string, string?)[] path = [("PATH", $"{At("path")}:{Environment.GetEnvironmentVariable("PATH")}")];
+        File.Copy("/bin/sh", At("sh"));
+        Assert.Equal("mine -s sh\n", _commandLine.RilicaWith(path, "env", "strip", "-s", "hello", "sh").Succeeded().Output);
+
+        // (which can be a script that calls this one)
+        Assert.SkipUnless(File.Exists("/usr/bin/strip"), "There is no strip.");
+        _commandLine.Script("path/strip", $"echo again; exec '{CommandLine.Dotnet}' '{CommandLine.Tool}' strip \"$@\"");
+        Assert.Equal("again\n", _commandLine.RilicaWith(path, "env", "strip", "sh").Succeeded().Output);
+    }
+
+    [Fact]
+    public void LeavesToTheSystemsStripWhatIsNotItsOwn()
+    {
+        File.WriteAllText(At("hello.c"), "#include <stdio.h>\nint main(void) { puts(\"hello\"); return 0; }\n");
+        string toolchain = _commandLine.Rilica("env", "sh", "-c", "$CC -c hello.c && echo $RILICA_TOOLCHAIN").Succeeded().Lines.Single();
+        byte[] made = File.ReadAllBytes(At("hello.o"));
+        File.Copy("/bin/sh", At("sh"));
+
+        // A file as large as those of big programs with their debug information, and archives that end too early
+        using (var large = File.Create(At("large")))
+        {
+            large.Write(File.ReadAllBytes(At("sh")).AsSpan(0, 64));
+            large.SetLength(3L << 30);
+        }
+
+        File.WriteAllText(At("short.a"), $"!<arch>\n{"a.o/",-16}{0,-12}{0,-6}{0,-6}{"100644",-8}{100,-10}`\nabc");
+        File.WriteAllText(At("thin.a"), $"!<thin>\n{"none.o/",-16}{0,-12}{0,-6}{0,-6}{"100644",-8}{100,-10}`\n");
+
+        _commandLine.Script("path/strip", "echo \"mine $*\"");
+        (string, string?)[] path = [("PATH", $"{At("path")}:{Environment.GetEnvironmentVariable("PATH")}")];
+        foreach (string arguments in (string[])["large", "short.a", "thin.a", "-o out -gK main sh", "-o out --remove-relocations .text sh", "-o out --option-of-another-strip value sh"])
+        {
+            Assert.Equal($"mine {arguments}\n", _commandLine.RilicaWith(path, ["strip", .. arguments.Split(' ')]).Succeeded().Output);
+        }
+
+        // Options that are one word, and those in a file, are known for the files of the toolchain too
+        File.WriteAllText(At("options"), "-s hello.o");
+        foreach (string arguments in (string[])["-so out hello.o", "-gK sh -o out hello.o", "-Rsh --output-file=out hello.o", "--remove-relocations sh --output-file out hello.o", "-o out @options"])
+        {
+            Assert.Equal("", _commandLine.RilicaWith(path, ["strip", .. arguments.Split(' ')]).Succeeded().Output);
+            Assert.Equal(made, File.ReadAllBytes(At("out")));
+            File.Delete(At("out"));
+        }
+
+        // Scripts that call this one again each have their turn, and the last of all is the system's
+        Assert.SkipUnless(File.Exists("/usr/bin/strip"), "There is no strip.");
+        foreach (string name in (string[])["first", "second"])
+        {
+            _commandLine.Script($"{name}/strip", $"echo {name}; exec '{CommandLine.Dotnet}' '{CommandLine.Tool}' strip \"$@\"");
+        }
+
+        Assert.Equal("first\nsecond\n", _commandLine.RilicaWith([("PATH", $"{At("first")}:{At("second")}:{Environment.GetEnvironmentVariable("PATH")}")], "strip", "sh").Succeeded().Output);
+
+        // Where the path has nothing but the toolchain, a program in the directory of the sources is not the system's
+        _commandLine.Script("strip", "echo planted");
+        Assert.Equal("", _commandLine.RilicaWith([("PATH", $"{toolchain}/bin")], "strip", "sh").Succeeded().Output);
+    }
+
+    /// <summary>A device cannot be replaced by a file: a build of root would take <c>/dev/null</c> from the whole system.</summary>
+    [Fact]
+    public void KnowsDevices()
+    {
+        Assert.True(FileSystem.IsDevice("/dev/null"));
+        Assert.True(FileSystem.IsDevice("/dev/../dev/null"));
+        Assert.False(FileSystem.IsDevice("/dev/no-such-device"));
+        File.WriteAllText(At("null"), "");
+        Assert.False(FileSystem.IsDevice(At("null")));
+    }
+
+    /// <summary>
     /// CMake and Meson are told that the target is another than this machine. Otherwise they compile what is for x64, and find the
     /// headers and the libraries of the host.
     /// </summary>

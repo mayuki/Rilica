@@ -57,19 +57,24 @@ creates one with scripts that call `rilica` with the clang and the sysroot that 
 |---|---|
 | `bin/aarch64-unknown-linux-musl-clang`, `-cc` | `rilica cc` |
 | `bin/aarch64-unknown-linux-musl-clang++`, `-c++` | `rilica c++` |
-| `bin/aarch64-unknown-linux-musl-strip` | `rilica strip`, which leaves Rilica's files unchanged and runs the system's `strip` for others |
+| `bin/aarch64-unknown-linux-musl-strip`, `bin/strip` | `rilica strip`, which leaves Rilica's files unchanged and runs the system's `strip` for others |
 | `bin/aarch64-unknown-linux-musl-ld` | `rilica ld.lld` with the sysroot, for a build that links without the compiler |
 | `bin/aarch64-unknown-linux-musl-ar`, `-ranlib`, `-nm` | Links to LLVM's tools, if they are installed. Tools older than clang are not used, because they may not read its bitcode |
-| `shims/gcc`, `cc`, `g++`, `c++`, `strip` | The same commands under the names that a Makefile may contain |
+| `shims/gcc`, `cc`, `g++`, `c++` | The same commands under the names that a Makefile may contain |
 | `shims/uname` | The system's `uname`, with `aarch64` in place of `x86_64` in its output |
 | `libexec/ld.lld` | `rilica ld.lld`, which clang gets as `--ld-path` |
 | `libexec/no-c++` | A header for each header of the C++ standard library. All contain only an error message |
 | `share/cmake/rilica.cmake`, `share/meson/cross/rilica` | The description of the toolchain for CMake and Meson |
-| `toolchain.json` | What the directory was created from, for information only |
+| `toolchain.json` | What the directory was created from, for information only. The file marks the directory as a toolchain |
 
 - **The names have the target as a prefix**, so that adding `bin` to `PATH` does not hide the host's tools. With
   `--host=aarch64-unknown-linux-musl`, Autoconf finds `ar`, `ranlib`, and `nm` by these names. The compiler must be
   given as `CC`, because Autoconf prefers the host's `gcc` to a prefixed `cc` or `clang`.
+- **`strip` is the exception**, because builds also call it without a variable: FFmpeg's `configure` ignores `STRIP`,
+  and `install -s` runs the `strip` of `PATH`. The host's fails for Rilica's files. Hiding it is safe, because
+  `rilica strip` passes other files to the `strip` that `PATH` has without the toolchain, or else to the one in
+  `/usr/local/bin`, `/usr/bin`, or `/bin`. Every object for AArch64 counts as Rilica's, so on an Arm64 host the
+  host's own objects and archives stay unstripped too.
 - **The directory name contains a hash of everything it depends on**: the scripts, the version of `rilica`, clang's
   path, size, and date, and the sysroot's description. A different clang gets a different directory, and an existing
   directory never changes, so old build trees keep working as long as that `rilica` exists. The exception is a link to a
@@ -263,18 +268,21 @@ For `-shared -o libfoo.so.1.2`, `LibraryOutput` writes the assembly under that n
 
 `eng/package/pack.sh` makes [a tool with one package per
 system](https://learn.microsoft.com/dotnet/core/tools/rid-specific-tools): `Rilica`, which only names the others, and
-`Rilica.linux-x64` (64 MB) and `Rilica.win-x64` (39 MB), which contain:
+`Rilica.linux-x64` (67 MB) and `Rilica.win-x64` (42 MB), which contain:
 
 | Files | Size in the package | Purpose |
 |---|---|---|
 | `rilica` (`rilica.exe`) | 8 MB | The CLI, compiled by Native AOT: linking a small program takes 0.1 s instead of 1 s, and a build links often |
 | `libLLVM.so`, `libLLVMSharp.so` (`LLVM-C.dll`, `libLLVMSharp.dll`) | 54 MB (29 MB) | Read the bitcode |
 | `Rilica.Runtime.dll`, `Rilica.LinuxSyscalls.dll`, `Rilica.Wasi.dll` | 0.3 MB | Merged into or embedded in the assemblies that `rilica` writes. With `--hosted`, copied beside them |
-| `sysroot/aarch64-linux-musl` | 1.4 MB | The musl sysroot with an [index](../usage.md#archive-indexes) of `libc.a` |
+| `sysroot/aarch64-linux-musl` | 4.6 MB | The sysroot: musl with an [index](../usage.md#archive-indexes) of `libc.a` (1.4 MB), and libc++ (3.2 MB) |
 | `LICENSE`, `THIRD-PARTY-NOTICES.md`, `licenses` | | |
 
-- **One sysroot for every clang:** the user's clang only reads the headers. The bitcode of `libc.a` is read by `rilica`,
-  whose LLVM must be at least as new as the clang that compiled it.
+- **One sysroot for every clang:** the user's clang only reads the headers. The bitcode of the archives is read by
+  `rilica`, whose LLVM must be at least as new as the clang that compiled it.
+- **libc++ 20:** its headers compile with clang 18 to 22, although LLVM supports them only with clang 18 to 20. Those of
+  libc++ 21 and 22 fail with clang 18, and libc++ 18 and 19 lack `std::jthread`. `linux-toolchain.yml` tries the
+  package with each version of clang.
 - **Built on Ubuntu 24.04:** a Native AOT binary runs on the Linux version it was built on
   [and newer ones](https://learn.microsoft.com/dotnet/core/deploying/native-aot/#publish-native-aot-using-the-cli).
   `libLLVM.so` from NuGet needs glibc 2.38, so `rilica` itself must not need a newer one. `eng/package/check.sh` checks

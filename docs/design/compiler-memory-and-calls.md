@@ -15,11 +15,11 @@ programs. Everything else defaults to `isolated`.
 In `isolated` mode, a pointer is an offset into linear memory. Each memory access computes
 `Memory + (pointer & MemoryMask) + displacement` with no bounds check: `LinearMemory` reserves the entire reachable
 address space, so out-of-bounds accesses fault instead of reaching host memory. Constant layout addresses are not
-masked. `unaligned.` and `volatile.` prefixes are emitted whenever the IR requires them (and `volatile.` for some stores,
-see "Stores of values computed from the flags" below). Each function loads the memory base address and mask into locals
-once and caches masked pointer offsets for subsequent accesses
-([Displacements and masked pointers](#displacements-and-masked-pointers)). Programs whose memory never exceeds 4 GiB
-omit the mask ([The width of a pointer](#the-width-of-a-pointer)).
+masked. `unaligned.` and `volatile.` prefixes are emitted as the IR requires, except for some volatile accesses (see
+"Volatile accesses at unaligned addresses" below), and `volatile.` also for some other stores (see "Stores of values
+computed from the flags"). Each function loads the memory base address and mask into locals once and caches masked
+pointer offsets for subsequent accesses ([Displacements and masked pointers](#displacements-and-masked-pointers)).
+Programs whose memory never exceeds 4 GiB omit the mask ([The width of a pointer](#the-width-of-a-pointer)).
 
 **Data prefetch.** For `llvm.prefetch` with cache type 1, the compiler converts the pointer to a host address just like
 a load and calls `Ops.Prefetch`. The hint neither reads nor writes program memory, and even a hint past the end of
@@ -43,6 +43,22 @@ atomic accesses are left unchanged. SQLite reads page numbers this way in roughl
 
 A 16- or 32-bit integer widened to a larger type is byte-swapped at full width and right-shifted into place
 (`rev; lsr`), because for `bswap.i16` the JIT emits `rev16` and truncates the result twice.
+
+**Volatile accesses at unaligned addresses.** Some C code casts any pointer to `volatile uint64_t *` and dereferences
+it, as LZO does to copy 8 bytes at a time. This is undefined in C, and the IR claims that the address is aligned, but
+native code works because it uses an ordinary `ldr` or `str`. For a `volatile.` access to an integer or pointer, the
+.NET JIT emits `ldapr` or `stlr` on Arm64, which fault on unaligned addresses (`DataMisalignedException`). Such an
+access of 2, 4, or 8 bytes whose address is not known to be aligned (`VolatileAccesses`) is therefore a call to
+`Ops.LoadVolatile32`, `Ops.StoreVolatile32`, or one of their siblings. On Arm64, these check the address and use an
+unaligned access plus a barrier if it is not aligned. On x64, they are ordinary volatile accesses. Volatile
+floating-point accesses need no check. They always have the prefix `unaligned. 1`, with which the JIT emits `ldr` or
+`str` with a barrier. Optimized code has these without the prefix as well, but tier-0 code has `ldapr` or `stlr`.
+
+An address is known to be aligned if it differs by multiples of the access size from an aligned global or local
+variable, or from a pointer that is also used for a sufficiently aligned access that is not volatile, in the same block
+or one that dominates it. The latter covers the volatile fields of structures that Lua's interpreter reads on every
+call: checking these too took 10% more instructions in a recursive Fibonacci function (counted under an emulator).
+Programs for Rulidot's host are not checked at all, since all volatile accesses of a kernel are aligned.
 
 **Stores of values computed from the flags.** .NET 10's JIT for Arm64 pairs two stores to adjacent addresses into one
 `stp` by moving the computation of the second value ahead of the first store. If that computation reads the processor's

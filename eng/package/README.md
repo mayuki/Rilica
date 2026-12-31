@@ -1,8 +1,8 @@
 # Rilica
 
-Rilica compiles C programs and libraries to .NET assemblies: executables that `dotnet` runs, and class libraries that C#
-calls without P/Invoke. The same DLL runs on Linux, Windows, and macOS, without native binaries. Rilica links and
-compiles the LLVM IR that clang writes for Arm64 Linux with musl.
+Rilica compiles C and C++ programs and libraries to .NET assemblies: executables that `dotnet` runs, and class
+libraries that C# calls without P/Invoke. The same DLL runs on Linux, Windows, and macOS, without native binaries.
+Rilica links and compiles the LLVM IR that clang writes for Arm64 Linux with musl.
 
 > Rilica is experimental. Its options and APIs may change between versions.
 
@@ -17,10 +17,10 @@ compiles runs on Linux, Windows, and macOS with .NET 10 or later.
 - On Linux, libraries for LLVM: `apt-get install libz3-4 libxml2 libedit2`, or `apt-get install libllvm22` on systems
   without `libxml2.so.2`, such as Ubuntu 26.04
 
-The commands that build existing projects (`rilica cc`, `c++`, `make`, `env`, and `strip`) need Linux, for
-example in WSL.
+The commands that build existing projects (`rilica cc`, `c++`, `make`, `env`, and `strip`) need Linux, for example
+in WSL.
 
-The C library (musl) comes with the tool. C++ and Rust programs need files from the
+The C library (musl) and the C++ standard library (LLVM's libc++) come with the tool. Rust programs need files from the
 [repository](https://github.com/mayuki/Rilica) as well.
 
 ```sh
@@ -29,7 +29,7 @@ dotnet tool install --global Rilica --prerelease
 
 ## Compile a C program
 
-On Linux, `rilica cc` takes the options of clang:
+On Linux, `rilica cc` takes the options of clang, and `rilica c++` does the same for C++:
 
 ```sh
 rilica cc -O2 hello.c -o hello
@@ -85,5 +85,5 @@ The project needs a reference to `Zlib.dll` and `AllowUnsafeBlocks`
 - [Source code and issues](https://github.com/mayuki/Rilica)
 
 Rilica is licensed under the MIT License. The packages of the systems (`Rilica.linux-x64`, `Rilica.win-x64`) also
-contain LLVM, LLVMSharp, parts of .NET, and musl, with their licenses:
+contain LLVM, LLVMSharp, parts of .NET, musl, and libc++, with their licenses:
 [THIRD-PARTY-NOTICES.md](https://github.com/mayuki/Rilica/blob/main/THIRD-PARTY-NOTICES.md).

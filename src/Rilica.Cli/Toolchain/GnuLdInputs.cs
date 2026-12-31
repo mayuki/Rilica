@@ -149,7 +149,7 @@ internal sealed class LibrarySearch
         }
 
         // LLVM's library of C++ is what a program here is compiled against
-        name = name == "stdc++" ? "c++" : name;
+        name = name switch { "stdc++" => "c++", "supc++" => "c++abi", _ => name };
         if (PathOf(name, out string? shared) is { } path)
         {
             HasFoundCLibrary |= name == "c";
@@ -163,7 +163,7 @@ internal sealed class LibrarySearch
 
         // clang names it for every program that it links as C++, also for one that needs nothing of it, by which CMake tries the
         // compiler also for a project in C
-        if (name is "c++" or "c++abi" or "supc++" && shared is null)
+        if (name is "c++" or "c++abi" && shared is null)
         {
             LacksCxxLibrary = true;
             return [];

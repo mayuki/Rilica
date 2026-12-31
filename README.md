@@ -129,7 +129,8 @@ rilica compile hello.bc "$MUSL/lib/crt1.o" "$MUSL/lib/libc.a" --executable -o he
 dotnet hello.dll world
 ```
 
-For C++, build LLVM's `libc++` and `libc++abi` into the sysroot and link them before `libc.a`:
+For C++, link LLVM's `libc++` and `libc++abi` before `libc.a`. The .NET tool contains them. In the repository, build
+them into the sysroot first:
 
 ```sh
 eng/libcxx/build.sh                             # once, and again after rebuilding the musl sysroot
@@ -474,8 +475,8 @@ dotnet publish src/Rilica.Cli -c Release -r linux-x64 -p:PublishAot=true
 export PATH="$PWD/src/Rilica.Cli/bin/Release/net10.0/linux-x64/publish:$PATH"
 ```
 
-Package it as a [.NET tool](docs/usage.md#installing-rilica-as-a-net-tool) for x64 Linux or Windows, with
-the musl sysroot inside:
+Package it as a [.NET tool](docs/usage.md#installing-rilica-as-a-net-tool) for x64 Linux or Windows, with musl and
+libc++ inside:
 
 ```sh
 eng/package/pack.sh
