@@ -159,7 +159,7 @@ change that could affect a C library.
   regressions. A sysroot built with `RILICA_MUSL_SOURCE` is not checked.
 - **`eng/musl/INTERFACE`** is the version of the interface between the musl sysroot and `Rilica.LinuxSyscalls`. Increase
   it when a change makes older sysroots incompatible with the current `rilica`, or the other way around.
-  `rilica library` and `rilica sysroot` reject a sysroot with another version.
+  Commands that use a sysroot reject one with another version.
 - **Requiring clang and musl:** with `RILICA_TESTS_REQUIRE_TOOLCHAIN=1`, tests fail instead of skipping when clang or the
   musl sysroot is missing.
 - **libc++** is built from the version of the clang in use (18 to 22). The script downloads all of LLVM's sources for

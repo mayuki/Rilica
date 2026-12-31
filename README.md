@@ -327,7 +327,7 @@ Rulidot's `wasm64` Linux kernel (`rilica ld`, `rilica compile --host rulidot`, `
 | `Rilica.Runtime` | Linear memory, function table, soft-float/vector/cipher helpers, and runtime support |
 | `Rilica.Wasm` | Reads WebAssembly objects (kernel assembly and non-bitcode archive members) into the IR model |
 | `Rilica.Wasi` | WASI preview 1 host for `wasm32-wasip1` programs linked with `wasi-libc` |
-| `Rilica.Cli` | The `rilica` CLI (`compile`, `library`, `sysroot`, `index`, `inspect`, `ld`, `nm`, `map`, `section`, `modules`) |
+| `Rilica.Cli` | The `rilica` CLI (`compile`, `library`, `sysroot`, `index`, `inspect`, `ld`, `ld.lld`, `nm`, `map`, `section`, `modules`) |
 
 ## Building
 

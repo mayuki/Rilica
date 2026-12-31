@@ -560,6 +560,7 @@ clang --target=aarch64-unknown-linux-musl --sysroot="$(rilica sysroot)" -flto=fu
 
 - **Output:** `-o hello` writes `hello`, `hello.dll`, and `hello.runtimeconfig.json`. Keep them together. `-o hello.dll`
   writes no script.
+- **Running it:** the script needs `dotnet` on `PATH`, or the .NET directory in `DOTNET_ROOT`.
 - **Not supported:** shared libraries (`-shared`, or a `.so` as an input), linker scripts, and `-r`.
 - **Diagnostics:** with `RILICA_VERBOSE=1` in the environment, it prints the ignored arguments, progress logs, and the
   equivalent `rilica compile` command.
@@ -589,10 +590,10 @@ When building many programs against the same library, run `rilica index path/to/
 `eng/musl/build.sh --index` runs this step after creating `libc.a`. Set `RILICA` to the path of the CLI executable
 if it is outside your `PATH`. The ordinary sysroot build still works without the CLI.
 
-Keep the generated `lib.a.rilica-index` next to the archive. Use the same `rilica compile` or `rilica library`
-command as before. The compiler reads the archive bytes, checks the index against them, and parses only selected bitcode
-members. Use `-v` to see the member count. Compilation never creates or refreshes indexes. Regenerate them when you
-replace an archive or change tool versions.
+Keep the generated `lib.a.rilica-index` next to the archive. Use the same commands as before. The compiler reads the
+archive bytes, checks the index against them, and parses only selected bitcode members. Use `-v` to see the member
+count. Compilation never creates or refreshes indexes. Regenerate them when you replace an archive or change tool
+versions.
 
 Treat the index as a build input with the same trust requirements as the archive. Checksums detect stale or
 damaged files but do not authenticate their origin. Use `--no-archive-index` to ignore adjacent indexes.

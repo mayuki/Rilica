@@ -31,9 +31,9 @@ hello.dll, hello.runtimeconfig.json, and hello (a script that starts the assembl
 
 | Group | Examples | Handling |
 |---|---|---|
-| Used | `-o`, `-L`, `-l`, `--sysroot`, `--whole-archive`, `--push-state`, `--version` | Changes the link |
+| Used | `-o`, `-L`, `-l`, `--sysroot`, `--whole-archive`, `--push-state` | Changes the link |
 | Without effect | `-z relro`, `--build-id`, `-dynamic-linker`, `-rpath`, `--gc-sections`, `-s`, `-Map`, `-E` | Describes only the ELF file. Ignored, and listed with `RILICA_VERBOSE=1` |
-| Refused | `-r`, `-T`, `--defsym`, `--wrap`, `-u`, `-e`, `--unresolved-symbols` | An error: ignoring it would make another program than the one requested |
+| Refused | `-shared`, `-r`, `-T`, `--defsym`, `--wrap`, `-u`, `-e`, `--unresolved-symbols` | An error: ignoring it would make another program than the one requested |
 
 An argument in none of the groups is an error (`unknown argument '--foo'`, lld's wording). `configure` scripts try
 options to learn what a linker supports, so accepting everything would give them wrong answers. `--version` and `--help`
@@ -49,10 +49,10 @@ clang names start files for ELF and libraries of its own runtime. `GnuLdInputs` 
 | On the command line | Linked |
 |---|---|
 | `crt1.o`, `Scrt1.o`, `rcrt1.o`, `gcrt1.o` | The sysroot's `crt1.o`, before all other inputs |
-| `crti.o`, `crtn.o`, `crtbegin*.o`, `crtend*.o`, `clang_rt.*` | Nothing: they frame constructors and unwind tables in ELF files |
-| `-lgcc`, `-lgcc_s`, `-lgcc_eh`, `-lcompiler_rt` | Nothing: the compiler generates these operations itself |
-| `-latomic`, `-lunwind`, `-lssp` | The archive if a `-L` directory has one, otherwise nothing |
-| `-lstdc++` | libc++ and libc++abi |
+| `crti.o`, `crtn.o`, and `crtbegin*.o` and `crtend*.o` with or without `clang_rt.` in front | Nothing: they frame constructors and unwind tables in ELF files |
+| `-lgcc`, `-lgcc_s`, `-lgcc_eh`, `-lcompiler_rt`, `-lclang_rt.*`, `libclang_rt.*.a` | Nothing: the compiler generates these operations itself |
+| `-latomic`, `-lunwind`, `-lssp`, `-lssp_nonshared` | The archive if there is one, otherwise nothing |
+| `-lc++`, `-lstdc++` | libc++ and libc++abi |
 | `-lNAME` | `libNAME.a` from the `-L` directories in order, then from the sysroot |
 
 - **Nothing is added that the command line lacks.** clang implements `-nostartfiles` and `-nolibc` by leaving files out.
@@ -72,14 +72,15 @@ would report hundreds of undefined symbols instead of the cause.
 
 `ProgramOutput` writes three files for `-o app`:
 
-| File | |
+| File | Content |
 |---|---|
 | `app.dll` | The assembly |
 | `app.runtimeconfig.json` | Its runtime configuration |
 | `app` | A shell script that starts `app.dll`, so that the build finds the file it asked for and can run it |
 
-- **`-o app.dll` writes no script**: whoever asks for an assembly gets that alone.
-- **Old files are deleted before the link**, and a failed link leaves none of the three. Otherwise a new script could
+- **`-o app.dll` and `-o app.exe` write no script**, only the assembly and `app.runtimeconfig.json`.
+- **`--rilica-debug=portable`** adds `app.pdb`.
+- **Old files are deleted before the link**, and a failed link leaves none of them. Otherwise a new script could
   start an old assembly.
 - **An `app.dll` that is not an assembly named `app` is an error.** The build does not know that this file is written,
   so another rule may have made it.
@@ -93,10 +94,10 @@ linked as. If it is a symbolic link, it looks beside the target too.
 
 - **Two names:** Makefiles often link to a temporary name and rename the result (`cc -o app.tmp && mv app.tmp app`),
   which leaves `app` beside `app.tmp.dll`.
-- **No absolute path:** a copied build directory would start the assembly of the original one.
+- **No absolute path:** with one, a copied build directory would start the assembly of the original directory.
 
 It is meant for running programs during a build. To distribute a program, use `eng/executable/Executable.csproj`
-([how executables are published](compiler-packaging.md#a-program-that-starts-by-itself)).
+([how executables are published](compiler-packaging.md#files-that-the-system-starts)).
 
 ## `rilica` as a .NET tool
 
