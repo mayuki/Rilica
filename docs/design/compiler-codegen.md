@@ -807,6 +807,24 @@ depend on instruction contents, such as value liveness and block frequencies, st
   enough: `if (at >= size) { at -= size; … }`, as in a ring buffer, is usually well predicted. xz's `lzma_decode` runs
   21% more instructions on Arm64, but a simulated branch predictor misses a third as often. Decompression takes 0.935 of
   its time on an Apple M4 and 0.930 on a Ryzen 7 255.
+- **Loops with several entries.** A decoder that returns when its input runs out (bzip2's `BZ2_decompress`) resumes
+  through a `switch` into the middle of its loops, and Duff's device starts the same way. The JIT recognizes only loops
+  with one entry (`FlowGraphNaturalLoops::Find`). It weighs the blocks of other loops like code that runs once, so their
+  variables end up on the stack. LLVM's backends do recognize such loops. In host-addressed mode, `EntriesOfLoops`
+  therefore gives a loop one entry if a `switch` leads into its middle. This entry, the header, is the first one that is
+  not reached from a `switch`, or the first of all if there is none (Duff's device). The blocks from the other entries
+  up to the header are copied. Jumps from outside lead to the copy, which continues at the header, and phis merge the
+  values after the loop. A phi cannot merge a result with several values (`cmpxchg`, `llvm.*.with.overflow`). If LLVM
+  has moved the `extractvalue` for such a result to a later block, the pass first moves it back to the instruction that
+  computes the result. The other passes for loops, which also need a single entry, then apply as well. At most 1,000
+  instructions are copied per loop. The function may grow to half of the JIT's limit for blocks and three quarters of
+  its limit for local references, counted as one per instruction and per phi that merging may need. A loop stays
+  unchanged if the copy would contain an allocation, a landing pad, or a block whose address is taken, or if an
+  `indirectbr` outside the loop lists a block that would be copied. It also stays unchanged if only a `goto` leads into
+  its middle: with one entry, FLAC's bit reader (`FLAC__bitreader_read_rice_signed_block`) got one more jump per
+  iteration, and decoding took 1.03x the time on an Apple M4. `BZ2_decompress` runs 0.85x as many instructions on Arm64
+  (LLVM's code: 0.79x), and its machine code grows from 17 to 25 KB. On an Apple M4, bzip2 decompresses in 0.88x the
+  time and Brotli in 0.98x.
 - **Loop-latch duplication.** LLVM loops share one latch (step and compare) targeted by every `continue`. Native
   compilers place the latch before the loop header so each iteration takes one jump (to the latch or back to the
   header). The JIT assumes 50/50 branch probability (`ThreeOptLayout`), placing the latch after one predecessor and
