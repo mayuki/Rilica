@@ -245,6 +245,9 @@ publish, and GitHub creates an environment without rules when a run names one th
    you approve its run, cancel that run: the new one waits for it to end.
 3. Approve the job "nuget.org". The packages it will publish are an artifact of the run.
 
+- **A new musl or libc++ can bring other licenses.** Nothing checks that. Compare `NOTICES.musl` in the packed sysroot
+  and the license files with `PackageLicenseExpression` in `src/Rilica.Cli/Rilica.Cli.csproj` and with
+  `THIRD-PARTY-NOTICES.md`.
 - **A published version is final.** nuget.org can hide it, but not delete or replace it.
 - **After a failure,** run the failed job alone again, within the 14 days that the run keeps its packages.
   `eng/package/push.sh` skips packages that are already published, and stops if they were made from another commit: use
