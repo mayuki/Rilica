@@ -62,7 +62,7 @@ internal sealed class AstNode
 
 /// <summary>Reads what <c>clang -Xclang -ast-dump=json</c> writes.</summary>
 /// <remarks>
-/// The files are large: 77 MB for the headers of Mbed TLS, most of it places and the bodies of inline functions. So this keeps
+/// The files are large: 30 MB for the headers of Mbed TLS, most of it places and the bodies of inline functions. So this keeps
 /// what <see cref="AstNode"/> has, where a <see cref="JsonDocument"/> has a place for every word.
 /// </remarks>
 internal ref struct ClangAst

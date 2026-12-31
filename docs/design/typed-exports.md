@@ -32,7 +32,11 @@ A JSON file with this content (comments and trailing commas are allowed):
       "returns": "i32",
       "parameters": [{ "name": "strm", "type": "z_stream*", "c": "z_streamp" }, { "name": "flush", "type": "i32" }]
     },
-    "gzprintf": { "returns": "i32", "parameters": [{ "name": "file", "type": "gzFile_s*" }, { "name": "format", "type": "u8*" }], "variadic": true }
+    "gzprintf": {
+      "returns": "i32",
+      "parameters": [{ "name": "file", "type": "gzFile_s*" }, { "name": "format", "type": "u8*" }],
+      "variadic": true
+    }
   },
   "variables": { "verbose": "i32" },
   "types": {
@@ -85,8 +89,8 @@ within the first 128 MiB (minus 8 bytes) of a structure, because the runtime doe
 ## Reading the headers
 
 `HeaderReader` starts the clang that compiles the library, with the same target and sysroot, and gives it C that
-includes the headers. There is no parser of C in Rilica, and no library of clang: the types come from the JSON form of
-clang's syntax tree (`-ast-dump=json`), and every number is one that clang computed. No program is built or run.
+includes the headers. Rilica contains no C parser and does not use libclang: the types come from clang's syntax tree as
+JSON (`-ast-dump=json`), and clang computes every number. The questions are not compiled to code or run.
 
 1. **The preprocessor** (`-E`) says which files belong to the library: the headers that are named, and every file that
    clang does not treat as a system header. A directory given with `-isystem` is therefore not part of the library.
@@ -106,24 +110,27 @@ clang's syntax tree (`-ast-dump=json`), and every number is one that clang compu
   locations. `ClangAst` describes what it relies on. This form of the output is not stable between versions of clang:
   the Linux workflow compares the descriptions of the headers in `test/Rilica.Cli.Tests/Toolchain/Headers` for each
   version from 18 to 22.
-- **Memory:** the syntax trees of the headers of Mbed TLS have 27 MB each, and reading them takes 280 MB in total.
-  `-ast-dump-filter` would make them smaller, but it also removes the declarations of the structures.
+- **Memory:** a syntax tree of the headers of Mbed TLS or OpenSSL has about 30 MB. `rilica types` needs 280 MB for the
+  former and 330 MB for the latter. `-ast-dump-filter` would make the trees smaller, but it also removes the
+  declarations of the structures.
 - **Descriptions are reproducible:** the same headers give the same bytes, except for `source`. Node numbers of clang
   and paths are not part of any name.
 
 ### Names of types
 
+The first row that applies gives the name:
+
 | In C | Name |
 |---|---|
 | A type with a typedef | The first typedef that names the type itself: `struct z_stream_s` is `z_stream` |
 | Only a tag | The tag |
-| No name, type of a field | `<structure>_<field>`, also through arrays and pointers |
 | No name, and a typedef of a pointer to it or of an array of it | `<typedef>_struct`, `<typedef>_union`, or `<typedef>_enum` |
+| No name, type of a field | `<structure>_<field>`, also through arrays and pointers |
 | An enumeration without any of these | No type: its members are constants |
 | No name, in the parameters of a function | No type: a pointer to it is `void*` |
 
-If two types have the same name, or a type is called `u8`, the later one gets `_struct`, `_union`, or `_enum` at the
-end.
+If the name is already taken, or is a type of the description itself (`struct u8`), `_struct`, `_union`, or `_enum` is
+added.
 
 ### What has no description
 
@@ -132,9 +139,11 @@ end.
 | `long double`, `__int128`, `_BitInt`, `_Float16`, vectors, complex numbers, and `_Atomic` as a value | The function is in `skipped`, and the field in `omitted`. A pointer to such a type is `void*` |
 | `va_list` | A parameter is `void*`, because the function receives a pointer. A field is in `omitted` |
 | `int f()` without a prototype | `skipped`, except in C23, where it means `int f(void)` |
-| Bit-fields, `T data[]`, `T data[0]`, and fields of an empty structure | `omitted` |
+| Bit-fields, `T data[]`, `T data[0]`, and fields whose type is an empty structure | `omitted` |
 | Fields that are larger than 128 MiB or end after the first 128 MiB of a structure | `omitted`: the runtime loads no such type |
 | Macros | Nothing yet |
+
+A variable of such a type is not in the description at all. Only `-v` names it, and its method returns `void*`.
 
 ## The types in the assembly
 

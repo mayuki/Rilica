@@ -911,17 +911,6 @@ library in C# yourself. The parameters and results of the functions have these t
 | A structure by value | One to four `float` or `double` members of the same type: one parameter for each. Otherwise one or two `long` that contain its bytes, or `void*` to a copy if it is larger than 16 bytes. If a result does not fit in one value, the method returns `void` and has an additional first parameter `void*` for it |
 | `...` (variable arguments) | One `void*` |
 
-To give functions and variables the types of the C header instead, read the header with
-[`rilica types`](#rilica-types) and pass the result to `rilica compile --types`. The structures, enumerations, and
-constants of the header are then in the assembly too:
-
-```sh
-rilica types compress.h -o compress.types.json
-rilica compile lib.bc ... --export compress --types compress.types.json -o Library.dll
-```
-
-The preprocessor macros of the header are not in the assembly yet.
-
 **Variable arguments** are passed as the address of an area with 8 bytes per argument (16 bytes at a multiple of 16 for
 `long double` and `__int128`). It must have at least 64 bytes, and be larger for more than eight arguments:
 
@@ -931,6 +920,21 @@ long* arguments = stackalloc long[8];
 arguments[0] = (long)url;                        // integers and pointers. For a double: *(double*)&arguments[0] = 1.5
 int code = libcurl.Exports.curl_easy_setopt(handle, 10002, arguments);
 ```
+
+To give functions and variables the types of the C header instead, read the header with
+[`rilica types`](#rilica-types) and pass the result to `rilica compile --types`. The structures, enumerations, and
+constants of the header are then in the assembly too:
+
+```sh
+rilica types compress.h -o compress.types.json
+rilica compile lib.bc ... --export compress --types compress.types.json -o Library.dll
+```
+
+- **Not every function gets these types:** one that takes or returns a structure by value, or a type such as
+  `long double`, keeps the types above. `rilica types -v` lists the functions that it cannot describe.
+- **`rilica library` has no option for this yet:** add `--types` to the `rilica compile` command that
+  `rilica library -v` prints.
+- **Preprocessor macros** of the header are not in the assembly yet.
 
 ### Callbacks and function pointers
 
@@ -1168,13 +1172,14 @@ rilica types include/foo.h -o foo.types.json -- -Iinclude -DFOO_WIDE=1
 |---|---|
 | `-o, --output FILE` | The file to write. |
 | `--sysroot DIR` | The C library whose headers are used ([default](#where-the-sysroot-is-found)). |
-| `--clang PATH` | The clang that reads the headers, version 18 or later. Default: `RILICA_CLANG`, or the one on `PATH`. |
-| `-v, --verbose` | Say which functions and fields are not described, and why. |
+| `--clang PATH` | The clang that reads the headers, version 18 to 22. Default: `RILICA_CLANG`, or the one on `PATH`. |
+| `-v, --verbose` | Say which functions, variables, and fields are not described, and why. Also print the commands that start clang. |
 | `-- OPTION...` | Options for clang. Pass those with which the library is compiled if they change the header: `-D`, `-U`, `-I`, `-include`, `-std`, and options such as `-fshort-enums`. |
 
 - **Functions** are described if they are declared in the headers that you name, or in files that these include and
   that are not system headers. Use `-isystem DIR` instead of `-I DIR` for the headers of other libraries.
-- **Types** of other libraries and of the C library are described if the functions need them (`struct timeval`).
+- **Types** that these files declare are all described, and types of other libraries and of the C library if the others
+  need them (`struct timeval`).
 - **Some fields are missing** in the structures: bit-fields, arrays without a length, and types that C# does not have,
   such as `long double` ([list](design/typed-exports.md#what-has-no-description)). They are zero if C# creates the
   structure. `-v` and the item `omitted` of the description list them.

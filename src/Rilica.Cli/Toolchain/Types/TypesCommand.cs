@@ -35,7 +35,7 @@ internal static class TypesCommand
     }
 
     /// <summary>The option that several commands have.</summary>
-    public static Option<string?> ClangOption() => new(ClangOptionName) { Description = $"The clang that reads headers, of version {ClangLocator.OldestVersion} or later (default: {ClangLocator.Variable}, or the one on the path)" };
+    public static Option<string?> ClangOption() => new(ClangOptionName) { Description = $"The clang that reads the headers, version {ClangLocator.OldestVersion} to {Llvm.ModuleLoader.LlvmMajorVersion} (default: {ClangLocator.Variable}, or the one on the path)" };
 
     private const string ClangOptionName = "--clang";
 

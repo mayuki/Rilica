@@ -23,6 +23,7 @@ typedef union { int x; float y; } Pair[2];
 typedef enum { UP, DOWN } *Direction;
 typedef struct { int first; } First, Second;
 typedef struct { int both; } *BothPtr, Both;
+struct holder { Handle handle; };
 
 /* Two types of one name, and names that a description has for its own types */
 struct same { int a; };

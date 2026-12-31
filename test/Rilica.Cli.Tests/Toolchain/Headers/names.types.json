@@ -150,6 +150,15 @@
         { "name": "both", "offset": 0, "type": "i32" }
       ]
     },
+    "holder": {
+      "kind": "struct",
+      "tag": "holder",
+      "size": 8,
+      "align": 8,
+      "fields": [
+        { "name": "handle", "offset": 0, "type": "Handle_struct*" }
+      ]
+    },
     "same": {
       "kind": "struct",
       "tag": "same",
