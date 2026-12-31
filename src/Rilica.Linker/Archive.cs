@@ -147,4 +147,7 @@ public class LinkException(string message) : Exception(message)
 {
     /// <summary>Whether all of it is of objects of machine code, so that the program might be linked without them.</summary>
     public bool IsOfMachineCode { get; init; }
+
+    /// <summary>Whether it is that nothing defines what the program uses.</summary>
+    public bool IsOfUndefinedSymbols { get; init; }
 }

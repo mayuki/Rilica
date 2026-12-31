@@ -174,12 +174,7 @@ internal static class LibraryCommand
             DebugInformation = debug,
         };
         LibraryRequest.Complete(request, options, isStarted: true);
-
-        // Of definitions that may replace each other (weak ones), the first counts
-        logger.LogInformation(
-            "This does the same{Exception}: {Command}",
-            IsOrderOfCompile(request) ? " as" : ", except that it links the archives of --whole-archive before the other files",
-            Shell.Line(CompileLineOf(request, options, output)));
+        CompileLine.Tell(request, options, LibraryRequest.OptionsOf(options), output, logger);
         return CompileCommand.Run(request, options, executable: null, output, logger);
     }
 
@@ -203,23 +198,4 @@ internal static class LibraryCommand
 
         return names.Count > 0 ? names.Distinct(StringComparer.Ordinal) : throw new ToolchainException("--export-file names no function");
     }
-
-    /// <summary>Whether <c>rilica compile</c> takes the inputs in the order that they have here. It takes whole archives first.</summary>
-    /// <remarks>The place of the start file does not matter: it defines nothing that another file does.</remarks>
-    private static bool IsOrderOfCompile(LinkRequest request) =>
-        !request.Inputs.SkipWhile(static input => IsWholeArchive(input) || Path.GetFileName(input.Path).StartsWith("crt1", StringComparison.Ordinal)).Any(IsWholeArchive);
-
-    private static bool IsWholeArchive(InputSource input) => input is { IsArchive: true, WholeArchive: true };
-
-    private static IEnumerable<string> CompileLineOf(LinkRequest request, CompilerOptions options, string output) =>
-    [
-        "rilica", "compile",
-        .. request.Inputs.SelectMany(static input => IsWholeArchive(input) ? (string[])["--whole-archive", input.Path] : [input.Path]),
-        .. request.Exports.SelectMany(static name => (string[])["--export", name]),
-        .. LibraryRequest.OptionsOf(options),
-        .. options.Namespace != options.AssemblyName ? ["--namespace", options.Namespace!] : (string[])[],
-        .. request.LinkedPasses is not null ? ["--lto"] : (string[])[],
-        .. options.DebugInformation != DebugInformation.None ? ["--debug", options.DebugInformation == DebugInformation.Portable ? "portable" : "embedded"] : (string[])[],
-        "-o", output,
-    ];
 }

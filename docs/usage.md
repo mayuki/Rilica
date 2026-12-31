@@ -596,9 +596,38 @@ code. Name at least one function, or use `--list`.
 - **The command that `-v` prints** makes the same assembly, unless it contains `--whole-archive`: `rilica compile` links
   these archives before all other files, which can select another definition of a weak function.
 
+### `rilica ld.lld`
+
+`rilica ld.lld` is a linker for clang. It takes the command line of GNU ld and lld for AArch64 Linux, and writes
+a .NET assembly together with a shell script that starts it:
+
+```sh
+printf '#!/bin/sh\nexec rilica ld.lld "$@"\n' > ld.lld && chmod +x ld.lld    # the file must have this name
+clang --target=aarch64-unknown-linux-musl --sysroot="$(rilica sysroot)" -flto=full --ld-path="$PWD/ld.lld" hello.c -o hello
+./hello                                                                     # runs `dotnet hello.dll`
+```
+
+| Option | Summary |
+|---|---|
+| `-Wl,--rilica-namespace=NAME` | Namespace of the generated types. |
+| `-Wl,--rilica-lto` | As `--lto` of `rilica compile`. |
+| `-Wl,--rilica-debug[=embedded\|portable\|none]` | As `--debug` of `rilica compile`. Without a value: `embedded`. |
+
+- **Output:** `-o hello` writes `hello`, `hello.dll`, and `hello.runtimeconfig.json`. Keep them together. `-o hello.dll`
+  writes no script.
+- **Running it:** the script needs `dotnet` on `PATH`, or the .NET directory in `DOTNET_ROOT`.
+- **Not supported:** shared libraries (`-shared`, or a `.so` as an input), linker scripts, and `-r`.
+- **An undefined function is an error** even if only unused functions call it. `--gc-sections` does not change that.
+- **`argv[0]` is the path of the `.dll`**, so a program that chooses its command by the name of a link (like BusyBox)
+  does not work.
+- **Diagnostics:** with `RILICA_VERBOSE=1` in the environment, it prints the ignored arguments, progress logs, and the
+  equivalent `rilica compile` command.
+
+See [Building C projects](design/toolchain.md) for how arguments, start files, and libraries are handled.
+
 ### Where the sysroot is found
 
-`rilica library` and `rilica sysroot` use the first of these:
+`rilica library`, `rilica ld.lld`, and `rilica sysroot` use the first of these:
 
 1. `--sysroot DIR`
 2. The environment variable `RILICA_MUSL_SYSROOT`
@@ -611,7 +640,7 @@ prints, on standard error, which musl and clang the sysroot was built from.
 If a GCC for AArch64 Linux is installed (`gcc-aarch64-linux-gnu`), some versions of clang, such as 18, take its headers
 before those of the sysroot. `--gcc-toolchain="$(rilica sysroot)"` prevents that.
 
-Both commands reject a sysroot in two cases:
+These commands reject a sysroot in two cases:
 
 - Its interface version differs from that of `rilica`: run the `eng/musl/build.sh` of the same version of Rilica.
 - Its clang is newer than Rilica's LLVM: set `RILICA_CLANG` to an older clang and run the script again.
@@ -622,10 +651,10 @@ When building many programs against the same library, run `rilica index path/to/
 `eng/musl/build.sh --index` runs this step after creating `libc.a`. Set `RILICA` to the path of the CLI executable
 if it is outside your `PATH`. The ordinary sysroot build still works without the CLI.
 
-Keep the generated `lib.a.rilica-index` next to the archive. Use the same `rilica compile` or `rilica library`
-command as before. The compiler reads the archive bytes, checks the index against them, and parses only selected bitcode
-members. Use `-v` to see the member count. Compilation never creates or refreshes indexes. Regenerate them when you
-replace an archive or change tool versions.
+Keep the generated `lib.a.rilica-index` next to the archive. Use the same commands as before. The compiler reads the
+archive bytes, checks the index against them, and parses only selected bitcode members. Use `-v` to see the member
+count. Compilation never creates or refreshes indexes. Regenerate them when you replace an archive or change tool
+versions.
 
 Treat the index as a build input with the same trust requirements as the archive. Checksums detect stale or
 damaged files but do not authenticate their origin. Use `--no-archive-index` to ignore adjacent indexes.
