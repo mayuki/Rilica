@@ -50,8 +50,9 @@ native code works because it uses an ordinary `ldr` or `str`. For a `volatile.` 
 .NET JIT emits `ldapr` or `stlr` on Arm64, which fault on unaligned addresses (`DataMisalignedException`). Such an
 access of 2, 4, or 8 bytes whose address is not known to be aligned (`VolatileAccesses`) is therefore a call to
 `Ops.LoadVolatile32`, `Ops.StoreVolatile32`, or one of their siblings. On Arm64, these check the address and use an
-unaligned access plus a barrier if it is not aligned. On x64, they are ordinary volatile accesses. Floating-point
-accesses need no check: the JIT uses `ldr` or `str` with a barrier for them.
+unaligned access plus a barrier if it is not aligned. On x64, they are ordinary volatile accesses. Volatile
+floating-point accesses need no check. They always have the prefix `unaligned. 1`, with which the JIT emits `ldr` or
+`str` with a barrier. Optimized code has these without the prefix as well, but tier-0 code has `ldapr` or `stlr`.
 
 An address is known to be aligned if it differs by multiples of the access size from an aligned global or local
 variable, or from a pointer that is also used for a sufficiently aligned access that is not volatile, in the same block

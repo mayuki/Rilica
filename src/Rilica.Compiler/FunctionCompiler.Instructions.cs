@@ -1104,11 +1104,11 @@ internal sealed partial class FunctionCompiler
                 EmitVectorLoad(vector, isVolatile);
                 return;
             case FloatType { Bits: 32 }:
-                EmitAccessPrefixes(align, size, isVolatile);
+                EmitAccessPrefixes(isVolatile ? 1 : align, size, isVolatile);
                 _il.Emit(ILOpCode.Ldind_r4);
                 return;
             case FloatType { Bits: 64 }:
-                EmitAccessPrefixes(align, size, isVolatile);
+                EmitAccessPrefixes(isVolatile ? 1 : align, size, isVolatile);
                 _il.Emit(ILOpCode.Ldind_r8);
                 return;
         }
@@ -1234,11 +1234,11 @@ internal sealed partial class FunctionCompiler
                 EmitVectorStore(vector, isVolatile);
                 return;
             case FloatType { Bits: 32 }:
-                EmitAccessPrefixes(align, size, isVolatile);
+                EmitAccessPrefixes(isVolatile ? 1 : align, size, isVolatile);
                 _il.Emit(ILOpCode.Stind_r4);
                 return;
             case FloatType { Bits: 64 }:
-                EmitAccessPrefixes(align, size, isVolatile);
+                EmitAccessPrefixes(isVolatile ? 1 : align, size, isVolatile);
                 _il.Emit(ILOpCode.Stind_r8);
                 return;
         }

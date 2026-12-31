@@ -1,3 +1,4 @@
+using System.Reflection.Emit;
 using System.Runtime.InteropServices;
 using System.Text;
 using Rilica.Linker;
@@ -37,6 +38,28 @@ public unsafe class VolatileAccessTests
 
     private static string[] HelpersOf(CompiledProgram program, string function) =>
         [.. MethodCode.CallsOf(program, function).Where(static name => name.Contains("Volatile", StringComparison.Ordinal))];
+
+    /// <summary>A number with a fraction needs no look: with the prefix that says that its address may be anything the JIT has no instruction that minds.</summary>
+    [Theory]
+    [InlineData("float", 4)]
+    [InlineData("double", 8)]
+    public void ANumberWithAFractionIsReadAndWrittenAnywhere(string type, int size)
+    {
+        using var program = Build(LoadAndStore(type, size));
+        var (load, store) = size == 4 ? (OpCodes.Ldind_R4, OpCodes.Stind_R4) : (OpCodes.Ldind_R8, OpCodes.Stind_R8);
+        Assert.Empty(HelpersOf(program, "store"));
+        Assert.Equal(1, MethodCode.Of(program, "load").CountOf(OpCodes.Unaligned, OpCodes.Volatile, load));
+        Assert.Equal(1, MethodCode.Of(program, "store").CountOf(OpCodes.Unaligned, OpCodes.Volatile, store));
+        Assert.Equal(1, MethodCode.Of(program, "store").CountOf(OpCodes.Unaligned, OpCodes.Volatile, load));
+
+        byte* p = stackalloc byte[48];
+        for (int at = 0; at < 24; at++)
+        {
+            object number = size == 4 ? (object)(1.25f + at) : 1.25 + at;
+            Assert.Equal(number, program.Call("store", (nint)p + at, number));
+            Assert.Equal(number, program.Call("load", (nint)p + at));
+        }
+    }
 
     [Theory]
     [InlineData("i16", 2)]
