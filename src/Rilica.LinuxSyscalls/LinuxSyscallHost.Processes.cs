@@ -183,7 +183,13 @@ public sealed partial class LinuxSyscallHost
                 }
 
                 var (given, environment) = ((nint)arguments, (nint)variables);
-                return StartByName(in asked, (path, _) => Start(process, in asked, path, (byte**)given, (byte**)environment));
+                return StartByName(in asked, (path, length) =>
+                {
+                    fixed (byte* supplied = FindSupplied(path, length))
+                    {
+                        return Start(process, in asked, supplied == null ? path : supplied, (byte**)given, (byte**)environment);
+                    }
+                });
             }
         }
         finally
@@ -192,6 +198,27 @@ public sealed partial class LinuxSyscallHost
             {
                 CloseUnasked(one.Dispose);
             }
+        }
+    }
+
+    /// <summary>
+    /// The system's own path of a program, with a zero at its end, that the program finds through a link which the host supplies and the system does not
+    /// know: <c>/proc/self/exe</c>, by which a program starts itself again. Null for any other.
+    /// </summary>
+    private unsafe byte[]? FindSupplied(byte* path, int length)
+    {
+        if (path == null || _mounts is not null || Places is null)
+        {
+            return null;
+        }
+
+        string text = Encoding.UTF8.GetString(path, length);
+        var end = EndOf(text);
+        lock (_lock)
+        {
+            return Follow(_currentDirectory, text, out string[] parts) == LinuxErrno.None && IsAmongSupplied(parts)
+                && Walk(_currentDirectory, text, follows: true, out parts, ref end) == LinuxErrno.None && end == PathEnd.Name && !IsAmongSupplied(parts)
+                ? Encoding.UTF8.GetBytes(HostPathOf(parts) + "\0") : null;
         }
     }
 
@@ -231,7 +258,8 @@ public sealed partial class LinuxSyscallHost
 
         fixed (byte** given = PointersTo(arguments), environment = PointersTo(variables))
         {
-            byte* name = path == 0 ? null : StringAt(path, out _);
+            int length = 0;
+            byte* name = path == 0 ? null : StringAt(path, out length);
             var program = new HostKernel.NewProgram();
             var used = new List<IDisposable>();
             try
@@ -253,7 +281,12 @@ public sealed partial class LinuxSyscallHost
                     }
                 }
 
-                long error = program.Replace(name, descriptor, isOfThisProcess, given, environment);
+                long error;
+                fixed (byte* supplied = FindSupplied(name, length))
+                {
+                    error = program.Replace(supplied == null ? name : supplied, descriptor, isOfThisProcess, given, environment);
+                }
+
                 if (error == Error(LinuxErrno.NotPermitted))
                 {
                     LogOnce("another program in the place of this one was refused (EPERM), by itself or since the system lets no thread have descriptors of its own (unshare, close_range)");
