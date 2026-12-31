@@ -741,15 +741,6 @@ in the block where the instruction ended up after sinking.
   operand, whereas Arm64 otherwise builds the variable's address first. Integers needing more than two instructions on
   Arm64, addresses (known only at load time), non-numeric data (whose bits need not be preserved), and variables with a
   custom section stay as loads. On Arm64, musl's `pow` runs 6 to 11% fewer instructions and `exp` 12% fewer.
-- **Stored results of comparisons.** .NET 10's JIT for Arm64 pairs two stores to adjacent addresses into one `stp` by moving
-  the computation of the second value ahead of the first store. If that computation reads the processor's flags, it is
-  moved without the instruction that sets them, and a wrong value is stored
-  ([dotnet/runtime#135521](https://github.com/dotnet/runtime/issues/135521), fixed in .NET 11). C code such as
-  `p[0] = r; p[1] = a == b && c < d;` triggers it, as do `a % 2` and `(a & 6) == 6`. `ILBuilder.MayReadFlags` detects such
-  values from the CIL just emitted, and `KeepFromStoreBefore` evaluates them into a local before the store. The local is
-  read twice (`local & local`), because the JIT substitutes a value back into the store if the local has a single use.
-  Floating-point and vector values get a `volatile.` store instead. The resulting code matches what .NET 11 generates: eight
-  programs grew by 60 instructions out of 1.5 million.
 
 ### Sharing control-flow analyses
 
