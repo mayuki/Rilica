@@ -4,20 +4,24 @@ namespace Rilica.Compiler;
 
 /// <summary>
 /// Computes both ways of a condition that takes a digit out of a number, and chooses between them without a jump, before a function is
-/// compiled: <c>if (code &lt; bound) { range = bound; bit = 0; } else { range -= bound; code -= bound; bit = 1; }</c>.
+/// compiled: <c>if (code &lt; bound) { range = bound; p += (2048 - p) >> 5; } else { range -= bound; code -= bound; p -= p >> 5; }</c>.
 /// </summary>
 /// <remarks>
 /// <para>A decoder of arithmetic codes (LZMA's) goes one of two ways for each bit, and the better the compression was, the less can the way be
 /// foreseen. A jump that is predicted wrongly takes as long as fifty instructions. LLVM's back ends compute both ways and choose by
 /// <c>csel</c> or <c>cmov</c> (<c>EarlyIfConversion</c>) where they take that for shorter. The JIT has neither instruction in a loop
 /// (<see cref="ChoicesWithoutJumps"/>), and arithmetic in its place costs more than a jump that is predicted well.</para>
-/// <para>So it is done only where the condition says itself that data decides: on one of the ways the number is taken from that it was compared
-/// with, which is how a digit is found, and another value depends on the outcome as well.</para>
+/// <para>So it is done only where the code says itself that it is such a decoder: on one of the ways the number is taken from that it was compared
+/// with, which is how a digit is found, and how likely the digit is goes up on one way and down on the other. The first alone is
+/// not enough: <c>if (at &gt;= size) { at -= size; … }</c> goes one way nearly always, and a loop that has it would take longer.</para>
 /// </remarks>
 internal sealed class DigitsWithoutJumps
 {
     /// <summary>How many instructions both ways may have together, and how many values may come out of them.</summary>
     private const int MostInstructions = 14, MostValues = 5;
+
+    /// <summary>From how much more often one way is taken than the other, where the program says so, a jump is the shorter one.</summary>
+    private const uint MostOften = 8;
 
     private static readonly IntType s_long = FunctionLowering.IntegerOf(64);
 
@@ -96,9 +100,10 @@ internal sealed class DigitsWithoutJumps
 
     private static Choice? ChoiceAt(BasicBlock block)
     {
-        if (block.Terminator is not BranchInst { TrueTarget: var then, FalseTarget: { } otherwise, Operands: [ICmpInst { Operands: [var left, var right], Predicate: var predicate }] } ||
+        if (block.Terminator is not BranchInst { TrueTarget: var then, FalseTarget: { } otherwise, Operands: [ICmpInst { Operands: [var left, var right], Predicate: var predicate }] } branch ||
             left.Type is not IntType { Bits: 8 or 16 or 32 } || predicate is IntPredicate.Eq or IntPredicate.Ne || then == otherwise ||
             then.Terminator is not BranchInst { FalseTarget: null, TrueTarget: var end } || otherwise.Terminator is not BranchInst { FalseTarget: null, TrueTarget: var same } ||
+            (Math.Max(branch.TrueWeight, branch.FalseWeight) is > 0 and var often && often / MostOften >= Math.Min(branch.TrueWeight, branch.FalseWeight)) ||
             same != end || end == block || end.Instructions is not [PhiInst, PhiInst, ..] || then.Instructions.Count + otherwise.Instructions.Count > MostInstructions + 2)
         {
             return null;
@@ -118,6 +123,7 @@ internal sealed class DigitsWithoutJumps
         PhiInst[] values = [.. end.Instructions.TakeWhile(static each => each is PhiInst).Cast<PhiInst>()];
         return values.Length <= MostValues && Array.TrueForAll(values, static value => value is { Type: IntType { Bits: 8 or 16 or 32 or 64 }, IncomingBlocks.Length: 2 }) &&
             Array.Exists(values, value => From(value, then) == left && From(value, otherwise) is Instruction { Op: Opcode.Sub, Operands: [var number, var taken] } && number == left && taken == right) &&
+            Array.Exists(values, value => LikelihoodOf(From(value, then), From(value, otherwise)) is not null) &&
             then.Instructions.TrueForAll(IsCheap) && otherwise.Instructions.TrueForAll(IsCheap)
             ? new(left, right, predicate is IntPredicate.Slt or IntPredicate.Sle or IntPredicate.Sgt or IntPredicate.Sge, then, otherwise, end, values)
             : null;
@@ -125,6 +131,15 @@ internal sealed class DigitsWithoutJumps
         static bool IsCheap(Instruction instruction) => instruction.IsTerminator || (instruction.Type is IntType { Bits: <= 64 } &&
             instruction.Op is Opcode.Add or Opcode.Sub or Opcode.And or Opcode.Or or Opcode.Xor or Opcode.Shl or Opcode.LShr or Opcode.AShr or Opcode.Trunc or Opcode.ZExt or Opcode.SExt);
     }
+
+    /// <summary>
+    /// How likely a digit is, which goes a part of the way to one end or to the other: <c>p + ((end - p) >> n)</c> and <c>p - (p >> n)</c>, of 16 bits.
+    /// </summary>
+    private static (Instruction Widened, int Shift, long End)? LikelihoodOf(Value one, Value two) =>
+        two is Instruction { Op: Opcode.Sub, Type: IntType { Bits: 16 }, Operands: [var number, Instruction { Op: Opcode.LShr, Operands: [var down, ConstantInt { ZExtValue: <= 11 } by] }] } && down == number &&
+        one is Instruction { Op: Opcode.Add, Operands: [var same, Instruction { Op: Opcode.Trunc, Operands: [Instruction { Op: Opcode.LShr or Opcode.AShr, Type: IntType { Bits: 32 }, Operands: [Instruction { Op: Opcode.Sub, Operands: [ConstantInt end, Instruction { Op: Opcode.ZExt, Operands: [var narrow] } widened] }, ConstantInt too] }] }] } &&
+        same == number && narrow == number && by.ZExtValue == too.ZExtValue
+            ? (widened, (int)by.ZExtValue, end.SExtValue) : null;
 
     /// <summary>What a phi of two is on one of the ways to it.</summary>
     private static Value From(PhiInst value, BasicBlock way) => value.Operands[value.IncomingBlocks[0] == way ? 0 : 1];
@@ -209,24 +224,17 @@ internal sealed class DigitsWithoutJumps
                 case (_, Instruction { Op: Opcode.Sub, Operands: [var from, var by] }) when by == one:
                     return Make(Opcode.Add, type, one, Make(Opcode.And, type, Make(Opcode.Sub, type, from, Make(Opcode.Shl, type, one, Of(1, type))), Not(type, bits)));
                 default:
-                    return Estimate(type, one, two) ?? Make(Opcode.Add, type, two, Make(Opcode.And, type, Make(Opcode.Sub, type, one, two), bits));
+                    return LikelihoodOf(one, two) is var (widened, shift, end)
+                        ? Likelihood(type, widened, shift, end)
+                        : Make(Opcode.Add, type, two, Make(Opcode.And, type, Make(Opcode.Sub, type, one, two), bits));
             }
         }
 
-        // How likely a digit is, which goes a part of the way to one end or to the other: p + ((end - p) >> n) or p - (p >> n). The first is
-        // p - ((p - end + (1 << n) - 1) >> n): what is taken from p is rounded up where what was added was rounded down.
-        Value? Estimate(IntType type, Value one, Value two)
+        // p + ((end - p) >> n) is p - ((p - end + (1 << n) - 1) >> n): what is taken from p is rounded up where what was added was rounded down
+        Instruction Likelihood(IntType type, Instruction widened, int shift, long end)
         {
-            if (type.Bits != 16 ||
-                two is not Instruction { Op: Opcode.Sub, Operands: [var number, Instruction { Op: Opcode.LShr, Operands: [var down, ConstantInt by] }] } || down != number ||
-                one is not Instruction { Op: Opcode.Add, Operands: [var same, Instruction { Op: Opcode.Trunc, Operands: [Instruction { Op: Opcode.LShr or Opcode.AShr, Type: IntType { Bits: 32 } wide, Operands: [Instruction { Op: Opcode.Sub, Operands: [ConstantInt end, Instruction { Op: Opcode.ZExt, Operands: [var narrow] } widened] }, ConstantInt too] }] }] } ||
-                same != number || narrow != number || by.ZExtValue != too.ZExtValue || by.ZExtValue > 11)
-            {
-                return null;
-            }
-
-            int shift = (int)by.ZExtValue;
-            var moved = Make(Opcode.Add, wide, widened, Make(Opcode.And, wide, Bits(32), Of((1L << shift) - 1 - end.SExtValue, wide)));
+            var wide = (IntType)widened.Type;
+            var moved = Make(Opcode.Add, wide, widened, Make(Opcode.And, wide, Bits(32), Of((1L << shift) - 1 - end, wide)));
             return Make(Opcode.Trunc, type, Make(Opcode.Sub, wide, widened, Make(Opcode.AShr, wide, moved, Of(shift, wide))));
         }
 

@@ -797,12 +797,14 @@ depend on instruction contents, such as value liveness and block frequencies, st
   the symbol. The better the compression, the less predictable the branch. LLVM's backends compute both sides and select
   with `csel` or `cmov` (`EarlyIfConversion`), which the JIT does not do in loops (see the item above). In
   host-addressed mode, `DigitsWithoutJumps` therefore selects each result with a mask, the sign of the 64-bit difference
-  `code - bound`: `code` becomes `code - (bound & ~mask)`, and the probability takes one mask and one shift. Because
-  this costs more than a well-predicted branch, it applies only where the pattern itself shows that data decides: in a
-  loop, `<`, `<=`, `>`, or `>=` compares integers of up to 32 bits, one side subtracts the bound from the compared
-  number, one to four other values depend on the outcome, and both sides together have at most 14 simple integer
-  instructions. xz's `lzma_decode` runs 21% more instructions on Arm64, but a simulated branch predictor misses a third
-  as often. Decompression takes 0.935 of its time on an Apple M4 and 0.930 on a Ryzen 7 255.
+  `code - bound`: `code` becomes `code - (bound & ~mask)`, and the probability takes one mask and one shift. This costs
+  up to 2.5 times a well-predicted branch, so it applies only to code with the shape of such a decoder: in a loop, `<`,
+  `<=`, `>`, or `>=` compares integers of up to 32 bits, one side subtracts the bound from the compared number, and a
+  16-bit probability moves `>> n` toward one end or the other. At most three more values may depend on the outcome, both
+  sides together have at most 14 simple integer instructions, and `!prof` weights of 8 to 1 or more keep the branch.
+  Subtracting the bound alone is not enough: `if (at >= size) { at -= size; … }` is well predicted. xz's `lzma_decode`
+  runs 21% more instructions on Arm64, but a simulated branch predictor misses a third as often. Decompression takes
+  0.935 of its time on an Apple M4 and 0.930 on a Ryzen 7 255.
 - **Loop-latch duplication.** LLVM loops share one latch (step and compare) targeted by every `continue`. Native
   compilers place the latch before the loop header so each iteration takes one jump (to the latch or back to the
   header). The JIT assumes 50/50 branch probability (`ThreeOptLayout`), placing the latch after one predecessor and

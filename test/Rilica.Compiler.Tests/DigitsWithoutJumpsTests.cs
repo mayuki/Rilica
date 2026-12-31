@@ -7,7 +7,7 @@ using Rilica.TestSupport;
 namespace Rilica.Compiler.Tests;
 
 /// <summary>
-/// Conditions in loops that take a digit out of a number (<c>DigitsWithoutJumps</c>): that both ways are computed without a jump, that other
+/// Conditions in loops that take a digit out of a number and correct how likely it is (<c>DigitsWithoutJumps</c>): that both ways are computed without a jump, that other
 /// conditions stay jumps, and that each gives what the IR says.
 /// </summary>
 public unsafe class DigitsWithoutJumpsTests
@@ -50,9 +50,11 @@ public unsafe class DigitsWithoutJumpsTests
 
     /// <summary>
     /// A function that goes over pairs of numbers, and for each takes the bound from the number where that is not less, and has another value
-    /// come out of the same condition. Both are written to a third array.
+    /// come out of the same condition. Both are written to a third array, with how likely the outcome is.
     /// </summary>
-    private static string Loop(string predicate, int bits, (string Code, string Less, string Other, string Type) value, string last = "%again", string? taken = null, string more = "")
+    /// <param name="weights">How often the two ways are taken.</param>
+    /// <param name="step">What goes up and down with the outcome: <c>(number >> step)</c> of it, or as much of what is left to 2048.</param>
+    private static string Loop(string predicate, int bits, (string Code, string Less, string Other, string Type) value, bool isLoop = true, string? taken = null, string more = "", string? weights = null, string step = "5")
     {
         // (a > b is b < a: the number that is taken from is the lesser one)
         var (number, bound) = predicate is "ugt" or "sgt" or "ule" or "sle" ? ("%r", "%l") : ("%l", "%r");
@@ -65,7 +67,7 @@ public unsafe class DigitsWithoutJumpsTests
             entry:
               br label %loop
             loop:
-              %i = phi i64 [ 0, %entry ], [ %j, %end ]
+              %i = phi i64 [ 0, %entry ]{{(isLoop ? ", [ %j, %end ]" : "")}}
               %pa = getelementptr i32, ptr %as, i64 %i
               %pb = getelementptr i32, ptr %bs, i64 %i
               %pv = getelementptr i64, ptr %to, i64 %i
@@ -78,29 +80,40 @@ public unsafe class DigitsWithoutJumpsTests
               {{narrow("a", "l")}}
               {{narrow("b", "r")}}
               %c = icmp {{predicate}} i{{bits}} %l, %r
-              br i1 %c, label %{{then}}, label %{{otherwise}}
+              br i1 %c, label %{{then}}, label %{{otherwise}}{{(weights is null ? "" : ", !prof !0")}}
             less:
               {{ofWay('l')}}
+              %up = sub i32 2048, %wide
+              %part = lshr i32 %up, {{step}}
+              %much = trunc i32 %part to i16
+              %more = add i16 %half, %much
               br label %end
             other:
               %rest = {{taken ?? $"sub i{bits} {number}, {bound}"}}
               {{more}}
               {{ofWay('o')}}
+              %down = lshr i16 %half, 5
+              %fewer = sub i16 %half, %down
               br label %end
             end:
               %x = phi i{{bits}} [ {{number}}, %less ], [ %rest, %other ]
               %y = phi {{value.Type}} [ {{value.Less}}, %less ], [ {{value.Other}}, %other ]
+              %p = phi i16 [ %more, %less ], [ %fewer, %other ]
               %xl = {{(bits == 64 ? "add i64 %x, 0" : $"zext i{bits} %x to i64")}}
               %yl = {{(value.Type == "i64" ? "add i64 %y, 0" : $"sext {value.Type} %y to i64")}}
               %m = mul i64 %xl, 1000003
-              %v = add i64 %m, %yl
+              %s = add i64 %m, %yl
+              %pl = zext i16 %p to i64
+              %ph = mul i64 %pl, 1000000007
+              %v = add i64 %s, %ph
               store i64 %v, ptr %pv
               %j = add i64 %i, 1
               %again = icmp ult i64 %j, %n
-              br i1 {{last}}, label %loop, label %done
+              br {{(isLoop ? "i1 %again, label %loop, " : "")}}label %done
             done:
               ret void
             }
+            {{(weights is null ? "" : $"!0 = !{{!\"branch_weights\", {weights}}}")}}
             """;
     }
 
@@ -139,12 +152,17 @@ public unsafe class DigitsWithoutJumpsTests
         {
             using var program = Build(Loop(predicate, bits, (code, less, other, type)));
             Assert.Equal(0, Jumps(program));
+
+            // (one shift makes the mask, and one what the likelihood goes up or down by)
+            Assert.True(code != "" || type != "i32" || bits != 32 || MethodCode.Of(program, "run").Count(static each => each == OpCodes.Shr || each == OpCodes.Shr_Un) == 2);
             Assert.Equal(
                 left.Zip(right, (a, b) =>
                 {
                     var (number, bound) = predicate is "ugt" or "sgt" or "ule" or "sle" ? (b, a) : (a, b);
                     bool isLess = IsLess(predicate, a, b, bits);
-                    return unchecked(((uint)(isLess ? number : number - bound) & mask) * 1000003L + value(a, b, isLess));
+                    int odds = (ushort)a;
+                    return unchecked((((uint)(isLess ? number : number - bound) & mask) * 1000003L) + value(a, b, isLess) +
+                        ((ushort)(isLess ? odds + ((2048 - odds) >> 5) : odds - (odds >> 5)) * 1000000007L));
                 }),
                 Run(program, left, right));
         }
@@ -170,8 +188,14 @@ public unsafe class DigitsWithoutJumpsTests
         Assert.Equal(1, Jumps(Loop("ult", 32, bit, more: "store i32 1, ptr %to")));
         Assert.Equal(1, Jumps(Loop("ult", 32, (string.Concat(Enumerable.Range(1, 14).Select(static i => $"%o{i} = xor i32 {(i == 1 ? "%a" : $"%o{i - 1}")}, %b\n")), "0", "%o14", "i32"))));
 
+        // A number that starts again (`if (at >= size) at -= size`), and what one way is taken for nearly always
+        Assert.Equal(1, Jumps(Loop("ult", 32, bit, step: "4")));
+        Assert.Equal(1, Jumps(Loop("ult", 32, bit, weights: "i32 2000, i32 1")));
+        Assert.Equal(1, Jumps(Loop("uge", 32, bit, weights: "i32 1, i32 8")));
+        Assert.Equal(0, Jumps(Loop("ult", 32, bit, weights: "i32 7, i32 1")));
+
         // Outside of loops, where the JIT has an instruction for it, and with the program's memory in one array
-        Assert.Equal(1, Jumps(Loop("ult", 32, bit, last: "false")) + 1);
+        Assert.Equal(1, Jumps(Loop("ult", 32, bit, isLoop: false)) + 1);
         Assert.Equal(1, Jumps(Loop("ult", 32, bit), AddressModel.Isolated));
 
         static int Jumps(string function, AddressModel model = AddressModel.Host)
