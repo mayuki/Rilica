@@ -71,6 +71,15 @@ internal abstract class LinkOutput : IDisposable
         {
             throw new ToolchainException($"cannot copy the assembly to {CopyTo}: Is a directory");
         }
+
+        if (CopyTo is not null)
+        {
+            var copies = FilesToCopy(hasSymbols: true).Select(static file => FileSystem.PathWithoutLinks(file.To)).ToHashSet(StringComparer.Ordinal);
+            if (inputs.FirstOrDefault(input => copies.Contains(FileSystem.PathWithoutLinks(input))) is { } replaced)
+            {
+                throw new ToolchainException($"cannot copy the assembly to {CopyTo}: {replaced} is an input, and the copy would take its place");
+            }
+        }
     }
 
     /// <summary>Removes what an earlier link has left, so that nothing is left if this one fails.</summary>
@@ -101,32 +110,58 @@ internal abstract class LinkOutput : IDisposable
     /// <param name="hasSymbols">Whether the link has written <see cref="Symbols"/>.</param>
     public void Copy(bool hasSymbols, ILogger logger)
     {
-        if (CopyTo is null || Files.Select(Path.GetFullPath).Contains(CopyTo, StringComparer.Ordinal))
+        if (CopyTo is null)
         {
             return;
         }
 
-        string directory = Path.GetDirectoryName(CopyTo)!;
-        Directory.CreateDirectory(directory);
-        Replace(CopyTo, Assembly);
+        // (of the program itself one or the other file can be the same, by its own name or by way of a link)
+        var copies = FilesToCopy(hasSymbols)
+            .Where(static file => FileSystem.PathWithoutLinks(file.From) != FileSystem.PathWithoutLinks(file.To))
+            .Select(static file => (file.From, file.To, Temporary: $"{file.To}.{Guid.NewGuid():N}"))
+            .ToList();
+        Directory.CreateDirectory(Path.GetDirectoryName(CopyTo)!);
+        try
+        {
+            foreach (var (from, _, temporary) in copies)
+            {
+                File.Copy(from, temporary);
+            }
+
+            // Files of their own: a process that runs the earlier assembly has that mapped into its memory
+            foreach (var (_, to, temporary) in copies)
+            {
+                File.Move(temporary, to, overwrite: true);
+            }
+        }
+        catch
+        {
+            foreach (var (_, _, temporary) in copies)
+            {
+                File.Delete(temporary);
+            }
+
+            throw;
+        }
+
+        if (copies.Count > 0)
+        {
+            logger.LogInformation("Copied the assembly to {Path}", CopyTo);
+        }
+    }
+
+    private IEnumerable<(string From, string To)> FilesToCopy(bool hasSymbols)
+    {
+        yield return (Assembly, CopyTo!);
         if (RuntimeConfiguration is { } configuration)
         {
-            Replace(Path.ChangeExtension(CopyTo, ".runtimeconfig.json"), configuration);
+            yield return (configuration, Path.ChangeExtension(CopyTo!, ".runtimeconfig.json"));
         }
 
         // (the assembly names the file of its symbols, which so keeps its name)
         if (hasSymbols)
         {
-            Replace(Path.Combine(directory, Path.GetFileName(Symbols)), Symbols);
-        }
-
-        logger.LogInformation("Copied the assembly to {Path}", CopyTo);
-
-        // A file of its own: a process that runs the earlier one has that mapped into its memory
-        static void Replace(string path, string source)
-        {
-            File.Delete(path);
-            File.Copy(source, path);
+            yield return (Symbols, Path.Combine(Path.GetDirectoryName(CopyTo!)!, Path.GetFileName(Symbols)));
         }
     }
 

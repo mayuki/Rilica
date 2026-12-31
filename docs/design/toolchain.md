@@ -204,10 +204,12 @@ For `-shared -o libfoo.so.1.2`, `LibraryOutput` writes the assembly under that n
 - **An output is identified by its path, not by its file name**, because projects often have the same name in several
   directories, such as `test/app` and `src/app`. Both paths are compared without symbolic links: `$PWD` in
   `RILICA_SETTINGS` can contain one, but the working directory of a process does not.
-- **Every link checks the whole file.** An unknown item or a wrong type then stops the build at the first link. A wrong
-  path in `targets` cannot be found this way, because a link knows only its own output.
-- **`copyTo` replaces any file**, unlike the outputs beside a program, because the user named the path. A failed link
-  leaves the previous copy, just as a failed build leaves installed files.
+- **Every link checks the whole file.** An unknown item, a wrong type, or two outputs with the same `copyTo` then stops
+  the build at the first link. A wrong path in `targets` cannot be found this way, because a link knows only its own
+  output.
+- **`copyTo` replaces any file** except an input of the link, unlike the outputs beside a program, because the user named
+  the path. A failed link leaves the previous copy, just as a failed build leaves installed files. All files are first
+  copied under temporary names and then renamed, so that a full disk does not leave some of them old.
 
 ## `rilica` as a .NET tool
 

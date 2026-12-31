@@ -146,6 +146,8 @@ public sealed class TargetSettingsTests : IDisposable
     [InlineData("""{ "targets": { "a": { "exports": [] } } }""", "targets: a: exports has to be a list of the names of functions")]
     [InlineData("""{ "targets": { "a": { "exports": ["f", ""] } } }""", "targets: a: exports has to be a list of the names of functions")]
     [InlineData("""{ "targets": { "a": { "copyTo": "dist/" } } }""", "targets: a: copyTo has to be the path of a .dll, not 'dist/'")]
+    [InlineData("""{ "targets": { "q": {}, "./q": {} } }""", "targets: q and ./q are the same file")]
+    [InlineData("""{ "targets": { "a": { "copyTo": "x/a.dll" }, "b": { "copyTo": "./x/a.dll" } } }""", "targets: a and b have the same copyTo")]
     [InlineData("""{ "targets": { "a": { "copyTo": "" } } }""", "targets: a: copyTo has to be the path of a .dll, not ''")]
     [InlineData("""{ "targets": { "a": true } }""", "targets: a: has to be an object")]
     [InlineData("""{ "targets": { "app": {}, "./app": {} } }""", "targets: app and ./app are the same file")]
@@ -233,6 +235,31 @@ public sealed class TargetSettingsTests : IDisposable
     }
 
     [Fact]
+    public void CopyOnlyWhatIsNotThereYet()
+    {
+        _commandLine.Compile("hello.o", "#include <stdio.h>\nint main(void) { return puts(\"hello\") < 0; }", "-g");
+        Write("rilica.json", """
+            {
+              "defaults": { "debug": "portable" },
+              "targets": { "hello": { "copyTo": "greeting.dll" }, "build/app": { "copyTo": "alias/app.dll" } }
+            }
+            """);
+
+        // (under another name beside it, with the same file of symbols)
+        Links("-o hello crt1.o crti.o hello.o -lc crtn.o");
+        Assert.Equal("hello\n", _commandLine.Run(CommandLine.Dotnet, [], At("greeting.dll")).Succeeded().Output);
+        Assert.Equal(
+            ["greeting.dll", "greeting.runtimeconfig.json", "hello", "hello.c", "hello.dll", "hello.o", "hello.pdb", "hello.runtimeconfig.json", "rilica.json"],
+            NamesIn("."));
+
+        Assert.SkipWhen(OperatingSystem.IsWindows(), "An ordinary user makes no symbolic links there.");
+        Directory.CreateDirectory(At("build"));
+        Directory.CreateSymbolicLink(At("alias"), "build");
+        Links("-o build/app crt1.o crti.o hello.o -lc crtn.o");
+        Assert.Equal(["app", "app.dll", "app.pdb", "app.runtimeconfig.json"], NamesIn("build"));
+    }
+
+    [Fact]
     public void RefuseWhatCannotBeOfTheOutput()
     {
         _commandLine.Compile("f.o", "int f(void) { return 1; }");
@@ -243,6 +270,7 @@ public sealed class TargetSettingsTests : IDisposable
                 "liba.so": { "copyTo": "dist/A.dll" },
                 "libb.so": { "copyTo": "libb.dll" },
                 "libc.so": { "copyTo": "dir.dll", "assemblyName": "dir" },
+                "libd.so": { "copyTo": "in/object.dll", "assemblyName": "object" },
               }
             }
             """);
@@ -255,6 +283,12 @@ public sealed class TargetSettingsTests : IDisposable
             $"rilica ld.lld: error: cannot copy the assembly to {At("dist/A.dll")}: its name is liba, so the file has to be liba.dll, or assemblyName has to be set",
             ErrorOfLink("-shared -o liba.so crti.o f.o -lc"));
         Assert.Contains($"cannot copy the assembly to {At("dir.dll")}: Is a directory", ErrorOfLink("-shared -o libc.so crti.o f.o -lc"));
+
+        Directory.CreateDirectory(At("in"));
+        File.Copy(At("f.o"), At("in/object.dll"));
+        Assert.Contains(
+            $"cannot copy the assembly to {At("in/object.dll")}: in/object.dll is an input, and the copy would take its place",
+            ErrorOfLink("-shared -o libd.so crti.o in/object.dll -lc"));
 
         // (the link writes that one anyway)
         LinksLibrary("libb.so");
