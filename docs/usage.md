@@ -423,6 +423,9 @@ cargo +1.98.0 run --release --target aarch64-unknown-linux-musl \
 
 - **Output:** `target/aarch64-unknown-linux-musl/release/deps/NAME-<hash>.dll`, which runs on every OS like any other
   `--executable` assembly. `target/.../release/NAME` is a shell script that starts it.
+- **In a .NET application:** the assembly also contains
+  [a class that runs the program](#executables-in-an-application), named after the file and its hash. To choose the
+  name, add `-Clink-arg=--hosted=Tools.App` to `RUSTFLAGS`.
 - **Tests:** `cargo test` takes the same options.
 - **`panic=abort`:** set it in the Cargo profile and use `-Zbuild-std=std,panic_abort`.
 - **Whole-program optimization:** set `lto = "fat"` in the Cargo profile, which makes quiche's assembly 30% smaller.
@@ -460,10 +463,10 @@ rilica compile app.bc "$MUSL/lib/crt1.o" "$MUSL/lib/libc.a" --hosted Tools.App -
 This also copies `Rilica.LinuxSyscalls.dll` and `Rilica.Runtime.dll` to the directory of `Tools.App.dll`. Reference
 `Tools.App.dll` and `Rilica.LinuxSyscalls.dll` from your .NET project.
 
-**A program with a Makefile or `configure`** already has such a class
-([Executables in an application](#executables-in-an-application)) when you [build it](#building-existing-c-projects). To
-choose the name of the class and to get the two DLLs, link its objects and its own archives again with `--hosted`: they
-are the files on the link command that `make` prints (with `V=1` if it prints only `CCLD`). For GNU sed:
+**A program with a Makefile or `configure`** already has such a class when you
+[build it](#building-existing-c-projects), so you can [use it as it is](#executables-in-an-application). Only to choose
+the name of the class, link its objects and its own archives again with `--hosted`: they are the files on the link
+command that `make` prints (with `V=1` if it prints only `CCLD`). For GNU sed:
 
 ```sh
 rilica env ./configure --host=aarch64-unknown-linux-musl
@@ -488,8 +491,11 @@ dotnet Tools.App.dll arg1 arg2
 - **The class has the name of the assembly:** `Tools.App` for `Tools.App.dll`, and `app` (without a namespace) for
   `app.dll`. Characters that C# does not allow become `_` (`lua5.4` → `lua5_4`). `--namespace Tools` puts the class of
   `app.dll` in a namespace (`Tools.app`), and `--hosted Tools.App` sets its whole name.
-- **To run it in an application**, reference it and `Rilica.LinuxSyscalls.dll`, with `Rilica.Runtime.dll` beside it. If
-  you add `--hosted`, these two DLLs are written beside the assembly.
+- **In a build**, the name is the one that the program was linked as, also if the Makefile renames the file afterwards.
+  `-Wl,--rilica-namespace=Tools` sets the namespace.
+- **To run it in an application**, reference it and `Rilica.LinuxSyscalls.dll`, with `Rilica.Runtime.dll` beside it.
+  These two DLLs are written only with `--hosted`, but they are the same for all programs. Take those of any program
+  that the same or a newer version of Rilica has compiled with `--hosted`.
 - **To start it**, only `Tools.App.dll` and `Tools.App.runtimeconfig.json` are needed. The assembly contains compressed
   copies of the two DLLs ([how it works and what it
   costs](design/compiler-packaging.md#one-assembly-for-both-uses)). If the DLLs are beside it, they are used instead.

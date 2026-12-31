@@ -20,7 +20,8 @@
 ## The state
 
 `CompilerOptions.StateMode` (`rilica compile --state`) controls where program state lives. The CLI defaults to static
-fields, or to instance state for programs linked with shared memory.
+fields. Programs linked with shared memory and programs that
+[an application can run](#one-assembly-for-both-uses) have instance state.
 
 - **Static** (default): static fields on `State`. Each assembly load represents a single program instance, as used for a
   uniprocessor kernel.
@@ -131,9 +132,9 @@ dotnet program.dll ARGUMENTS
   and disables the background GC thread and globalization data, which C programs do not use and would otherwise wait on
   at startup.
 - **Two forms of the assembly.** A program for Arm64 Linux has a class by which an application runs it, and carries its
-  host as compressed copies ([One assembly for both uses](#one-assembly-for-both-uses)). WASI programs, programs with
-  linear memory, and those compiled with `--main` or `--static-link` have no such class, and are statically linked with
-  the parts of the runtime and host they use
+  host as compressed copies ([One assembly for both uses](#one-assembly-for-both-uses)). Other programs (WASI, linear
+  memory, and [some options](../usage.md#executables-in-an-application)) have no such class, and are statically linked
+  with the parts of the runtime and host they use
   ([One assembly with all that it uses](#one-assembly-with-all-that-it-uses)).
 - **`Main`** (`CompilerOptions.Main`, `ModuleCompiler.Main.cs`) is only a few instructions: it passes command-line
   arguments and function pointers for the program to `ProgramStart.Run` in the host assembly, and returns its exit code.
@@ -300,9 +301,9 @@ API, and examples.
 `CompilerOptions.Hosted`), if the program is for Arm64 Linux and no option excludes it
 ([usage](../usage.md#executables-in-an-application)).
 
-- **It is the default** because the class costs little where it is not needed (below), while a program without it must be
-  linked again before an application can run it, which is laborious for a program that a Makefile links.
-  `rilica ld.lld` has the same default. `--static-link` selects the other form.
+- **It is the default** because the class costs little where it is not needed (below), while a program without it must
+  be linked again before an application can run it, which is laborious for a program that a Makefile links.
+  `rilica ld.lld` always makes this form. `--static-link` of `rilica compile` selects the other one.
 - **Name of the class.** Without `--hosted`, `HostedRequest.DefaultClassOf` derives it from the assembly's name, by the
   same rule as the namespace of a library. A program named `Rilica`, or `Rilica.` with anything after it, has no class,
   because the class would hide Rilica's own namespaces.

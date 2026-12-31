@@ -221,9 +221,9 @@ dotnet hello.dll world
 int exitCode = await hello.RunAsync(["world"]);
 ```
 
-Started by itself, it needs only `hello.dll` and `hello.runtimeconfig.json`. An application still references
-`Rilica.LinuxSyscalls.dll` as well, with `Rilica.Runtime.dll` beside it
-([details](docs/usage.md#executables-in-an-application)).
+Started by itself, it needs only `hello.dll` and `hello.runtimeconfig.json`. An application also references
+`Rilica.LinuxSyscalls.dll`, with `Rilica.Runtime.dll` beside it. `rilica` writes these two only with `--hosted`, but
+those of any other program that was compiled with it will do ([details](docs/usage.md#executables-in-an-application)).
 
 ### 4. Call a C library from C#
 
@@ -435,8 +435,8 @@ MIT License ([LICENSE](LICENSE)). Third-party notices: [THIRD-PARTY-NOTICES.md](
 
 An output assembly translates its input program and stays under that program's license (e.g., GPL-2.0 for a Linux
 kernel). The C shims for Rulidot's kernel host ([eng/kernel/rulidot/modules.c](eng/kernel/rulidot/modules.c),
-[hooks.c](eng/kernel/rulidot/hooks.c)) are MIT-licensed. Statically linked assemblies (`--static-link`, `--executable`)
-embed parts of Rilica and must include Rilica's copyright and permission notice.
+[hooks.c](eng/kernel/rulidot/hooks.c)) are MIT-licensed. Assemblies made with `--static-link`, `--executable`, or
+`--hosted` contain parts of Rilica and must include Rilica's copyright and permission notice.
 
 Output assemblies also contain what the program uses of linked libraries under their respective licenses, which
 redistributors must follow: musl is under the MIT License ([notice](eng/musl/COPYRIGHT)), and LLVM's `libc++` and
