@@ -66,7 +66,7 @@ public sealed partial class LinuxSyscallHost
 
         length = ProgramMemory.PageUp(length);
         return isFile
-            ? _memory.MapFile(((FileDescriptor)Get(descriptor)!).Handle, length, (int)(protection & ProtectionReadWrite), kind == MapShared, offset)
+            ? ((FileDescriptor)Get(descriptor)!).Map(_memory, length, (int)(protection & ProtectionReadWrite), kind == MapShared, offset)
             : kind == MapShared ? _memory.MapShared(length, (int)(protection & ProtectionReadWrite))
             : _memory.Map(length) ?? Error(LinuxErrno.NoMemory);
     }

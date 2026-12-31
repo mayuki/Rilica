@@ -1,0 +1,282 @@
+using System.Reflection;
+using System.Reflection.Emit;
+using System.Reflection.Metadata;
+using System.Reflection.PortableExecutable;
+using Rilica.Cli.Toolchain;
+using Rilica.TestSupport;
+
+namespace Rilica.Cli.Tests.Toolchain;
+
+/// <summary><c>rilica ld.lld</c>: programs that clang links for Linux.</summary>
+public sealed class GnuLdCommandTests : IDisposable
+{
+    private const string Hello =
+        """
+        #include <stdio.h>
+        int main(int argc, char **argv)
+        {
+            for (int i = 1; i < argc; i++) printf("[%s]", argv[i]);
+            puts("hello");
+            return argc - 1;
+        }
+        """;
+
+    /// <summary>What clang has before the inputs, for a program that is not linked in another way.</summary>
+    private const string Begin =
+        "--sysroot=<sysroot> -EL -z relro --hash-style=gnu --build-id --eh-frame-hdr -m aarch64linux -pie -dynamic-linker /lib/ld-musl-aarch64.so.1";
+
+    private readonly CommandLine _commandLine = new();
+
+    public void Dispose() => _commandLine.Dispose();
+
+    /// <summary>The path of a file as the lines have it, and so the messages, on every system.</summary>
+    private string At(string name) => $"{_commandLine.Directory}/{name}";
+
+    private (int ExitCode, string Output, string Error) Link(string line) => _commandLine.Link(line);
+
+    private void Links(string line) => _commandLine.Links(line);
+
+    private string ErrorOf(string line) => _commandLine.ErrorOfLink(line);
+
+    private CommandLine.Result Run(string assembly, params string[] arguments) => _commandLine.Run(CommandLine.Dotnet, [], [At(assembly), .. arguments]);
+
+    /// <summary>The lines of clang 18 for the ways to link a program.</summary>
+    [Theory]
+    [InlineData(
+        Begin + " -o <dir>/app Scrt1.o crti.o crtbeginS.o -L<sysroot>/lib -plugin-opt=mcpu=generic <dir>/hello.o " +
+        "-lgcc --as-needed -lgcc_s --no-as-needed -lc -lgcc --as-needed -lgcc_s --no-as-needed crtendS.o crtn.o")]
+    [InlineData(
+        "--sysroot=<sysroot> -EL -z relro --hash-style=gnu --build-id --eh-frame-hdr -m aarch64linux -static -o <dir>/app <sysroot>/lib/crt1.o crti.o crtbeginT.o " +
+        "-L<sysroot>/lib -plugin-opt=mcpu=generic <dir>/hello.o --start-group -lgcc -lgcc_eh -lc --end-group crtend.o crtn.o")]
+    [InlineData(
+        "--sysroot=<sysroot> -EL -z relro --hash-style=gnu --build-id --eh-frame-hdr -m aarch64linux -static -pie --no-dynamic-linker -z text -o <dir>/app rcrt1.o crti.o crtbeginS.o " +
+        "-L<sysroot>/lib -plugin-opt=mcpu=generic <dir>/hello.o --start-group -lgcc -lgcc_eh -lc --end-group crtendS.o crtn.o")]
+    [InlineData(
+        "--sysroot=<sysroot> -EL -z relro --hash-style=gnu --build-id --eh-frame-hdr -m aarch64linux -export-dynamic -pie -dynamic-linker /lib/ld-musl-aarch64.so.1 " +
+        "-o <dir>/app Scrt1.o crti.o crtbeginS.o -L<sysroot>/lib -plugin-opt=mcpu=generic -plugin-opt=O2 <dir>/hello.o -E -ldl -lm " +
+        "-lgcc --as-needed -lgcc_s --no-as-needed -lpthread -lc -lgcc --as-needed -lgcc_s --no-as-needed crtendS.o crtn.o")]
+    public void LinksTheLinesOfClang(string line)
+    {
+        _commandLine.Compile("hello.o", Hello);
+        Links(line);
+
+        Assert.Equal(["app", "app.dll", "app.runtimeconfig.json", "hello.c", "hello.o"], _commandLine.Files);
+        var result = Run("app.dll", "a b");
+        Assert.Equal((1, "[a b]hello\n", ""), (result.ExitCode, result.Output, result.Error));
+    }
+
+    [Fact]
+    public void LinksAWholeArchiveAndMachineCode()
+    {
+        _commandLine.Compile("main.o", "#include <stdio.h>\nint order = 1; int add(int a, int b); int main(void) { printf(\"%d %d\\n\", order, add(40, 2)); }");
+        _commandLine.Archive("libfoo.a", _commandLine.Compile("before.o", "extern int order; __attribute__((constructor)) static void before(void) { order = 2; }"));
+        File.WriteAllText(At("add.S"), ".globl add\n.type add, %function\nadd: add w0, w0, w1\n ret\n");
+        _commandLine.Run(Clang.Path!, [], $"--target={Clang.TripleAArch64}", "-c", "add.S", "-o", "add.o").Succeeded();
+
+        string line = $"--sysroot=<sysroot> -s {Begin["--sysroot=<sysroot> ".Length..]} -o <dir>/app Scrt1.o crti.o crtbeginS.o -L<dir> -L<sysroot>/lib <dir>/main.o <dir>/add.o " +
+            "{0} -rpath /opt/x/lib --gc-sections -lgcc -lc crtendS.o crtn.o";
+        Links(string.Format(line, "-lfoo"));
+        Assert.Equal("1 42\n", Run("app.dll").Succeeded().Output);
+        Links(string.Format(line, "--whole-archive -lfoo --no-whole-archive"));
+        Assert.Equal("2 42\n", Run("app.dll").Succeeded().Output);
+    }
+
+    [Fact]
+    public void MakesTheAssemblyThatCompileMakes()
+    {
+        _commandLine.Compile("hello.o", Hello);
+        Links(Begin + " -o <dir>/app Scrt1.o <dir>/hello.o -lc");
+        Directory.CreateDirectory(At("other"));
+        string library = Path.Combine(MuslSysroot.Path!, "lib");
+        _commandLine.Rilica("compile", Path.Combine(library, "crt1.o"), At("hello.o"), Path.Combine(library, "libc.a"), "--executable", "-o", "other/app.dll").Succeeded();
+
+        Assert.Equal(File.ReadAllBytes(At("other/app.dll")), File.ReadAllBytes(At("app.dll")));
+        Assert.Equal(File.ReadAllBytes(At("other/app.runtimeconfig.json")), File.ReadAllBytes(At("app.runtimeconfig.json")));
+    }
+
+    [Fact]
+    public void SaysWhatTheCommandLineLacks()
+    {
+        _commandLine.Compile("hello.o", Hello);
+        const string nothing = "nothing starts the program: the command line has no crt1.o (-nostartfiles or -nostdlib)";
+        Assert.Equal(nothing, ErrorOf(Begin + " -o <dir>/app -L<sysroot>/lib <dir>/hello.o"));
+        Assert.Equal(nothing, ErrorOf(Begin + " -o <dir>/app -L<sysroot>/lib <dir>/hello.o -lgcc --as-needed -lgcc_s --no-as-needed -lc"));
+
+        // (as clang 18 has it where a GCC for AArch64 is installed)
+        _commandLine.Compile("Scrt1.o", "void _start(void) {}");
+        string another = $"\nnote: {At("Scrt1.o")} is not of the sysroot: if clang has it from an installed GCC, --gcc-toolchain=\"$(rilica sysroot)\" prevents that";
+        Assert.Equal(nothing + another, ErrorOf(Begin + " -o <dir>/app <dir>/Scrt1.o <dir>/hello.o -lc"));
+
+        const string note = "\nnote: the command line has no -lc (-nodefaultlibs or -nolibc)";
+        string error = ErrorOf(Begin + " -o <dir>/app Scrt1.o crti.o crtbeginS.o -L<sysroot>/lib <dir>/hello.o crtendS.o crtn.o");
+        Assert.StartsWith("undefined symbols:\n  ", error);
+        Assert.Contains($"\n  printf (referenced by {At("hello.o")})", error);
+        Assert.EndsWith(note, error);
+        Assert.EndsWith(note, ErrorOf(Begin + " -o <dir>/app Scrt1.o crti.o crtbeginS.o -L<sysroot>/lib <dir>/hello.o -lgcc --as-needed -lgcc_s --no-as-needed crtendS.o crtn.o"));
+
+        // With the C library, the note would send one the wrong way
+        _commandLine.Compile("more.o", "extern int f(void), v; int main(void) { return f(); }");
+        Assert.Equal($"undefined symbols:\n  f (referenced by {At("more.o")})", ErrorOf("--sysroot=<sysroot> -o <dir>/app crt1.o <dir>/more.o -lc"));
+        _commandLine.Compile("data.o", "extern int v; int main(void) { return v; }");
+        Assert.StartsWith("undefined data symbols:\n  v", ErrorOf("--sysroot=<sysroot> -o <dir>/app crt1.o <dir>/data.o -lc"));
+
+        Assert.Equal("no input files", ErrorOf("--sysroot=<sysroot> -o <dir>/app"));
+        Assert.StartsWith("--rilica-assembly-name is for -shared", ErrorOf("--sysroot=<sysroot> --rilica-assembly-name=x -o <dir>/app crt1.o <dir>/hello.o -lc"));
+        Assert.StartsWith("--rilica-export and --rilica-export-file are for -shared", ErrorOf("--sysroot=<sysroot> --rilica-export=main -o <dir>/app crt1.o <dir>/hello.o -lc"));
+        Assert.DoesNotContain(_commandLine.Files, static file => file.StartsWith("app", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void StartsAProgramByAStartOfItsOwn()
+    {
+        Directory.CreateDirectory(At("own"));
+        _commandLine.Compile("own/crt1.o",
+            """
+            #include <stdio.h>
+            int __libc_start_main(int (*)(int, char **, char **), int, char **, void (*)(void), void (*)(void), void (*)(void));
+            static int mine(int argc, char **argv, char **envp) { puts("mine"); return argc; }
+            static void nothing(void) {}
+            void _start_c(long *arguments) { __libc_start_main(mine, arguments[0], (char **)(arguments + 1), nothing, nothing, 0); }
+            """);
+        Links("--sysroot=<sysroot> -o <dir>/app <dir>/own/crt1.o -lc");
+        var result = Run("app.dll", "x");
+        Assert.Equal((2, "mine\n"), (result.ExitCode, result.Output));
+
+        // (and by one that an archive has)
+        File.Copy(At("own/crt1.o"), At("start.o"));
+        _commandLine.Archive("libstart.a", "start.o");
+        Links("--sysroot=<sysroot> -o <dir>/app <dir>/libstart.a -lc");
+        Assert.Equal("mine\n", Run("app.dll").Output);
+    }
+
+    [Fact]
+    public void ReadsAResponseFileAndItsOwnOptions()
+    {
+        _commandLine.Compile("hello.o", Hello, "-g");
+        File.WriteAllText(At("arguments"), $"--rilica-debug --rilica-lto --rilica-namespace=My.App\n\"{At("hello.o").Replace(@"\", @"\\")}\" -lc");
+        Links("--sysroot=<sysroot> -o <dir>/my-app crt1.o @<dir>/arguments");
+
+        Assert.Equal("hello\n", Run("my-app.dll").Succeeded().Output);
+        using var image = new PEReader(File.OpenRead(At("my-app.dll")));
+        Assert.Contains(image.ReadDebugDirectory(), static entry => entry.Type == DebugDirectoryEntryType.EmbeddedPortablePdb);
+        Assert.Contains("My.App", NamespacesOf(image.GetMetadataReader()));
+        Assert.Equal(["my-app", "my-app.dll", "my-app.runtimeconfig.json"], _commandLine.Files.Where(static file => file.StartsWith("my-app", StringComparison.Ordinal)));
+    }
+
+    private static IEnumerable<string> NamespacesOf(MetadataReader metadata) =>
+        metadata.TypeDefinitions.Select(handle => metadata.GetString(metadata.GetTypeDefinition(handle).Namespace)).Distinct();
+
+    [Fact]
+    public void WritesTheAssemblyAloneWhereItIsAskedFor()
+    {
+        _commandLine.Compile("hello.o", Hello);
+        Links("--sysroot=<sysroot> -o <dir>/my-app.dll crt1.o <dir>/hello.o -lc");
+
+        Assert.Equal(["hello.c", "hello.o", "my-app.dll", "my-app.runtimeconfig.json"], _commandLine.Files);
+        using var image = new PEReader(File.OpenRead(At("my-app.dll")));
+        Assert.Contains("my_app", NamespacesOf(image.GetMetadataReader()));
+    }
+
+    /// <summary>Writes an assembly with nothing in it.</summary>
+    private void Assembly(string file, string name)
+    {
+        var assembly = new PersistedAssemblyBuilder(new AssemblyName(name), typeof(object).Assembly);
+        assembly.DefineDynamicModule(name);
+        assembly.Save(At(file));
+    }
+
+    [Fact]
+    public void ReplacesOnlyWhatALinkOfThisProgramHasMade()
+    {
+        _commandLine.Compile("hello.o", Hello);
+        const string link = "--sysroot=<sysroot> -o <dir>/app crt1.o <dir>/hello.o -lc";
+        string refused = $"{At("app.dll")} already exists and was not made by this link: remove it, or give the output another name";
+
+        File.WriteAllText(At("app.dll"), "something else");
+        Assert.Equal(refused, ErrorOf(link));
+        Assert.Equal("something else", File.ReadAllText(At("app.dll")));
+        Assembly("app.dll", "Other");
+        Assert.Equal(refused, ErrorOf(link));
+
+        // (one of that name may still be another's, and so may the files beside it)
+        Assembly("app.dll", "app");
+        File.WriteAllText(At("app.pdb"), "its symbols");
+        Assert.Equal(refused, ErrorOf(link));
+        Links(link.Replace("/app ", "/app.dll "));
+        Assert.Equal("its symbols", File.ReadAllText(At("app.pdb")));
+
+        File.Delete(At("app.pdb"));
+        File.WriteAllText(At("app"), "an old program");
+        Links(link);
+        Assert.Equal("hello\n", Run("app.dll").Succeeded().Output);
+        Links(link);
+
+        // Nothing is left of the last link when one fails
+        _commandLine.Compile("hello.o", "int f(void); int main(void) { return f(); }");
+        ErrorOf(link);
+        Assert.Equal(["hello.c", "hello.o"], _commandLine.Files);
+    }
+
+    [Fact]
+    public void RefusesAnOutputThatCannotBeWrittenOrIsAnInput()
+    {
+        _commandLine.Compile("hello.o", Hello);
+        Directory.CreateDirectory(At("directory"));
+
+        Assert.Equal($"cannot open output file {At("directory")}: Is a directory", ErrorOf("--sysroot=<sysroot> -o <dir>/directory crt1.o <dir>/hello.o -lc"));
+        Assert.EndsWith(": No such file or directory", ErrorOf("--sysroot=<sysroot> -o <dir>/none/app crt1.o <dir>/hello.o -lc"));
+        Assert.Contains(" is an input, and the output would take its place", ErrorOf("--sysroot=<sysroot> -o <dir>/hello.o crt1.o <dir>/hello.o -lc"));
+        Assert.True(File.Exists(At("hello.o")));
+    }
+
+    [Fact]
+    public void LinksToADeviceToTellWhetherItCan()
+    {
+        Assert.SkipWhen(OperatingSystem.IsWindows(), "There is no /dev/null.");
+        _commandLine.Compile("hello.o", Hello);
+        Links("--sysroot=<sysroot> -o /dev/null crt1.o <dir>/hello.o -lc");
+        Assert.StartsWith("undefined symbols:", ErrorOf("--sysroot=<sysroot> -o /dev/null crt1.o <dir>/hello.o"));
+        Assert.False(File.Exists("/dev/null.dll"));
+    }
+
+    [Fact]
+    public void SaysWhatItIsAsBuildsLookForIt()
+    {
+        _commandLine.Compile("hello.o", Hello);
+        var (exitCode, version, error) = Link("--version");
+        Assert.Equal((0, ""), (exitCode, error));
+        Assert.Matches(@"^Rilica \S+ \(LLD 22\.\d+\.\d+ compatible\) \(compatible with GNU linkers\)\r?\n$", version);
+
+        Assert.Equal((0, version, ""), Link("-v"));
+        Assert.Equal((0, version, ""), Link("--version --sysroot=<sysroot> -o <dir>/app crt1.o <dir>/hello.o -lc"));
+        Assert.False(File.Exists(At("app")));
+        Assert.Equal((0, version, ""), Link("-v --sysroot=<sysroot> -o <dir>/app crt1.o <dir>/hello.o -lc"));
+        Assert.True(File.Exists(At("app")));
+
+        // (libtool looks for this)
+        Assert.Matches(@"(?m)^.*: supported targets:.* elf", Link("--help").Output);
+    }
+
+    [Fact]
+    public void LinksForClang()
+    {
+        Assert.SkipWhen(OperatingSystem.IsWindows(), "There is no sh.");
+        Assert.SkipWhen(MuslSysroot.Path is null, CommandLine.NoSysroot);
+        File.WriteAllText(At("hello.c"), Hello);
+        _commandLine.Script("ld.lld", $"exec '{CommandLine.Dotnet}' '{CommandLine.Tool}' ld.lld \"$@\"");
+        CommandLine.Result Compile((string, string?)[] environment, params string[] arguments) => _commandLine.Run(
+            Clang.Path!, environment, [$"--target={Clang.TripleAArch64}", $"--sysroot={MuslSysroot.Path}", $"--gcc-toolchain={MuslSysroot.Path}", "-flto=full", $"--ld-path={At("ld.lld")}", .. arguments]);
+
+        var result = Compile([("RILICA_VERBOSE", "1")], "-O2", "hello.c", "-o", "hello").Succeeded();
+        Assert.Contains("rilica ld.lld: These arguments have no effect on an assembly: -EL -z relro ", result.Error);
+        Assert.Contains($"rilica ld.lld: This does the same as: rilica compile {MuslSysroot.Path}/lib/crt1.o ", result.Error);
+
+        result = _commandLine.Run(At("hello"), [], "a b", "c");
+        Assert.Equal((2, "[a b][c]hello\n", ""), (result.ExitCode, result.Output, result.Error));
+
+        result = Compile([], "-nostartfiles", "hello.c", "-o", "other");
+        Assert.NotEqual(0, result.ExitCode);
+        Assert.Contains("rilica ld.lld: error: nothing starts the program", result.Error);
+        Assert.Equal(["hello", "hello.c", "hello.dll", "hello.runtimeconfig.json", "ld.lld"], _commandLine.Files);
+    }
+}

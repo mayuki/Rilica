@@ -96,7 +96,8 @@ public sealed partial class LinuxSyscallHost
     /// What is to be disposed when the system has been given the address, or null: a path of the host's may be too long for
     /// an address, and begins at its directory then.
     /// </param>
-    private LinuxErrno ReadAddress(long address, long length, Span<byte> result, out int size, out string? hostPath, out IDisposable? directory)
+    private LinuxErrno ReadAddress(
+        long address, long length, Span<byte> result, out int size, out string? hostPath, out IDisposable? directory, bool isMade = false)
     {
         (hostPath, directory) = (null, null);
         size = 0;
@@ -121,13 +122,28 @@ public sealed partial class LinuxSyscallHost
 
         lock (_lock)
         {
-            var errno = Follow(_currentDirectory, Encoding.UTF8.GetString(name), out string[] parts);
+            var end = PathEnd.Name;
+
+            // (a new one is not made where a link leads to)
+            var errno = Follow(CurrentDirectoryDescriptor, Encoding.UTF8.GetString(name), follows: !isMade, out string[] parts, ref end);
             if (errno != LinuxErrno.None)
             {
                 return errno;
             }
 
             string path = HostPathOf(parts);
+            if (IsElsewhere(path, out var files, out string[] names))
+            {
+                // (there are no sockets in it: none is made, and none is found)
+                return isMade ? files.GetStatus(names, out _) == Error(LinuxErrno.NoEntry) ? LinuxErrno.NotPermitted : LinuxErrno.AddressInUse
+                    : DirectoryAt(path) is LinuxErrno.None or LinuxErrno.NotDirectory ? LinuxErrno.ConnectionRefused : LinuxErrno.NoEntry;
+            }
+
+            if (isMade && IsReadOnly(parts))
+            {
+                return IsThere(path) || IsLink(path) ? LinuxErrno.AddressInUse : LinuxErrno.ReadOnly;
+            }
+
             hostPath = OperatingSystem.IsWindows() ? WindowsPaths.OfOtherPrograms(path) : path;
             if (hostPath is null)
             {
@@ -185,6 +201,11 @@ public sealed partial class LinuxSyscallHost
         }
 
         if (size > PathAt && address.Length >= size && BinaryPrimitives.ReadUInt16LittleEndian(address) == FamilyUnix
+            && PathOf(address[..size]) is { IsEmpty: false } name && _mounts?.PathOf(Encoding.UTF8.GetString(name)) is { } mounted)
+        {
+            size = Encoding.UTF8.GetByteCount(mounted) < address.Length - PathAt ? WritePath(mounted, address) : PathAt;
+        }
+        else if (size > PathAt && address.Length >= size && BinaryPrimitives.ReadUInt16LittleEndian(address) == FamilyUnix
             && PathOf(address[..size]) is { IsEmpty: false } path && _root != FileSystemRoot)
         {
             string hostPath = Encoding.UTF8.GetString(path), root = _root + Path.DirectorySeparatorChar;
@@ -215,7 +236,7 @@ public sealed partial class LinuxSyscallHost
         }
 
         Span<byte> bytes = stackalloc byte[MaximumAddress];
-        errno = ReadAddress(address, length, bytes, out int size, out string? hostPath, out var directory);
+        errno = ReadAddress(address, length, bytes, out int size, out string? hostPath, out var directory, isMade: true);
         if (errno != LinuxErrno.None)
         {
             return Error(errno);

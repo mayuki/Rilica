@@ -16,8 +16,8 @@ Use it to:
 
 - **Build .NET executables** (`--executable`) that run via `dotnet` or publish as self-contained Native AOT binaries on
   Linux, Windows, and macOS.
-- **Host programs in-process** (`--hosted`) with managed `Stream` I/O, cancellation, concurrent instances, and optional
-  in-process networking (`ProgramNetwork`), without spawning subprocesses.
+- **Host programs in-process** (`--hosted`) with managed `Stream` I/O, cancellation, concurrent instances, in-memory
+  files (`MemoryFileSystem`), and optional in-process networking (`ProgramNetwork`), without spawning subprocesses.
 - **Compile C/C++/Rust libraries for C#** (`--address-model host`, `--static-link`) with zero-copy buffers, callbacks,
   threads, and no P/Invoke or native binaries.
 
@@ -52,7 +52,8 @@ Full support matrix and limitations: [docs/support-status.md](docs/support-statu
   *(Experimental; CLI/API may change.)*
 - **In-process hosted execution.** `rilica compile --hosted` emits a .NET class (`RunAsync` / `Start`) accepting any
   `Stream` for stdin/stdout/stderr, with cancellation and concurrent instances in one process. Servers such as nginx can
-  run on an application-private `ProgramNetwork` without opening an OS port. *(Experimental; CLI/API may change.)*
+  run on an application-private `ProgramNetwork` without opening an OS port, and programs can read and write files that
+  exist only in memory. *(Experimental; CLI/API may change.)*
 - **C#-callable libraries.** With `--address-model host`, `--start`, and `--static-link`, a C library shares the process
   address space and .NET's `NativeMemory` heap
   ([docs/design/linux-syscalls.md](docs/design/linux-syscalls.md#a-malloc-that-is-nets)), supports multi-threaded calls
@@ -91,7 +92,23 @@ For repeated links, run `eng/musl/build.sh --index` with `rilica` on your path, 
 
 ### 2. Compile a standalone executable
 
-Compile C to LLVM bitcode for `aarch64-unknown-linux-musl`, link with `crt1.o` and `libc.a`, and pass `--executable`:
+On Linux, `rilica cc` compiles and links like any C compiler. It takes clang's options:
+
+```sh
+rilica cc -O2 hello.c -o hello
+./hello world                                   # or: dotnet hello.dll world
+```
+
+`rilica make` and `rilica env` build existing projects with it, such as Lua in its source directory:
+
+```sh
+rilica make -j4
+src/lua -e 'print("Hello from " .. _VERSION)'
+```
+
+See [Building existing C projects](docs/usage.md#building-existing-c-projects) for Makefiles and `configure` scripts. To
+run the steps yourself, on any system, compile C to LLVM bitcode for `aarch64-unknown-linux-musl`, link with `crt1.o`
+and `libc.a`, and pass `--executable`:
 
 ```sh
 MUSL=artifacts/musl-sysroot/aarch64
@@ -159,6 +176,25 @@ await using RunningProgram hello = Tools.Hello.Start(new ProgramOptions
 exitCode = await hello.Completion;
 ```
 
+`Mounts` gives a program files in memory, a directory under another path, or an overlay, which keeps the program's
+changes apart and leaves the directory unchanged:
+
+```csharp
+var files = new MemoryFileSystem();
+files.WriteAllBytes("/in.wav", wave);
+await Tools.Ffmpeg.RunAsync(new ProgramOptions
+{
+    Arguments = ["-i", "/work/in.wav", "/work/out.mp3"],
+    Mounts =
+    {
+        ["/work"] = files,
+        ["/presets"] = new DirectoryFileSystem("/srv/presets", isReadOnly: true),
+        ["/data"] = new OverlayFileSystem(new MemoryFileSystem(), new DirectoryFileSystem("/srv/data")),
+    },
+});
+byte[] mp3 = files.ReadAllBytes("/out.mp3");
+```
+
 Reference the generated assembly with `Rilica.LinuxSyscalls.dll` (and `Rilica.Runtime.dll` beside it). Multiple
 instances run concurrently with isolated state and threads, and stop via `StopAsync` or a `CancellationToken`. Setting
 `Network = new ProgramNetwork()` lets a server listen on any port solely inside the application—opening no OS port—and
@@ -168,6 +204,14 @@ pointers are host addresses, memory errors in the compiled program can still aff
 ([docs/design/linux-syscalls.md](docs/design/linux-syscalls.md#a-program-inside-of-an-application)).
 
 ### 4. Call a C library from C#
+
+If a library's Makefile builds a shared library, `rilica env` makes it write a .NET assembly instead (on Linux; see
+[Shared libraries](docs/usage.md#shared-libraries)). For zlib 1.3.1, this creates `libz.dll`:
+
+```sh
+rilica env ./configure
+rilica env make libz.so.1.3.1
+```
 
 `rilica library` turns a static library into one DLL with the functions you name:
 
@@ -305,7 +349,7 @@ Rulidot's `wasm64` Linux kernel (`rilica ld`, `rilica compile --host rulidot`, `
 
 | Document | Topic |
 |---|---|
-| [docs/usage.md](docs/usage.md) | Usage guide: CLI options, `--executable`, Rust, `--hosted` (`ProgramOptions`, `RunningProgram`, `ProgramNetwork`), C libraries called from C#, assembly, performance options, and WASI |
+| [docs/usage.md](docs/usage.md) | Usage guide: CLI options, `--executable`, Rust, `--hosted` (`ProgramOptions`, `RunningProgram`, `Mounts`, `ProgramNetwork`), C libraries called from C#, assembly, performance options, and WASI |
 | [docs/support-status.md](docs/support-status.md) | Supported and unsupported IR, C/C++/Rust features, AArch64 NEON/assembly, prebuilt `.a` libraries, and system calls |
 | [docs/design.md](docs/design.md) | Architecture and internals of the IR model, AArch64 lifter, linker, CIL compiler, runtime, and syscall hosts |
 | [docs/programs-benchmark.md](docs/programs-benchmark.md) | Benchmarks across 11 C programs (AArch64 musl, WASI, JIT, ReadyToRun, Native AOT, x64, and Arm64) |
@@ -327,7 +371,7 @@ Rulidot's `wasm64` Linux kernel (`rilica ld`, `rilica compile --host rulidot`, `
 | `Rilica.Runtime` | Linear memory, function table, soft-float/vector/cipher helpers, and runtime support |
 | `Rilica.Wasm` | Reads WebAssembly objects (kernel assembly and non-bitcode archive members) into the IR model |
 | `Rilica.Wasi` | WASI preview 1 host for `wasm32-wasip1` programs linked with `wasi-libc` |
-| `Rilica.Cli` | The `rilica` CLI (`compile`, `library`, `sysroot`, `index`, `inspect`, `ld`, `nm`, `map`, `section`, `modules`) |
+| `Rilica.Cli` | The `rilica` CLI (`cc`, `make`, `env`, `compile`, `library`, `sysroot`, `index`, `inspect`, `ld`, `ld.lld`, `nm`, `map`, `section`, `modules`) |
 
 ## Building
 

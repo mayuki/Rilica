@@ -1766,7 +1766,7 @@ public sealed class Linker
 
         if (undefined.Count > 0)
         {
-            throw new LinkException("undefined data symbols:\n  " + string.Join("\n  ", undefined.Distinct().Take(50)));
+            throw new LinkException("undefined data symbols:\n  " + string.Join("\n  ", undefined.Distinct().Take(50))) { IsOfUndefinedSymbols = true };
         }
     }
 }

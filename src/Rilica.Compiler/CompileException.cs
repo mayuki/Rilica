@@ -38,6 +38,9 @@ public sealed class CompileException : Exception
     /// <summary>Each function with each thing it has, once; empty for an error that is no function's.</summary>
     public IReadOnlyList<CompileProblem> Problems { get; } = [];
 
+    /// <summary>The functions that neither the program nor its host has, each with the modules that refer to it.</summary>
+    public IReadOnlyList<string> UndefinedFunctions { get; init; } = [];
+
     /// <summary>The functions named for one kind of problem before the rest are only counted.</summary>
     private const int FunctionsNamed = 6;
 

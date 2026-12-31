@@ -249,31 +249,8 @@ and therefore must run on that OS.
 **Why doesn't `rilica` emit native launchers itself?** For the first row it could — a launcher is an SDK template binary
 with the assembly name patched in — but on macOS it must be re-signed, on Windows it carries a subsystem type (console
 or window) and resources, each OS needs its own binary, and implementing it would duplicate what the SDK already does.
-All other publishing modes require the SDK anyway.
-
-## `rilica` as a .NET tool
-
-`eng/package/pack.sh` makes [a tool with one package per system](https://learn.microsoft.com/dotnet/core/tools/rid-specific-tools):
-`Rilica`, which only names the others, and `Rilica.linux-x64` (62 MB), which contains:
-
-| Files | Size in the package | Why |
-|---|---|---|
-| `rilica` | 6 MB | The CLI, compiled by Native AOT: linking a small program takes 0.1 s instead of 1 s, and a build links often |
-| `libLLVM.so`, `libLLVMSharp.so` | 54 MB | Read the bitcode |
-| `Rilica.Runtime.dll`, `Rilica.LinuxSyscalls.dll`, `Rilica.Wasi.dll` | 0.3 MB | Merged into the assemblies that `rilica` writes |
-| `sysroot/aarch64-linux-musl` | 1.4 MB | The musl sysroot with an [index](../usage.md#archive-indexes) of `libc.a` |
-| `LICENSE`, `THIRD-PARTY-NOTICES.md`, `licenses` | | |
-
-- **One sysroot for every clang:** the user's clang only reads the headers. The bitcode of `libc.a` is read by `rilica`,
-  whose LLVM must be at least as new as the clang that compiled it.
-- **Built on Ubuntu 24.04:** a Native AOT binary runs on the Linux version it was built on
-  [and newer ones](https://learn.microsoft.com/dotnet/core/deploying/native-aot/#publish-native-aot-using-the-cli).
-  `libLLVM.so` from NuGet needs glibc 2.38, so `rilica` itself must not need a newer one. `eng/package/check.sh` checks
-  this.
-- **No package for other systems:** build `rilica` from the repository there. There is no package for all systems
-  either, because it would have to contain libLLVM for each of them.
-- **Ordinary builds are unaffected:** the project sets the properties of the package only with `-p:RilicaTool=true`, which
-  the script passes.
+All other publishing modes require the SDK anyway. The shell script that `rilica ld.lld` writes beside an assembly is not
+such a launcher: it only lets a build run the program that it has linked ([The script](toolchain.md#the-script)).
 
 ## A program that an application runs
 

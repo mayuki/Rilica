@@ -7,13 +7,32 @@ using Rilica.Compiler;
 using Rilica.Compiler.Rulidot;
 using Rilica.Linker;
 
-// The linker as a build calls it has the command line of wasm-ld, which is not this tool's own
-if (args.Length > 0 && args[0] == "ld")
+// The command lines of these are those of other tools, whose options are not this tool's own (`rilica cc --version` is clang's)
+switch (args)
 {
-    return LdCommand.Run(args[1..]);
+    case ["ld", .. var rest]:
+        return LdCommand.Run(rest);
+    case [GnuLdCommand.Name, .. var rest]:
+        return GnuLdCommand.Run(rest);
+    case [CcCommand.Name, .. var rest]:
+        return CcCommand.Run(rest);
+    case [EnvCommand.Name, .. var rest]:
+        return EnvCommand.Run(rest);
+    case [MakeCommand.Name, .. var rest]:
+        return MakeCommand.Run(rest);
+    case ["c++", ..]:
+        Console.Error.WriteLine("rilica c++: error: C++ is not set up yet");
+        return 1;
 }
 
 var root = new RootCommand("Rilica: LLVM IR to CIL");
+
+// (those of above, for the list of the commands alone)
+root.Add(new Command(CcCommand.Name, "Compile and link C as a compiler of a build does: clang, for the C library that programs are linked with"));
+root.Add(new Command(EnvCommand.Name, "Run a command, such as ./configure, with that compiler in CC and PATH, or print the variables for a shell: rilica env [--shims] [--] [COMMAND...]"));
+root.Add(new Command(MakeCommand.Name, "Run make with that compiler, whatever the Makefile says that CC is"));
+root.Add(new Command(GnuLdCommand.Name, "Link as the linker that clang starts for Linux on AArch64"));
+root.Add(new Command("ld", "Link as wasm-ld does, for the kernel's build"));
 
 // ---- index ----
 var archivePath = new Argument<string>("archive") { Description = "A regular archive of AArch64 Linux bitcode" };

@@ -550,7 +550,7 @@ internal sealed partial class ModuleCompiler
     {
         if (_problems.Count > 0 || _missingImports.Count > 0)
         {
-            throw new CompileException([.. _problems], _missingImports);
+            throw new CompileException([.. _problems], _missingImports) { UndefinedFunctions = _undefinedFunctions };
         }
     }
 

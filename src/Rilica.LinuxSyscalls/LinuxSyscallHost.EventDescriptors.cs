@@ -146,6 +146,19 @@ public sealed partial class LinuxSyscallHost
         }
 
         errno = Resolve(CurrentDirectoryDescriptor, path, out _, out string hostPath, follows: (events & DoesNotFollow) == 0);
+        if (errno == LinuxErrno.None && IsElsewhere(hostPath, out var files, out string[] names))
+        {
+            long result = files.GetStatus(names, out _);
+            if (result == 0)
+            {
+                // As if the user had too many already, at which programs look at the files now and then: after most other errors they give up
+                LogOnce("files in memory cannot be watched (inotify_add_watch, ENOSPC)");
+                result = Error(LinuxErrno.NoSpace);
+            }
+
+            return result;
+        }
+
         return errno != LinuxErrno.None ? Error(errno)
             : IsDevice(hostPath) ? Error(LinuxErrno.NoEntry)
             : watcher!.WatchFile(hostPath, (uint)events);
