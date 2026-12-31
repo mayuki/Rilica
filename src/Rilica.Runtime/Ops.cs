@@ -994,7 +994,7 @@ public static unsafe partial class Ops
                 2 => BitConverter.HalfToUInt16Bits(
                     Combined(BitConverter.UInt16BitsToHalf((ushort)current), BitConverter.UInt16BitsToHalf((ushort)value), operation)),
                 4 => BitConverter.SingleToUInt32Bits(
-                    Combined(BitConverter.UInt32BitsToSingle((uint)current), BitConverter.UInt32BitsToSingle((uint)value), operation)),
+                    Combined(Int32BitsToSingle((int)current), Int32BitsToSingle((int)value), operation)),
                 _ => BitConverter.DoubleToInt64Bits(
                     Combined(BitConverter.Int64BitsToDouble(current), BitConverter.Int64BitsToDouble(value), operation)),
             };
@@ -1587,7 +1587,7 @@ public static unsafe partial class Ops
 
     /// <summary>The nearest float to the number itself: by way of a double it would be rounded twice.</summary>
     public static float F128ToF32(UInt128 value) =>
-        BitConverter.UInt32BitsToSingle((uint)SoftFloat.Convert<QuadFormat, SingleFormat>(value));
+        Int32BitsToSingle((int)SoftFloat.Convert<QuadFormat, SingleFormat>(value));
 
     public static UInt128 Int64ToF128(long value) => SoftFloat.FromInteger<QuadFormat>(value < 0, (ulong)(value < 0 ? -value : value));
 
@@ -1620,10 +1620,10 @@ public static unsafe partial class Ops
         BitConverter.UInt64BitsToDouble((ulong)SoftFloat.FromInteger<DoubleFormat>(false, value));
 
     public static float Int128ToF32(UInt128 value) =>
-        BitConverter.UInt32BitsToSingle((uint)SoftFloat.FromInteger<SingleFormat>((Int128)value < 0, MagnitudeOf(value)));
+        Int32BitsToSingle((int)SoftFloat.FromInteger<SingleFormat>((Int128)value < 0, MagnitudeOf(value)));
 
     public static float UInt128ToF32(UInt128 value) =>
-        BitConverter.UInt32BitsToSingle((uint)SoftFloat.FromInteger<SingleFormat>(false, value));
+        Int32BitsToSingle((int)SoftFloat.FromInteger<SingleFormat>(false, value));
 
     public static UInt128 F64ToInt128(double value) =>
         SoftFloat.ToInteger<DoubleFormat>(BitConverter.DoubleToUInt64Bits(value), 128, isSigned: true);
