@@ -794,19 +794,20 @@ depend on instruction contents, such as value liveness and block frequencies, st
   added. Min and max stay branches (making them branchless with 65535 slowed LZ4's best compression by 1.7%), as do two
   loop-varying pointers (0.8% slower there).
 - **Loops with several entries.** A decoder that returns when its input runs out (bzip2's `BZ2_decompress`) resumes
-  through a `switch` into the middle of its loops, and Duff's device starts the same way. The JIT recognizes only
-  loops that are entered through one block (`FlowGraphNaturalLoops::Find`); it weighs the blocks of any other like
-  code that runs once, so the loop's own variables end up on the stack. LLVM's backends do recognize such loops. In
-  host-addressed mode, `EntriesOfLoops` copies the blocks between the additional entries and the loop's header, and
-  redirects those entries to the copy, which continues at the header; phis merge the values of the original and the
-  copy after the loop. The header is the entry that is reached other than from a `switch`. The passes for loops listed
-  here then apply as well. Up to 1,000 instructions are copied per loop, and only while the function stays below three
-  quarters of the JIT's limit for local references and half of that for blocks. Loops with allocations, landing pads,
-  or blocks whose address is taken are left alone. So are loops whose middle is reached only by a `goto` that skips
-  part of the first iteration, because that is no gain in itself: with one entry, the bit reader of FLAC
-  (`FLAC__bitreader_read_rice_signed_block`) got one more jump per iteration, and decoding took 1.03x the time on the
-  M4. `BZ2_decompress` runs 0.85x as many instructions on Arm64 (LLVM's code: 0.79x). On the M4, bzip2 decompresses in
-  0.88x the time and Brotli in 0.98x.
+  through a `switch` into the middle of its loops, and Duff's device starts the same way. The JIT recognizes only loops
+  with one entry (`FlowGraphNaturalLoops::Find`). It weighs the blocks of other loops like code that runs once, so their
+  variables end up on the stack. LLVM's backends do recognize such loops. In host-addressed mode, `EntriesOfLoops`
+  therefore gives a loop one entry if a `switch` leads into its middle. This entry, the header, is the first one that is
+  not reached from a `switch`, or the first of all if there is none (Duff's device). The blocks from the other entries
+  up to the header are copied. Jumps from outside lead to the copy, which continues at the header, and phis merge the
+  values after the loop. The other passes for loops, which also need a single entry, then apply as well.
+  At most 1,000 instructions are copied per loop. The function may grow to half of the JIT's limit for blocks and three
+  quarters of its limit for local references, counted as one per instruction. A loop stays unchanged if the copy would
+  contain an allocation, a landing pad, or a block whose address is taken. It also stays unchanged if only a `goto`
+  leads into its middle: with one entry, FLAC's bit reader (`FLAC__bitreader_read_rice_signed_block`) got one more jump
+  per iteration, and decoding took 1.03x the time on an Apple M4.
+  `BZ2_decompress` runs 0.85x as many instructions on Arm64 (LLVM's code: 0.79x), and its machine code grows from 17 to
+  25 KB. On an Apple M4, bzip2 decompresses in 0.88x the time and Brotli in 0.98x.
 - **Loop-latch duplication.** LLVM loops share one latch (step and compare) targeted by every `continue`. Native
   compilers place the latch before the loop header so each iteration takes one jump (to the latch or back to the
   header). The JIT assumes 50/50 branch probability (`ThreeOptLayout`), placing the latch after one predecessor and
