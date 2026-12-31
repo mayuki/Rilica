@@ -824,11 +824,12 @@ depend on instruction contents, such as value liveness and block frequencies, st
   per pass, while stepped addresses barely slip. Chains stay unchanged if reordering saves no cycles, remain linear
   chains (the JIT linearizes trees anyway via `fgMoveOpsLeft`), keep constants last (matching the JIT), and place a
   non-multiplied, non-shifted operand first when available (so Arm64 folds products and shifts into subsequent adds).
-- **Widened low parts.** LLVM's IR writes `(long)(int)x` as two shifts, and `(int)x == x`, which C code tests after a sum
-  or product that may overflow, as the unsigned comparison `x + 0x80000000 < 0x100000000`. LLVM backends turn both back
-  into widenings, and so does `Widenings`: `movsxd` on x64, and on Arm64 `sxtw`, or nothing where an operand can be a
-  widened 32-bit register (`cmp x0, w0, sxtw`). On Arm64, QuickJS's calls run 0.988x as many instructions, LZ4 at level 9
-  0.996x, and Opus speech 0.998x.
+- **Sign extensions.** LLVM IR writes `(long)(int)x` as two shifts, `(x << 32) >> 32`, and the overflow check
+  `(int)x == x` as the unsigned comparison `x + 0x80000000 < 0x100000000`. LLVM's backends turn both back into sign
+  extensions, but the JIT compiles them as written. `Widenings` therefore restores the sign extension, also of the low
+  8 or 16 bits, and where the second shift is smaller (`(x << 32) >> 28`, which keeps a left shift). It takes one
+  instruction (`movsxd` on x64, `sxtw` on Arm64), or none where an Arm64 operand can include it (`cmp x0, w0, sxtw`).
+  On Arm64, QuickJS's calls run 0.988x as many instructions, LZ4 at level 9 0.996x, and Opus speech 0.998x.
 - **Shifted bit fields.** LLVM shifts before masking: `(x << 1) & 0x1fffffffe` is twice the low half of `x`. The JIT
   emits Arm64's single `ubfiz` only when truncation precedes the shift via a conversion, so `EmitCutAndShift` truncates
   to 8, 16, or 32 bits before shifting (Argon2 runs 0.91x instructions). Bitfield-indexed lookups
