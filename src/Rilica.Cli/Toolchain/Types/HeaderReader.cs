@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using Microsoft.Extensions.Logging;
 using Rilica.Compiler.Types;
 
@@ -28,13 +29,16 @@ internal sealed record HeaderRequest
 
     /// <summary>The directory of the C library.</summary>
     public required string Sysroot { get; init; }
+
+    /// <summary>What clang may take for the values of the macros (OpenSSL's 10,000 need 2 seconds and 64 MB), which is no reason to have no types.</summary>
+    public ClangProcess.Limit LimitOfMacros { get; init; } = new(TimeSpan.FromMinutes(1), 1L << 29);
 }
 
 /// <summary>
 /// Makes a description of what C headers declare, with the C compiler of the build: it is asked for the types of the functions, and for
 /// the layout of every structure that they lead to. The library's own headers are those that are no system headers to clang.
 /// </summary>
-internal sealed class HeaderReader
+internal sealed partial class HeaderReader
 {
     /// <summary>The structure that clang declares by itself for <c>va_list</c>.</summary>
     private const string VariableArguments = "__va_list";
@@ -45,6 +49,9 @@ internal sealed class HeaderReader
 
     /// <summary>The C that includes the headers.</summary>
     private readonly string _includes;
+
+    /// <summary>All macros of the headers, of whatever file.</summary>
+    private readonly MacroList _macros = new();
 
     /// <summary>The files that are the library's.</summary>
     private readonly OrderedDictionary<string, bool> _ownFiles = new(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
@@ -127,11 +134,14 @@ internal sealed class HeaderReader
         var described = _clang.Describe(_includes);
         await Task.WhenAll(preprocessed, described);
         ThrowForErrors([.. preprocessed.Result.Errors, .. described.Result.Errors]);
-        if (!FindOwnFiles(preprocessed.Result.Output.Span))
+        if (!ReadPreprocessed(preprocessed.Result.Output.Span))
         {
             throw DoesNotRead();
         }
 
+        // (the values of the macros need nothing of what follows, and so no time of their own)
+        var macros = _macros.FindCandidates(IsOwn);
+        var values = ValuesOf(macros);
         _declarations = DeclarationsOf(described.Result);
 
         var functions = FindFunctions();
@@ -238,6 +248,22 @@ internal sealed class HeaderReader
             constants.Remove(member);
         }
 
+        // (a macro with the name of an enumerator is what C has after the headers, also where it is no constant)
+        foreach (string member in constants.Keys.Where(_macros.IsReplaced).ToList())
+        {
+            constants.Remove(member);
+        }
+
+        int constantMacros = 0;
+        foreach (var macro in await values)
+        {
+            if (ConstantOf(macro) is { } value)
+            {
+                constants[macro.Name] = new DescribedConstant(value);
+                constantMacros++;
+            }
+        }
+
         var description = new TypeDescription
         {
             Name = string.Join(", ", _request.Headers.Select(static header => Path.GetFileName(header))),
@@ -253,6 +279,11 @@ internal sealed class HeaderReader
         description = WithoutValuesThatAreTooLarge(WithoutFieldsThatDoNotFit(description));
         description.Check();
         Tell(description);
+        if (macros.Count > 0)
+        {
+            _logger.LogInformation("{Constants} of the {Macros} macros that can have a value are constants", constantMacros, macros.Count);
+        }
+
         return description;
     }
 
@@ -312,11 +343,11 @@ internal sealed class HeaderReader
     // ---- The library's own files ----
 
     /// <summary>
-    /// Finds the files that are the library's in the marks of the preprocessor (<c># 12 "zlib.h" 1</c>). A <c>3</c> after the name marks a
-    /// system header: one of the C library, of clang, or from a directory of <c>-isystem</c>.
+    /// Finds the macros, and the files that are the library's in the marks of the preprocessor (<c># 12 "zlib.h" 1</c>). A <c>3</c> after the
+    /// name marks a system header: one of the C library, of clang, or from a directory of <c>-isystem</c>.
     /// </summary>
     /// <returns>Whether there are any marks, without which the functions of all files but the ones that are named would be missing.</returns>
-    private bool FindOwnFiles(ReadOnlySpan<byte> preprocessed)
+    private bool ReadPreprocessed(ReadOnlySpan<byte> preprocessed)
     {
         // (what is named is meant, also if another of the headers includes it by way of a directory of -isystem)
         foreach (string header in _request.Headers)
@@ -324,24 +355,23 @@ internal sealed class HeaderReader
             _ownFiles.TryAdd(FullPathOf(header), true);
         }
 
-        bool isMarked = false;
+        string? file = null;
         foreach (var range in preprocessed.Split((byte)'\n'))
         {
             var line = preprocessed[range];
-            if (!line.StartsWith("# "u8) || line.Length < 3 || !char.IsAsciiDigit((char)line[2]) || line.IndexOf((byte)'"') is not (> 0 and var open) || line.LastIndexOf((byte)'"') is var close && close == open)
+            if (_macros.TryRead(line, file ?? "") || !line.StartsWith("# "u8) || line.Length < 3 || !char.IsAsciiDigit((char)line[2]) || line.IndexOf((byte)'"') is not (> 0 and var open) || line.LastIndexOf((byte)'"') is var close && close == open)
             {
                 continue;
             }
 
-            isMarked = true;
-            string file = NameInMark(line[(open + 1)..close]);
+            file = NameInMark(line[(open + 1)..close]);
             if (!file.StartsWith('<') && line[(close + 1)..].IndexOf((byte)'3') < 0)
             {
                 _ownFiles.TryAdd(FullPathOf(file), true);
             }
         }
 
-        return isMarked;
+        return file is not null;
     }
 
     /// <summary>The name in a mark, in which bytes that are no letters are written as in a string of C.</summary>
@@ -372,13 +402,10 @@ internal sealed class HeaderReader
 
     private readonly Dictionary<string, bool> _isOwn = new(StringComparer.Ordinal);
 
-    private bool IsOwn(AstNode node)
-    {
-        if (node.File is not { } file)
-        {
-            return false;
-        }
+    private bool IsOwn(AstNode node) => node.File is { } file && IsOwn(file);
 
+    private bool IsOwn(string file)
+    {
         if (!_isOwn.TryGetValue(file, out bool isOwn))
         {
             _isOwn[file] = isOwn = !file.StartsWith('<') && _ownFiles.ContainsKey(FullPathOf(file));
@@ -599,7 +626,7 @@ internal sealed class HeaderReader
         }
 
         var types = prototype.InnerTypes.ToList();
-        if (!TryDescribe(types[0], null, out var returns, out problem) && !IsVoid(types[0], out returns))
+        if ((!TryDescribe(types[0], null, out var returns, out problem) && !IsVoid(types[0], out returns)) || !IsPassed(types[0], isParameter: false, ref problem))
         {
             problem = $"the result is {problem}";
             return null;
@@ -610,7 +637,8 @@ internal sealed class HeaderReader
         for (int i = 1; i < types.Count; i++)
         {
             var (given, written) = i <= function.Parameters.Count ? function.Parameters[i - 1] : (null, types[i].Type);
-            if (!IsVariableArguments(types[i], out var parameter) && !TryDescribe(types[i], null, out parameter, out problem))
+            if (!IsVariableArguments(types[i], out var parameter) &&
+                (!TryDescribe(types[i], null, out parameter, out problem) || !IsPassed(types[i], isParameter: true, ref problem)))
             {
                 problem = $"parameter {i}{(given is null ? "" : $" '{given}'")} is {problem}";
                 return null;
@@ -624,11 +652,41 @@ internal sealed class HeaderReader
             }
 
             // (of a type without a name clang writes where it is, with the path)
-            parameters.Add(new DescribedParameter(name, parameter, written?.Contains(" at ", StringComparison.Ordinal) == true ? null : written));
+            parameters.Add(new DescribedParameter(
+                name, parameter, written is null || written.Contains(" at ", StringComparison.Ordinal) ? null : WithoutNullability(written)));
         }
 
         return new DescribedFunction(returns, parameters, prototype.IsVariadic);
     }
+
+    /// <summary>
+    /// Whether a value of a type is passed as one of its description would be: a program has nothing for a structure without members (which can
+    /// have a size, of bit-fields without a name), and a transparent union is passed as its first member.
+    /// </summary>
+    private bool IsPassed(AstNode type, bool isParameter, ref string problem)
+    {
+        if (ClangTypes.Strip(type) is not { Kind: "RecordType" } record || Find(record, null)?.Definition is not { } definition)
+        {
+            return true;
+        }
+
+        string? found =
+            isParameter && definition.Inner.Any(static inner => inner.Kind == "TransparentUnionAttr") ? "a transparent union" :
+            ClangDeclarations.FieldsOf(definition).Count == 0 ? "a structure without members" :
+            null;
+        problem = found ?? problem;
+        return found is null;
+    }
+
+    /// <summary>
+    /// The type without the words that say whether it can be null: from version 22 on, clang adds them itself to the functions of the C
+    /// library that it knows, and a description is not to depend on the version.
+    /// </summary>
+    private static string WithoutNullability(string type) =>
+        Nullability.Replace(type, match => match.Index == 0 || match.Index + match.Length == type.Length || type[match.Index - 1] == '*' ? "" : " ");
+
+    [GeneratedRegex(@"(?: *\b_(?:Nonnull|Nullable|Nullable_result|Null_unspecified)\b)+ *")]
+    private static partial Regex Nullability { get; }
 
     private static bool IsVoid(AstNode type, out CType described)
     {
@@ -907,6 +965,91 @@ internal sealed class HeaderReader
         value >= 0 && value <= uint.MaxValue ? (uint)value :
         value >= long.MinValue && value <= long.MaxValue ? (long)value :
         (ulong)value;
+
+    private async Task<List<MacroProbe.Answer>> ValuesOf(List<string> macros)
+    {
+        try
+        {
+            return await MacroProbe.AskAsync(_clang, _includes, macros, _request.LimitOfMacros);
+        }
+        catch (Exception problem) when (problem is ToolchainException or JsonException)
+        {
+            _logger.LogWarning("The macros of the headers do not become constants: {Problem}", problem.Message);
+            return [];
+        }
+    }
+
+    /// <summary>
+    /// The constant for a macro, or null for one that stands for something else. An integer has the type that it has in C, which computes with
+    /// <c>int</c> where a type is smaller. A string or a floating-point number is one only as it is written, and not as the result of an expression.
+    /// </summary>
+    private object? ConstantOf(MacroProbe.Answer macro)
+    {
+        if (macro.Expression is not { } expression || ClangTypes.Strip(expression) is not { } type)
+        {
+            return null;
+        }
+
+        var value = expression.Inner.FirstOrDefault(static inner => !inner.Kind.EndsWith("Type", StringComparison.Ordinal));
+        while (value is { Kind: "ParenExpr", Inner: [var inner, ..] })
+        {
+            value = inner;
+        }
+
+        // (1, 2, 3 is a list to who uses the macro, and only here in parentheses an expression, whose value would be 3)
+        if (value is null or { Kind: "BinaryOperator", Operator: "," })
+        {
+            return null;
+        }
+
+        BasicType? number = type.Kind == "BuiltinType" && _numbers.TryGetValue(type.Type ?? "", out var found) ? found : null;
+        if (ShiftsTooFar(value, number))
+        {
+            return null;
+        }
+
+        return (macro.Number, number) switch
+        {
+            ({ } of, BasicType.Bool or BasicType.I8 or BasicType.U8 or BasicType.I16 or BasicType.U16 or BasicType.I32) => (int)of,
+            ({ } of, BasicType.U32) => (uint)of,
+            ({ } of, BasicType.I64) => (long)of,
+            ({ } of, BasicType.U64) => (ulong)of,
+            ({ } of, _) when type.Kind == "EnumType" => ConstantOf(of),
+            (null, BasicType.F32) => Literals.FloatingPointOf(value) is { } single ? (double)(float)single : null,
+            (null, BasicType.F64) => Literals.FloatingPointOf(value),
+            (null, _) => Literals.TextOf(value),
+            _ => null,
+        };
+    }
+
+    /// <summary>
+    /// Whether a number is shifted by as many bits as it has, or by more (<c>1 &lt;&lt; 64</c>). C does not say what that is, and clang gives it a
+    /// value without a word.
+    /// </summary>
+    /// <param name="type">What the expression has as its type.</param>
+    private bool ShiftsTooFar(AstNode expression, BasicType? type)
+    {
+        var pending = new Stack<AstNode>([expression]);
+        while (pending.TryPop(out var node))
+        {
+            if (node is { Kind: "BinaryOperator", Operator: "<<" or ">>", Inner: [_, var count] } && Literals.IntegerOf(count) is { } bits)
+            {
+                // (inside of the expression, the name of a type can be any)
+                bool isNarrow = (node == expression ? type : _numbers.GetValueOrDefault(node.Type ?? "")) is BasicType.I32 or BasicType.U32;
+                if (bits < 0 || bits >= (isNarrow ? 32 : 64))
+                {
+                    return true;
+                }
+            }
+
+            foreach (var inner in node.Inner)
+            {
+                pending.Push(inner);
+            }
+        }
+
+        return false;
+    }
 
     /// <summary>
     /// Leaves out the fields that no type of .NET can have, for which the sizes of all types have to be known: those of an empty structure,

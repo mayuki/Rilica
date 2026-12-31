@@ -151,6 +151,7 @@ mkdir typed
 sed 's|\.\./libz\.dll|../dist/ZLib.dll|' caller/caller.csproj > typed/typed.csproj
 cat > typed/Program.cs << 'END'
 using ZLib;
+using static ZLib.Constants;
 using static ZLib.Exports;
 
 unsafe
@@ -159,10 +160,10 @@ unsafe
     fixed (byte* a = text, b = packed, c = unpacked)
     {
         z_stream stream = new() { next_in = a, avail_in = (uint)text.Length, next_out = b, avail_out = (uint)packed.Length };
-        int first = deflateInit_(&stream, 9, zlibVersion(), sizeof(z_stream)), last = deflate(&stream, flush: 4), end = deflateEnd(&stream);
+        int first = deflateInit_(&stream, Z_BEST_COMPRESSION, zlibVersion(), sizeof(z_stream)), last = deflate(&stream, flush: Z_FINISH), end = deflateEnd(&stream);
         ulong unpackedLength = (ulong)unpacked.Length;
         int back = uncompress(c, &unpackedLength, b, stream.total_out);
-        Console.WriteLine($"{first} {last} {end} {back} {stream.total_in} {stream.adler == adler(text)} {text.AsSpan().SequenceEqual(unpacked)}");
+        Console.WriteLine($"{first == Z_OK} {last == Z_STREAM_END} {end} {back} {stream.total_in} {stream.adler == adler(text)} {text.AsSpan().SequenceEqual(unpacked)} {ZLIB_VERSION}");
     }
 }
 
@@ -178,7 +179,7 @@ static ulong adler(byte[] text)
     return high << 16 | low;
 }
 END
-expect 0 "0 1 0 0 100000 True True" dotnet run --project typed
+expect 0 "True True 0 0 100000 True True 1.3.1" dotnet run --project typed
 echo "zlib 1.3.1 with a rilica.json has the 8 functions that it names, with the types of zlib.h"
 
 # (the programs of the build are linked with the LDFLAGS too, and have no types for others)

@@ -8,8 +8,8 @@ LLVM IR does not contain the types that a C header declares: every pointer is `p
 parameters have no names. The exports of a library are therefore `int compress2(void*, void*, void*, long, int)`
 unless the compiler is told more. A *type description* tells it: with `CompilerOptions.Types`
 (`rilica compile --types`), the same export is
-`int compress2(byte* dest, ulong* destLen, byte* source, ulong sourceLen, int level)`, and the structures and
-enumerations of the header are types of the assembly.
+`int compress2(byte* dest, ulong* destLen, byte* source, ulong sourceLen, int level)`, the structures and enumerations
+of the header are types of the assembly, and its macros are constants.
 
 - **The compiler does not know C.** It reads only the description, which contains facts: names, types, sizes, and
   offsets. How they were obtained does not matter to it, so its tests need no headers, and a description can be
@@ -103,6 +103,7 @@ Rilica contains no C parser and does not use libclang: the types come from clang
    its size, its alignment, and the type and offset of each field.
 4. **Further syntax trees** are only needed if an answer leads to types that were not known before, such as
    `struct timeval` of the C library or a structure without a name. They ask until nothing new appears.
+5. **One syntax tree has the values of [the macros](#macros).** It is made at the same time as the others.
 
 - **In a build, the clang is the one that compiles:** the scripts of [the toolchain
   directory](toolchain.md#the-directory-of-a-toolchain) pass its path to `rilica ld.lld` (`--rilica-clang`). The other
@@ -110,7 +111,7 @@ Rilica contains no C parser and does not use libclang: the types come from clang
 - **The options of the build are not used.** clang does not pass them on to the linker, and the ones that a build
   system repeats at the link differ from project to project. The user names those that matter (`--header-flag`).
   [The comparison](#the-comparison-with-the-program) finds mistakes that change the number or the size of parameters,
-  but not those that only change the fields of a structure.
+  and with `-g` those that change the fields of a structure.
 - **Names are undefined before they are used in a question** (`#undef`), because they are names after preprocessing.
   musl, for example, has a field `sa_handler` and a macro of the same name. The same goes for the words of C in the
   questions, such as `char`.
@@ -118,17 +119,52 @@ Rilica contains no C parser and does not use libclang: the types come from clang
   With `-P`, for example, the preprocessor would not say which file a line is from.
 - **The types of parameters as C has them** (`c` in the description) are those of the first declaration in the headers.
   The type of the function has others for functions that clang knows itself, such as `fread`, and they depend on the
-  version of clang.
+  version of clang. Words such as `_Nonnull` are left out for the same reason: clang 22 adds them itself.
 - **The syntax tree does not contain everything directly.** It does not state the value of an enumerator without an
   initializer, and it names a file only where it differs from the last one that was written, in the order of all
   locations. `ClangAst` describes what it relies on. This form of the output is not stable between versions of clang:
   the Linux workflow compares the descriptions of the headers in `test/Rilica.Cli.Tests/Toolchain/Headers` for each
   version from 18 to 22.
 - **Memory:** a syntax tree of the headers of Mbed TLS or OpenSSL has about 30 MB. `rilica types` needs 280 MB for the
-  former and 330 MB for the latter. `-ast-dump-filter` would make the trees smaller, but it also removes the
-  declarations of the structures.
+  former and 630 MB for the latter, which defines 10,000 macros. `-ast-dump-filter` would make the trees smaller, but it
+  also removes the declarations of the structures. Only the values of the macros are asked for with it.
 - **Descriptions are reproducible:** the same headers give the same bytes, except for `source`. Node numbers of clang
   and paths are not part of any name.
+
+### Macros
+
+The preprocessor also lists all definitions of macros (`-dD`). Those of the library's own files that still apply after
+the last header are asked for in a separate run of clang, because most headers have macros that are not expressions, and
+their errors must not affect the questions about the types. Each macro has two lines, for its value and its type:
+
+```c
+enum { rilica_probe_value_0 = (Z_OK) };
+typedef __typeof__((Z_OK)) rilica_probe_type_0;
+```
+
+- **Not asked for** are macros with parameters, empty ones, names that C reserves (`_A`, `__a`), and those that use
+  `__LINE__`, `__COUNTER__`, `__DATE__`, `_Pragma`, or `::`, also through other macros. In C, clang does not finish
+  reading `(::name)`.
+- **A macro can take the questions after it into its own** (`#define BEGIN {`). Macros whose brackets are not properly
+  nested are therefore not asked for, and neither are those that use one. If a macro still does it (`#define BEGIN <%`),
+  the values of all later macros are missing in the answer. The reader then leaves out the last macro that has one, and
+  asks again.
+- **clang has a limit of one minute and 512 MB of output** for the values, because it was never meant to read many of
+  these texts as expressions. If it fails, a warning says so, and the headers have types but no macros. Nothing limits
+  the memory that clang itself uses in this minute.
+- **A macro with an error in one of its lines has no value,** even if clang gives one: it repairs `( 1` to 1. For a
+  string or a floating-point number, an error in the line of the value alone is normal.
+- **`#define ALL (1 << 64)` is not a constant.** C does not define a shift by all bits of a number or more, but clang
+  gives it a value without a diagnostic.
+- **An integer has the type that it has in C:** `int`, `unsigned`, `long`, or `unsigned long`. Smaller types become
+  `int`, as in every expression of C. A value that was cast to an enumeration gets the smallest of these types that can
+  hold it.
+- **Strings and floating-point numbers are constants only as literals.** Strings of wide characters and those that are
+  not valid UTF-8 are left out. A `float` literal becomes `f64` with the value that it has as a `float`.
+- **`#define PARTS 1, 2` is not a constant.** In the parentheses of the question it has the value 2, but it is meant as
+  a list.
+- **A macro with the name of an enumerator** (`#define SAME SAME`) replaces it in `Constants`, as it does in C. If the
+  macro is not a constant, neither is the name.
 
 ### Names of types
 
@@ -153,9 +189,10 @@ added.
 | `long double`, `__int128`, `_BitInt`, `_Float16`, vectors, complex numbers, and `_Atomic` as a value | The function is in `skipped`, and the field in `omitted`. A pointer to such a type is `void*` |
 | `va_list` | A parameter is `void*`, because the function receives a pointer. A field is in `omitted` |
 | `int f()` without a prototype | `skipped`, except in C23, where it means `int f(void)` |
+| Functions that take a transparent union, or take or return a structure without members, by value | `skipped` ([why](#structures-by-value)) |
 | Bit-fields, `T data[]`, `T data[0]`, and fields whose type is an empty structure | `omitted` |
 | Fields that are larger than 128 MiB or end after the first 128 MiB of a structure | `omitted`: the runtime loads no such type |
-| Macros | Nothing yet |
+| Macros with parameters, and those whose value is not an integer, a string literal, or a floating-point literal | Nothing. `-v` says how many of the macros that were asked for are constants |
 
 A variable of such a type is not in the description at all. Only `-v` names it, and its method returns `void*`.
 
@@ -185,13 +222,15 @@ the guide does not give:
   access: `((void**)&handle.reserved)[0]`. These structures are the exception to the explicit layout: the attribute
   does not allow a layout or a size.
 - **Alignments above 8 are not guaranteed** for local variables and arrays of C#. The size and offsets are correct,
-  but memory for such a type has to come from `NativeMemory.AlignedAlloc`.
+  but memory that C gets a pointer to has to come from `NativeMemory.AlignedAlloc`. The exported method aligns
+  [structures by value](#structures-by-value) itself.
 - **Constants are in a separate class**, so `using static Zlib.Constants;` makes `Z_OK` available without the
   functions.
 - **The hash of the description** is in the attribute `AssemblyMetadata("Rilica.Types", "sha256:…")`. It covers the
   description as `TypeDescription.ToJson` writes it, without `source`, so it does not reveal paths or options of the
   build. The same hash means the same description. Different hashes do not prove different types: the hash also covers
-  the order of the entries and texts such as `c` and `skipped`.
+  the order of the entries and texts such as `c` and `skipped`. Structures named in `CompilerOptions.Untyped` are
+  covered without their fields, although the file still lists these.
 - **A name that the compiler uses gets a `_` at the end** (`Exports_`). The compiler's own names are listed in
   `ModuleCompiler.IsNameOfCompiler`. `F0` and `Frame64` are known only by their form, because these types are created
   while functions are compiled. The same goes for an enumerator called `value__`, the name of the value in every .NET
@@ -202,8 +241,8 @@ the guide does not give:
 A described export has only the typed method. With an additional untyped overload, C# would reject calls such as
 `compress2(to, &length, from, 3, 5)` as ambiguous: the pointers fit the typed method better, and the constant `3` fits
 `long` better than `ulong`. Exports that the description does not contain, or that `CompilerOptions.Untyped` names,
-keep the types of the IR, and so do functions that take or return a structure by value. Functions that are described
-but not exported are ignored.
+or that take or return [a structure in another form](#structures-by-value), keep the types of the IR. Functions that
+are described but not exported are ignored.
 
 - **Parameters have the names of the header.** The area of variable arguments is the last parameter,
   `void* arguments`.
@@ -212,25 +251,95 @@ but not exported are ignored.
 - **An exported variable** is a method that returns a pointer to its type: `int* verbose()`. For an array, it points
   to the first element, as the name of the array does in C: `byte** names()` for `const char *names[10]`.
 
+### Structures by value
+
+The IR contains no structure where C passes one by value. clang has already replaced it by what the calling convention
+of AArch64 uses ([Aggregates, and the calling convention of
+AArch64](compiler-memory-and-calls.md#aggregates-and-the-calling-convention-of-aarch64)), and the exported method
+converts between the two. The first row that applies gives the form:
+
+| Structure | Parameter in the IR | Result in the IR |
+|---|---|---|
+| One to four `float` or `double` of the same type, also above 16 bytes | `[N x float]`, `[N x double]` | A structure of its members |
+| Only pointers, up to 16 bytes | `ptr`, `[2 x ptr]` from clang 21 on, before that as below | As below |
+| Up to 8 bytes | `i64` | An integer of its size (`i24` for 3 bytes) |
+| 9 to 16 bytes | `[2 x i64]` | `[2 x i64]` |
+| Larger | `ptr`, the address of a copy | `void`, and an additional first parameter with the attribute `sret` |
+
+- **The IR and the size decide** (`FormOfArgument`, `FormOfResult`), not the members. The compiler therefore does not
+  repeat clang's classification, whose rules for unions, arrays, and `packed` are extensive. A form that belongs to
+  another size is a [difference from the program](#the-comparison-with-the-program). There is one exception: `ptr` for
+  a structure of up to 16 bytes is also a difference if one of its fields is not a pointer. It is then the address of a
+  copy, because the program's structure is larger.
+- **A form that is not in the table leaves the function untyped,** and `-v` says why:
+  - `i128`: a structure of 16 bytes that is aligned to 16 bytes, for example because of an `__int128`.
+  - Arrays of other types: a structure of only one to four `long double`, `_Float16`, or vectors of the same type. If it
+    has more of them or other members too, it is passed as in the table, and only the field is missing.
+- **Two kinds are not in the description at all,** because the IR does not show what they are: a function that takes a
+  transparent union, which is passed like its first member, and one that takes or returns a structure without members,
+  for which the IR has nothing. A structure that contains only bit-fields without a name counts as one without members.
+- **An argument is read in parts of 8, 4, 2, and 1 bytes**, because reading 16 bytes of a structure of 12 bytes would
+  read past its end.
+- **A large argument is not copied again:** the parameter of the exported method already is the copy that C requires.
+  The exceptions are structures that C aligns to more than 8 bytes. The compiled code can use instructions that require
+  this alignment, but the JIT aligns parameters and locals only to 8 bytes. Such arguments and results are therefore in
+  a larger local, at the first address in it with this alignment.
+- **Bit-fields are preserved** when C# passes on a structure that it received, although it cannot name them: the .NET
+  type has the size of C, and its whole content is copied.
+
 ## The comparison with the program
 
 The description may not match the program, for example because the header was read with other macros. The compiler
-therefore compares each described export with the function or variable in the IR, and stops at a difference:
+therefore compares each described export with the function or variable in the IR, and each structure with
+[the debug information](#structures-in-the-debug-information), and stops at a difference:
 
 ```text
 the header and the compiled code disagree about 'compress2':
   parameter 4 'sourceLen' is 'uLong' (u64) in zlib.types.json, and i32 in the program
 ```
 
-| Compared | Not visible in the IR |
+| Compared | Not compared |
 |---|---|
 | Number of parameters, and whether there are variable arguments | What a pointer points to |
 | Width of integers and floating-point numbers | Sign of integers |
-| Pointer, integer, or floating point | Layout of structures |
+| Pointer, integer, or floating point | Values of enumerators and constants |
+| Structures by value: whether one of this size has [this form](#structures-by-value), and the exact size of results above 16 bytes | Their fields, and the exact size of others |
 | Size of variables | Everything else about variables |
+| With `-g`: size of structures and unions, offsets and sizes of their fields | Types of fields |
 
 The compiler does not know how the user can correct this. `CompileException.TypesError` tells the command line, which
 names its option (`LibraryTypes.AdviceFor`).
 
 An alias is compared with the function that it names. If none of the exported functions is in the description, that is
 an error too: the header belongs to another library, or its declarations depend on a macro.
+
+A name in `CompilerOptions.Untyped` is not compared. A function or variable then has the types of the program, and a
+structure has no fields, like one that the header only declares. A function that takes or returns such a structure by
+value has the types of the program too, and a field of such a type is omitted. The name of an enumeration is an error,
+because enumerations are not compared.
+
+### Structures in the debug information
+
+A header that is read without a `-D` of the build can give a structure too few fields. C then writes behind the
+structure of C#. Most functions only have a pointer to it, so the IR shows the difference only in its debug information,
+if the program was compiled with `-g`. Only a structure that is passed by value also has
+[its form](#structures-by-value) in the IR.
+
+- **`RecordReader` (`Rilica.Llvm`) reads the layouts** into `Module.Records` when the program has a description. It
+  follows the metadata from the compile units (types of variables and casts) and the functions (types of parameters and,
+  if the program was optimized, of local variables). LLVM's C API has no functions for the members of a structure or the
+  target of a typedef, only for the operands of a node. The position of an operand changes between versions of LLVM, so
+  the reader identifies operands by their kind.
+- **With `--lto`, it reads them before the passes**, which remove functions and with them the way to their types.
+- **`RecordComparison` looks for the type by its tag and by its typedef.** Each C file can have its own structure of
+  the same name, so one that agrees is enough. A structure that no file uses is not in the debug information and not
+  compared, and neither are those of machine code, whose debug information is not read. A type without a tag and a
+  typedef (`<structure>_<field>`) is not compared itself, only its offset and size in the outer structure. If a type has
+  several typedefs and no tag, only the first one is looked for.
+- **C++ can have a type in another way than the header has it for C.** Types in functions, classes, and namespaces are
+  ignored, and so are structures with a base.
+- **A type agrees if its size is the same and it has the same fields with the same offsets and sizes**, without the
+  bit-fields and the fields in `omitted`. Members of an unnamed structure or union count as fields of the outer type, as
+  in the description.
+- **The error names the file and line of the program's type.** This shows whether it is the type of the header at all:
+  if only a file with a private structure of the same name was compiled with `-g`, the two are compared.

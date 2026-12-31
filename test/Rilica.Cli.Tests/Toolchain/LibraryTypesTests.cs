@@ -13,6 +13,8 @@ public sealed class LibraryTypesTests : IDisposable
         #define INC_POINT_H
         #include <stdint.h>
         #include "coordinate.h"
+        #define POINT_STEP 400
+        #define POINT_VERSION "1.0"
         struct point { coordinate x, y; const struct point *next; };
         coordinate point_sum(const struct point *point);
         uint8_t point_flags(int first, ...);
@@ -35,8 +37,8 @@ public sealed class LibraryTypesTests : IDisposable
     private const string Call =
         """
         point last = new() { x = 1, y = 2 }, first = new() { x = 30, next = &last };
-        Exports.point_move(&first, 400);
-        return $"{Exports.point_sum(&first)} {Exports.point_flags(255, null)}";
+        Exports.point_move(&first, Constants.POINT_STEP);
+        return $"{Exports.point_sum(&first)} {Exports.point_flags(255, null)}" + (Constants.POINT_VERSION == "1.0" ? "" : " another version");
         """;
 
     private readonly CommandLine _commandLine = new();
@@ -146,6 +148,9 @@ public sealed class LibraryTypesTests : IDisposable
         Assert.Equal(["build/Point.dll", "build/Point.types.json", "build/libpoint.so", "dist/Point.dll", "dist/Point.types.json"], InBuild());
         Assert.Equal(File.ReadAllBytes(At("build/Point.types.json")), File.ReadAllBytes(At("dist/Point.types.json")));
         Assert.Equal(("point*", "Void*"), (ParameterOf("dist/Point.dll", "point_sum", "Points"), ParameterOf("dist/Point.dll", "point_move", "Points")));
+
+        Set(""" "types": "types.json" """);
+        Assert.Equal("rilica ld.lld: error: there is no file types.json, which types in rilica.json names", ErrorOf(LinkLibrary("build/libpoint.so")));
 
         // (the message says what has an effect on these headers, and not the option of the linker, which is for its own)
         Set(""" "headers": ["../../include/point.h"] """);
@@ -261,7 +266,7 @@ public sealed class LibraryTypesTests : IDisposable
         Assert.StartsWith("rilica ld.lld: error: the header and the compiled code disagree about 'point_sum':\n  the result is i16 in point.h, and i64 in the program\n", error);
         Assert.EndsWith(
             "\n  note: -Wl,--rilica-header-flag=-DNAME gives clang an option to read the headers with, and " +
-            "untyped in rilica.json (or -Wl,--rilica-untyped=NAME) leaves a function or a variable the types that it has in the program",
+            "untyped in rilica.json (or -Wl,--rilica-untyped=NAME) leaves out the types of a function or a variable, or the fields of a structure",
             error);
         Assert.Equal(["point.c", "point.o"], _commandLine.Files);
 
@@ -275,6 +280,76 @@ public sealed class LibraryTypesTests : IDisposable
         Assert.Contains(
             "note: they may need options of the build, such as -I or -D: -Wl,--rilica-header-flag=-DNAME gives them to clang",
             ErrorOf(LinkLibrary("libpoint.so", OfHeader)));
+    }
+
+    /// <summary>A function has a pointer to a structure whatever that is like: only debug information says more.</summary>
+    [Theory]
+    [InlineData("<dir>/wide.o")]
+    [InlineData("--rilica-lto", "<dir>/wide.o")]
+    [InlineData("--rilica-export=value_of", "<dir>/libwide.a")]
+    public void HaveTheStructuresOfTheProgramWhereItHasDebugInformation(params string[] inputs)
+    {
+        Write("wide.h", "struct wide {\n#ifdef WIDE\nlong extra;\n#endif\nint value; };\nint value_of(const struct wide *w);\n");
+        const string Program = "#include \"wide.h\"\nint value_of(const struct wide *w) { return w->value; }\n";
+        string[] line = ["-shared", "-o", "<dir>/libwide.so", "--rilica-header=<dir>/wide.h", "crti.o", .. inputs, "-lc", "crtn.o"];
+        _commandLine.Compile("wide.o", Program, "-I.", "-DWIDE");
+        _commandLine.Archive("libwide.a", "wide.o");
+        Assert.Equal((0, "", ""), Link(line));
+
+        _commandLine.Compile("wide.o", Program, "-I.", "-DWIDE", "-g");
+        _commandLine.Archive("libwide.a", "wide.o");
+        Assert.StartsWith(
+            """
+            rilica ld.lld: error: the header and the compiled code disagree about 'wide':
+              its size is 4 in wide.h, and 16 in the program
+              'value' is at 0 in wide.h, and at 8 in the program
+              only the program has 'extra'
+              the program has it in ./wide.h:1
+              note: 
+            """.ReplaceLineEndings("\n"),
+            // (clang has the path as the system writes it)
+            ErrorOf(Link(line)).Replace(@".\wide.h", "./wide.h"));
+        Assert.Equal((0, "", ""), Link(["--rilica-header-flag=-DWIDE", .. line]));
+        Assert.Equal((0, "", ""), Link(["--rilica-untyped=wide", .. line]));
+    }
+
+    [Fact]
+    public void AreThoseOfStructuresByValue()
+    {
+        Write("vector.h", """
+            struct vector { float x, y, z; };
+            struct range { const char *text; int length; };
+            struct matrix { struct vector rows[3]; };
+            struct names { const char *first[1]; union { const char *text; void *any; } second; };
+            struct vector scaled(struct vector v, double by);
+            struct range without_first(struct range r);
+            struct matrix diagonal(struct vector v);
+            float sum(struct matrix m, struct range unused, struct vector v);
+            struct names swapped(struct names n);
+            """);
+        _commandLine.Compile("vector.o", """
+            #include "vector.h"
+            struct vector scaled(struct vector v, double by) { return (struct vector){ v.x * by, v.y * by, v.z * by }; }
+            struct range without_first(struct range r) { return (struct range){ r.text + 1, r.length - 1 }; }
+            struct matrix diagonal(struct vector v) { return (struct matrix){ { { v.x }, { 0, v.y }, { 0, 0, v.z } } }; }
+            float sum(struct matrix m, struct range unused, struct vector v) { return m.rows[0].x + m.rows[1].y + m.rows[2].z + v.x; }
+            struct names swapped(struct names n) { return (struct names){ { n.second.text }, { n.first[0] } }; }
+            """, "-I.", "-g");
+        Assert.Equal((0, "", ""), Link("-shared", "-o", "<dir>/libvector.so", "--rilica-header=<dir>/vector.h", "crti.o", "<dir>/vector.o", "-lc", "crtn.o"));
+
+        Assert.Equal("(2, 4, 6) bc 12.5 0 True", _commandLine.Use("libvector.dll", """
+            var twice = Exports.scaled(new vector { x = 1, y = 2, z = 3 }, 2);
+            var diagonal = Exports.diagonal(twice);
+            fixed (byte* text = "abc"u8)
+            {
+                var rest = Exports.without_first(new range { text = text, length = 3 });
+                names names = default;
+                names.second.text = text;
+                names = Exports.swapped(names);
+                return System.FormattableString.Invariant(
+                    $"({twice.x}, {twice.y}, {twice.z}) {System.Text.Encoding.ASCII.GetString(rest.text, rest.length)} {Exports.sum(diagonal, rest, new vector { x = 0.5f })} {diagonal.rows[0].y} {*(byte**)&names == text && names.second.any == null}");
+            }
+            """));
     }
 
     [Fact]

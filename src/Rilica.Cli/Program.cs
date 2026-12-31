@@ -31,7 +31,7 @@ var root = new RootCommand("Rilica: LLVM IR to CIL");
 
 // (those of above, for the list of the commands alone)
 root.Add(new Command(CcCommand.Name, "Compile and link C as a compiler of a build does: clang, for the C library that programs are linked with"));
-root.Add(new Command(CcCommand.CxxName, "The same for C++, of which the toolchain has the compiler and no standard library"));
+root.Add(new Command(CcCommand.CxxName, "The same for C++, with LLVM's standard library (libc++)"));
 root.Add(new Command(StripCommand.Name, "Leave the files of this toolchain as they are, and run the system's strip for others"));
 root.Add(new Command(EnvCommand.Name, "Run a command, such as ./configure, with that compiler in CC and PATH, or print the variables for a shell: rilica env [--shims] [--] [COMMAND...]"));
 root.Add(new Command(MakeCommand.Name, "Run make with that compiler, whatever the Makefile says that CC is"));
@@ -104,7 +104,7 @@ var machineCode = new Option<string?>("--machine-code") { Description = "What is
 var missingMachineCode = new Option<string?>("--machine-code-missing") { Description = "What machine code is that is not translated yet, of objects and of assembly in C. error (default): the program is not compiled, and the error names all of it; trap: the program ends if it comes to it" };
 var machineCpu = new Option<string?>("--machine-cpu") { Description = "With --executable or --main: instructions for ciphers that a program of Linux on AArch64 is to find, or not to find, whatever the processor has that it runs on: +aes (AES and the products of GCM), +sha2 (SHA-1 and SHA-256), +crypto for both, and the same with -, several with commas (--machine-cpu=-aes,+sha2). The default is those that this processor has something like. Of any other program it is the setting Rilica.MachineCpu of the process (runtimeconfig.json)" };
 var types = new Option<string?>("--types") { Description = "A type description, which `rilica types` makes of the library's C headers: the exported functions that it has get the types of C, and its structures, enumerations and constants are in the assembly. A description that does not fit the program is an error. With --address-model host" };
-var untyped = new Option<string[]>("--untyped") { Description = "With --types: an exported function or variable that keeps the types it has without a description" };
+var untyped = new Option<string[]>("--untyped") { Description = "With --types: an exported function or variable that keeps the types it has without a description, or a structure that is to have no fields" };
 var debug = new Option<string?>("--debug") { Description = "Write which line of the source each method's code is from, so that a stack trace names the C file and line (the program is compiled with clang -g). portable: a Portable PDB beside the assembly; embedded: inside the assembly's file; none (default)" };
 var debugInlined = new Option<string?>("--debug-inlined") { Description = "The line that code of a function the C compiler inlined is said to be from. caller (default): the line of the call, in the function the code is in; callee: the line the code was written at" };
 var verbose = new Option<bool>("--verbose", "-v") { Description = "Say what is done" };
@@ -392,8 +392,8 @@ compile.SetAction(result =>
     {
         if (result.GetValue(types) is { } typesPath)
         {
-            request.Types = new LibraryTypes { File = typesPath, Directory = Directory.GetCurrentDirectory(), Ways = new("", "--untyped NAME", "--namespace NAME") };
-            options.Types = TypeDescription.Read(File.ReadAllBytes(typesPath), Path.GetFileName(typesPath));
+            request.Types = new LibraryTypes { File = typesPath, Directory = Directory.GetCurrentDirectory(), Ways = new("", "--untyped NAME", "--namespace NAME", "--types") };
+            options.Types = request.Types.ReadFile();
         }
 
         string[] referencePaths = result.GetValue(references) ?? [];
@@ -415,7 +415,7 @@ compile.SetAction(result =>
             options.References.Add(ReferenceAssembly.Read(File.ReadAllBytes(path), path));
         }
     }
-    catch (Exception e) when (e is IOException or UnauthorizedAccessException or CompileException)
+    catch (Exception e) when (e is IOException or UnauthorizedAccessException or CompileException or ToolchainException)
     {
         Console.Error.WriteLine($"rilica: error: {e.Message}");
         return 1;

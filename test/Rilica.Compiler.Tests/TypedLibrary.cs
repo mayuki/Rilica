@@ -1,4 +1,5 @@
 using System.Text;
+using Microsoft.Extensions.Logging;
 using Rilica.Compiler.Types;
 using Rilica.Linker;
 using Rilica.TestSupport;
@@ -14,10 +15,17 @@ internal static class TypedLibrary
 
     public static CompiledProgram Build(
         string source, string? items, Action<CompilerOptions>? compile = null, string triple = Clang.TripleAArch64, AddressModel model = AddressModel.Host, Action<LinkOptions>? link = null) =>
-        CompiledProgram.Build(source, new CompiledProgram.Options
+        Build([source], items, compile, triple, model, link);
+
+    public static CompiledProgram Build(
+        string[] sources, string? items, Action<CompilerOptions>? compile = null, string triple = Clang.TripleAArch64, AddressModel model = AddressModel.Host,
+        Action<LinkOptions>? link = null, string[]? clangOptions = null, ILogger? log = null) =>
+        CompiledProgram.Build(sources, new CompiledProgram.Options
         {
-            ClangOptions = ["-O1"],
+            ClangOptions = ["-O1", .. clangOptions ?? []],
             Triple = triple,
+            WithRecords = true,
+            Log = log,
             Link = options =>
             {
                 options.AddressModel = model;

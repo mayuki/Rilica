@@ -124,8 +124,12 @@ internal static partial class ClangLocator
             return ProgramAt(Path.GetFullPath(name));
         }
 
-        return searchPath?.Split(Path.PathSeparator).Select(directory => ProgramAt(Path.GetFullPath(Path.Combine(directory, name)))).OfType<string>().FirstOrDefault();
+        return FindPrograms(name, searchPath).FirstOrDefault();
     }
+
+    /// <summary>The paths of all programs of a name, in the order of the path.</summary>
+    public static IEnumerable<string> FindPrograms(string name, string? searchPath) =>
+        searchPath?.Split(Path.PathSeparator).Select(directory => ProgramAt(Path.GetFullPath(Path.Combine(directory, name)))).OfType<string>() ?? [];
 
     /// <summary>The path of the program that a path names, or null. On Windows the name need not have its <c>.exe</c>.</summary>
     private static string? ProgramAt(string path) =>

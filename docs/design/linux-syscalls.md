@@ -103,18 +103,20 @@ wasi-libc.
 ### The library of C++ (`eng/libcxx`)
 
 `eng/libcxx/build.sh` adds LLVM's `libc++` and `libc++abi` to the musl sysroot: `libc++.a` and `libc++abi.a` as bitcode
-archives, plus headers in `include/c++/v1`. The script fetches LLVM's sources, generates only `__config_site` and
-compiles each source file directly without running CMake.
+archives, plus headers in `include/c++/v1`, without the separate copy for C++03 (`__cxx03`), which is off by default.
+The script fetches LLVM's sources, generates only `__config_site` and compiles each source file directly without running
+CMake.
 
 - **Clang version matching.** `libc++` supports its own Clang version and the two prior versions (e.g., `libc++` 22
   cannot be built by Clang 18). The script detects the active Clang major version (18 through 22) and builds the latest
-  release of that major version.
+  release of that major version. `RILICA_LIBCXX_VERSION` names another one: the [.NET
+  tool](toolchain.md#rilica-as-a-net-tool) contains `libc++` 20 for every Clang.
 - **Unmodified sources.** The only Linux kernel header `libc++` includes is a two-constant `linux/futex.h` provided
   under `eng/libcxx/include`; everything else comes from musl.
 - **No unwinder.** Exception unwinding is provided by [the linker](compiler-memory-and-calls.md#exceptions-of-the-programs-language).
 - **Excluded components.** LLVM's experimental library components are omitted (and undeclared by the headers):
   parallel algorithms (`std::execution::par`), `<chrono>` time zones, `std::osyncstream`, C++20 modules
-  (`import std`), and on Clang 18–19 `std::jthread`/`std::stop_token` and floating-point `std::from_chars`.
+  (`import std`), and in `libc++` 18–19 `std::jthread`/`std::stop_token` and floating-point `std::from_chars`.
 
 Link C++ programs with `libc++.a`, `libc++abi.a`, and `libc.a` in that order. `std::thread` throws `std::system_error`
 in isolated linear-memory programs, where [threads cannot start](compiler-memory-and-calls.md#threads-that-the-program-starts).

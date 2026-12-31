@@ -26,7 +26,7 @@ internal static class LibraryCommand
         var headers = new Option<string[]>("--header") { Description = "A header of the library: its functions get the types that they have there, which are also written to NAME.types.json. Without --export, --export-file and --export-pattern, all functions that the headers declare and the inputs define are public" };
         var headerFlags = new Option<string[]>("--header-flag") { Description = "An option for the clang that reads the headers (--header-flag=-DNAME)" };
         var types = new Option<string?>("--types") { Description = "In place of --header, a type description (`rilica types`)" };
-        var untyped = new Option<string[]>("--untyped") { Description = "With --header or --types: a function that keeps the types it has without them" };
+        var untyped = new Option<string[]>("--untyped") { Description = "With --header or --types: a function that keeps the types it has without them, or a structure that is to have no fields" };
         var clang = TypesCommand.ClangOption();
         var list = new Option<bool>("--list") { Description = "Print the functions that the library defines for others, and write nothing: all but those that are static, hidden, inline, or machine code" };
         var @namespace = new Option<string?>("--namespace") { Description = "The namespace of the types (default: NAME, with _ for what a name of C# cannot have)" };
@@ -233,7 +233,7 @@ internal static class LibraryCommand
         HeaderFlags = arguments.HeaderFlags,
         File = arguments.Types,
         Directory = Directory.GetCurrentDirectory(),
-        Ways = new("--header-flag=-DNAME", "--untyped NAME", "--namespace NAME"),
+        Ways = new("--header-flag=-DNAME", "--untyped NAME", "--namespace NAME", "--types"),
     };
 
     /// <summary>The functions that the command line names or has a pattern for, each once, or else those that the headers declare.</summary>

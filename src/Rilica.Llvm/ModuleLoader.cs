@@ -1,6 +1,8 @@
+using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.RegularExpressions;
 using LLVMSharp.Interop;
 using Rilica.IR;
 
@@ -17,7 +19,7 @@ public readonly record struct ModuleSource(string Name, ReadOnlyMemory<byte> Dat
 /// kept once a module is read, and every call uses an LLVM context of its own, so modules can be read on several
 /// threads at once.
 /// </summary>
-public static class ModuleLoader
+public static partial class ModuleLoader
 {
     /// <summary>
     /// The passes that are run over modules linked into one unless others are asked for: what a compiler runs over a
@@ -75,7 +77,8 @@ public static class ModuleLoader
     /// <param name="data">The file's content.</param>
     /// <param name="name">The name the module is known by in diagnostics.</param>
     /// <param name="assembly">What is to become of the assembly in the module; null: it stays as it is.</param>
-    public static unsafe Module Load(ReadOnlySpan<byte> data, string name, AssemblyOptions? assembly = null)
+    /// <param name="withRecords">Whether to read the layouts of structures and unions from its debug information (<see cref="Module.Records"/>).</param>
+    public static unsafe Module Load(ReadOnlySpan<byte> data, string name, AssemblyOptions? assembly = null, bool withRecords = false)
     {
         var context = LlvmLibrary.CreateContext();
         using var diagnostics = new Diagnostics(context);
@@ -88,7 +91,7 @@ public static class ModuleLoader
             var module = Parse(context, data, name);
             try
             {
-                var converter = new ModuleConverter(module, name);
+                var converter = new ModuleConverter(module, name) { Records = withRecords ? RecordReader.Read(module) : null };
                 if (AssemblyOutliner.For(module, converter, assembly, diagnostics) is not { } outliner)
                 {
                     return converter.Convert();
@@ -164,11 +167,13 @@ public static class ModuleLoader
     /// <param name="name">The name the one module is known by in diagnostics.</param>
     /// <param name="passes">The passes, as LLVM's <c>opt -passes=</c> takes them; null to link only.</param>
     /// <param name="assembly">What is to become of the assembly in the modules; null: it stays as it is.</param>
+    /// <param name="withRecords">As for <see cref="Load(ReadOnlySpan{byte}, string, AssemblyOptions?, bool)"/>.</param>
     /// <exception cref="ModuleLoadException">
     /// A module cannot be read, LLVM does not link one with those before it (two define the same symbol, or they
     /// were compiled in ways that do not go together), or it does not know the passes.
     /// </exception>
-    public static unsafe Module LoadLinked(IReadOnlyList<ModuleSource> sources, string name, string? passes, AssemblyOptions? assembly = null)
+    public static unsafe Module LoadLinked(
+        IReadOnlyList<ModuleSource> sources, string name, string? passes, AssemblyOptions? assembly = null, bool withRecords = false)
     {
         if (sources.Count == 0)
         {
@@ -188,11 +193,19 @@ public static class ModuleLoader
             LLVM.ContextSetDiscardValueNames(context, allBitcode ? 1 : 0);
 
             LLVMModuleRef whole = default;
+            var records = new List<RecordLayout>();
             try
             {
                 foreach (var source in sources)
                 {
                     var module = Parse(context, source.Data.Span, source.Name);
+                    if (HasVariablesThatCrashLlvm(module))
+                    {
+                        // (the types go with the variables)
+                        records.AddRange(withRecords ? RecordReader.Read(module) ?? [] : []);
+                        RunPasses(module, "strip-nonlinetable-debuginfo");
+                    }
+
                     if (whole.Handle == 0)
                     {
                         whole = module;
@@ -212,12 +225,15 @@ public static class ModuleLoader
                     KeepMarks(whole, marks);
                 }
 
+                // (before the passes, which remove functions, and what is known of the types through these alone)
+                var others = withRecords ? RecordReader.Read(whole) : null;
+                records.AddRange(others ?? []);
                 if (passes is not null)
                 {
                     RunPasses(whole, passes);
                 }
 
-                var converter = new ModuleConverter(whole, name);
+                var converter = new ModuleConverter(whole, name) { Records = others is null ? null : records };
                 if (AssemblyOutliner.For(whole, converter, assembly, diagnostics) is not { } outliner)
                 {
                     return converter.Convert();
@@ -244,6 +260,33 @@ public static class ModuleLoader
             context.Dispose();
         }
     }
+
+    /// <summary>
+    /// Whether the debug information of a module can have local variables that crash LLVM when it links the module, or inlines a function of
+    /// it: where the optimizer has removed a variable from memory, clang up to version 18 writes an empty node as its address, and later
+    /// versions poison. LLVM reads both, and expects an address when it copies the variable.
+    /// </summary>
+    /// <remarks>
+    /// The C API neither shows nor changes this address, so all variables of such a module have to go. The toolkit uses none, only the lines
+    /// and the types. (The pass also removes blocks, and with them the file of what is included in the middle of a function.)
+    /// </remarks>
+    private static unsafe bool HasVariablesThatCrashLlvm(LLVMModuleRef module)
+    {
+        // (which says that the module has variables with an address of this kind)
+        using var flag = new MarshaledString("debug-info-assignment-tracking");
+        if (LLVM.GetModuleFlag(module, flag, (nuint)flag.Length) is null)
+        {
+            return false;
+        }
+
+        // (linked modules have one for each, and other compilers write what they like)
+        var compilers = module.GetNamedMetadataOperands("llvm.ident");
+        return compilers.Length == 0 || compilers.Any(static compiler =>
+            ClangVersion().Match(compiler.ToString()) is not { Success: true, Groups: var groups } || int.Parse(groups[1].ValueSpan, CultureInfo.InvariantCulture) <= 18);
+    }
+
+    [GeneratedRegex(@"clang version (\d{1,6})\.")]
+    private static partial Regex ClangVersion();
 
     private static unsafe LLVMModuleRef Parse(LLVMContextRef context, ReadOnlySpan<byte> data, string name)
     {

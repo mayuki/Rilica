@@ -27,8 +27,11 @@ public readonly record struct ParameterAttributes
     /// <summary>The alignment of the <c>byval</c> copy in bytes, or 0.</summary>
     public int ByValAlign { get; init; }
 
+    /// <summary>The type of the structure result that the callee writes to where the pointer says (<c>sret</c>), or null.</summary>
+    public IRType? StructReturnType { get; init; }
+
     /// <summary>The pointer is where the callee writes its structure result (<c>sret</c>).</summary>
-    public bool IsStructReturn { get; init; }
+    public bool IsStructReturn => StructReturnType is not null;
 
     /// <summary>The callee expects a narrow integer zero-extended to its register (<c>zeroext</c>).</summary>
     public bool ZeroExtend { get; init; }
@@ -375,6 +378,12 @@ public sealed class Function : GlobalValue
     public bool TakesRegisters { get; init; }
 
     /// <summary>
+    /// The function was compiled for WebAssembly before it was read: its own instructions take its frame off the stack pointer, and give it
+    /// back before it returns.
+    /// </summary>
+    public bool TakesItsFrame { get; init; }
+
+    /// <summary>
     /// A number that is noted of the function where its address is taken, by which machine code that calls it through the
     /// address knows how (<see cref="MachineCodeFunctions.Shape"/>); 0 for none.
     /// </summary>
@@ -488,6 +497,12 @@ public sealed class Module
 
     /// <summary>Module-level inline assembly, as its text.</summary>
     public string ModuleAsm { get; init; } = "";
+
+    /// <summary>
+    /// The structures and unions of the file that the debug information has; null if the module has none, or nobody asked for them when it
+    /// was read.
+    /// </summary>
+    public IReadOnlyList<RecordLayout>? Records { get; init; }
 
     public List<GlobalVariable> Globals { get; } = [];
     public List<Function> Functions { get; } = [];

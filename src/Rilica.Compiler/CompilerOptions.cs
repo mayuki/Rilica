@@ -104,7 +104,8 @@ public enum UnsupportedCalls
 /// <summary>
 /// How large a method may be. The JIT compiles a method that is past one of its limits without optimizing it, at
 /// every tier (<c>DEFAULT_MIN_OPTS_*</c> in its <c>compiler.h</c>; it has none where code is compiled ahead), so a
-/// function whose method would be past one is compiled as several methods (<see cref="Split"/>).
+/// function whose method would be past one is compiled as several methods (<see cref="Split"/>). So is one that has more
+/// helpers than the JIT inlines into one method (<see cref="Locals"/>).
 /// </summary>
 public sealed class MethodLimits
 {
@@ -125,6 +126,23 @@ public sealed class MethodLimits
 
     /// <summary>The blocks: the places that a branch goes to or that follow one.</summary>
     public int Blocks { get; set; } = 2_000;
+
+    /// <summary>
+    /// The locals of a method in the JIT: its own, its parameters, and those that the JIT makes for the runtime's helpers
+    /// that it inlines into it. The JIT optimizes a method with more, but inlines nothing further into it from nine tenths
+    /// of the 1,024 that it tracks (<c>lvaHaveManyLocals</c>): what a helper does with a vector is a call then, over which
+    /// no register holds a vector. The number is an estimate, with 4 for a helper that takes or gives a vector and 2 for
+    /// another (<see cref="ModuleCompiler.HelperTemporaries"/>): 2 to 5 were seen, more on x64 than on Arm64.
+    /// </summary>
+    public int Locals { get; set; } = 1_000;
+
+    /// <summary>
+    /// How many of them may be those for the helpers. A function that has so many of its own that no room is left for these
+    /// is not taken apart for a few helpers.
+    /// </summary>
+    /// <param name="locals">How many locals and parameters the method has.</param>
+    /// <param name="room">How much of the limit the method may take.</param>
+    internal double TemporariesBeside(int locals, double room = 1) => Math.Max((Locals * room) - locals, Locals * 0.4);
 
     /// <summary>
     /// The instructions of the smallest part that is made a method of its own: what is smaller stays in the
@@ -268,8 +286,9 @@ public sealed class CompilerOptions
     public TypeDescription? Types { get; set; }
 
     /// <summary>
-    /// The exported functions and variables whose methods have no types of <see cref="Types"/>, whatever that says of them. A name that it
-    /// does not have is an error.
+    /// The exported functions and variables whose methods have no types of <see cref="Types"/>, whatever that says of them, and the
+    /// structures and unions that have no fields. None of them is compared with the program. A name that <see cref="Types"/> does not
+    /// have is an error.
     /// </summary>
     public HashSet<string> Untyped { get; } = new(StringComparer.Ordinal);
 

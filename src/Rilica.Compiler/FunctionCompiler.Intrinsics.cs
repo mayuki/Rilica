@@ -1150,8 +1150,7 @@ internal sealed partial class FunctionCompiler
         EmitValue(call.Operands[0]);
         EmitValue(call.Operands[1]);
         _il.LoadLocalAddress(slots[0]);
-        _il.EmitToken(
-            ILOpCode.Call, _module.Writer.GetMemberReference(_module.MathType, "BigMul", Signature.Method(word, [word, word, SigType.ByRef(word)])), 3, 1);
+        _il.EmitToken(ILOpCode.Call, _module.ProductOfWords(word), 3, 1);
         _il.StoreLocal(slots[1]);
     }
 

@@ -49,6 +49,9 @@ internal sealed class ModuleConverter
         _profile = module.Context.GetMDKindID("prof", 4);
     }
 
+    /// <summary>What <see cref="Module.Records"/> is to be.</summary>
+    public IReadOnlyList<RecordLayout>? Records { get; init; }
+
     private static uint AttributeKind(string name) => LLVMContextRef.GetEnumAttributeKindForName(name);
 
     /// <summary>Converts the module.</summary>
@@ -65,6 +68,7 @@ internal sealed class ModuleConverter
             ModuleAsm = _module.InlineAsm ?? "",
             PointerType = pointer,
             Assembled = outlined?.Code,
+            Records = Records,
         };
 
         // Every symbol first: an initializer or an instruction may name any of them
@@ -383,11 +387,12 @@ internal sealed class ModuleConverter
             byValAlign = align.Handle != IntPtr.Zero ? (int)align.ValueAsInt : 0;
         }
 
+        var structRet = get(_structRet);
         return new ParameterAttributes
         {
             ByValType = byValType,
             ByValAlign = byValAlign,
-            IsStructReturn = get(_structRet).Handle != IntPtr.Zero,
+            StructReturnType = structRet.Handle != IntPtr.Zero ? ConvertType(structRet.ValueAsType) : null,
             ZeroExtend = get(_zeroExt).Handle != IntPtr.Zero,
             SignExtend = get(_signExt).Handle != IntPtr.Zero,
         };

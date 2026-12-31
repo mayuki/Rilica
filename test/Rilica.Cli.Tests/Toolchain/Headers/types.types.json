@@ -13,8 +13,13 @@
       "returns": "i32",
       "parameters": [
         { "name": "members", "type": "members", "c": "struct members" },
-        { "name": "nothing", "type": "empty", "c": "struct empty" },
         { "name": "either", "type": "either", "c": "union either" }
+      ]
+    },
+    "returns_transparent": {
+      "returns": "transparent",
+      "parameters": [
+        { "name": "value", "type": "transparent*", "c": "transparent *" }
       ]
     },
     "turn": {
@@ -226,6 +231,23 @@
         { "name": "b", "offset": 0, "type": "u8[6]" }
       ]
     },
+    "only_bits": {
+      "kind": "struct",
+      "tag": "only_bits",
+      "size": 4,
+      "align": 4,
+      "fields": []
+    },
+    "transparent": {
+      "kind": "union",
+      "typedef": "transparent",
+      "size": 8,
+      "align": 8,
+      "fields": [
+        { "name": "numbers", "offset": 0, "type": "i32*" },
+        { "name": "text", "offset": 0, "type": "u8*" }
+      ]
+    },
     "large": {
       "kind": "struct",
       "tag": "large",
@@ -281,11 +303,17 @@
     }
   },
   "constants": {
-    "ALONE": { "type": "i32", "value": 7 },
     "NEGATIVE": { "type": "i32", "value": -7 },
     "OF_64_BITS": { "type": "i64", "value": 1099511627776 },
     "WITHOUT_SIGN": { "type": "u32", "value": 4294967295 },
-    "ALL": { "type": "u64", "value": 18446744073709551615 }
+    "ALL": { "type": "u64", "value": 18446744073709551615 },
+    "SECOND": { "type": "i32", "value": 100 },
+    "tag": { "type": "i32", "value": -5 },
+    "ALONE": { "type": "i32", "value": 1 }
   },
-  "skipped": {}
+  "skipped": {
+    "takes_empty": "parameter 1 'nothing' is a structure without members",
+    "returns_nothing": "the result is a structure without members",
+    "takes_transparent": "parameter 1 'value' is a transparent union"
+  }
 }
