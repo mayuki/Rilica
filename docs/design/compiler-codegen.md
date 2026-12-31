@@ -372,6 +372,14 @@ settings request them.
   Only these inputs may feed the accumulator, and no intermediate lane sum may be observed. 64-bit accumulators apply
   when four terms cannot overflow 32 bits. LLVM backends do the same (`X86PartialReduction`), and from clang 22 onward,
   targets with `udot` emit `llvm.vector.partial.reduce.add` directly, compiled the same way.
+- **Differences of adjacent rows** (`AdjacentDifferences`, before lowering). Transforms that compare blocks of pixels
+  (`satd` in x264 and x265) put the first four differences of a row into the lower halves of 32-bit lanes and the next
+  four into the upper halves, so LLVM loads and widens each group of four bytes on its own. A difference of two bytes
+  fits in 16 bits, so two such groups at adjacent addresses are loaded, widened, and subtracted as eight 16-bit lanes;
+  each half is then sign-extended to the type the program uses. This applies only if nothing else uses the loaded bytes
+  and nothing between the loads can write memory or leave the function. Lanes that are extended and shifted left by
+  their original width need no extension at all: zipping them with zeros puts them in the upper halves
+  (`FusedOperations.WidenedToUpperHalves`).
 
 ### Other operations
 
