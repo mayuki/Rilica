@@ -567,6 +567,9 @@ clang --target=aarch64-unknown-linux-musl --sysroot="$(rilica sysroot)" -flto=fu
   writes no script.
 - **Running it:** the script needs `dotnet` on `PATH`, or the .NET directory in `DOTNET_ROOT`.
 - **Not supported:** shared libraries (`-shared`, or a `.so` as an input), linker scripts, and `-r`.
+- **An undefined function is an error** even if only unused functions call it. `--gc-sections` does not change that.
+- **`argv[0]` is the path of the `.dll`**, so a program that chooses its command by the name of a link (like BusyBox)
+  does not work.
 - **Diagnostics:** with `RILICA_VERBOSE=1` in the environment, it prints the ignored arguments, progress logs, and the
   equivalent `rilica compile` command.
 

@@ -82,8 +82,8 @@ would report hundreds of undefined symbols instead of the cause.
 - **`--rilica-debug=portable`** adds `app.pdb`.
 - **Old files are deleted before the link**, and a failed link leaves none of them. Otherwise a new script could
   start an old assembly.
-- **An `app.dll` that is not an assembly named `app` is an error.** The build does not know that this file is written,
-  so another rule may have made it.
+- **An `app.dll` that is not an assembly named `app` made by Rilica is an error.** The build does not know that this
+  file is written, so another rule may have made it. `ProgramOutput` recognizes Rilica's assemblies by their types.
 - **`-o /dev/null` links completely and discards the result**, because `configure` scripts use it to test whether a link
   works.
 
@@ -94,6 +94,9 @@ linked as. If it is a symbolic link, it looks beside the target too.
 
 - **Two names:** Makefiles often link to a temporary name and rename the result (`cc -o app.tmp && mv app.tmp app`),
   which leaves `app` beside `app.tmp.dll`.
+- **A renamed script checks the assembly.** `app.dll` may be from an earlier link, and `app.tmp.dll` from a later one, so
+  the script contains the output of `cksum` for its assembly and starts no other. A script that still has its original
+  name skips this check, because the linker replaces both files together.
 - **No absolute path:** with one, a copied build directory would start the assembly of the original directory.
 
 It is meant for running programs during a build. To distribute a program, use `eng/executable/Executable.csproj`

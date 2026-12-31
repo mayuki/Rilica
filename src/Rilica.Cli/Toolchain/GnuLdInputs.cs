@@ -87,9 +87,9 @@ internal sealed record GnuLdInputs(List<InputSource> Sources, bool HasStartFile,
             return ToolchainFile.None;
         }
 
-        // By the names alone, a program's own start would go: clang gives the name only where the sysroot has no such file
+        // By the names alone, a program's own start would go: clang gives the bare name only where the sysroot has no such file
         return name is "crt1.o" or "Scrt1.o" or "rcrt1.o" or "gcrt1.o" or "crti.o" or "crtn.o" &&
-            (!File.Exists(path) || RealPathOf(Path.GetDirectoryName(Path.GetFullPath(path))!) == RealPathOf(Path.Combine(sysroot.Directory, "lib")))
+            ((path == name && !File.Exists(path)) || RealPathOf(Path.GetDirectoryName(Path.GetFullPath(path))!) == RealPathOf(Path.Combine(sysroot.Directory, "lib")))
             ? name is "crti.o" or "crtn.o" ? ToolchainFile.None : ToolchainFile.Start
             : null;
     }

@@ -75,6 +75,7 @@ public sealed class GnuLdInputsTests : IDisposable
         string[] arguments = [_commandLine.At("own/crt1.o"), _commandLine.At("own/crti.o"), "-lc"];
 
         Assert.False(Read(arguments).HasStartFile);
+        Assert.Equal("cannot open none/crt1.o: No such file or directory", ErrorOf("none/crt1.o", "-lc"));
         Assert.Equal(["own/crt1.o", "own/crti.o", "sysroot/lib/libc.a"], NamesOf(arguments));
     }
 
@@ -137,7 +138,7 @@ public sealed class GnuLdInputsTests : IDisposable
     {
         string At(string name) => _commandLine.At(name);
         File.Copy(typeof(Sysroot).Assembly.Location, At("libz.so"));
-        Launcher.Write(At("app"), "app");
+        File.WriteAllText(At("app"), Launcher.TextFor("app", "0 0"));
         Make("libc.so", "/* GNU ld script */\nGROUP ( /lib/libc.so.6 )");
         File.WriteAllBytes(At("picture.o"), [0x89, .. "PNG\r\n"u8, 0, 0]);
         File.WriteAllBytes(At("wasm.o"), [0, .. "asm"u8, 1, 0, 0, 0]);
@@ -173,6 +174,11 @@ public sealed class GnuLdInputsTests : IDisposable
         Assert.Equal(["arm64.o"], NamesOf(_commandLine.At("arm64.o")));
         string error = ErrorOf(_commandLine.At("x64.o"));
         Assert.Contains("x86-64", error);
+
+        // (an archive may have some for another processor, unless all of it is to be linked)
+        string archive = _commandLine.Archive("libboth.a", "arm64.o", "x64.o");
+        Assert.Equal(["libboth.a"], NamesOf(_commandLine.At(archive)));
+        Assert.Equal(error.Replace("x64.o", "libboth.a(x64.o)"), ErrorOf("--whole-archive", _commandLine.At(archive)));
         Assert.EndsWith(": this linker is for aarch64-unknown-linux-musl", error);
         Assert.EndsWith(", which cannot be linked: give the library as an archive (libNAME.a)", ErrorOf(_commandLine.At("libx.so.1")));
     }

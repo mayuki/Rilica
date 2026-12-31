@@ -27,11 +27,11 @@ public sealed class LauncherTests : IDisposable
 #pragma warning restore CA1416
 
     /// <summary>Makes a program: the script and a file in the place of its assembly.</summary>
-    private void Program(string name)
+    private void Program(string name, string content = "MZ")
     {
         Directory.CreateDirectory(Path.GetDirectoryName(_commandLine.At(name))!);
-        Launcher.Write(_commandLine.At(name), Path.GetFileName(name));
-        File.WriteAllText(_commandLine.At(name + ".dll"), "");
+        File.WriteAllText(_commandLine.At(name + ".dll"), content);
+        Launcher.Write(_commandLine.At(name), _commandLine.At(name + ".dll"));
     }
 
     private CommandLine.Result Sh(string command) =>
@@ -79,12 +79,45 @@ public sealed class LauncherTests : IDisposable
     }
 
     [Fact]
+    public void StartsWhatItWasMadeWithAlsoWhereOthersHaveItsNames()
+    {
+        // (a new link to another name, and the file renamed over the old one)
+        Program("app", "version 1");
+        Program("app.tmp", "version 2");
+        Starts("<./app.tmp.dll>", "mv app.tmp app && ./app");
+        Starts("<./app.dll>", "mv app.tmp.dll app.dll && ./app");
+
+        // (several programs that are linked to one name in turn)
+        Program("a.out", "one");
+        Starts("<./a.out.dll>", "mv a.out one && ./one");
+        Program("a.out", "two");
+        Starts("<./a.out.dll>", "mv a.out two && ./two");
+        var result = Sh("./one");
+        Assert.Equal((127, ""), (result.ExitCode, result.Output));
+        Assert.StartsWith("./one: a.out.dll of the link that made this launcher is not beside it: ", result.Error);
+    }
+
+    [Theory]
+    [InlineData("", "4294967295 0")]
+    [InlineData("123456789", "930766865 9")]
+    [InlineData("a", null)]
+    [InlineData("\0\u00FF\n and more", null)]
+    public void HasTheChecksumOfCksum(string text, string? checksum)
+    {
+        byte[] data = System.Text.Encoding.Latin1.GetBytes(string.Concat(Enumerable.Repeat(text, checksum is null ? 100 : 1)));
+        File.WriteAllBytes(_commandLine.At("data"), data);
+        string expected = Sh("cksum < data").Succeeded().Output.Trim();
+        Assert.Equal(expected, Launcher.ChecksumOf(data));
+        Assert.Equal(expected, checksum ?? expected);
+    }
+
+    [Fact]
     public void SaysWhatIsMissing()
     {
         Program("app");
         Directory.CreateDirectory(_commandLine.At("installed"));
         var result = Sh("cp app installed && installed/app");
-        Assert.Equal((127, "installed/app: app.dll is not beside this launcher: copy it and its .runtimeconfig.json together with this file\n"), (result.ExitCode, result.Error));
+        Assert.Equal((127, "installed/app: app.dll of the link that made this launcher is not beside it: copy it and its .runtimeconfig.json together with this file\n"), (result.ExitCode, result.Error));
 
         // (a PATH with what the script needs, but for dotnet)
         Directory.CreateDirectory(_commandLine.At("without"));
