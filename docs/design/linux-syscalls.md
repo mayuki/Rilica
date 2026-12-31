@@ -937,7 +937,8 @@ return `EPERM`, as they do for unprivileged programs.
 
 **File watching (`inotify`)** is supported only on Linux. Elsewhere `inotify_init1` returns `ENOSYS`: neither Windows
 nor macOS reports opens, reads, and closes, and a program that expects these events would wait forever, while one
-without `inotify` can check the files periodically.
+without `inotify` can check the files periodically. Removing a directory inside a watched one also reports that it was
+opened and read, because the host looks into it first.
 
 Exceptions to direct passthrough:
 

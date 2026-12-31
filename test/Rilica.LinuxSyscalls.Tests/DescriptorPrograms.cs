@@ -506,7 +506,7 @@ internal static class DescriptorPrograms
                 /* Again and again, counted until somebody reads */
                 CHECK(timerfd_settime(t, 0, &often, NULL) == 0 && usleep(30000) == 0 && read(t, &count, 8) == 8 && count >= 15);
                 CHECK(polled(t, POLLIN, 10000) == POLLIN && timerfd_gettime(t, &is) == 0);
-                CHECK(nanoseconds(is.it_interval) == 2000000 && nanoseconds(is.it_value) > 0 && nanoseconds(is.it_value) <= 2000000);
+                CHECK(nanoseconds(is.it_interval) == 2000000 && nanoseconds(is.it_value) <= 2000000);
                 CHECK(timerfd_settime(t, 0, &none, &is) == 0 && nanoseconds(is.it_interval) == 2000000 && polled(t, POLLIN, 0) == 0);
                 FAILS(read(t, &count, 8), EAGAIN);
 

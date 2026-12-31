@@ -347,7 +347,10 @@ settings request them.
   widths may differ. Vector `lrint` and `lround` (from clang-vectorized loops) become rounding followed by saturating
   conversion: out-of-range values clamp to the extreme integer and NaN produces 0, matching AArch64 (C leaves this
   unspecified). Three-way comparisons (`llvm.scmp`, `llvm.ucmp`, from `(a > b) - (a < b)`) lower to the difference of
-  two masks.
+  two masks. Vector `llvm.is.fpclass` (from loops with `__builtin_isnormal`) becomes integer comparisons on the
+  elements' bits. For each sign, every class (in this order: zero, subnormal, normal, infinite, signaling NaN, quiet
+  NaN) is one range, so adjacent requested classes need only one comparison. If the same classes are requested for both
+  signs, the sign bit is masked off first.
 - **Hardware-specialized runtime helpers** (`Ops.VectorElements.cs`) handle per-lane variable shifts, bit counts
   (`ctpop`, `ctlz`, `cttz`), `bitreverse`, and `round` (halfway away from zero). .NET has no `Vector128<T>` APIs for
   these, so element-generic helpers use AVX2, AVX-512, or Arm64 instructions where supported and whole-vector fallbacks
