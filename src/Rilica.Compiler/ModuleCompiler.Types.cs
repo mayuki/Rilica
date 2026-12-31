@@ -71,6 +71,7 @@ internal sealed partial class ModuleCompiler
     private static readonly HashSet<string> s_namesOfCompiler = new(StringComparer.Ordinal)
     {
         "Callbacks", "Constants", "Data", "DataImage", "DataRelocations", "Exports", "FunctionPointers", "Imports", "Module", "Program", "Start", "State",
+        NameOfVariableArgument,
     };
 
     /// <summary>Whether a type of C cannot have a name in the assembly, because one of the compiler's own has it or may have it.</summary>
@@ -506,14 +507,14 @@ internal sealed partial class ModuleCompiler
         var parameters = function.Parameters.Select(parameter => Sig(parameter.Type)).ToList();
         if (function.IsVariadic)
         {
-            parameters.Add(s_pointer);
+            parameters.Add(VariableArgumentsSig);
         }
 
         return Signature.Method(Sig(function.Returns), parameters);
     }
 
-    /// <summary>The names of the parameters, and of the one that points to the variable arguments.</summary>
-    private static List<ParameterDef> ParametersOf(DescribedFunction function)
+    /// <summary>The names of the parameters, and of the one for the variable arguments.</summary>
+    private List<ParameterDef> ParametersOf(DescribedFunction function)
     {
         var parameters = function.Parameters.Select(static parameter => new ParameterDef(parameter.Name)).ToList();
         if (function.IsVariadic)
@@ -524,7 +525,7 @@ internal sealed partial class ModuleCompiler
                 name += "_";
             }
 
-            parameters.Add(new ParameterDef(name));
+            parameters.Add(VariableArgumentsParameter(name));
         }
 
         return parameters;

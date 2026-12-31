@@ -244,12 +244,38 @@ A described export has only the typed method. With an additional untyped overloa
 or that take or return [a structure in another form](#structures-by-value), keep the types of the IR. Functions that
 are described but not exported are ignored.
 
-- **Parameters have the names of the header.** The area of variable arguments is the last parameter,
-  `void* arguments`.
+- **Parameters have the names of the header.** [Variable arguments](#variable-arguments) are the last parameter,
+  `arguments`.
 - **`bool` arguments are normalized:** any non-zero byte is `true` in .NET, but only 1 is in C.
 - **Results are converted to their size.** The IR leaves the upper bits of a `char` or `short` result undefined.
 - **An exported variable** is a method that returns a pointer to its type: `int* verbose()`. For an array, it points
   to the first element, as the name of the array does in C: `byte** names()` for `const char *names[10]`.
+
+### Variable arguments
+
+The compiled function takes the address of an area that contains its variable arguments
+([usage](../usage.md#types-of-exported-functions)). The exported method takes the values and makes the area
+(`ModuleCompiler.VariableArguments.cs`):
+
+```csharp
+public static CURLcode curl_easy_setopt(void* curl, CURLoption option, params ReadOnlySpan<VariableArgument> arguments)
+```
+
+- **`VariableArgument` is a structure of 8 bytes** in the library's namespace. It exists only if a described export has
+  variable arguments, but its name is always one of the compiler's own.
+- **Its implicit conversions decide what C# can pass:** `void*`, `bool`, every integer type, `double`, and each
+  enumeration of the description. Every integer type has its own conversion, because C# finds a `byte` ambiguous that
+  converts to both `int` and `uint`. Integers are widened to 8 bytes, so C can read a `long` where C# passes an `int`.
+- **No overload takes the address of an area.** With a `void*` overload, C# would choose it for every argument that is a
+  pointer, and C would read its arguments from the wrong memory. With a pointer to a type of its own, `null` would be
+  ambiguous. Neither is needed: the area consists of 8-byte slots, so the span can describe every area, also one with
+  values of 16 bytes.
+- **The area has at least 64 bytes and is zeroed.** A function may read all registers that could contain arguments
+  (`FunctionLowering.LeastList`). C# also converts a single `null` to an empty span, because `null` is a valid array;
+  the zeroed area makes it a null pointer.
+- **The area starts at a multiple of 16,** because C aligns values of 16 bytes to it.
+
+Exports without a description keep their `void*`: they have no types that C# could check.
 
 ### Structures by value
 

@@ -983,7 +983,9 @@ have these types:
 | `...` (variable arguments) | One `void*` |
 
 **Variable arguments** are passed as the address of an area with 8 bytes per argument (16 bytes at a multiple of 16 for
-`long double` and `__int128`). It must have at least 64 bytes, and be larger for more than eight arguments:
+`long double` and `__int128`). It must have at least 64 bytes, and be larger for more than eight arguments. C# also
+accepts a pointer that is itself an argument, such as `url` below, but the function then reads its arguments from the
+text. [With the headers](#variable-arguments), C# passes the arguments as C does, without an area.
 
 ```csharp
 // curl_easy_setopt(handle, CURLOPT_URL, url)
@@ -1055,7 +1057,7 @@ static unsafe int Compress(ReadOnlySpan<byte> input, Span<byte> output)
 | `struct` and `union` (also by value), `enum` | A type in the library's namespace, named after its typedef, or its tag if it has none |
 | An array in a structure | A structure that C# can index: `s.name[3]` |
 | Macros with a value (`#define Z_OK 0`), and enumerators without a type | Constants of the class `Constants` |
-| `...` (variable arguments) | `void* arguments`, an [area](#types-of-exported-functions) as without headers |
+| `...` (variable arguments) | The arguments as in C ([Variable arguments](#variable-arguments)) |
 | `va_list` as a parameter | `void*` to a `va_list`, which only C can fill |
 | A variable that is exported | A method that returns a pointer to it |
 
@@ -1101,6 +1103,29 @@ static unsafe int Compress(ReadOnlySpan<byte> input, Span<byte> output)
     as `zlibVersion()`.
   - Floating-point numbers are `double`, also `1.1f`. For a `float`, write `(float)SCALE`.
   - Integers are not converted to an enumeration: write `(color)DEFAULT_COLOR`.
+
+#### Variable arguments
+
+With headers, C# passes the values themselves, as C does. For `curl.h`:
+
+```csharp
+fixed (byte* url = "https://www.example.com\0"u8)
+{
+    curl_easy_setopt(curl, CURLoption.CURLOPT_URL, url);
+}
+curl_easy_setopt(curl, CURLoption.CURLOPT_FOLLOWLOCATION, 1);
+curl_easy_setopt(curl, CURLoption.CURLOPT_USERAGENT, null);
+```
+
+The parameter is `params ReadOnlySpan<VariableArgument>`, and these types convert to `VariableArgument`:
+
+- Pointers, integers, `bool`, `float` (as a `double`, like in C), `double`, and the enumerations of the headers.
+- Others are an error of the C# compiler. Pass a text as a `byte*` as above, and cast other enumerations to `int`.
+- `long double` and `__int128` have 16 bytes: pass them as two `ulong`, the lower half first. The first one has to be at
+  an even position among the variable arguments, counted from 0. Pass a `0` before it if it is not.
+
+**Nothing checks that an argument has the type that the function reads**, because the header does not say which one that
+is. Only the size of integers does not matter: `1` is right where C needs `1L`.
 
 ### Callbacks and function pointers
 
