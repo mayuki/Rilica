@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 using Rilica.TestSupport;
 
 namespace Rilica.Cli.Tests;
@@ -163,7 +164,9 @@ public sealed partial class ExecutableTests
             way =>
             {
                 // (a process that has no window of its own has a console of its own nevertheless)
-                var start = new ProcessStartInfo(Dotnet, [At("presser.dll"), Dotnet, way]) { WorkingDirectory = _directory, UseShellExecute = false, CreateNoWindow = true };
+                // (and it was compiled against the .NET that runs this test, which needs not be the one that a program gets by itself)
+                string version = Path.GetFileName(Path.TrimEndingDirectorySeparator(RuntimeEnvironment.GetRuntimeDirectory()));
+                var start = new ProcessStartInfo(Dotnet, ["--fx-version", version, At("presser.dll"), Dotnet, way]) { WorkingDirectory = _directory, UseShellExecute = false, CreateNoWindow = true };
                 using var presser = Process.Start(start)!;
                 presser.WaitForExit();
                 return File.ReadAllText(At(way + ".txt"));

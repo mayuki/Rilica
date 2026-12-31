@@ -8,6 +8,11 @@
 #
 # RILICA_MUSL_SOURCE can point to an unpacked source tree in place of the bundled release.
 # RILICA_CLANG names the clang to use, and LLVM_AR the archiver.
+# RILICA_MUSL_OUTPUT names a directory to write to in place of artifacts/musl-sysroot.
+#
+# sysroot.json says what the sysroot was built from. The number in INTERFACE is the version of what the library and
+# Rilica.LinuxSyscalls agree on: raise it with a change here that a rilica built before does not work with, or the
+# other way around.
 #
 # musl's own configure and Makefile are not run: they build machine code, and what they do for the C files is little.
 # The files under arch/ and src/ here take the place of musl's of the same name, so that nothing is left of assembly.
@@ -35,7 +40,9 @@ fi
 
 version=1.2.6
 sha256=d585fd3b613c66151fc3249e8ed44f77020cb5e6c1e635a616d3f9f82460512a
-root="$(cd "$here/../.." && pwd)/artifacts/musl-sysroot"
+root="${RILICA_MUSL_OUTPUT:-$here/../../artifacts/musl-sysroot}"
+mkdir -p "$root"
+root="$(cd "$root" && pwd)"
 sysroot="$root/aarch64"
 
 if [ -n "${LLVM_AR:-}" ]; then
@@ -50,21 +57,29 @@ else
     command -v "$archiver" > /dev/null 2>&1 || archiver="$(command -v llvm-ar || command -v ar)"
 fi
 
+# macOS has shasum, Linux and Git Bash have sha256sum.
+if command -v sha256sum > /dev/null; then
+    digest=sha256sum
+else
+    digest="shasum -a 256"
+fi
+
+# What the library is built from, as one number: the tests compute the same (Rilica.TestSupport's MuslSysroot), to tell
+# a sysroot that is older than the files here. (Git Bash marks a file that was read as binary by an asterisk)
+sources="$(cd "$here" && find . -type f ! -name '.*' | LC_ALL=C sort | xargs $digest | sed 's/ \*/  /' | $digest)"
+sources="${sources%% *}"
+
 work="$root/build"
 rm -rf "$work"
 mkdir -p "$work/include/bits" "$work/internal" "$work/lib"
 
+library="musl $version"
 if [ -n "${RILICA_MUSL_SOURCE:-}" ]; then
     musl="$(cd "$RILICA_MUSL_SOURCE" && pwd)"
+    library="$library (RILICA_MUSL_SOURCE)"
 else
     archive="$here/musl-$version.tar.gz"
-    # macOS has shasum, Linux and Git Bash have sha256sum.
-    if command -v sha256sum > /dev/null; then
-        actual="$(sha256sum < "$archive")"
-    else
-        actual="$(shasum -a 256 < "$archive")"
-    fi
-
+    actual="$($digest < "$archive")"
     if [ "${actual%% *}" != "$sha256" ]; then
         echo "Expected SHA-256 $sha256 for $archive" >&2
         exit 1
@@ -194,8 +209,27 @@ for object in $objects; do
     cp "$work/$object.o" "$sysroot/lib/"
 done
 (cd "$work/lib" && "$archiver" rcS "$sysroot/lib/libc.a" *.o)
+
+# The libraries that are part of libc.a, as archives without members, which musl's Makefile makes too: a build that
+# links -lm or looks for libm.a finds it
+for name in m rt pthread crypt util xnet resolv dl; do
+    printf '!<arch>\n' > "$sysroot/lib/lib$name.a"
+done
+
 if [ "${1:-}" = --index ]; then
     "${RILICA:-rilica}" index "$sysroot/lib/libc.a"
 fi
+
+# (last, so that a sysroot that has it is complete)
+cat > "$sysroot/sysroot.json" << END
+{
+  "format": 1,
+  "target": "aarch64-unknown-linux-musl",
+  "interface": $(cat "$here/INTERFACE"),
+  "libc": "$library",
+  "clang": "$("$clang" -dumpversion | tr -d '\r')",
+  "sources": "$sources"
+}
+END
 rm -rf "$work"
 echo "The sysroot is in $sysroot"
