@@ -238,6 +238,13 @@ public sealed class ProgramFileTests(ProgramFileTests.CallsProgram calls, Progra
                     return printf("%d\n", child > 0 ? end_of(child) : -errno) < 0;
                 }
 
+                /* puts what the words after it say in its place */
+                if (!strcmp(what, "exec"))
+                {
+                    execvp(words[2], words + 2);
+                    return printf("%d\n", -errno) < 0;
+                }
+
                 CHECK(!strcmp(what, "many"));
                 for (int i = 0; i < 300; i++)
                 {
@@ -518,9 +525,9 @@ public sealed class ProgramFileTests(ProgramFileTests.CallsProgram calls, Progra
         Assert.Contains(log, static line => line.Contains(nameof(MemoryFileSystem.AddProgram)) && line.Contains("/bin/cat"));
     }
 
-    private static void AssertAnswers(string answers)
+    internal static void AssertAnswers(string answers, string expectedOnes = "ProgramCalls.txt")
     {
-        string[] expected = MountedFileTests.ReadResource("ProgramCalls.txt").Split('\n'), actual = answers.Split('\n');
+        string[] expected = MountedFileTests.ReadResource(expectedOnes).Split('\n'), actual = answers.Split('\n');
         string[] different = [.. expected.Zip(actual).Where(static pair => pair.First != pair.Second).Select(static pair => $"{pair.First}, but not: {pair.Second}")];
         Assert.True(different.Length == 0, string.Join('\n', different));
         Assert.Equal(expected.Length, actual.Length);

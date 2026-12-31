@@ -61,7 +61,7 @@ public sealed partial class LinuxSyscallHost
                 bool hasSome;
                 lock (host._signalLock)
                 {
-                    hasSome = group.HasCome(Signals);
+                    hasSome = group.Latest.HasCome(Signals);
                 }
 
                 ulong value = 1;

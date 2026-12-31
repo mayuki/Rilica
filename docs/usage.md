@@ -524,8 +524,8 @@ foreach (string path in changes.EnumerateFiles(recursive: true))
 #### Programs as files
 
 `MemoryFileSystem.AddProgram` makes a hosted program an executable file. Other hosted programs start it by its path with
-`posix_spawn`, `system`, or `popen`. It runs inside your application, so it needs neither an OS process nor
-`StartsProcesses`, and it works on Windows too:
+`posix_spawn`, `system`, or `popen`, or replace themselves with it (`execve`). It runs inside your application, so it
+needs neither an OS process nor `StartsProcesses`, and it works on Windows too:
 
 ```csharp
 var bin = new MemoryFileSystem();
@@ -559,7 +559,10 @@ await Tools.Backup.RunAsync(new ProgramOptions { Mounts = { ["/bin"] = bin } });
   waits for them.
 - **Failures:** If a started program fails, such as by a null access, it ends as if by a signal (`SIGSEGV`), and `Log`
   gets the exception. Your application does not get a `ProgramFailedException` for it.
-- **Not supported:** `execve` of a registered program, and stopping one with `SIGSTOP`.
+- **Replacing a program (`execve`):** The new program continues with the same process ID, descriptors, and child
+  processes. If the program that your application started does this, its `RunningProgram` stays valid, and `Completion`
+  returns the exit code of the new program. Only registered programs, and scripts for them, can replace a program.
+- **Not supported:** stopping a started program with `SIGSTOP`.
 
 See [design/linux-syscalls.md](design/linux-syscalls.md#programs-as-files) for details.
 

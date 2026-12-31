@@ -104,6 +104,27 @@ public sealed unsafe partial class LinuxSyscallHost
 
         public LinuxSyscallHost Host { get; } = host;
 
+        /// <summary>What the threads run, where another program has asked for it to be in its place (<c>execve</c>), or null for the first one.</summary>
+        public HostedProgram? Program { get; init; }
+
+        /// <summary>The threads of the program in whose favour this one has ended, or null.</summary>
+        public ThreadGroup? Successor { get; private set; }
+
+        /// <summary>Those that have the signals of the process now. With the lock of the signals.</summary>
+        public ThreadGroup Latest
+        {
+            get
+            {
+                var latest = this;
+                while (latest.Successor is { } next)
+                {
+                    latest = next;
+                }
+
+                return latest;
+            }
+        }
+
         /// <summary>The signals that have come to the program, for any of its threads.</summary>
         public PendingSignals Pending { get; } = new();
 
@@ -131,7 +152,7 @@ public sealed unsafe partial class LinuxSyscallHost
 
         private void RaiseAlarm()
         {
-            if (!HasEnded)
+            if (!IsOver)
             {
                 Host.Raise(new SignalInfo(SignalSet.Alarm, SignalInfo.ByKernel), this);
             }
@@ -151,6 +172,9 @@ public sealed unsafe partial class LinuxSyscallHost
             Host.IsTheProcess || Host._hosted == this || Volatile.Read(ref Host._hearing) == this || (Host.TakesHostAddresses && (this == Host._threadsOfLibraries || Count > 1)) || _timer is { IsSet: true };
 
         public bool HasEnded => Volatile.Read(ref _hasEnded);
+
+        /// <summary>Whether the process has ended with the program, so that no signal is for it any more.</summary>
+        public bool IsOver => HasEnded && Successor is null;
 
         /// <summary>The signal that has ended the program, or 0 where it was not one.</summary>
         public int EndedBy { get; private set; }
@@ -421,7 +445,6 @@ public sealed unsafe partial class LinuxSyscallHost
         /// <returns>Whether it had not.</returns>
         public bool End(int exitCode, Exception? error = null, int signal = 0)
         {
-            List<ProgramThread> threads;
             lock (_threads)
             {
                 if (_hasEnded)
@@ -433,11 +456,58 @@ public sealed unsafe partial class LinuxSyscallHost
                 _error = error is null ? null : ExceptionDispatchInfo.Capture(error);
                 Volatile.Write(ref _hasEnded, true);
                 Monitor.PulseAll(_threads);
+            }
+
+            _ = EndThreads();
+            Host.EndStartedPrograms();
+            return true;
+        }
+
+        /// <summary>
+        /// Ends the program as <see cref="End"/> does, if it has not ended, but not its process: that goes on with another program, which has
+        /// the signals that nobody has taken, and the timer.
+        /// </summary>
+        /// <param name="asking">What the thread has that asks for this, whose own signals the other program's first thread has.</param>
+        public bool EndFor(ThreadGroup successor, ThreadSignals asking)
+        {
+            lock (Host._signalLock)
+            {
+                lock (_threads)
+                {
+                    if (_hasEnded)
+                    {
+                        return false;
+                    }
+
+                    Successor = successor;
+                    Volatile.Write(ref _hasEnded, true);
+                    Monitor.PulseAll(_threads);
+                }
+
+                Host._signals -= successor.Pending.TakeFrom(Pending) + successor.Pending.TakeFrom(asking.Pending);
+                Host._hosted = successor;
+            }
+
+            var (left, interval) = EndThreads();
+            if (left != default)
+            {
+                _ = successor.SetTimer(left, interval);
+            }
+
+            return true;
+        }
+
+        /// <summary>Wakes the threads, for which the program has ended: what the timer was set to.</summary>
+        private (TimeSpan Left, TimeSpan Interval) EndThreads()
+        {
+            // (not with the lock, which the timer's thread takes to find who is to be told, and a thread as it ends)
+            var timer = Timer.Set(default, default);
+            ProgramThread[] threads;
+            lock (_threads)
+            {
                 threads = [.. _threads];
             }
 
-            // (not with the lock, which the timer's thread takes to find who is to be told, and a thread as it ends)
-            _ = Timer.Set(default, default);
             lock (Host._signalLock)
             {
                 HaveProgramLook();
@@ -448,8 +518,7 @@ public sealed unsafe partial class LinuxSyscallHost
                 thread.Signals.Waits.Request();
             }
 
-            Host.EndStartedPrograms();
-            return true;
+            return timer;
         }
 
         /// <summary>
@@ -627,7 +696,7 @@ public sealed unsafe partial class LinuxSyscallHost
     /// <returns>False: the exception is for the handlers after this.</returns>
     private bool LeavesTogether(ProgramThread thread, Exception exception)
     {
-        if (thread.Group == _hosted && (exception is not ThreadExitException || thread.Group.HasEnded))
+        if (IsHosted && thread.Group != _threadsOfLibraries && (exception is not ThreadExitException || thread.Group.HasEnded))
         {
             _ = exception is LinuxExitException exit ? thread.Group.End(exit.ExitCode, signal: exit.Signal) : thread.Group.End(0, exception);
             thread.Group.WaitForOthers(thread);

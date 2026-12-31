@@ -1212,7 +1212,8 @@ Differences from native behavior:
 
 `execve` and its libc wrappers (`execvp`, `execl`, `fexecve`) replace a standalone executable (`--executable`, `--main`)
 in place: the PID and child processes remain, and .NET is gone. Libraries return `ENOSYS`, since replacing the process
-would terminate the host application.
+would terminate the host application. A program that an application runs can be replaced by one that the application
+registers ([Programs as files](#programs-as-files)), without a new process.
 
 The new program needs the same setup as `posix_spawn`, but OS `execve` accepts no action or attribute lists: process
 descriptors, working directory, and signals must be configured before calling `execve` (which may still fail), all
@@ -1312,9 +1313,10 @@ like `LinuxSyscallHost.Run` except as follows:
   `F_OFD_SETLK` locks from the program may share state with its POSIX locks (neither blocks the other, and both end
   together); (4) deadlock detection (`EDEADLK`) is absent. `F_GETLK` reports the holding run's ID within the process,
   while external processes see `-1` (as for any OFD lock). On Windows the host already tracks locks per run.
-- **Process impact** is limited to filesystem changes. `umask` and ignored signals are per-run. `execve` fails with
-  `ENOSYS`, because replacing the process would kill the application, or on Linux and macOS (Arm64) with `EACCES`
-  without `StartsProcesses`.
+- **Process impact** is limited to filesystem changes. `umask` and ignored signals are per-run. `execve` works only for
+  [programs that the application registers](#programs-as-files), because replacing the process would kill the
+  application. Without mounts it fails with `ENOSYS`, or on Linux and macOS (Arm64) with `EACCES` without
+  `StartsProcesses`.
 
 Limitations compared to OS processes:
 
@@ -1536,12 +1538,20 @@ first bytes before they start a file. The code is in `LinuxSyscallHost.ProgramsI
 - **Scripts.** For a script (`#!`), the host starts the interpreter if it is a registered program. An interpreter of the
   OS could not find a script in memory or in an overlay, so the host returns `EACCES` there. At most four scripts can
   follow each other (`ELOOP`).
+- **`execve`** keeps the `LinuxSyscallHost`, because it is the process to all others: it has the process ID, the
+  descriptors, the children, and the `fcntl` locks. It also keeps ignored and pending signals, the signal mask, and the
+  timer (`setitimer`), as Linux does. `ReplaceInside` ends the threads of the old program as `exit` does. When all have
+  ended, its first thread frees the memory, closes `FD_CLOEXEC` descriptors, resets signal handlers (`MakeWay`), and
+  runs the new program. A signal that arrives in between waits for the new program (`ThreadGroup.Successor`). A
+  replacement takes about 0.2 ms. A program of the OS returns `EACCES`, so that `execvp` continues with the next
+  directory of `PATH`. A thread that computes without system calls delays the new program.
 
 Differences from Linux:
 
 - **`fork` is missing,** so a program that starts others with it cannot start registered programs either. `dash` forks
   even for `sh -c "ls -l"`.
-- **`execve`** of a registered program fails as any other `execve` of a hosted program.
+- **`fexecve`** looks the program up by the path that the file had when it was opened, and fails with `ENOENT` if the
+  file was renamed or deleted since.
 - **Stop signals** (`SIGSTOP`, `SIGTSTP`) to a registered program fail with `ENOSYS`, because .NET cannot stop its
   threads.
 - **`signalfd` descriptors** are closed in the started program. For descriptors that the parent added to an inherited
@@ -1558,7 +1568,7 @@ Differences from Linux:
   program on Linux's `overlayfs`.
 - `MountTests` covers mount points, links across mounts, and access from the application.
 - `ProgramFileTests` runs a C program that starts itself in many ways and compares about 230 results with those of the
-  same program on Linux.
+  same program on Linux. `ProgramExecTests` does the same for `execve` with about 70 results.
 
 ### Where the system is not Linux
 

@@ -1,0 +1,72 @@
+-- where there is none
+execl("bin/none", "tool", NULL): ENOENT
+execl("none/tool", "tool", NULL): ENOENT
+execl("bin/tool/x", "tool", NULL): ENOTDIR
+execl("bin", "tool", NULL): EACCES
+execl("", "tool", NULL): ENOENT
+put("text", "no program\n") = 0
+execl("text", "tool", NULL): EACCES
+chmod("text", 0755) = 0
+execl("text", "tool", NULL): ENOEXEC
+execl("lost", "tool", NULL): ENOENT
+execl("round", "tool", NULL): ELOOP
+syscall(SYS_execveat, 99, "", WORDS(), environ, AT_EMPTY_PATH): EBADF
+execlp("nothing", "tool", NULL): ENOENT
+-- what stays
+process same, parent same, thread first
+in /there, mask 31, changed 1, A=given, B not there
+blocks 10 12 64
+waiting 10 12 64
+ignores 1
+handles
+timer 1, then 5
+has 0 1 2 10 12 13
+lseek(10, 0, SEEK_CUR) = 4
+read(10, text, 3) = 3
+456
+read(12, &count, sizeof count) = 8
+count = 5
+signal 12, 0
+signal 64, 1
+signal 64, 2
+what the other one has started: exit 8
+wait(NULL): ECHILD
+file: locked by the parent from 2 for 3
+other: locked by nobody from 0 for 0
+locks: exit 0
+lock(10, F_SETLK, F_UNLCK, 0, 0) = 0
+file: locked by nobody from 0 for 0
+other: locked by nobody from 0 for 0
+locks: exit 0
+all: exit 11
+-- threads
+alone: thread first, changed 1
+pthread_create(&t, NULL, wait_long, (void *)-1) = 0
+pthread_join(t, NULL) = 0
+thread: exit 12
+alone: thread first, changed 1
+pthread_create(&t, NULL, wait_long, (void *)-1) = 0
+pthread_join(t, NULL) = 0
+last: exit 12
+-- by what it is found
+chdir("bin") = 0
+4 words [/tool] [one] [/script] [two words]
+script: exit 0
+chdir("..") = 0
+3 words [tool] [words] [by its name]
+name: exit 0
+3 words [tool] [words] [by a descriptor]
+open: exit 0
+-- signals
+alarm: signal 14
+begins
+unblocks: signal 15
+-- to who has started it
+dup2(both[1], 9) = 9
+read(both[0], text, 1) = 0
+waitpid(child, &status, WNOHANG) = 0
+kill(child, SIGTERM) = 0
+tells: signal 15
+-- many
+chain: exit 13
+3 words [tool] [words] [in the place of the first one]

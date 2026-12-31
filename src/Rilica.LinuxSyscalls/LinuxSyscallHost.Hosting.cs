@@ -116,16 +116,30 @@ public sealed unsafe partial class LinuxSyscallHost
 
     private void RunHosted(delegate*<ProgramInstance> create)
     {
-        try
+        HostedProgram? next = null;
+        do
         {
-            _instance = create();
-            _instance.Host = this;
-            _end = (Run(_instance.Run), null);
+            var program = _hosted!;
+            try
+            {
+                if (next is not null)
+                {
+                    MakeWay(next.Name);
+                    create = next.Create;
+                }
+
+                _instance = create();
+                _instance.Host = this;
+                _end = (Run(_instance.Run), null);
+            }
+            catch (Exception exception)
+            {
+                _end = (0, exception);
+            }
+
+            next = program.Successor?.Program;
         }
-        catch (Exception exception)
-        {
-            _end = (0, exception);
-        }
+        while (next is not null);
 
         if (!HasParent)
         {
@@ -135,6 +149,45 @@ public sealed unsafe partial class LinuxSyscallHost
         // (the application goes on with its streams once it is told of the end)
         EndStreams(s_streamPatience);
         Dispose();
+    }
+
+    /// <summary>
+    /// Takes from the process what was the program's alone, which has ended for another one in its place (<c>execve</c>): its memory, its handlers
+    /// of signals, and the descriptors that it wants closed then. This is its first thread, on which the other one runs.
+    /// </summary>
+    private void MakeWay(string name)
+    {
+        // (the others run no code of the program's any more, and are about to end)
+        SpinWait.SpinUntil(() => Volatile.Read(ref _users) == 1);
+        int[] closed;
+        lock (_lock)
+        {
+            closed = [.. _closedOnExecute];
+        }
+
+        foreach (int descriptor in closed)
+        {
+            _ = Close(descriptor);
+        }
+
+        lock (_signalLock)
+        {
+            _hasHandlers = false;
+            for (int signal = 1; signal <= SignalSet.Count; signal++)
+            {
+                _signalActions[signal] = _signalActions[signal].IsIgnored ? SignalAction.OfIgnored : default;
+            }
+        }
+
+        lock (_lock)
+        {
+            _segments = null;
+            _memory.Dispose();
+        }
+
+        _instance?.GiveBack();
+        _instance = null;
+        Thread.CurrentThread.Name = name;
     }
 
     /// <summary>Gives back what the program had, and tells of its end: the last of its threads has ended.</summary>
@@ -153,18 +206,16 @@ public sealed unsafe partial class LinuxSyscallHost
 
     private void SendToHosted(in SignalInfo signal)
     {
-        var program = _hosted!;
-        if (program.HasEnded)
-        {
-            return;
-        }
-
         if (signal.Number == SignalSet.Kill)
         {
-            program.End(128 + signal.Number, signal: signal.Number);
-            return;
+            // (another program may take the place of the one that is there just now)
+            for (var program = _hosted; program is not null && !program.End(128 + signal.Number, signal: signal.Number); program = program.Successor)
+            {
+            }
         }
-
-        Raise(signal, program);
+        else if (_hosted is { IsOver: false } program)
+        {
+            Raise(signal, program);
+        }
     }
 }
