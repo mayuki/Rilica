@@ -106,13 +106,13 @@ and produced no net gain: well-predicted selects cost more than unpredictable on
 (`optIfConversion`, "SELECT of type float"), while LLVM's backends use `fcsel`. In host-addressed mode,
 `ChoicesWithoutJumps` therefore turns a `select` between two `float` or two `double` values into a vector `select` if
 its condition is an `fcmp` of the same or a narrower type, whose operands are then widened. Scalars are in vector
-registers anyway, so `x > y ? a : b` takes two instructions on Arm64 (`fcmgt` and `bsl`), as many as in native code
-(`fcmp` and `fcsel`). If one of the values is +0.0, the mask alone gives the result (`and` or `bic`), as it does for
-every vector `select` with zeros. On an Apple M4, Vorbis encodes in 0.88 of its previous time and LAME in 0.95. With any
-other condition, the `select` remains a branch: the mask of a wider comparison has another width, and that of an integer
-comparison would have to be moved into a vector register. The exception is a `select` in a loop between a value and its
-negation (`bit ? -x : x`, as decoders apply sign bits): the condition is shifted to the sign bit, moved, and combined by
-`xor`.
+registers anyway, so without widening `x > y ? a : b` takes two instructions on Arm64 (`fcmgt` and `bsl`), as many as in
+native code (`fcmp` and `fcsel`). If one of the values is +0.0, the mask alone gives the result (`and` or `bic`), as it
+does for every vector `select` with zeros. On an Apple M4, Vorbis encodes in 0.88 of its previous time and LAME in 0.95.
+With any other condition, the `select` remains a branch: the mask of a wider comparison has another width, and that of
+an integer comparison would have to be moved into a vector register. The exception is a `select` in a loop between a
+value and its negation (`bit ? -x : x`, as decoders apply sign bits): the condition is computed as a sign bit (as in
+"Branchless selects in loops" under [Where values are held](#in-loops)), moved, and combined by `xor`.
 
 **Unsigned saturating subtraction** (`llvm.usub.sat`, generated from `a > b ? a - b : 0`) for widths under 64 bits
 computes the 64-bit difference masked by its inverted sign (`d & ~(d >> 63)`); for 64 bits, it masks with a comparison
@@ -831,11 +831,16 @@ depend on instruction contents, such as value liveness and block frequencies, st
 - **Branchless selects in loops.** The JIT emits conditional select instructions (`csel`, `cmov`) only outside loops
   ([Conditional selects](#values)), skipping every block that can reach itself. Every in-loop `select` thus remained a
   branch, costing up to ~50 instructions on data-dependent mispredictions. In host-addressed mode, `ChoicesWithoutJumps`
-  computes `b + ((a - b) & mask)` instead (for integers up to 32 bits, `mask` is the sign of their 64-bit difference).
-  Because this adds two or three instructions over a well-predicted branch, it applies only to cheap, data-dependent
-  cases:
+  computes `b + ((a - b) & mask)` instead. The mask is a sign bit spread by an arithmetic shift: of the operand for sign
+  tests, of the operand shifted left for single-bit tests, of the 64-bit difference for ordered comparisons of up to 32
+  bits, and of `zext(a ^ b) - 1` for equality. It is not made from the comparison's value because x64's `setcc` writes
+  only 8 bits of a register and the JIT zero-extends in place, which makes each iteration wait for the previous one (a
+  loop that applies signs took 0.75 ns per element instead of 0.32 ns); other conditions, such as 64-bit comparisons,
+  still use it. Because all this adds two or three instructions over a well-predicted branch, it applies only to cheap,
+  data-dependent cases:
   - absolute value (`llvm.abs`), value-or-zero, and two constants;
-  - a number or its negation (`-x`, `~x`, or `C - x` beside `x`), computed as `(x ^ mask) - mask`;
+  - a number or its negation, computed as `(x ^ mask) - mask` for `-x` beside `x`, and as
+    `(x ^ mask) + (mask & (C + 1))` for `C - x` (`~x` is `-1 - x`);
   - two 32-bit numbers put in order, that is, both the minimum and the maximum of one pair in one block, and other
     selects by a comparison of that pair (PNG's Paeth predictor);
   - two pointers where one is loop-invariant (e.g., compressors searching either half of a window). The difference is
