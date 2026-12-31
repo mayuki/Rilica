@@ -124,6 +124,7 @@ internal sealed partial class ModuleCompiler
         CheckCarriedAssemblies();
         CheckCallbackSlots();
         CheckStaticLink();
+        CheckTypes();
         Aggregates = options.WidestVector is 128 or 256 or 512
             ? new Aggregates(options.WidestVector)
             : throw new CompileException($"the widest vector has 128, 256 or 512 bits, and not {options.WidestVector}");
@@ -963,6 +964,9 @@ internal sealed partial class ModuleCompiler
         };
         _imports.Methods.Add(importsFill);
 
+        DefineDescribedTypes();
+        FindTypedExports();
+
         // (without BeforeFieldInit, a first call of an export is what runs the type's initializer, and nothing before it)
         var exports = Writer.DefineType(_namespace, "Exports", InitializesItself ? StaticClass & ~TypeAttributes.BeforeFieldInit : IsHosted ? InnerClass : StaticClass, ObjectType);
         _exportMethods = DeclareExports(exports);
@@ -1288,11 +1292,13 @@ internal sealed partial class ModuleCompiler
                 continue;
             }
 
+            var typed = _typedExports.GetValueOrDefault(export.Name);
             var method = new MethodDef
             {
                 Name = export.Name,
                 Attributes = (IsStart(export) || IsMain(export) ? MethodAttributes.Assembly : MethodAttributes.Public) | MethodAttributes.Static | MethodAttributes.HideBySig,
-                Signature = UsesHostAddresses ? PointerSignature(export.Target.Type) : MethodSignature(Lower(export.Target.Type)),
+                Signature = typed is not null ? SignatureOf(typed) : UsesHostAddresses ? PointerSignature(export.Target.Type) : MethodSignature(Lower(export.Target.Type)),
+                Parameters = typed is not null ? ParametersOf(typed) : [],
             };
             exports.Methods.Add(method);
             methods.Add((export, method));
@@ -1326,12 +1332,17 @@ internal sealed partial class ModuleCompiler
             var il = new ILBuilder();
             int arguments = ArgumentCount(signature);
             var guard = BeginGuard(il, export.Target, method);
+            var typed = _typedExports.GetValueOrDefault(export.Name);
             for (int i = 0; i < arguments; i++)
             {
                 il.LoadArgument(i);
                 if (UsesHostAddresses && IsPointerParameter(export.Target.Type, i))
                 {
                     il.Emit(ILOpCode.Conv_u8);
+                }
+                else if (typed is not null)
+                {
+                    EmitArgument(il, typed.Parameters[i].Type);
                 }
             }
 
@@ -1346,6 +1357,10 @@ internal sealed partial class ModuleCompiler
                 // (of a bool, only this bit has a value inside of the program. Compilers for the target clear the others too)
                 il.LoadConstant(1);
                 il.Emit(ILOpCode.And);
+            }
+            else if (typed is not null)
+            {
+                EmitResult(il, typed.Returns);
             }
 
             if (guard is { } begun)
