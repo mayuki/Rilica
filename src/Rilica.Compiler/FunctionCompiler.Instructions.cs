@@ -239,6 +239,13 @@ internal sealed partial class FunctionCompiler
         EmitValue(instruction.Operands[0], extension);
 
         // The count is a value of the same type as what is shifted; CIL takes it as 32 bits
+        if (type == CilType.I8 && instruction.Operands[1] is Instruction { Op: Opcode.ZExt, Operands: [{ Type: IntType { Bits: <= 32 } } number] } widened && IsInlined(widened))
+        {
+            EmitValue(number, Extension.Zero);
+            _il.Emit(op);
+            return;
+        }
+
         EmitValue(instruction.Operands[1], Extension.Zero);
         if (type == CilType.I8)
         {

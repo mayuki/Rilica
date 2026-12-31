@@ -50,6 +50,14 @@ On an Apple M4, holding the numbers with 64 bits took libdeflate at level 9 to 0
 0.97, and LAME's decoder to 0.98. With 32 bits instead of 64, libdeflate takes 0.88 of the time at level 9 and 0.95 at
 level 6. On x64, the time changes by at most 3%.
 
+**Shift counts.** Decoders keep several fields in one table entry, with a code's bit length in the lowest byte, and
+consume the bits with `bits >>= (uint8_t)entry`. Processors use only the lower 5 or 6 bits of a count, and in IR a shift
+by a count that is not less than the width has no defined result. `CountsOfShifts` therefore replaces a zero extension
+or a mask that keeps at least those bits (`& 255`) with `& 31` or `& 63`, which the JIT removes
+(`Lowering::LowerShift`); it does not remove a conversion to a byte. This is done only if nothing but
+shifts uses the count. It removes an instruction between one table lookup and the next: on an Apple M4, libdeflate
+decompresses in 0.91 of its previous time. On x64, the time stays the same.
+
 **Non-power-of-two integer loads and stores.** clang loads adjacent bit fields at once—for example, a 12-byte DNS
 header as `i96`. Such integers must be loaded and stored using only their exact bytes, because trailing bytes may belong
 to another object or an unmapped page. A 5-to-7-byte integer uses overlapping first and last 4-byte accesses
