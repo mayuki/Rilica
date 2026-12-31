@@ -97,6 +97,26 @@ public sealed class CcCommandTests : IDisposable
     }
 
     [Fact]
+    public void KeepsWhatIsOfACrossCompilerOut()
+    {
+        // (a clang that finds a GCC for the processor beside itself, as where Ubuntu's gcc-aarch64-linux-gnu is installed. Later
+        // versions than 18 do not look there)
+        const string gcc = "usr/lib/gcc-cross/aarch64-linux-gnu/13";
+        foreach (string directory in (string[])["usr/bin", gcc, "usr/aarch64-linux-gnu/include", "usr/aarch64-linux-gnu/lib"])
+        {
+            Directory.CreateDirectory(At(directory));
+        }
+
+        File.CreateSymbolicLink(At("usr/bin/clang"), _commandLine.Run("sh", [], "-c", $"command -v '{Clang.Path}'").Succeeded().Lines.Single());
+        File.WriteAllText(At(gcc + "/crtbegin.o"), "");
+        File.WriteAllText(At("usr/aarch64-linux-gnu/include/stdio.h"), "#error glibc's\n");
+        File.WriteAllText(At("usr/aarch64-linux-gnu/lib/libm.a"), "glibc's");
+
+        _commandLine.RilicaWith([("RILICA_CLANG", At("usr/bin/clang"))], "cc", "hello.c", "-lm", "-o", "hello").Succeeded();
+        Assert.Equal("hello 1\n", _commandLine.Run(At("hello"), []).Succeeded().Output);
+    }
+
+    [Fact]
     public void SaysWhatItDoesInAFileThatIsAskedFor()
     {
         string compiler = Compiler();

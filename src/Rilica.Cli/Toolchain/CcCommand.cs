@@ -102,6 +102,10 @@ internal static class CcCommand
             $"--target={Sysroot.Target}",
             .. arguments.Sysroot is null ? [$"--sysroot={sysroot}"] : (string[])[],
 
+            // clang 18 looks for a GCC for the processor in the directories of the host too, and takes the headers and libraries
+            // of its glibc before those of the sysroot. It finds none here
+            $"--gcc-toolchain={arguments.Sysroot ?? sysroot}",
+
             // (a compilation has no use for the linker, and -Werror makes that an error)
             "--start-no-unused-arguments",
             .. arguments.MakesObjects ? ["-flto=full"] : (string[])[],

@@ -38,7 +38,8 @@ command line, including response files, only to find these options.
 - **The added options are between `--start-no-unused-arguments` and `--end-no-unused-arguments`.** Otherwise,
   `-c -Werror` fails because clang does not use `--ld-path`.
 - **`--no-default-config` and the removed environment variables** (`CPATH` and others) keep the host's headers out.
-  clang searches the directories of these variables even with `--sysroot`.
+  clang searches the directories of these variables even with `--sysroot`. `--gcc-toolchain` names the sysroot, which
+  has no GCC, because clang 18 otherwise finds the host's cross compiler and searches its glibc first.
 
 **`rilica cc` replaces itself with clang (`execve`)** instead of waiting for a child process. The build sees one
 process, so a signal reaches clang directly, and nothing keeps running after a build was stopped. Before that, `Exec`
