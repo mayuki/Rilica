@@ -1606,7 +1606,7 @@ Differences from Linux:
 - `MountedFileTests` runs a C program with about 400 file operations on each type of file system and compares the
   results with those of the same program on Linux's `tmpfs`. For custom file systems, it leaves out links and `mmap`.
 - `CustomFileSystemTests` covers the calls to the class of the application: their order, threads, streams, and
-  exceptions. It uses the example from [usage.md](../usage.md#custom-file-systems), too.
+  exceptions. It also tests the example from [usage.md](../usage.md#custom-file-systems).
 - `OverlayTests` compares about 280 results of a C program on an overlay with two lower layers with those of the same
   program on Linux's `overlayfs`.
 - `MountTests` covers mount points, links across mounts, and access from the application.

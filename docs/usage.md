@@ -772,18 +772,20 @@ await Tools.Generator.RunAsync(new ProgramOptions { Mounts = { ["/archive"] = ar
 - **Files that programs write:** Pass `isReadOnly: false` to the constructor of the base class and override the methods
   from `CreateFile` on as needed. By default, `CreateFile`, `MakeDirectory`, and `Remove` fail with `EPERM`, `Move`
   fails with `EXDEV` (commands such as `mv` then copy the file), and `SetMode` and `SetLastWriteTime` do nothing.
-  `OpenFile` is then also called for writing. Its stream should support `SetLength` (`ftruncate`) and must store its
-  content at the latest when it is closed. If that fails, throw an `IOException`, so that `close` returns the error.
+  With `isReadOnly: false`, `OpenFile` is also called for writing. Its stream should support `SetLength` (`ftruncate`)
+  and must store its content at the latest when it is closed. If that fails, throw an `IOException`, so that `close`
+  returns the error.
 - **Paths** start at the root of the file system and are normalized (`/a/b.txt`, without `.` or `..`). `GetInfo` is not
   called for the root, which always exists. Names come from the program and can contain any character except `/` and
   NUL. If you map them to paths of the OS, check them first: on Windows, for example, a name can contain `\` or `:`.
 - **Performance:** The host does not cache anything. It calls `GetInfo` for each directory in a path, on every access.
   Keep this information in memory if the source is slow.
 - **Streams:** If a stream can seek, programs can read and write at any position. Otherwise, they can only read or
-  write from start to end (`ESPIPE`), or map a file that is open only for reading before they read it. A stream must
-  stay usable after its file has been removed, moved, or replaced, as on Linux.
-- **Several streams of a file:** What a program writes must be visible in all other streams of the same file at once.
-  For example, open a `FileStream` with `bufferSize: 0`.
+  write from start to end, or map a file that is open only for reading before they read it. Other accesses fail with
+  `ESPIPE`. A stream must stay usable after its file has been removed, moved, or replaced, as on Linux.
+- **Several streams of a file:** A file can be open several times at once, each time with its own stream. What is
+  written to one must be visible in the others at once, so storing the content only when a stream is closed is not
+  enough then. If you use a `FileStream`, open it with `FileShare.ReadWrite | FileShare.Delete` and `bufferSize: 0`.
 - **Threads:** Methods are called on the threads of the programs, several at once. Only `CreateFile`, `MakeDirectory`,
   `Remove`, and `Move` are called one at a time. Do not wait in them for a program that uses the same file system, which
   causes a deadlock. The host uses each stream from one thread at a time. A program that is stopped waits until a
