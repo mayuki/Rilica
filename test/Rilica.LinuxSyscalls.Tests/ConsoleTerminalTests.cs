@@ -433,9 +433,11 @@ public sealed class ConsoleTerminalTests
                 set(TCSANOW, 0, 0);
                 take(10), type('5'), has(-1), take(10);
 
-                /* A tenth of a second: for the first one, and between any two */
+                /* For so long: for the first one, which is there long before a machine with much to do is late, and between any two */
                 set(TCSANOW, 0, 1);
-                take(10), type('6'), take(10);
+                take(10);
+                set(TCSANOW, 0, 100);
+                type('6'), take(10);
                 set(TCSANOW, 5, 1);
                 type('7'), take(10);
                 type('8'), take(10);

@@ -644,42 +644,43 @@ This list describes Linux and macOS:
   `ptsname` fail (`ENOTTY`), because musl's versions rely on Linux's `/dev/pts`. Streams supplied by a caller
   (`StandardInput`, etc.) are never terminals.
 - **Settings belong to the terminal, not to the program.** As in a native program, they stay as the program left them
-  when it ends, and other programs using the same terminal see them. The host restores nothing. For
-  [hosted programs](#a-program-inside-of-an-application) and libraries, the terminal is that of the application, which
-  decides whether the program gets its standard streams or can open `/dev/tty` (through `RootDirectory`).
+  when it ends, and other programs using the same terminal see them. The host restores nothing. For [hosted
+  programs](#a-program-inside-of-an-application) and libraries, the terminal belongs to the application, which decides
+  whether the program gets its standard streams or can open `/dev/tty` (through `RootDirectory`).
 - **.NET must not touch the terminal.** The host bypasses `Console`, which changes the settings itself when it is first
-  used for input. That is not enough: from the first `PosixSignalRegistration` on, .NET also restores the settings that
-  it found then whenever the process continues after Ctrl+Z. The program would lose its own settings, or find them
-  changed a moment after it set them. A standalone executable therefore registers for `SIGCONT` before any other signal
-  and cancels .NET's action. In a library or a hosted program this is the application's concern.
+  used for input. From the first `PosixSignalRegistration` on, .NET also restores the settings that it found at that
+  point whenever the process continues after Ctrl+Z. The program would lose its own settings, or find them changed a
+  moment after it set them. A standalone executable therefore registers for `SIGCONT` before any other signal and
+  cancels .NET's action. In a library or a hosted program this is the application's concern.
 - **Direct `read` and `write`.** On a terminal, `stdin`, `stdout`, and `stderr` are usually one open file. Programs rely
   on this and read keys from `stdout` or `stderr` when `stdin` is a pipe (`cat file | less`), so any of the three can be
   read and written. A write waits while output is paused (Ctrl+S).
-- **`O_NONBLOCK` on a standard stream** applies to the program only, because other processes share the open file. The
-  host opens the terminal a second time for such calls. If it cannot (another user owns the terminal), it checks for
-  input first and writes may wait.
+- **`O_NONBLOCK` on a standard stream** applies to the program only. The host does not set it on the stream itself,
+  because other processes share the open file. Instead, it opens the terminal a second time for the program's
+  nonblocking calls. If it cannot (another user owns the terminal), it checks for input before a read, and writes may
+  wait.
 - **Background programs.** The OS sends `SIGTTIN` or `SIGTTOU` to a program that reads from or changes a terminal while
   another job is in the foreground, and sends it again each time the call is restarted. .NET reports signals only after
   the interrupted call has returned, and reports more than one for a call if another thread of the process took the
-  first. The host therefore
-  - blocks the signal natively for the duration of the call if the program blocks or ignores it, so the call succeeds (or
-    a read fails with `EIO`), as on Linux;
-  - if the program has a handler, installs .NET's handler without `SA_RESTART` for these two signals. The thread whose
-    call was interrupted raises the signal in the program itself, and .NET's reports of it are dropped.
+  first. The host therefore:
+  - if the program blocks or ignores the signal, blocks it natively for the duration of the call, so the call succeeds
+    (or a read fails with `EIO`), as on Linux;
+  - if the program has a handler, installs .NET's handler without `SA_RESTART` for these two signals. The interrupted
+    thread raises the signal in the program itself, and .NET's reports of it are dropped.
 
   A program that does none of these is stopped by the OS, as on Linux. One difference remains: if it has a handler for
-  `SIGCONT` without `SA_RESTART`, the interrupted `tcsetattr` succeeds after `fg` instead of returning `EINTR`. The
+  `SIGCONT` without `SA_RESTART`, an interrupted `tcsetattr` succeeds after `fg` instead of returning `EINTR`. The
   handler runs slightly later, so the next `read` returns `EINTR`.
 - **Requests that affect the whole process** (`TIOCSCTTY`, `TIOCNOTTY`, and `TIOCSPGRP`, used by `tcsetpgrp`) work in
   standalone executables. In other programs they return `EPERM`, because the terminal and its foreground job are the
   application's. For the same reason, a terminal that such a program opens never becomes the controlling terminal of the
   process (`O_NOCTTY`): closing it would end the application with `SIGHUP`.
 - **macOS differences.** `struct termios` has a different layout and different bit values, and speeds are plain numbers.
-  `MacOSTerminals.cs` translates in both directions; settings that only macOS has keep their value. `poll` cannot watch
+  `MacOSTerminals.cs` translates in both directions; macOS-only settings keep their values. `poll` cannot watch
   `/dev/tty` on macOS (it reports `POLLNVAL`), so the host reopens the terminal by its device path (such as
-  `/dev/ttys003`), which `poll` can watch. If a standard stream is `/dev/tty`, or the terminal cannot be reopened, the
-  host checks it every 10 ms instead. As in native macOS programs, `FIONREAD` and `poll` report typed bytes only once
-  there are `VMIN` of them, and a nonblocking write to paused output succeeds and is shown later.
+  `/dev/ttys003`). If a standard stream is `/dev/tty`, or the terminal cannot be reopened, the host checks it every 10
+  ms instead. As in native macOS programs, `FIONREAD` reports typed bytes only once there are `VMIN` of them (Linux
+  counts them at once), and a nonblocking write to paused output succeeds and is shown later (`EAGAIN` on Linux).
 - **Not supported:** simulating typed input (`TIOCSTI`, which many Linux distributions disable), virtual console
   requests (`TIOCLINUX`, `TIOCCONS`), the interface that preceded POSIX (`TCGETA`), and `TIOCGPTPEER`. `TCGETS2` for
   arbitrary speeds works on Linux only. `forkpty` cannot work because it needs [`fork`](#other-programs).
