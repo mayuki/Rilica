@@ -44,25 +44,17 @@ arithmetic.
 
 **Conditional selects.** A `select` emits a branch over an assignment: the false value is stored into a local, and when
 the condition holds, the true value overwrites it (`FunctionCompiler.EmitSelect`). The JIT lowers this to a conditional
-move only outside loops; inside loops it keeps the branch because a conditional move can serialize iterations
-(`optIfConversion`, "Skipping if-conversion inside loop"), and the JIT has no other path to emit one (some in-loop
-selects use arithmetic instead: "Branchless selects in loops" under [Where values are held](#in-loops)). This matches
-the code the JIT produced when inlining the old `Ops.Select32` helper, but everywhere: once a method hits the JIT's
-local limit, it stops inlining helpers ("The JIT's limits" under [Inlining](#inlining)), which previously turned
-`select` into a call in the largest functions. All three operands are evaluated before the branch because an inline
-operand may be a call. 32- and 64-bit `llvm.umin`, `umax`, `smin`, and `smax` compile the same way, and constant-count
-funnel shifts (`llvm.fshl`, `fshr` with two values) compile to two shifts and an `or`. 8- and 16-bit min/max are
-branchless: the 32-bit difference is masked by its sign (`d = a - b; min = b + (d & (d >> 31))`). These operate on image
-pixels and audio samples whose ordering is unpredictable; a 9-point sorting filter runs in 0.35 of its previous time.
-
-**Floating-point selects.** The JIT never emits a conditional select of floating-point values (`optIfConversion`,
-"SELECT of type float"), neither in loops nor outside them, while LLVM's backends use `fcsel`. In host-addressed mode,
-`ChoicesWithoutJumps` therefore turns a `select` between two `float` or two `double` values into a vector `select` if
-its condition is an `fcmp` of the same type. The operands become the first lanes of vectors, where scalars are kept
-anyway, so on Arm64 the result is `fcmgt` and `bsl`, two instructions like native code's `fcmp` and `fcsel`. If one of
-the values is +0.0, the mask alone gives the result (`and` or `bic`), as it does for every vector `select` with zeros.
-On an Apple M4, Vorbis encodes in 0.88x the time and LAME in 0.95x. A `select` whose condition compares integers or the
-other type remains a branch, because its mask would have to be moved into a vector register.
+move for integers and pointers, and only outside loops; inside loops it keeps the branch because a conditional move can
+serialize iterations (`optIfConversion`, "Skipping if-conversion inside loop"), and the JIT has no other path to emit
+one (some in-loop selects use arithmetic instead: "Branchless selects in loops" under [Where values are
+held](#in-loops)). This matches the code the JIT produced when inlining the old `Ops.Select32` helper, but everywhere:
+once a method hits the JIT's local limit, it stops inlining helpers ("The JIT's limits" under [Inlining](#inlining)),
+which previously turned `select` into a call in the largest functions. All three operands are evaluated before the
+branch because an inline operand may be a call. 32- and 64-bit `llvm.umin`, `umax`, `smin`, and `smax` compile the same
+way, and constant-count funnel shifts (`llvm.fshl`, `fshr` with two values) compile to two shifts and an `or`. 8- and
+16-bit min/max are branchless: the 32-bit difference is masked by its sign (`d = a - b; min = b + (d & (d >> 31))`).
+These operate on image pixels and audio samples whose ordering is unpredictable; a 9-point sorting filter runs in 0.35
+of its previous time.
 
 The target local is the value's own local (`FunctionCompiler.TryEmitChoice`), and selected values are never evaluated
 inline at their use ([Where values are held](#where-values-are-held)). The JIT spills non-empty evaluation stacks across
@@ -79,6 +71,16 @@ quantization threshold.
 
 A completely branchless select (`f ^ ((t ^ f) & -c)`) was benchmarked across [programs-benchmark.md](../programs-benchmark.md)
 and produced no net gain: well-predicted selects cost more than unpredictable ones save.
+
+**Floating-point selects.** The JIT compiles every choice between floating-point values to a branch, even outside loops
+(`optIfConversion`, "SELECT of type float"), while LLVM's backends use `fcsel`. In host-addressed mode,
+`ChoicesWithoutJumps` therefore turns a `select` between two `float` or two `double` values into a vector `select` if
+its condition is an `fcmp` of the same type. Scalars are in vector registers anyway, so `x > y ? a : b` takes two
+instructions on Arm64 (`fcmgt` and `bsl`), as many as in native code (`fcmp` and `fcsel`). If one of the values is +0.0,
+the mask alone gives the result (`and` or `bic`), as it does for every vector `select` with zeros. On an Apple M4,
+Vorbis encodes in 0.88 of its previous time and LAME in 0.95. With any other condition, the `select` remains a branch:
+the mask of an integer comparison would have to be moved into a vector register, and that of the other floating-point
+type has another width.
 
 **Unsigned saturating subtraction** (`llvm.usub.sat`, generated from `a > b ? a - b : 0`) for widths under 64 bits
 computes the 64-bit difference masked by its inverted sign (`d & ~(d >> 63)`); for 64 bits, it masks with a comparison
