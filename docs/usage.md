@@ -897,8 +897,8 @@ If the library has a Makefile that builds a shared library, the Makefile can als
 
 ### Types of exported functions
 
-The assembly contains only functions. Write the constants, enumerations, and structures of the C header in C# yourself.
-The parameters and results of the functions have these types:
+Without `--types`, the assembly contains only functions: write the constants, enumerations, and structures of the C
+header in C# yourself. The parameters and results of the functions have these types:
 
 | C | C# |
 |---|---|
@@ -910,6 +910,10 @@ The parameters and results of the functions have these types:
 | `float`, `double` | `float`, `double` |
 | A structure by value | One to four `float` or `double` members of the same type: one parameter for each. Otherwise one or two `long` that contain its bytes, or `void*` to a copy if it is larger than 16 bytes. If a result does not fit in one value, the method returns `void` and has an additional first parameter `void*` for it |
 | `...` (variable arguments) | One `void*` |
+
+With [`rilica compile --types`](#rilica-compile), the functions have the types of the C header instead, and its
+constants, enumerations, and structures are in the assembly. The type description is a JSON file that you write by
+hand ([format](design/typed-exports.md#the-type-description)).
 
 **Variable arguments** are passed as the address of an area with 8 bytes per argument (16 bytes at a multiple of 16 for
 `long double` and `__int128`). It must have at least 64 bytes, and be larger for more than eight arguments:
