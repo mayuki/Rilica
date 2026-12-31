@@ -1087,11 +1087,11 @@ internal sealed partial class FunctionCompiler
 
         // An atomic load is one the JIT must not move or merge: a volatile one
         EmitAccessAddress(load);
-        EmitLoadFromAddress(load.Type, load.Align, load.IsVolatile || load.Ordering != AtomicOrdering.NotAtomic);
+        EmitLoadFromAddress(load.Type, load.Align, load.IsVolatile || load.Ordering != AtomicOrdering.NotAtomic, VolatileAccesses.MayMissAlignment(_module, load));
     }
 
     /// <summary>Loads a value of a type from the host address on the stack, zero-extended to its CIL type.</summary>
-    private void EmitLoadFromAddress(IRType type, int align, bool isVolatile)
+    private void EmitLoadFromAddress(IRType type, int align, bool isVolatile, bool mayMissAlignment = false)
     {
         long size = type.StoreSize;
         switch (type)
@@ -1111,6 +1111,9 @@ internal sealed partial class FunctionCompiler
 
         switch (size)
         {
+            case 2 or 4 or 8 when mayMissAlignment:
+                Ops($"LoadVolatile{size * 8}", size == 8 ? CilType.I8 : CilType.I4, CilType.Ptr);
+                break;
             case 1:
                 EmitAccessPrefixes(align, size, isVolatile);
                 _il.Emit(ILOpCode.Ldind_u1);
@@ -1180,7 +1183,7 @@ internal sealed partial class FunctionCompiler
         // An integer whose width is no whole number of bytes is stored with zeros above it
         bool isPartial = value.Type is IntType { Bits: var bits } && bits % 8 != 0;
         EmitTyped(value, isPartial ? Extension.Zero : Extension.Any);
-        EmitStoreToAddress(value.Type, store.Align, store.IsVolatile || store.Ordering != AtomicOrdering.NotAtomic);
+        EmitStoreToAddress(value.Type, store.Align, store.IsVolatile || store.Ordering != AtomicOrdering.NotAtomic, VolatileAccesses.MayMissAlignment(_module, store));
         if (store.Ordering == AtomicOrdering.SequentiallyConsistent)
         {
             EmitFence();
@@ -1212,7 +1215,7 @@ internal sealed partial class FunctionCompiler
     }
 
     /// <summary>Stores the value on the stack through the host address under it.</summary>
-    private void EmitStoreToAddress(IRType type, int align, bool isVolatile)
+    private void EmitStoreToAddress(IRType type, int align, bool isVolatile, bool mayMissAlignment = false)
     {
         long size = type.StoreSize;
         if (type is VectorType or FloatType)
@@ -1239,6 +1242,11 @@ internal sealed partial class FunctionCompiler
         var cil = CilTypes.Of(type);
         switch (size)
         {
+            case 2 or 4 or 8 when mayMissAlignment:
+                var number = size == 8 ? CilType.I8 : CilType.I4;
+                EmitConvert(cil, number, signed: false);
+                Ops($"StoreVolatile{size * 8}", CilType.Void, CilType.Ptr, number);
+                break;
             case 1:
                 EmitAccessPrefixes(align, size, isVolatile);
                 _il.Emit(ILOpCode.Stind_i1);

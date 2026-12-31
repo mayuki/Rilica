@@ -834,6 +834,7 @@ internal sealed partial class ModuleCompiler
                     WaysToSwitches.Run(target.Function);
                     PhisApart.Run(target.Function);
                     ValuesKnownOnWays.Run(target.Function);
+                    VolatileAccesses.Run(this, flow);
                     SteppedProducts.Run(this, flow);
                     LateNumbersLast.Run(flow);
                     DigitsWithoutJumps.Run(this, flow);

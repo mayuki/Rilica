@@ -44,6 +44,26 @@ atomic accesses are left unchanged. SQLite reads page numbers this way in roughl
 A 16- or 32-bit integer widened to a larger type is byte-swapped at full width and right-shifted into place
 (`rev; lsr`), because for `bswap.i16` the JIT emits `rev16` and truncates the result twice.
 
+**Volatile accesses at unaligned addresses.** Some C code casts any pointer to `volatile uint64_t *` and dereferences
+it, as LZO does to copy 8 bytes at a time. This is undefined in C, and the IR claims that the address is aligned, but
+native code works because it uses an ordinary `ldr` or `str`. For a `volatile.` access the .NET JIT emits `ldapr` or
+`stlr` on Arm64, which fault on unaligned addresses (`DataMisalignedException`). `VolatileAccesses` therefore treats a
+volatile integer access whose address is not known to be aligned in one of two ways:
+
+- It becomes an ordinary `unaligned.` access if the function accesses that address only once and the innermost loop
+  around it changes the address, as in a copy loop. The JIT can neither reuse an earlier value there nor move the access
+  out of the loop, so the access still happens every time.
+- Otherwise, for example in a loop that polls a variable, the compiler calls `Ops.LoadVolatile32` and its siblings. On
+  Arm64, these check the address and use an unaligned access plus a barrier if it is not aligned. On x64, they are
+  ordinary volatile accesses.
+
+An address is known to be aligned if it is computed from a global or local variable in steps that are multiples of the
+access size. A constant offset from any other pointer is assumed to be a structure field and is not checked, unless the
+pointer itself moves through an array: Lua's interpreter reads such fields on every call, and checking them took 10%
+more instructions in a recursive Fibonacci function. Kernels, whose volatile accesses are all aligned, are not checked
+at all. With these rules LZO executes 1.17 times as many instructions as native code when compressing
+(`lzo1x_1_compress`) and decompressing, compared to 1.64 and 1.47 times if every access is checked.
+
 **Stores of values computed from the flags.** .NET 10's JIT for Arm64 pairs two stores to adjacent addresses into one
 `stp` by moving the computation of the second value ahead of the first store. If that computation reads the processor's
 flags, it is moved without the instruction that sets them, and a wrong value is stored

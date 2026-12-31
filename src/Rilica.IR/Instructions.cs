@@ -223,7 +223,7 @@ public sealed class AllocaInst : Instruction
 /// <summary><c>load</c>: operand 0 is the address.</summary>
 public sealed class LoadInst : Instruction
 {
-    public required int Align { get; init; }
+    public required int Align { get; set; }
     public bool IsVolatile { get; set; }
     public AtomicOrdering Ordering { get; init; }
 }
@@ -231,8 +231,8 @@ public sealed class LoadInst : Instruction
 /// <summary><c>store</c>: operand 0 is the value, operand 1 the address.</summary>
 public sealed class StoreInst : Instruction
 {
-    public required int Align { get; init; }
-    public bool IsVolatile { get; init; }
+    public required int Align { get; set; }
+    public bool IsVolatile { get; set; }
     public AtomicOrdering Ordering { get; init; }
 }
 
