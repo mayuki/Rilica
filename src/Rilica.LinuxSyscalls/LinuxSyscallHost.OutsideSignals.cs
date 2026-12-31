@@ -119,6 +119,11 @@ public sealed partial class LinuxSyscallHost
             return false;
         }
 
+        if (number == SignalSet.Interrupt)
+        {
+            SystemDescriptors.Console?.Terminal.Interrupt();
+        }
+
         SignalEffect effect;
         bool endsProgram;
         lock (_signalLock)

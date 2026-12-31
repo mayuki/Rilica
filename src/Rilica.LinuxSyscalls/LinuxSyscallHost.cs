@@ -127,9 +127,29 @@ public sealed partial class LinuxSyscallHost : IDisposable
             SetProcessInput(OpenStandardInput(), !Console.IsInputRedirected, HostKernel.HasTerminals ? new SafeFileHandle(0, ownsHandle: false) : null);
         }
 
+        if (OperatingSystem.IsWindows())
+        {
+            FindProcessConsole();
+        }
+
         if (HostProcess.ClosedStreams != 0)
         {
             CloseStreams(HostProcess.ClosedStreams);
+        }
+    }
+
+    /// <summary>Has those of the process's streams be of its console that are.</summary>
+    private void FindProcessConsole()
+    {
+        if (HostProcess.IsTheProgram)
+        {
+            StandardStreams.WatchEnd();
+        }
+
+        var streams = _descriptors.ConvertAll(static open => (open as StreamDescriptor is { IsTerminal: true, Stream: var stream }) ? stream : null);
+        if (streams.Exists(static stream => stream is not null) && ConsoleTerminal.OfProcess is { } console)
+        {
+            SetProcessConsole(console, CollectionsMarshal.AsSpan(streams));
         }
     }
 
@@ -297,6 +317,12 @@ public sealed partial class LinuxSyscallHost : IDisposable
         foreach (DictionaryEntry variable in Environment.GetEnvironmentVariables())
         {
             EnvironmentVariables[(string)variable.Key] = (string?)variable.Value ?? "";
+        }
+
+        if (_descriptors[1] is StreamDescriptor { IsConsole: true })
+        {
+            // (Windows does not say what its consoles are. They know the sequences of this one)
+            EnvironmentVariables.TryAdd("TERM", "xterm-256color");
         }
 
         _processId = Environment.ProcessId;

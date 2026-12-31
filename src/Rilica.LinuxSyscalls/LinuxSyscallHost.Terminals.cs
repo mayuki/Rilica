@@ -62,7 +62,14 @@ public sealed partial class LinuxSyscallHost
     /// </summary>
     private unsafe long? ControlTerminal(long descriptor, uint request, long argument)
     {
-        if (ArgumentOfTerminal(request) is not { } asked || TerminalOf(Find(descriptor)) is not { } terminal)
+        if (ArgumentOfTerminal(request) is not { } asked || Find(descriptor) is not { } open)
+        {
+            return null;
+        }
+
+        var terminal = TerminalOf(open);
+        var console = ConsoleOf(open);
+        if (terminal is null && console is null)
         {
             return null;
         }
@@ -74,11 +81,77 @@ public sealed partial class LinuxSyscallHost
         }
 
         void* given = asked.Size == 0 ? (void*)argument : _memory.PointerTo(argument, asked.Size, writes: asked.IsAnswered);
+        if (terminal is null)
+        {
+            return ControlConsole(console!, request, given);
+        }
+
         var thread = CurrentSignals;
         using var wait = thread.Enter();
         SystemWait.LookBeforeCall();
         using var use = new TerminalUse(this, thread, terminal, SignalSet.WritesInBackground);
         return HostKernel.ControlTerminal(terminal, request, given);
+    }
+
+    /// <summary>The console of Windows that a descriptor is of, or null for what is none.</summary>
+    private HostDescriptor? ConsoleOf(Descriptor open) => open switch
+    {
+        SystemDescriptor { Kind: SystemKind.Terminal, Underlying: { SystemHandle: null } console } => console,
+        StreamDescriptor { IsConsole: true, Number: var number } => SystemDescriptors.FindConsole(number),
+        _ => null,
+    };
+
+    /// <summary>The same as <see cref="ControlTerminal"/> of a console, which has no groups of processes that take turns at it: this one has it.</summary>
+    private unsafe long ControlConsole(HostDescriptor console, uint request, void* argument)
+    {
+        const uint GetForegroundGroup = 0x540f, GetSession = 0x5429;
+        switch (request)
+        {
+            case GetForegroundGroup or GetSession:
+                *(int*)argument = _processId;
+                return 0;
+            case HostKernel.SetForegroundGroup:
+                return *(int*)argument == _processId ? 0 : Error(LinuxErrno.NotPermitted);
+            default:
+                return console.Control(request, argument);
+        }
+    }
+
+    /// <summary>Opens the console that the process is in, whatever its standard streams are (<c>/dev/tty</c>).</summary>
+    private long OpenConsole(bool nonBlocking, out Descriptor? opened)
+    {
+        opened = null;
+        if (SystemDescriptors.Console is null && ConsoleTerminal.OfProcess is { } terminal)
+        {
+            SystemDescriptors.Console = (terminal, 0);
+        }
+
+        if (SystemDescriptors.Console is null)
+        {
+            return Error(LinuxErrno.NoDeviceOrAddress);
+        }
+
+        var console = SystemDescriptors.OpenConsole();
+        console.SetNonBlocking(nonBlocking);
+        opened = new SystemDescriptor(console);
+        return 0;
+    }
+
+    /// <summary>Has the program read and write a console as the standard streams of the process's own.</summary>
+    /// <param name="streams">What each of the streams is for the host's caller, or null for one that is not of the console.</param>
+    internal void SetProcessConsole(ConsoleTerminal terminal, params ReadOnlySpan<Stream?> streams)
+    {
+        int numbers = 0;
+        for (int i = 0; i < streams.Length; i++)
+        {
+            if (streams[i] is { } stream)
+            {
+                _descriptors[i] = new StreamDescriptor(i, stream, isTerminal: true, isOfTheSystem: true) { IsConsole = true };
+                numbers |= 1 << i;
+            }
+        }
+
+        SystemDescriptors.Console = (terminal, numbers);
     }
 
     /// <summary>

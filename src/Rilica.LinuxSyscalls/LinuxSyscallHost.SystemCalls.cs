@@ -427,6 +427,9 @@ public sealed partial class LinuxSyscallHost
                 return Of(a, HostKernel.GetGroup);
             case 156 when HostKernel.HasProcesses: // getsid
                 return Of(a, HostKernel.GetSession);
+            case 155 or 156 when OperatingSystem.IsWindows():
+                // (which has neither: a program is alone in its own)
+                return (int)a == 0 || (int)a == _processId ? _processId : Error(LinuxErrno.NoProcess);
             case 148: // getresuid
                 return WriteIdentity(a, b, c, _user.User, _user.EffectiveUser);
             case 150: // getresgid

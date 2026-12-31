@@ -20,7 +20,7 @@ public sealed partial class LinuxSyscallHost
         get;
         set
         {
-            value.StandardInput = field.StandardInput;
+            (value.StandardInput, value.Console) = (field.StandardInput, field.Console);
             field = value;
         }
     } = HostKernel.HasDescriptors ? new KernelDescriptors() : new EmulatedDescriptors(SystemSockets.OfThisSystem);
@@ -143,6 +143,14 @@ public sealed partial class LinuxSyscallHost
             return channel.Read(buffers, mayWait: !standard.IsNonBlocking);
         }
 
+        if (standard.IsConsole)
+        {
+            // (the others that are of it wait or not, each as the program has said)
+            var console = SystemDescriptors.FindConsole(standard.Number);
+            console.SetNonBlocking(standard.IsNonBlocking);
+            return ReadConsole(console, buffers);
+        }
+
         var impatient = standard.Impatient;
         bool mayWait = !standard.IsOfTheSystem || !standard.IsNonBlocking || impatient is not null;
         long total = 0;
@@ -247,9 +255,43 @@ public sealed partial class LinuxSyscallHost
         }
     }
 
+    /// <summary>
+    /// Reads from the console of Windows. That reads a line by itself where it may, since it has more keys to correct one; but nothing
+    /// brings a thread back from there, so one that has handlers to call does without that.
+    /// </summary>
+    private long ReadConsole(HostDescriptor console, ReadOnlySpan<HostKernel.Buffer> buffers)
+    {
+        var thread = CurrentSignals;
+        using var wait = thread.Enter();
+        SystemWait.LookBeforeCall();
+        if (!_hasHandlers)
+        {
+            thread.IsOutOfReach = true;
+            try
+            {
+                LeaveToOthers(thread, ~thread.Mask);
+                if (console.ReadLine(buffers) is { } done)
+                {
+                    return done;
+                }
+            }
+            finally
+            {
+                thread.IsOutOfReach = false;
+            }
+        }
+
+        return console.Read(buffers);
+    }
+
     /// <summary>Reads or writes what may wait for another thread or for the other end.</summary>
     private long Transfer(SystemDescriptor open, ReadOnlySpan<HostKernel.Buffer> buffers, bool write)
     {
+        if (!write && ConsoleOf(open) is { } console)
+        {
+            return ReadConsole(console, buffers);
+        }
+
         var thread = CurrentSignals;
         using var wait = thread.Enter();
         SystemWait.LookBeforeCall();
