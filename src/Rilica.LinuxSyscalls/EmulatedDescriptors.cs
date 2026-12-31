@@ -4,8 +4,8 @@ using Rilica.Runtime;
 namespace Rilica.LinuxSyscalls;
 
 /// <summary>
-/// The sockets, the pipes, the counters, the epolls and the terminals of a program where the system is not Linux. Counters and the two
-/// ends of a <c>socketpair</c> are objects of .NET alone, and on Windows pipes are too; any other socket is one of the
+/// The sockets, the pipes, the counters, the epolls, the timers and the terminals of a program where the system is not Linux. Counters,
+/// timers and the two ends of a <c>socketpair</c> are objects of .NET alone, and on Windows pipes are too; any other socket is one of the
 /// system's (<see cref="SystemSockets"/>), but for those that a <see cref="ProgramNetwork"/> connects; an epoll, and
 /// <c>poll</c>, asks the system for what it has and looks at the rest.
 /// </summary>
@@ -289,6 +289,21 @@ internal sealed unsafe partial class EmulatedDescriptors(SystemSockets? sockets,
     {
         epoll = new Epoll(this);
         return 0;
+    }
+
+    public override long CreateTimer(bool isOfTheDay, bool nonBlocking, out HostDescriptor? timer)
+    {
+        timer = new TimerFile(this, isOfTheDay) { IsNonBlocking = nonBlocking };
+        return 0;
+    }
+
+    public override bool HasFileWatchers => HostKernel.HasFileWatchers && Sockets is { WaitsForOthers: true };
+
+    public override long CreateFileWatcher(bool nonBlocking, out HostDescriptor? watcher)
+    {
+        long result = HostKernel.CreateFileWatcher(nonBlocking, out var handle);
+        watcher = result < 0 ? null : new SystemFileWatcher(this, handle);
+        return result;
     }
 
     // ---- The buffers of a call ----
