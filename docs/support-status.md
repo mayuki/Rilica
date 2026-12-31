@@ -252,7 +252,7 @@ one of each family.
 | Starting programs of the OS | Yes | Yes | No | No: `ENOSYS` |
 | [Signals from other processes](design/linux-syscalls.md#signals-of-other-processes), in standalone executables | Yes | Yes, except `SIGUSR1` | No | Console events only: Ctrl+C (`SIGINT`), Ctrl+Break (`SIGQUIT`), closing the window (`SIGHUP`), shutdown (`SIGTERM`), and [window resizes](design/linux-syscalls.md#the-windows-console) (`SIGWINCH`) |
 | [Terminal settings](design/linux-syscalls.md#terminals) (`tcgetattr`, `tcsetattr`), `/dev/tty` | Yes | Yes | No | [Yes](design/linux-syscalls.md#the-windows-console), without job control |
-| [Devices](design/linux-syscalls.md#windows-paths-and-console) `/dev/null`, `zero`, `full`, `random`, `urandom` | The system's | The system's, which has no `full` | The same | Yes, by the host |
+| [Devices](design/linux-syscalls.md#windows-paths-and-console) `/dev/null`, `zero`, `full`, `random`, `urandom` | The system's | The system's, which has no `full` | The same | Yes |
 | Creating pseudo-terminals (`openpty`) | Yes | No: `ENOTTY` | No | No |
 | [File-backed mappings](design/linux-syscalls.md#memory) (`mmap` of a descriptor), and file locks between processes | Yes | Yes | No: mapping a file fails (`ENODEV`), and with it SQLite's `PRAGMA journal_mode=WAL` fails with an I/O error. Every requested lock is granted, which is safe only while no other process has the file open | Yes; file-backed mappings only in host-addressed programs |
 | [Named semaphores and shared memory](design/linux-syscalls.md#memory) (`sem_open`, `shm_open`) | Yes; semaphores only within the process | The same | No: `ENOENT` | The same as Linux, but only in host-addressed programs |

@@ -531,12 +531,14 @@ current thread, and `LinuxSyscallHost.Run` returning the exit code.
   overwrites from offset 0.) `stat` reports the same metadata as `fstat`, and none of these entries can be created,
   renamed, or deleted. Other descriptors have no paths, since a descriptor may be someone else's connection and must not
   be reachable by path. There is no `/proc` (except `/proc/self/auxv`, see [Process information](#process-information)).
-- **Random numbers and zeros on Windows.** Windows has no counterpart of `/dev/zero`, `/dev/full`, `/dev/random`, and
-  `/dev/urandom`, so the host implements them (`DeviceFile`). Libraries need the last two even though the host has
-  `getrandom`: Mbed TLS 3.6 calls it only with glibc and reads `/dev/urandom` with musl. Both use the source of
-  `getrandom` (`LinuxSyscallHost.Random`) and never block. The devices answer as on Linux: `stat` reports a character
-  device with Linux's device number (some libraries check this before they trust `/dev/urandom`), the position is always
-  0, and `mmap` of `/dev/zero` returns anonymous pages. One difference is that `epoll` refuses `/dev/random` (`EPERM`).
+- **`/dev/zero`, `full`, `random`, and `urandom` on Windows.** Windows has no counterpart of these devices, so the host
+  implements them (`DeviceFile`). Some programs need `/dev/urandom` even though the host has `getrandom`: Mbed TLS 3.6
+  calls `getrandom` only with glibc and reads `/dev/urandom` with musl. Both random devices use the source of
+  `getrandom` (`LinuxSyscallHost.Random`), never block, and discard what is written to them. On Linux and macOS,
+  `Random` has no effect on them, because they are the system's own. The devices answer as on Linux: `stat` reports a
+  character device with Linux's device number (some libraries check this before they trust `/dev/urandom`), the position
+  is always 0, and `mmap` of `/dev/zero` returns anonymous pages. One difference is that `epoll` refuses `/dev/random`
+  (`EPERM`).
 - **Windows-style paths** (`C:\data`, `..\x`) come from users and library callers, but untrusted input can carry the
   same text (a server appending a request path after checking for `..`, or `tar` extracting archive names). To a Linux
   program, `C:` and `..\x` are ordinary names. Windows syntax is therefore parsed only when its origin is known;
