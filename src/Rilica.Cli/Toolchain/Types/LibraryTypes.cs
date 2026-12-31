@@ -29,7 +29,8 @@ internal sealed record LibraryTypes
     /// <param name="Flags">What gives an option to the clang that reads the headers.</param>
     /// <param name="Untyped">What leaves a function without types of C, and a structure without fields.</param>
     /// <param name="Namespace">What gives the types a namespace.</param>
-    public sealed record WaysToSay(string Flags, string Untyped, string Namespace);
+    /// <param name="Types">What names the description.</param>
+    public sealed record WaysToSay(string Flags, string Untyped, string Namespace, string Types);
 
     /// <summary>The full path of <see cref="File"/>.</summary>
     public string? FullPath => File is null ? null : Path.GetFullPath(File, Directory);
@@ -50,9 +51,9 @@ internal sealed record LibraryTypes
     /// <exception cref="CompileException">The file is no description.</exception>
     public TypeDescription Read(string? clang, string clangGivenBy, string sysroot, ILogger logger)
     {
-        if (FullPath is { } path)
+        if (File is not null)
         {
-            return TypeDescription.Read(System.IO.File.ReadAllBytes(path), Path.GetFileName(path));
+            return ReadFile();
         }
 
         var compiler = ClangLocator.Find(clang, clangGivenBy);
@@ -69,6 +70,14 @@ internal sealed record LibraryTypes
             },
             logger);
     }
+
+    /// <summary>Reads the <see cref="File"/>.</summary>
+    /// <exception cref="ToolchainException">There is no such file.</exception>
+    /// <exception cref="CompileException">The file is no description.</exception>
+    public TypeDescription ReadFile() =>
+        System.IO.File.Exists(FullPath)
+            ? TypeDescription.Read(System.IO.File.ReadAllBytes(FullPath), Path.GetFileName(FullPath))
+            : throw new ToolchainException($"there is no file {File}, which {Ways.Types} names");
 
     /// <summary>
     /// What is in the way of a program that imports the namespace of a library, or null: a type of the first name of the namespace. C#

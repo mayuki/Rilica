@@ -119,7 +119,7 @@ Rilica contains no C parser and does not use libclang: the types come from clang
   With `-P`, for example, the preprocessor would not say which file a line is from.
 - **The types of parameters as C has them** (`c` in the description) are those of the first declaration in the headers.
   The type of the function has others for functions that clang knows itself, such as `fread`, and they depend on the
-  version of clang.
+  version of clang. Words such as `_Nonnull` are left out for the same reason: clang 22 adds them itself.
 - **The syntax tree does not contain everything directly.** It does not state the value of an enumerator without an
   initializer, and it names a file only where it differs from the last one that was written, in the order of all
   locations. `ClangAst` describes what it relies on. This form of the output is not stable between versions of clang:
@@ -189,6 +189,7 @@ added.
 | `long double`, `__int128`, `_BitInt`, `_Float16`, vectors, complex numbers, and `_Atomic` as a value | The function is in `skipped`, and the field in `omitted`. A pointer to such a type is `void*` |
 | `va_list` | A parameter is `void*`, because the function receives a pointer. A field is in `omitted` |
 | `int f()` without a prototype | `skipped`, except in C23, where it means `int f(void)` |
+| Functions that take a transparent union, or take or return a structure without members, by value | `skipped` ([why](#structures-by-value)) |
 | Bit-fields, `T data[]`, `T data[0]`, and fields whose type is an empty structure | `omitted` |
 | Fields that are larger than 128 MiB or end after the first 128 MiB of a structure | `omitted`: the runtime loads no such type |
 | Macros with parameters, and those whose value is not an integer, a string literal, or a floating-point literal | Nothing. `-v` says how many of the macros that were asked for are constants |
@@ -239,8 +240,8 @@ the guide does not give:
 A described export has only the typed method. With an additional untyped overload, C# would reject calls such as
 `compress2(to, &length, from, 3, 5)` as ambiguous: the pointers fit the typed method better, and the constant `3` fits
 `long` better than `ulong`. Exports that the description does not contain, or that `CompilerOptions.Untyped` names,
-keep the types of the IR, and so do functions that take or return a structure by value. Functions that are described
-but not exported are ignored.
+or that take or return [a structure in another form](#structures-by-value), keep the types of the IR. Functions that
+are described but not exported are ignored.
 
 - **Parameters have the names of the header.** The area of variable arguments is the last parameter,
   `void* arguments`.
@@ -248,6 +249,42 @@ but not exported are ignored.
 - **Results are converted to their size.** The IR leaves the upper bits of a `char` or `short` result undefined.
 - **An exported variable** is a method that returns a pointer to its type: `int* verbose()`. For an array, it points
   to the first element, as the name of the array does in C: `byte** names()` for `const char *names[10]`.
+
+### Structures by value
+
+The IR contains no structure where C passes one by value. clang has already replaced it by what the calling convention
+of AArch64 uses ([Aggregates, and the calling convention of
+AArch64](compiler-memory-and-calls.md#aggregates-and-the-calling-convention-of-aarch64)), and the exported method
+converts between the two. The first row that applies gives the form:
+
+| Structure | Parameter in the IR | Result in the IR |
+|---|---|---|
+| One to four `float` or `double` of the same type, also above 16 bytes | `[N x float]`, `[N x double]` | A structure of its members |
+| Only pointers, up to 16 bytes | `ptr`, `[2 x ptr]` from clang 21 on, before that as below | As below |
+| Up to 8 bytes | `i64` | An integer of its size (`i24` for 3 bytes) |
+| 9 to 16 bytes | `[2 x i64]` | `[2 x i64]` |
+| Larger | `ptr`, the address of a copy | `void`, and an additional first parameter with the attribute `sret` |
+
+- **The IR and the size decide** (`FormOfArgument`, `FormOfResult`), not the members. The compiler therefore does not
+  repeat clang's classification, whose rules for unions, arrays, and `packed` are extensive. A form that belongs to
+  another size is a [difference from the program](#the-comparison-with-the-program). There is one exception: `ptr` for
+  a structure of up to 16 bytes is also a difference if one of its fields is not a pointer. It is then the address of a
+  copy, because the program's structure is larger.
+- **A form that is not in the table leaves the function untyped,** and `-v` says why:
+  - `i128`: a structure of 16 bytes that is aligned to 16 bytes, for example because of an `__int128`.
+  - Arrays of other types: a structure of only one to four `long double`, `_Float16`, or vectors of the same type. If it
+    has more of them or other members too, it is passed as in the table, and only the field is missing.
+- **Two kinds are not in the description at all,** because the IR does not show what they are: a function that takes a
+  transparent union, which is passed like its first member, and one that takes or returns a structure without members,
+  for which the IR has nothing. A structure that contains only bit-fields without a name counts as one without members.
+- **An argument is read in parts of 8, 4, 2, and 1 bytes**, because reading 16 bytes of a structure of 12 bytes would
+  read past its end.
+- **A large argument is not copied again:** the parameter of the exported method already is the copy that C requires.
+  The exceptions are structures that C aligns to more than 8 bytes. The compiled code can use instructions that require
+  this alignment, but the JIT aligns parameters and locals only to 8 bytes. Such arguments and results are therefore in
+  a larger local, at the first address in it with this alignment.
+- **Bit-fields are preserved** when C# passes on a structure that it received, although it cannot name them: the .NET
+  type has the size of C, and its whole content is copied.
 
 ## The comparison with the program
 
@@ -265,6 +302,7 @@ the header and the compiled code disagree about 'compress2':
 | Number of parameters, and whether there are variable arguments | What a pointer points to |
 | Width of integers and floating-point numbers | Sign of integers |
 | Pointer, integer, or floating point | Values of enumerators and constants |
+| Structures by value: whether one of this size has [this form](#structures-by-value), and the exact size of results above 16 bytes | Their fields, and the exact size of others |
 | Size of variables | Everything else about variables |
 | With `-g`: size of structures and unions, offsets and sizes of their fields | Types of fields |
 

@@ -30,6 +30,10 @@ int named_like_another(int, int arg1);
 /* The keywords of C# */
 void keywords(int in, int out, void *object, const char *string);
 
+/* Whether a pointer can be null is no part of a type. Of a function that clang knows, version 22 says it itself */
+void never_null(const char *_Nonnull text, char *_Nullable *_Nonnull texts, Text _Nonnull const constant);
+int snprintf(char *restrict text, size_t size, const char *restrict format, ...);
+
 int with_more(const char *format, ...);
 int with_list(const char *format, va_list list);
 int with_pointer_to_list(va_list *list);

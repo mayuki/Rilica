@@ -392,8 +392,8 @@ compile.SetAction(result =>
     {
         if (result.GetValue(types) is { } typesPath)
         {
-            request.Types = new LibraryTypes { File = typesPath, Directory = Directory.GetCurrentDirectory(), Ways = new("", "--untyped NAME", "--namespace NAME") };
-            options.Types = TypeDescription.Read(File.ReadAllBytes(typesPath), Path.GetFileName(typesPath));
+            request.Types = new LibraryTypes { File = typesPath, Directory = Directory.GetCurrentDirectory(), Ways = new("", "--untyped NAME", "--namespace NAME", "--types") };
+            options.Types = request.Types.ReadFile();
         }
 
         string[] referencePaths = result.GetValue(references) ?? [];
@@ -415,7 +415,7 @@ compile.SetAction(result =>
             options.References.Add(ReferenceAssembly.Read(File.ReadAllBytes(path), path));
         }
     }
-    catch (Exception e) when (e is IOException or UnauthorizedAccessException or CompileException)
+    catch (Exception e) when (e is IOException or UnauthorizedAccessException or CompileException or ToolchainException)
     {
         Console.Error.WriteLine($"rilica: error: {e.Message}");
         return 1;

@@ -233,7 +233,7 @@ internal static class LibraryCommand
         HeaderFlags = arguments.HeaderFlags,
         File = arguments.Types,
         Directory = Directory.GetCurrentDirectory(),
-        Ways = new("--header-flag=-DNAME", "--untyped NAME", "--namespace NAME"),
+        Ways = new("--header-flag=-DNAME", "--untyped NAME", "--namespace NAME", "--types"),
     };
 
     /// <summary>The functions that the command line names or has a pattern for, each once, or else those that the headers declare.</summary>
