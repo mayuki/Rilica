@@ -199,7 +199,9 @@ public sealed class MountTests(MountTests.PlacesProgram places) : IClassFixture<
                 FAILS(chdir("/usr"), ENOENT);
                 int n = open("/dev/null", O_RDWR);
                 CHECK(n >= 0 && write(n, "x", 1) == 1 && read(n, text, 1) == 0 && !close(n) && !stat("/dev/null", &s) && S_ISCHR(s.st_mode));
-                CHECK(lists("/dev", "null") == 1 && lists("/dev", "stdout") == 1);
+                n = open("/dev/urandom", O_RDONLY);
+                CHECK(n >= 0 && read(n, text, 100) == 100 && !close(n) && !stat("/dev/urandom", &s) && S_ISCHR(s.st_mode) && !access("/dev/urandom", R_OK));
+                CHECK(lists("/dev", "null") == 1 && lists("/dev", "stdout") == 1 && lists("/dev", "urandom") == 1);
                 CHECK(!put("/dev/stdout", "out\n"));
                 int m = shm_open("/shared", O_CREAT | O_RDWR, 0600);
                 CHECK(m >= 0 && !ftruncate(m, 4096) && lists("/dev/shm", "shared"));

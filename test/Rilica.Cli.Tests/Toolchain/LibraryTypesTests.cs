@@ -304,7 +304,8 @@ public sealed class LibraryTypesTests : IDisposable
               the program has it in ./wide.h:1
               note: 
             """.ReplaceLineEndings("\n"),
-            ErrorOf(Link(line)));
+            // (clang has the path as the system writes it)
+            ErrorOf(Link(line)).Replace(@".\wide.h", "./wide.h"));
         Assert.Equal((0, "", ""), Link(["--rilica-header-flag=-DWIDE", .. line]));
         Assert.Equal((0, "", ""), Link(["--rilica-untyped=wide", .. line]));
     }

@@ -281,7 +281,10 @@ public sealed partial class LinuxSyscallHost : IDisposable
         }
     }
 
-    /// <summary>Where the program's random bytes come from: the system's generator, until it is set.</summary>
+    /// <summary>
+    /// Where the program's random bytes come from: the system's generator, until it is set. This is what <c>getrandom</c> gives, and on
+    /// Windows also <c>/dev/random</c> and <c>/dev/urandom</c>. Elsewhere these are the system's own devices.
+    /// </summary>
     public LinuxRandomSource Random { get; set; } = RandomNumberGenerator.Fill;
 
     /// <summary>
