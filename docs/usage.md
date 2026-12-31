@@ -1197,7 +1197,9 @@ before the first call:
 - **CRC-32:** pass `-march=armv8-a+crc` to clang. Libraries such as zlib then use the CPU's CRC instructions on Arm64
   and an equivalent method on x64.
 - **Whole-program optimization:** `--lto` optimizes all bitcode inputs together before compiling them to CIL.
-- **Assemblies built only for Native AOT:** pass `--whole-functions --widest-vector 128` to `rilica compile`.
+- **Assemblies built only for Native AOT:** pass `--whole-functions --widest-vector 128` to `rilica compile`. Leave out
+  `--whole-functions` for cryptography such as libsodium, whose long products
+  [run faster in several methods](design/compiler-codegen.md#a-function-as-several-methods).
 - **Native AOT on x64:** publish with `-p:IlcInstructionSet=x86-64-v3` (or `x86-64-v3%2caes` for AES-heavy code), which
   improves floating-point and cipher throughput.
 - **Apple Silicon:** publish with `-p:IlcInstructionSet=apple-m1%2caes` for AES-heavy code, and pass `-mtune=apple-m1`
