@@ -201,7 +201,7 @@ internal static unsafe partial class HostKernel
             if (s_isWindows || signal == SignalSet.Continue)
             {
                 // Windows does nothing about its events that is not said when they come. And .NET has its handler for SIGCONT from
-                // the start, by which it finds the terminal as it left it: that one stays
+                // the start: that one stays
                 if (use != SignalUse.AsBefore && canTell)
                 {
                     Register(signal, tell);
@@ -242,6 +242,11 @@ internal static unsafe partial class HostKernel
                 // another one TakesTheSignalsThatItWasStartedToLeave fails)
                 byte[] handler = GetAction(number);
                 used.Handler = IsHandler(handler) ? handler : GetAction(SystemNumberOf(SignalSet.Continue));
+                if (signal is SignalSet.ReadsInBackground or SignalSet.WritesInBackground)
+                {
+                    // The system would make the call again at once that gave the signal, and give it again: the program is told first
+                    EndCalls(used.Handler);
+                }
             }
 
             SetAction(number, use switch
@@ -258,6 +263,13 @@ internal static unsafe partial class HostKernel
     {
         if (!s_registrations.ContainsKey(signal))
         {
+            // With the first of these .NET notes the settings of the terminal, and gives it the same ones again whenever the process goes
+            // on after a stop, when the program may have set others since. It does not where somebody else sees to SIGCONT
+            if (!s_isWindows && signal != SignalSet.Continue)
+            {
+                Register(SignalSet.Continue, tell);
+            }
+
             // (a number that is above 0 is the system's own)
             var number = s_isWindows ? RegisteredOnWindows(signal)!.Value : (PosixSignal)SystemNumberOf(signal);
             s_registrations.Add(signal, PosixSignalRegistration.Create(number, context => context.Cancel = tell(signal)));
@@ -349,6 +361,14 @@ internal static unsafe partial class HostKernel
         {
             _ = sigaction(number, set, null);
         }
+    }
+
+    /// <summary>Has a signal end the call that it interrupts (without <c>SA_RESTART</c>).</summary>
+    private static void EndCalls(byte[] action)
+    {
+        // (sa_flags, behind sa_mask)
+        var (at, restarts) = s_isMacOS ? (12, 2) : (136, 0x10000000);
+        MemoryMarshal.Write(action.AsSpan(at), MemoryMarshal.Read<int>(action.AsSpan(at)) & ~restarts);
     }
 
     private static bool IsIgnored(byte[] action) => MemoryMarshal.Read<nint>(action) == Ignores;

@@ -98,6 +98,29 @@ public class InterpreterRegisterTests
                 "join#", "%x#", "%y#", static (x, y, o, k, w) => (x + w.Work(o), (x & 1) != 0 && (y & 3) == 0 ? y + 9 : y)),
             ("%n# = load i64, ptr @length\n%s# = add i64 %x, %y\n%w# = call i64 @work(i64 %s#)\n%p# = and i64 %y, 3\n%q# = getelementptr i8, ptr @names, i64 %p#\n%m# = call i32 @rilica.memory.compare(ptr @names, ptr %q#, i64 %n#)\n%g# = and i64 %x, 3\n%h# = getelementptr i8, ptr @names, i64 %g#\n%l# = call i32 @rilica.memory.compare(ptr %h#, ptr @names, i64 %n#)\n%e# = icmp slt i32 %m#, 0\n%f# = icmp sgt i32 %l#, 0\n%a# = zext i1 %e# to i64\n%b# = zext i1 %f# to i64\n%c# = shl i64 %a#, 1\n%d# = sub i64 %b#, %c#\n%x# = add i64 %x, %d#\n%y# = xor i64 %y, %w#",
                 "op#", "%x#", "%y#", static (x, y, o, k, w) => (x + ((x & 3) != 0 ? 1 : 0) - ((y & 3) != 0 ? 2 : 0), y ^ w.Work(x + y))),
+            // Constants that are read several times: before a call and after it, on ways that meet again, one of which calls something, and in a loop
+            ("%a# = xor i64 %x, %k2\n%b# = mul i64 %a#, %k2\n%w# = call i64 @work(i64 %b#)\n%c# = add i64 %w#, %k2\n%x# = xor i64 %c#, %k2\n%y# = add i64 %y, %k2", "op#", "%x#", "%y#",
+                static (x, y, o, k, w) => ((w.Work((x ^ k[2]) * k[2]) + k[2]) ^ k[2], y + k[2])),
+            ("%d# = trunc i64 %x to i1\n%a# = add i64 %y, %k3\nbr i1 %d#, label %odd#, label %even#\nodd#:\n%w# = call i64 @work(i64 %k3)\nbr label %join#\neven#:\n%v# = mul i64 %a#, %k3\nbr label %join#\njoin#:\n%m# = phi i64 [ %w#, %odd# ], [ %v#, %even# ]\n%n# = xor i64 %m#, %k3\n%y# = add i64 %n#, %a#",
+                "join#", "%k3", "%y#", static (x, y, o, k, w) => (k[3], (((x & 1) != 0 ? w.Work(k[3]) : (y + k[3]) * k[3]) ^ k[3]) + y + k[3])),
+            ("%n# = and i64 %o#, 7\nbr label %loop#\nloop#:\n%i# = phi i64 [ 0, %op# ], [ %j#, %next.# ]\n%s# = phi i64 [ %k1, %op# ], [ %u#, %next.# ]\n%a# = mul i64 %s#, %k1\n%b# = xor i64 %a#, %k0\n%l# = and i64 %b#, 3\n%e# = icmp eq i64 %l#, 0\nbr i1 %e#, label %maybe#, label %next.#\nmaybe#:\n%g# = and i64 %b#, 4\n%h# = icmp eq i64 %g#, 0\nbr i1 %h#, label %perhaps#, label %next.#\nperhaps#:\n%q# = and i64 %b#, 8\n%r# = icmp eq i64 %q#, 0\nbr i1 %r#, label %call#, label %next.#\ncall#:\n%w# = call i64 @work(i64 %k0)\nbr label %next.#\nnext.#:\n%t# = phi i64 [ %b#, %loop# ], [ %b#, %maybe# ], [ %b#, %perhaps# ], [ %w#, %call# ]\n%u# = add i64 %t#, %k1\n%j# = add i64 %i#, 1\n%f# = icmp ugt i64 %j#, %n#\nbr i1 %f#, label %done#, label %loop#\ndone#:\n%x# = add i64 %x, %u#",
+                "done#", "%x#", "%y", static (x, y, o, k, w) =>
+                {
+                    long sum = k[1];
+                    for (long i = 0; i <= (o & 7); i++)
+                    {
+                        sum = (sum * k[1]) ^ k[0];
+                        sum = ((sum & 15) == 0 ? w.Work(k[0]) : sum) + k[1];
+                    }
+
+                    return (x + sum, y);
+                }),
+            // The function's own frame, before calls and after them, and one behind another
+            ("%c# = getelementptr i64, ptr %cells, i64 1\nstore i64 %x, ptr %cells\nstore i64 %y, ptr %c#\n%w# = call i64 @work(i64 %o#)\n%x# = load i64, ptr %c#\n%y# = load i64, ptr %cells", "op#", "%x#", "%y#", static (x, y, o, k, w) =>
+            {
+                w.Work(o);
+                return (y, x);
+            }),
             // The interpreter itself, for a program that ends at once (the locals of a function that calls itself are shared)
             (callsItself ? "%w# = call i64 @run(ptr @nothing, i64 %o#, ptr %constants)\n%x# = add i64 %x, %w#" : "%x# = add i64 %o#, %x", "op#", "%x#", "%y", static (x, y, o, k, w) => (x + o, y)),
         ];
@@ -157,6 +180,7 @@ public class InterpreterRegisterTests
             }
             define i64 @run(ptr %code, i64 %seed, ptr %constants) {
             entry:
+              %cells = alloca [2 x i64]
 
             """);
         for (int i = 0; i < constants; i++)
@@ -217,6 +241,13 @@ public class InterpreterRegisterTests
 
     private static MethodInfo[] PartsOf(CompiledProgram program) =>
         [.. program.Type("Module").GetMethods(BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic).Where(static method => method.Name.StartsWith("run$", StringComparison.Ordinal))];
+
+    /// <summary>The locals that are places in memory for the JIT, with the function's frame apart, whose address the code needs.</summary>
+    private static int[] PlacesOf(CompiledProgram program)
+    {
+        var locals = program.Type("F0").GetMethod("run")!.GetMethodBody()!.LocalVariables;
+        return [.. MethodCode.LocalsOf(program, "run").Addressed.Distinct().Where(local => locals[local].LocalType is { IsPrimitive: true } or { IsPointer: true })];
+    }
 
     [Theory]
     [InlineData(AddressModel.Host, false, 20_000)]
@@ -298,19 +329,131 @@ public class InterpreterRegisterTests
         }
     }
 
+    /// <summary>At <c>-O0</c> each variable is in memory, and nothing is set aside or at rest.</summary>
+    [Fact]
+    public void RandomInterpretersRunTheSameAsWithoutIt()
+    {
+        int atRest = 0, parted = 0;
+        for (int seed = 0; seed < 40; seed++)
+        {
+            string source = new RandomInterpreter(seed).Source(), triple = seed % 3 == 0 ? Clang.Triple : Clang.TripleAArch64;
+            using var plain = Build("-O0", limit: 100_000);
+            using var program = Build(seed % 4 == 0 ? "-O2" : "-O1", limit: seed % 5 < 2 ? 1500 : 100_000);
+            atRest += MethodCode.LocalsOf(program, "f").Addressed.Distinct().Count() >= Constants ? 1 : 0;
+            parted += program.Type("Module").GetMethods(BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic).Any(static method => method.Name.StartsWith("f$", StringComparison.Ordinal)) ? 1 : 0;
+            Assert.Equal((seed, string.Join(' ', Enumerable.Range(0, 20).Select(round => plain.Call("run", round)))), (seed, string.Join(' ', Enumerable.Range(0, 20).Select(round => program.Call("run", round)))));
+
+            CompiledProgram Build(string level, int limit) => CompiledProgram.Build(source, new CompiledProgram.Options
+            {
+                ClangOptions = [level, "-fwrapv"],
+                Triple = triple,
+                Link = options => options.AddressModel = seed % 2 == 0 ? AddressModel.Host : AddressModel.Isolated,
+                Compile = options => LimitMethods(options, limit),
+            });
+        }
+
+        Assert.True(atRest >= 20 && parted >= 10, $"{atRest} have something at rest, {parted} have parts");
+    }
+
+    /// <summary>
+    /// The same where calls throw what an instruction catches: what is read after such a call is not in a register where the exception came out of it.
+    /// </summary>
+    [Fact]
+    public void RandomInterpretersThatCatchRunTheSameAsWithoutIt()
+    {
+        int atRest = 0;
+        for (int seed = 0; seed < 30; seed++)
+        {
+            string source = new RandomInterpreter(seed, throws: true).Source();
+            using var plain = Build("-O0", limit: 100_000);
+            using var program = Build(seed % 4 == 0 ? "-O2" : "-O1", limit: seed % 5 < 2 ? 1500 : 100_000);
+            atRest += MethodCode.LocalsOf(program, "f").Addressed.Distinct().Count() >= Constants ? 1 : 0;
+            Assert.Equal((seed, string.Join(' ', Enumerable.Range(0, 20).Select(round => plain.Call("run", round)))), (seed, string.Join(' ', Enumerable.Range(0, 20).Select(round => program.Call("run", round)))));
+            Assert.Equal(0, program.Call<int>("exceptions_alive"));
+
+            CompiledProgram Build(string level, int limit) => CompiledProgram.Build(ExceptionRuntime.Modules(source, level, options: "-fwrapv"), new CompiledProgram.Options
+            {
+                Link = options => options.AddressModel = seed % 2 == 0 ? AddressModel.Host : AddressModel.Isolated,
+                Compile = options => LimitMethods(options, limit),
+            });
+        }
+
+        Assert.True(atRest >= 25, $"{atRest} have something at rest");
+    }
+
+    private static void LimitMethods(CompilerOptions options, int limit)
+    {
+        options.MethodLimits.Instructions = limit;
+        options.MethodLimits.LocalReferences = limit;
+        options.MethodLimits.Blocks = limit / 5;
+        options.MethodLimits.CodeSize = limit * 4;
+        options.MethodLimits.SmallestPart = 40;
+    }
+
     /// <summary>
     /// The JIT is told that a local is a place in memory by its address. Those are the constants, and one more for each value that
     /// changes, with the instruction itself. Where all have registers, and where so many change that setting them aside is more than it saves, there are none.
+    /// Two more are of the loop within an instruction that seldom calls something (<c>FunctionCompiler.SeldomCalls.cs</c>).
     /// </summary>
     [Theory]
-    [InlineData(Constants, 0, Constants + 4)]
-    [InlineData(Constants, 1, Constants + 5)]
-    [InlineData(Constants, 2, 0)]
+    [InlineData(Constants, 0, Constants + 4 + 2)]
+    [InlineData(Constants, 1, Constants + 5 + 2)]
+    [InlineData(Constants, 2, 2)]
     [InlineData(4, 0, 0)]
     public void ValuesAreInMemoryOnlyWhereRegistersAreShort(int constants, int more, int places)
     {
         using var program = Build(Interpreter(constants, more), AddressModel.Host, instructions: 20_000);
-        Assert.Equal(places, MethodCode.Of(program, "run").Count(static code => code == OpCodes.Ldloca_S || code == OpCodes.Ldloca));
+        Assert.Equal(places, PlacesOf(program).Length);
+    }
+
+    /// <summary>
+    /// What is at rest is loaded once for several reads, and again after a call: a constant (the first instruction is another one here), and
+    /// the frame's address, which only a function with parts has there.
+    /// </summary>
+    [Theory]
+    [InlineData("%x0 = add i64 %x, %k2", 1)]
+    [InlineData("%a0 = xor i64 %x, %k2\n%b0 = mul i64 %a0, %k2\n%x0 = add i64 %b0, %k2", 1)]
+    [InlineData("%a0 = xor i64 %x, %k2\n%b0 = mul i64 %a0, %k3\n%c0 = xor i64 %b0, %k2\n%x0 = add i64 %c0, %k3", 2)]
+    [InlineData("%w0 = call i64 @work(i64 %k2)\n%x0 = xor i64 %w0, %k2", 2)]
+    [InlineData("%a0 = xor i64 %x, %k2\n%b0 = mul i64 %a0, %k2\n%w0 = call i64 @work(i64 %b0)\n%c0 = xor i64 %w0, %b0\n%d0 = sub i64 %w0, %k2\n%e0 = mul i64 %d0, %k2\n%x0 = add i64 %c0, %e0", 2)]
+    [InlineData("%a0 = xor i64 %x, %k2\n%d0 = trunc i64 %y to i1\nbr i1 %d0, label %odd0, label %join0\nodd0:\n%b0 = mul i64 %a0, %k2\nbr label %join0\njoin0:\n%c0 = phi i64 [ %a0, %op0 ], [ %b0, %odd0 ]\n%x0 = add i64 %c0, %k2", 1)]
+    [InlineData("%a0 = xor i64 %x, %k2\n%d0 = trunc i64 %y to i1\nbr i1 %d0, label %odd0, label %join0\nodd0:\n%b0 = call i64 @work(i64 %a0)\nbr label %join0\njoin0:\n%c0 = phi i64 [ %a0, %op0 ], [ %b0, %odd0 ]\n%x0 = add i64 %c0, %k2", 2)]
+    [InlineData("store i64 %x, ptr %cells\n%c0 = getelementptr i64, ptr %cells, i64 1\nstore i64 %y, ptr %c0\n%x0 = load i64, ptr %cells", 1, 1400)]
+    [InlineData("store i64 %x, ptr %cells\n%w0 = call i64 @work(i64 %y)\n%c0 = load i64, ptr %cells\n%x0 = add i64 %c0, %w0", 2, 1400)]
+    public void WhatIsAtRestIsLoadedOnceUpToTheNextCall(string blocks, int loads, int limit = 20_000)
+    {
+        string source = Interpreter(Constants, more: 0);
+        using var without = Build(source, AddressModel.Host, limit);
+        using var program = Build(source.Replace("%op0 ]", blocks.Contains("join0:") ? "%join0 ]" : "%op0 ]").Replace("%x0 = add i64 %x, %o0", blocks), AddressModel.Host, limit);
+        Assert.Equal(limit < 20_000, PartsOf(program).Length > 0);
+        Assert.Equal(loads, LoadsOfRests(program) - LoadsOfRests(without));
+    }
+
+    /// <summary>What is computed for the loop before it, and read there as well, is loaded only after a call.</summary>
+    [Theory]
+    [InlineData("%first = xor i64 %k0, %k1\n%second = mul i64 %first, %k0", 0)]
+    [InlineData("%first = call i64 @work(i64 %k0)\n%second = mul i64 %first, %k0", 1)]
+    public unsafe void WhatIsBeforeTheLoopReadsWhatItHasComputed(string before, int loads)
+    {
+        string source = Interpreter(Constants, more: 0);
+        using var without = Build(source, AddressModel.Host, instructions: 20_000);
+        using var program = Build(source.Replace("  br label %start\nstart:", $"{before}\n  br label %start\nstart:").Replace("%y = phi i64 [ 0, %entry ]", "%y = phi i64 [ %second, %entry ]"), AddressModel.Host, instructions: 20_000);
+        Assert.Equal(loads, LoadsOfRests(program) - LoadsOfRests(without));
+
+        int end = 255;
+        long* constants = stackalloc long[Constants];
+        (constants[0], constants[1]) = (100, 141);
+        program.Call("begin");
+        long first = loads == 0 ? 100 ^ 141 : new Worker().Work(100);
+        Assert.Equal((first * 100 * 31) + 5, program.Call<long>("run", (nint)(&end), 5L, (nint)constants));
+    }
+
+    /// <summary>How many instructions load what is at rest. (Its place is written once; those of what is set aside are at each call that needs it.)</summary>
+    private static int LoadsOfRests(CompiledProgram program)
+    {
+        var (written, read, _) = MethodCode.LocalsOf(program, "run");
+        int[] rests = [.. PlacesOf(program).Where(place => written.Count(local => local == place) == 1)];
+        return read.Count(rests.Contains);
     }
 
     /// <summary>
@@ -356,7 +499,7 @@ public class InterpreterRegisterTests
 
         static int Once(CompiledProgram program)
         {
-            var (written, addressed) = MethodCode.LocalsOf(program, "run");
+            var (written, _, addressed) = MethodCode.LocalsOf(program, "run");
             return addressed.Count(place => written.Count(local => local == place) == 1);
         }
     }

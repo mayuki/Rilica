@@ -199,6 +199,7 @@ internal sealed partial class FunctionCompiler
             _il.MarkLabel(_labels[block.Index]);
             BeginKeptOffsets(block, isChecked: !failed);
             BeginThreadLocals(block);
+            BeginRests(block);
             bool atBlockStart = true;
             foreach (var instruction in block.Instructions)
             {
@@ -219,7 +220,9 @@ internal sealed partial class FunctionCompiler
                     }
 
                     _emitted = instruction;
+                    EmitFetchedRests(instruction);
                     EmitInstruction(instruction);
+                    EndRests(instruction);
                 }
                 catch (Exception e) when (e is CompileException or LinkException)
                 {
@@ -640,6 +643,13 @@ internal sealed partial class FunctionCompiler
 
         if (IsUsed(instruction))
         {
+            if (_restsKept.TryGetValue(instruction, out int local))
+            {
+                _il.Emit(ILOpCode.Dup);
+                _il.StoreLocal(local);
+                _lastRestKept = instruction;
+            }
+
             _il.StoreLocal(SlotsOf(instruction)[0]);
         }
         else
@@ -777,7 +787,7 @@ internal sealed partial class FunctionCompiler
                 break;
 
             case Instruction instruction:
-                _il.LoadLocal(SlotsOf(instruction)[0]);
+                _il.LoadLocal(LocalToRead(instruction));
                 break;
 
             case Constant constant:

@@ -22,6 +22,10 @@ namespace Rilica.Compiler;
 /// memory: each use loads it from there, and it takes no register from the short instructions.
 /// </para>
 /// <para>
+/// Where the code reads what is at rest several times before it calls something, the first time puts it into a common local
+/// (FunctionCompiler.Rests.cs).
+/// </para>
+/// <para>
 /// A place in memory is a local whose address the JIT takes for known elsewhere (<see cref="EmitPlacesInMemory"/>). It would see
 /// through a copy to a common local, and drop both the copy and the way back.
 /// </para>
@@ -59,6 +63,9 @@ internal sealed partial class FunctionCompiler
 
     /// <summary>The locals that are places in memory.</summary>
     private readonly List<int> _placesInMemory = [];
+
+    /// <summary>The blocks that an interpreter's loop is made of, and those that come after it: all that its switch leads to.</summary>
+    private readonly HashSet<int> _fromInterpreters = [];
 
     /// <summary>By the call: the locals that are set aside before it, and those that come back after it.</summary>
     private readonly Dictionary<CallInst, (int[] Before, int[] After)> _aroundCalls = [];
@@ -104,6 +111,7 @@ internal sealed partial class FunctionCompiler
             {
                 changing.UnionWith(own);
                 changing.UnionWith(made);
+                AddAllFrom(block);
                 atRest.UnionWith(carried.Except(made));
                 switches.Add(block.Index);
             }
@@ -157,6 +165,41 @@ internal sealed partial class FunctionCompiler
 
         atRest.Clear();
         atRest.UnionWith(stands.Where(static pair => pair.Key.Loop < 0).Select(static pair => pair.Value));
+    }
+
+    /// <summary>Adds a block and all that it leads to to what is of the interpreters.</summary>
+    private void AddAllFrom(BasicBlock block)
+    {
+        var ahead = new Stack<BasicBlock>([block]);
+        while (ahead.TryPop(out var next))
+        {
+            if (_fromInterpreters.Add(next.Index))
+            {
+                foreach (var successor in Successors(next.Terminator))
+                {
+                    ahead.Push(successor);
+                }
+            }
+        }
+    }
+
+    /// <summary>How often the code reads each value in the blocks of the interpreters, by what stands for it.</summary>
+    private int[] CountReads(int values, int[] number, int[] united)
+    {
+        var reads = new int[values];
+        foreach (var instruction in _function.Blocks.SelectMany(static block => block.Instructions))
+        {
+            for (int i = 0; i < instruction.Operands.Length; i++)
+            {
+                if (OperandOf(instruction, i) is Instruction source && number[source.Id] is >= 0 and var v &&
+                    _fromInterpreters.Contains(instruction is PhiInst phi ? phi.IncomingBlocks[i].Index : instruction.Parent.Index))
+                {
+                    reads[united[v]]++;
+                }
+            }
+        }
+
+        return reads;
     }
 
     private bool IsInLoop(BasicBlock block)
@@ -465,6 +508,11 @@ internal sealed partial class FunctionCompiler
     /// </summary>
     private void EmitPlacesInMemory(ILBuilder prologue)
     {
+        if (_isFrameAtRest)
+        {
+            _placesInMemory.Add(_frameAtRest);
+        }
+
         if (_placesInMemory.Count == 0)
         {
             return;

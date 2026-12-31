@@ -344,6 +344,16 @@ current thread, and `LinuxSyscallHost.Run` returning the exit code.
   unlinked temporary file, where seal operations fail with `EINVAL` (matching Linux on non-memory files, since nothing
   prevents external access). Newer flags such as `MFD_EXEC` are also rejected there, which programs handle for older
   kernels.
+- **Named memory (`shm_open`, `sem_open`).** musl implements both as files in `/dev/shm`. Windows and macOS have no such
+  directory, so under `FileSystemRoot` the host creates one in the temporary directory on first use: `rilica-shm` on
+  Windows, `rilica-shm-UID` on macOS (Arm64). A user's programs that have the same temporary directory share these
+  files. The files persist until they are unlinked, even across a reboot (Linux keeps them in memory), unless the system
+  cleans up the temporary directory (macOS may delete files that were not accessed for 3 days). On macOS, where users
+  may share `/tmp`, the directory is used only if it belongs to the user and nobody else has access; otherwise
+  `/dev/shm` does not exist. Programs unlink such files while they are mapped, as `sem_open` does with the temporary
+  name of every semaphore that it creates. This works on Windows because the host deletes files with POSIX semantics. On
+  Windows, the names follow [the rules for file names](#windows-paths-and-console): `/Two` and `/two` are the same, and
+  a name with `:` or `?` returns `EINVAL`.
 
 ### Files and paths
 
@@ -408,8 +418,9 @@ current thread, and `LinuxSyscallHost.Run` returning the exit code.
   offset on Linux, or `dup` on macOS; synthetic host descriptors always `dup`. Subpaths under a directory descriptor
   (`/proc/self/fd/5/name`) resolve through that directory's path, since another file—or that directory itself—may later
   occupy the number. `readlink` returns the open file's path as on Linux—including on macOS, which has no symlinks
-  there—and resolves `/dev/stdout` (which points to `/proc/self/fd/1` on Linux). Under a custom `RootDirectory`, only
-  what exists inside that directory is visible.
+  there—and resolves `/dev/stdout` (which points to `/proc/self/fd/1` on Linux). On macOS (Arm64), `/dev/shm` is the
+  host's own directory instead ([Memory](#memory)). Under a custom `RootDirectory`, only what exists inside that
+  directory is visible.
     - Symlinks to these paths (`FollowToDescriptor`) resolve to the program's descriptor on every symlink-following
       call: container images commonly symlink a server's `access.log` to `/dev/stdout`. Leaving resolution to the OS
       would hit the host process's descriptor, letting `truncate` corrupt a .NET file or JIT code memory. This adds one
@@ -504,13 +515,14 @@ current thread, and `LinuxSyscallHost.Run` returning the exit code.
   `/tmp` (expected by C libraries) maps to the temporary directory (`TMP`, snapshotted on first lookup), and `/dev`
   provides standard device entries; nothing else exists at `/` (`/etc/passwd` is not found). Case sensitivity follows
   the filesystem. None of these virtual paths exist under a custom `RootDirectory`.
-- **`/dev` on Windows** provides `null` (discarding writes) and `stdin`, `stdout`, and `stderr` (also as `fd/0`–`fd/2`).
-  Opening any of the three duplicates (`dup`) the existing descriptor, as on macOS: `access_log /dev/stdout` writes
-  after existing output, and open flags (`O_TRUNC`, `O_APPEND`, `O_NONBLOCK`) do not alter the existing descriptor.
-  (Linux opens the underlying file anew and overwrites from offset 0.) `stat` reports the same metadata as `fstat`, and
-  none of these entries can be created, renamed, or deleted. Other descriptors have no paths, since a descriptor may be
-  someone else's connection and must not be reachable by path. There is no `/dev/tty`, `/dev/urandom` (use `getrandom`),
-  or `/proc` (except `/proc/self/auxv`, see [Process information](#process-information)).
+- **`/dev` on Windows** provides `null` (discarding writes), `stdin`, `stdout`, and `stderr` (also as `fd/0`–`fd/2`),
+  and `shm` for named memory ([Memory](#memory)). Opening any of the three duplicates (`dup`) the existing descriptor,
+  as on macOS: `access_log /dev/stdout` writes after existing output, and open flags (`O_TRUNC`, `O_APPEND`,
+  `O_NONBLOCK`) do not alter the existing descriptor. (Linux opens the underlying file anew and overwrites from offset
+  0.) `stat` reports the same metadata as `fstat`, and none of these entries can be created, renamed, or deleted. Other
+  descriptors have no paths, since a descriptor may be someone else's connection and must not be reachable by path.
+  There is no `/dev/tty`, `/dev/urandom` (use `getrandom`), or `/proc` (except `/proc/self/auxv`, see
+  [Process information](#process-information)).
 - **Windows-style paths** (`C:\data`, `..\x`) come from users and library callers, but untrusted input can carry the
   same text (a server appending a request path after checking for `..`, or `tar` extracting archive names). To a Linux
   program, `C:` and `..\x` are ordinary names. Windows syntax is therefore parsed only when its origin is known;
@@ -618,15 +630,69 @@ current thread, and `LinuxSyscallHost.Run` returning the exit code.
   listings omit it. Underneath is an anonymous read-only file (`memfd_create` on Linux, or an immediately deleted
   temporary file elsewhere).
 - **Standard streams, clocks, random bytes, and sleep** default to the host process until overridden. A standard stream
-  appears as a terminal when the process's stream is a terminal (enabling line buffering in musl) and reports window
-  size (`TIOCGWINSZ`); no other terminal queries or settings are supported. Writing to a broken pipe returns `EPIPE`, or
-  terminates a program that [starts by itself](compiler-packaging.md#a-program-that-starts-by-itself). Standard input is
-  read directly as requested without .NET's `Console` buffering full lines and hiding unread bytes from `poll`.
-  `FIONREAD` on stdin returns `ENOTTY`. CPU time (`CLOCK_PROCESS_CPUTIME_ID` backing `clock`, thread CPU time,
+  appears as a terminal when the process's stream is a terminal (enabling line buffering in musl), and has that
+  [terminal's settings](#terminals). Writing to a broken pipe returns `EPIPE`, or terminates a program that [starts by
+  itself](compiler-packaging.md#a-program-that-starts-by-itself). Standard input is read directly as requested without
+  .NET's `Console` buffering full lines and hiding unread bytes from `poll`. `FIONREAD` on stdin returns `ENOTTY` unless
+  it is a terminal on Linux or Arm64 macOS. CPU time (`CLOCK_PROCESS_CPUTIME_ID` backing `clock`, thread CPU time,
   `getrusage`, `times`) and `getrusage` memory/resource stats report OS process totals, including .NET and other code in
   the process. Windows reports only peak memory and page faults (using process totals for threads too) and nothing for
   children. On macOS, all thread CPU time is reported as user time. When a `TimeProvider` is set, CPU time comes from it
   and the remaining metrics are 0 for deterministic runs.
+
+### Terminals
+
+Editors, pagers, and shells change their terminal settings (`termios`) to receive each key as it is pressed. On Linux and
+Arm64 macOS, the host passes these requests (`ioctl`) to the operating system (`LinuxSyscallHost.Terminals.cs`,
+`HostKernel.Terminals.cs`). On Linux, `less`, nano, vim, and busybox's `vi` show the same screens as their native builds,
+including after a resize and after Ctrl+Z and `fg`. On Windows and Intel macOS, a program can only tell whether a stream
+is a terminal and, on Windows, ask for the window size.
+
+- **Which descriptors are terminals.** The process's standard streams, `/dev/tty`, and any terminal opened by path. On
+  Linux programs can also create pseudo-terminals (`openpty`, `posix_openpt`). On macOS, `openpty`, `unlockpt`, and
+  `ptsname` fail (`ENOTTY`), because musl's versions rely on Linux's `/dev/pts`. Streams supplied by a caller
+  (`StandardInput`, etc.) are never terminals.
+- **Settings belong to the terminal, not to the program.** As in a native program, they stay as the program left them
+  when it ends, and other programs using the same terminal see them. The host restores nothing. For [hosted
+  programs](#a-program-inside-of-an-application) and libraries, the terminal belongs to the application. A hosted
+  program can always open it as `/dev/tty`; for a library, the caller's `RootDirectory` decides.
+- **.NET must not touch the terminal.** The host bypasses `Console`, which changes the settings itself when it is first
+  used for input. From the first `PosixSignalRegistration` on, .NET also restores the settings that it found at that
+  point whenever the process continues after Ctrl+Z. The program would lose its own settings, or find them changed a
+  moment after it set them. A standalone executable therefore registers for `SIGCONT` before any other signal and
+  cancels .NET's action. In a library or a hosted program this is the application's concern.
+- **Direct `read` and `write`.** On a terminal, `stdin`, `stdout`, and `stderr` are usually one open file. Programs rely
+  on this and read keys from `stdout` or `stderr` when `stdin` is a pipe (`cat file | less`), so any of the three can be
+  read and written. A write waits while output is paused (Ctrl+S).
+- **`O_NONBLOCK` on a standard stream** applies to the program only. The host does not set it on the stream itself,
+  because other processes share the open file. Instead, it opens the terminal a second time for the program's
+  nonblocking calls. If it cannot (another user owns the terminal), it checks for input before a read, and writes may
+  wait.
+- **Background programs.** The OS sends `SIGTTIN` or `SIGTTOU` to a program that reads from or changes a terminal while
+  another job is in the foreground, and sends it again each time the call is restarted. .NET reports signals only after
+  the interrupted call has returned, and reports more than one for a call if another thread of the process took the
+  first. The host therefore:
+  - if the program blocks or ignores the signal, blocks it natively for the duration of the call, so the call succeeds
+    (or a read fails with `EIO`), as on Linux;
+  - if the program has a handler, installs .NET's handler without `SA_RESTART` for these two signals. The interrupted
+    thread raises the signal in the program itself, and .NET's reports of it are dropped.
+
+  A program that does none of these is stopped by the OS, as on Linux. One difference remains: if it has a handler for
+  `SIGCONT` without `SA_RESTART`, an interrupted `tcsetattr` succeeds after `fg` instead of returning `EINTR`. The
+  handler runs slightly later, so the next `read` returns `EINTR`.
+- **Requests that affect the whole process** (`TIOCSCTTY`, `TIOCNOTTY`, and `TIOCSPGRP`, used by `tcsetpgrp`) work in
+  standalone executables. In other programs they return `EPERM`, because the terminal and its foreground job are the
+  application's. For the same reason, a terminal that such a program opens never becomes the controlling terminal of the
+  process (`O_NOCTTY`): closing it would end the application with `SIGHUP`.
+- **macOS differences.** `struct termios` has a different layout and different bit values, and speeds are plain numbers.
+  `MacOSTerminals.cs` translates in both directions; macOS-only settings keep their values. `poll` cannot watch
+  `/dev/tty` on macOS (it reports `POLLNVAL`), so the host reopens the terminal by its device path (such as
+  `/dev/ttys003`). If a standard stream is `/dev/tty`, or the terminal cannot be reopened, the host checks it every 10
+  ms instead. As in native macOS programs, `FIONREAD` reports typed bytes only once there are `VMIN` of them (Linux
+  counts them at once), and a nonblocking write to paused output succeeds and is shown later (`EAGAIN` on Linux).
+- **Not supported:** simulating typed input (`TIOCSTI`, which many Linux distributions disable), virtual console
+  requests (`TIOCLINUX`, `TIOCCONS`), the interface that preceded POSIX (`TCGETA`), and `TIOCGPTPEER`. `TCGETS2` for
+  arbitrary speeds works on Linux only. `forkpty` cannot work because it needs [`fork`](#other-programs).
 
 ### Threads
 
@@ -706,11 +772,12 @@ How the host supports musl's threads:
 
 - **Futexes** back musl's locks: `FUTEX_WAIT` returns when woken, on timeout, or immediately if the word differs from
   the expected value, without missing wakes between check and wait (`AtomicWaiters`, keyed by address and also used by
-  WebAssembly threads). `FUTEX_REQUEUE` (used by `pthread_cond_broadcast`) wakes threads instead so they recheck and
-  wait on the target address. In linear-memory programs, wakes affect no one, and an untimed wait throws an exception
-  rather than hanging forever. Rust's standard library locks wait via `FUTEX_WAIT_BITSET` with an absolute clock
-  deadline. The remaining duration is computed once at wait start, so wall-clock adjustments (`FUTEX_CLOCK_REALTIME`) do
-  not shift an in-progress wait as they would on Linux.
+  WebAssembly threads). A wake therefore does not reach a thread that waits on a second mapping of the same memory at
+  another address. `FUTEX_REQUEUE` (used by `pthread_cond_broadcast`) wakes threads instead so they recheck and wait on
+  the target address. In linear-memory programs, wakes affect no one, and an untimed wait throws an exception rather
+  than hanging forever. Rust's standard library locks wait via `FUTEX_WAIT_BITSET` with an absolute clock deadline. The
+  remaining duration is computed once at wait start, so wall-clock adjustments (`FUTEX_CLOCK_REALTIME`) do not shift an
+  in-progress wait as they would on Linux.
 - **Per-thread library storage (`RILICA_THREAD_AREA`)** uses native memory: 240 bytes, plus 1 KiB in libraries using
   `pthread_key_create`. Because .NET provides no thread-exit notification, a thread-static slot holds an object whose
   finalizer frees the memory once the thread exits and GC collects it; running 50,000 sequential threads keeps memory

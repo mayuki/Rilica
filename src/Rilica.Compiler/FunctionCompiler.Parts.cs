@@ -571,6 +571,7 @@ internal sealed partial class FunctionCompiler
         }
 
         EnterPart(0);
+        _restsHeld = 0;
         var end = _il.DefineLabel();
         bool returns = false;
         foreach (int number in InlineParts())
@@ -586,7 +587,14 @@ internal sealed partial class FunctionCompiler
 
             foreach (int local in taken[number])
             {
-                _il.LoadLocal(local);
+                if (local == _frameLocal)
+                {
+                    EmitFrameLocal();
+                }
+                else
+                {
+                    _il.LoadLocal(local);
+                }
             }
 
             _il.EmitToken(ILOpCode.Call, part.Method!.Token, arguments[number].Length + taken[number].Count, 1);

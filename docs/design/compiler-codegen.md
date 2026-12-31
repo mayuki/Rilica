@@ -347,7 +347,10 @@ settings request them.
   widths may differ. Vector `lrint` and `lround` (from clang-vectorized loops) become rounding followed by saturating
   conversion: out-of-range values clamp to the extreme integer and NaN produces 0, matching AArch64 (C leaves this
   unspecified). Three-way comparisons (`llvm.scmp`, `llvm.ucmp`, from `(a > b) - (a < b)`) lower to the difference of
-  two masks.
+  two masks. Vector `llvm.is.fpclass` (from loops with `__builtin_isnormal`) becomes integer comparisons on the
+  elements' bits. For each sign, every class (in this order: zero, subnormal, normal, infinite, signaling NaN, quiet
+  NaN) is one range, so adjacent requested classes need only one comparison. If the same classes are requested for both
+  signs, the sign bit is masked off first.
 - **Hardware-specialized runtime helpers** (`Ops.VectorElements.cs`) handle per-lane variable shifts, bit counts
   (`ctpop`, `ctlz`, `cttz`), `bitreverse`, and `round` (halfway away from zero). .NET has no `Vector128<T>` APIs for
   these, so element-generic helpers use AVX2, AVX-512, or Arm64 instructions where supported and whole-vector fallbacks
@@ -1044,8 +1047,20 @@ than 10 live integers and pointers:
 - **Loop-invariant values stay in memory:** each use loads them directly. Any later loop continuing from such a value
   after the interpreter finishes (`for (p = buffer; p < top; p++) release(p)`) gets its own local instead of spilling
   each iteration.
+- **Repeated reads load once up to the next call** (`FunctionCompiler.Rests.cs`): the first read of such a value also puts
+  it into an ordinary local, and so does the instruction that computes it before the loop. The local is never needed
+  after a call, so it occupies no callee-saved register and is never spilled. QuickJS sets up the frame of each call
+  before its loop, from values it has just computed. Keeping such a local alive across calls gave nothing: the JIT stores
+  it where it is computed.
+- **Spill slots lie near the end of the frame.** The JIT places locals in the order of their numbers, and on Arm64 a local
+  more than 256 bytes away takes two instructions (`mov x17, #-416; ldr x2, [x29, x17]`). Slots used around calls have the
+  lowest numbers, followed by loop-invariant values, ordered by how often the code reads them.
 
-Copying to an ordinary local does nothing because the JIT sees both are identical and eliminates the copy. Instead,
+QuickJS runs 0.952 to 0.995x as many instructions on Arm64 with the last two, and the code of `JS_CallInternal` shrinks
+from 42 KB to 34 KB.
+
+Copying to an ordinary local does nothing for a value needed after a call because the JIT sees both are identical and
+eliminates the copy. Instead,
 spill slots are locals whose addresses appear in a dead integer sum: the JIT treats them as address-taken, keeps them
 in memory, and drops the dead sum.
 
@@ -1066,7 +1081,8 @@ Because each call incurs a store and reload per value, a value is spilled only w
 most 0.3 of its loop reads and writes, and each call runs at most 0.3 times as often as any block containing a read or
 write. A 0.5 threshold fails: an unknown `if` defaults to 0.5, and if its call actually runs every iteration, the loop
 takes twice as long (x64, 12 values). Reads and writes in blocks visited by fewer than a quarter of loop iterations are
-excluded, as are interpreter loops (whose dynamic frequencies cannot be inferred from code). Values live across more
+excluded, as are interpreter loops (whose dynamic frequencies cannot be inferred from code; a loop inside one of the
+interpreter's instructions is treated like any other, such as the one in which QuickJS frees the arguments of a call). Values live across more
 than 32 calls in one loop are skipped, since individual estimates may hold while their sum fails. Functions where no
 call has more live values across it than callee-saved registers (10 on Arm64) are untouched.
 

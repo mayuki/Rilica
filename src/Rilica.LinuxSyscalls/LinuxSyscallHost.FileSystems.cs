@@ -53,7 +53,7 @@ public sealed partial class LinuxSyscallHost
                 return WriteFileSystem(buffer, HostKernel.FileSystemStatus.Empty(open switch
                 {
                     FileDescriptor => HostKernel.FileSystemStatus.Memory,
-                    StreamDescriptor { IsTerminal: true } => HostKernel.FileSystemStatus.Terminals,
+                    StreamDescriptor { IsTerminal: true } or SystemDescriptor { Kind: SystemKind.Terminal } => HostKernel.FileSystemStatus.Terminals,
                     StreamDescriptor or SystemDescriptor { Kind: SystemKind.Pipe } => Pipes,
                     SystemDescriptor { Kind: SystemKind.Socket } => HostKernel.FileSystemStatus.Sockets,
                     _ => HostKernel.FileSystemStatus.Anonymous,
