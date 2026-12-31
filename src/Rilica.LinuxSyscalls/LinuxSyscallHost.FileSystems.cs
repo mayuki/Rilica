@@ -222,7 +222,8 @@ public sealed partial class LinuxSyscallHost
             return Error(LinuxErrno.IsDirectory);
         }
 
-        if (source is not FileDescriptor { MayWait: false } read || target is not FileDescriptor { MayWait: false } written)
+        if (source is not FileDescriptor { MayWait: false } read || target is not FileDescriptor { MayWait: false } written
+            || source is DeviceFile || target is DeviceFile)
         {
             return Error(LinuxErrno.Invalid);
         }
