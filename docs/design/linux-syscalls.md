@@ -1262,7 +1262,8 @@ like `LinuxSyscallHost.Run` except as follows:
 
 - **Environment:** Inherits what a child process would—process files by their own paths, environment variables, current
   directory, and network—configurable via `ProgramOptions` (which can also attach
-  [an in-process network](#a-network-inside-of-an-application)). Environment variables and working directory remain
+  [an in-process network](#a-network-inside-of-an-application) and
+  [other file systems](#file-systems-that-an-application-provides)). Environment variables and working directory remain
   isolated to the run regardless of changes. Two differences from a child process: `stdin` defaults to empty unless
   provided (the console belongs to the application), and child spawning requires `StartsProcesses`.
 - **Dedicated thread:** Runs on its own thread with a 256 MiB stack (matching standalone executables, or 8 MiB if the OS
@@ -1405,6 +1406,67 @@ Differences from a standalone machine:
 
 A shared C socket test suite (`ProgramNetworkTests`) runs against both native Linux sockets and `ProgramNetwork` and
 verifies identical behavior.
+
+### File systems that an application provides
+
+`ProgramOptions.Mounts` maps paths of a hosted program to file systems. [File systems](../usage.md#file-systems-mounts)
+in the usage guide has the API and an example. There are two types, both derived from `ProgramFileSystem`:
+
+- **`DirectoryFileSystem`** is a directory of the OS at another path. The host replaces the start of the path and passes
+  the calls to the OS. Only links and `isReadOnly` are handled by the host (see below).
+- **`MemoryFileSystem`** keeps its files in .NET memory. The host implements all calls itself and follows Linux's
+  `tmpfs`.
+
+#### Paths
+
+- **Mount table.** `MountTable` finds the mount with the longest matching path. A program without mounts has no table,
+  and its paths take the same code as before.
+- **Links are followed in the program's paths.** Only the host knows the mounts, so with mounts it resolves each path
+  name by name (`Walk`) instead of leaving links to the OS. A link to `/etc/x` in a mounted directory leads to the
+  program's `/etc/x`, as on Linux. `..` after a link leads to the parent of the link's target, also as on Linux. Each
+  name costs one more call to the OS, about 0.3 µs on Linux: `stat` of a path with six names takes 2.9 µs in a mounted
+  directory, 2.0 µs in memory, and 1.1 µs without mounts. Mount paths are resolved in the same way once, at the start.
+- **Files that the OS does not have.** `HostPathOf` returns a path of the OS for most files. For a file in memory it
+  returns a path that cannot exist: below `/dev/null` (on Windows, below `\\?\`), with half of a surrogate pair as its
+  next name. `IsElsewhere` recognizes this path and finds the file system. A call that does not check for it fails with
+  "not found" and never reaches a wrong file.
+- **`/` as a mount.** The host adds the parts of `/dev` and `/proc` that a C library needs (`MountDevices`). An
+  application that mounts its own `/dev` or `/proc` gets only what it provides there, except that paths of the program's
+  descriptors (`/dev/fd/N`, `/proc/self/fd/N`) keep working.
+- **Links of descriptors.** `readlink` on `/proc/self/fd/N` returns the program's path. For a file in memory it is the
+  absolute path that the file had when it was opened, followed by ` (deleted)` if the path no longer leads to this file.
+  This is also the result after a `rename`, where Linux returns the new path.
+- **Between mounts,** also between two mounts of the same file system, `rename` and `link` fail with `EXDEV`. Renaming
+  or removing a mount point fails with `EBUSY`.
+- **Read-only directories.** The OS does not know that a mounted directory is read-only, so the host checks before each
+  change and returns `EROFS`. This check is not a security boundary: another process can replace a directory with a link
+  between the check and the call.
+
+#### Files in memory
+
+- **Contents** are arrays of 128 KiB, and only the first can be smaller. An array that was never written to is not
+  allocated. A file is limited to 4 TiB (`EFBIG`). Real `memfd` files were rejected: making, writing, and reopening one
+  takes 3.2 µs instead of 0.06 µs for 4 KiB, and Windows and macOS would need temporary files.
+- **Metadata** has modes, owners, link counts, and times, with `relatime` as the rule for access times. The host checks
+  permissions against the program's user. It does not check supplementary groups or the sticky bit. Set-user-ID and
+  set-group-ID bits have no effect, and a write does not clear them.
+- **Locks** (`fcntl`, `flock`) are kept per file (`FileLocks`) and work between all programs that use the file system.
+- **`mmap` with `MAP_PRIVATE`** copies the contents. Later writes to the file do not appear in the mapping; POSIX leaves
+  this open. `MADV_DONTNEED` on such a mapping fails with `EINVAL`, because the host cannot restore the file's content.
+- **`mmap` with `MAP_SHARED`** needs pages of the OS. The first such call moves the contents to an unnamed file of the
+  OS (`memfd` on Linux, a temporary file elsewhere). All later reads and writes use that file. On Windows, a mapped file
+  cannot be shortened (`EBUSY`).
+- **Child processes** receive an open file in memory as a descriptor of that same unnamed file. On macOS, all
+  descriptors of the file then share one offset.
+- **Watching (`inotify`)** is not available. `inotify_add_watch` returns `ENOSPC`, as when the user has no watches left,
+  because programs then check the files periodically instead.
+- **Not available:** named pipes, devices, and sockets. `mkfifo` and `bind` of a Unix socket fail with `EPERM`, as on
+  file systems without them. Child processes cannot find files in memory by a path or start in such a directory
+  (`ENOENT`).
+
+`MountedFileTests` runs a C program with about 400 file operations on a `MemoryFileSystem` and compares the results with
+those of the same program on Linux's `tmpfs`. `MountTests` covers mount points, links across mounts, and access from the
+application.
 
 ### Where the system is not Linux
 

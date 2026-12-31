@@ -313,6 +313,12 @@ internal static partial class HostKernel
     /// <summary>From where a range is meant (<c>l_whence</c>), but for the start of the file.</summary>
     private const short AtPlace = 1, AtEnd = 2;
 
+    /// <param name="here">The place that the open file has.</param>
+    /// <param name="length">How long the file is.</param>
+    /// <inheritdoc cref="RangeOf(in FileLock, long, out long, out long)"/>
+    public static long RangeOf(in FileLock asked, long here, long length, out long start, out long end) =>
+        RangeOf(in asked, asked.Whence switch { AtPlace => here, AtEnd => length, _ => 0 }, out start, out end);
+
     /// <summary>The range of a file that a program means by a lock: from a place on, without an end where it has no length, or before there.</summary>
     /// <param name="place">What the program means by <see cref="FileLock.Whence"/>.</param>
     /// <param name="end">What is behind the range, or the greatest number.</param>

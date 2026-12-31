@@ -233,6 +233,25 @@ internal static unsafe partial class HostKernel
         public static readonly string Directory = OperatingSystem.IsWindows() ? WindowsPaths.AsItIs(Path.GetTempPath()) : Path.GetTempPath();
     }
 
+    /// <summary>
+    /// Opens a file once more that the process has open, with a place of its own, for as much as is asked for: 0, or an error. Only
+    /// Linux does that for one without a name.
+    /// </summary>
+    public static long OpenAgain(SafeFileHandle file, FileAccess access, bool append, out SafeFileHandle another)
+    {
+        bool isHeld = false;
+        file.DangerousAddRef(ref isHeld);
+        try
+        {
+            return Open(
+                PathsOfDescriptors + file.DangerousGetHandle(), FileMode.Open, access, append, nonBlocking: false, followsLink: true, permissions: 0, out another);
+        }
+        finally
+        {
+            file.DangerousRelease();
+        }
+    }
+
     /// <summary>Opens a file that has no name, is gone when it is closed, and has some bytes in it, of which none was read.</summary>
     public static SafeFileHandle OpenNameless(ReadOnlySpan<byte> content)
     {
