@@ -347,9 +347,13 @@ public sealed partial class LinuxSyscallHost
             : Error(LinuxErrno.NoProcess);
 
     /// <summary>A signal with what the program says of it (<c>sigqueue</c>).</summary>
-    private long QueueSignal(long process, long signal, long information) => process != _processId
-        ? Error(LinuxErrno.NoProcess)
-        : Send(SignalInfo.Read((int)Math.Clamp(signal, -1, int.MaxValue), _memory.GetSpan(information, SignalInfo.Size)), null);
+    private long QueueSignal(long process, long signal, long information)
+    {
+        var sent = SignalInfo.Read((int)Math.Clamp(signal, -1, int.MaxValue), _memory.GetSpan(information, SignalInfo.Size));
+        return process == _processId ? Send(sent, null)
+            : process > 0 ? SendToFamily((int)process, in sent) ?? Error(LinuxErrno.NoProcess)
+            : Error(LinuxErrno.NoProcess);
+    }
 
     /// <summary>
     /// What a call answers that found the other end of a pipe or of a socket closed: the error, and there is a signal for
@@ -424,7 +428,7 @@ public sealed partial class LinuxSyscallHost
                     {
                         case SignalEffect.End:
                             EndProcessBy(pending.Find(next));
-                            throw new LinuxExitException(128 + next);
+                            throw new LinuxExitException(128 + next) { Signal = next };
                         case SignalEffect.Handler:
                             restarts = from is null ? endsWait && found.Restarts : restarts;
                             (from, number, maskBelow) = (pending, next, mask);

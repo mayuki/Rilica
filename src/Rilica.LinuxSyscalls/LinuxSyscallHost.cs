@@ -73,7 +73,7 @@ public sealed partial class LinuxSyscallHost : IDisposable
 
     private readonly ProgramMemory _memory;
     private readonly Lock _lock = new();
-    private readonly HashSet<long> _unknown = [];
+    private HashSet<long> _unknown = [];
     private TimeProvider _time = TimeProvider.System;
     private long _started;
 
@@ -110,7 +110,8 @@ public sealed partial class LinuxSyscallHost : IDisposable
     }
 
     /// <param name="readsProcessInput">Whether the program has the standard input of the process, which is opened for that.</param>
-    private LinuxSyscallHost(ProgramMemory memory, bool readsProcessInput = true)
+    /// <param name="hasProcessOutput">Whether it writes where the process does.</param>
+    private LinuxSyscallHost(ProgramMemory memory, bool readsProcessInput = true, bool hasProcessOutput = true)
     {
         _memory = memory;
         _threadsOfLibraries = new ThreadGroup(this);
@@ -118,6 +119,11 @@ public sealed partial class LinuxSyscallHost : IDisposable
         _signalsOfCallers = new ThreadLocal<ThreadSignals>(MakeSignalsOfCaller);
         _started = _time.GetTimestamp();
         _descriptors = [null, null, null];
+        if (!hasProcessOutput)
+        {
+            return;
+        }
+
         _descriptors[1] = OpenProcessFile(1) ?? ProcessOutput(1, !Console.IsOutputRedirected);
         _descriptors[2] = OpenProcessFile(2) ?? ProcessOutput(2, !Console.IsErrorRedirected);
         _descriptors[0] = readsProcessInput ? OpenProcessFile(0) : null;
@@ -187,7 +193,7 @@ public sealed partial class LinuxSyscallHost : IDisposable
     /// </summary>
     private SystemFile ProcessFile(SafeFileHandle file, Stream stream)
     {
-        var made = new SystemFile(this, file, HostKernel.GetAccess(file), hostPath: "", stream);
+        var made = new SystemFile(file, HostKernel.GetAccess(file), hostPath: "", stream);
         foreach (var open in _descriptors)
         {
             if (open is SystemFile other && (other.CanRead, other.CanWrite) == (made.CanRead, made.CanWrite) && HostKernel.AreOfOneOpenFile(other.Handle, file))
@@ -384,7 +390,7 @@ public sealed partial class LinuxSyscallHost : IDisposable
 
         try
         {
-            start(WriteInitialBlock(TakeUser()));
+            start(WriteInitialBlock(HasParent ? null : TakeUser()));
             first.Group.End(0);
         }
         catch (Exception exception) when (LeavesTogether(first, exception))
@@ -398,7 +404,7 @@ public sealed partial class LinuxSyscallHost : IDisposable
         }
         catch (LinuxExitException exit)
         {
-            first.Group.End(exit.ExitCode);
+            first.Group.End(exit.ExitCode, signal: exit.Signal);
         }
         finally
         {
@@ -506,15 +512,15 @@ public sealed partial class LinuxSyscallHost : IDisposable
         // (a thread of the program may be opening a file yet)
         lock (_lock)
         {
-            foreach (var descriptor in _descriptors.Where(static descriptor => descriptor is { StaysOpen: false }).Distinct())
+            // (the standard streams are the caller's to go on with, who is no program that has started this one)
+            foreach (var descriptor in _descriptors.Where(descriptor => descriptor is not null && (!descriptor.StaysOpen || HasParent)).Distinct())
             {
-                descriptor?.Dispose();
+                descriptor?.Leave(this);
             }
 
-            // (the standard streams are the caller's to go on with)
             for (int i = 0; i < _descriptors.Count; i++)
             {
-                _descriptors[i] = _descriptors[i] is { StaysOpen: true } standard ? standard : null;
+                _descriptors[i] = _descriptors[i] is { StaysOpen: true } standard && !HasParent ? standard : null;
             }
 
             if (IsHosted)
@@ -524,7 +530,10 @@ public sealed partial class LinuxSyscallHost : IDisposable
         }
 
         EndStreams(TimeSpan.Zero);
-        SystemDescriptors.Dispose();
+        if (!HasParent)
+        {
+            SystemDescriptors.Dispose();
+        }
 
         // (the memory is there for as long as a thread is that has not come to its end yet)
         EndUse();
@@ -574,8 +583,8 @@ public sealed partial class LinuxSyscallHost : IDisposable
         const long ThreadsEntry = 0x10000;
         const int RandomSize = 16;
 
-        byte[][] arguments = [.. (user?.TakeArguments(Arguments) ?? Arguments.AsEnumerable()).Select(HostProcess.BytesOf)];
-        byte[][] environment = [.. EnvironmentVariables.Select(v => Encoding.UTF8.GetBytes($"{v.Key}={user?.TakeVariable(v.Value) ?? v.Value}\0"))];
+        byte[][] arguments = _given?.Arguments ?? [.. (user?.TakeArguments(Arguments) ?? Arguments.AsEnumerable()).Select(HostProcess.BytesOf)];
+        byte[][] environment = _given?.Variables ?? [.. EnvironmentVariables.Select(v => Encoding.UTF8.GetBytes($"{v.Key}={user?.TakeVariable(v.Value) ?? v.Value}\0"))];
         (long Type, long Value)[] auxiliary =
         [
             (PageSizeEntry, PageSize), (UserEntry, _user.User), (EffectiveUserEntry, _user.EffectiveUser),

@@ -10,6 +10,7 @@ public enum LinuxErrno
     Interrupted = 4,
     IO = 5,
     NoDeviceOrAddress = 6,
+    NotExecutable = 8,
     BadDescriptor = 9,
     NoChild = 10,
     Again = 11,
@@ -25,6 +26,7 @@ public enum LinuxErrno
     Invalid = 22,
     TooManyOpenFiles = 24,
     NotTerminal = 25,
+    BusyProgram = 26,
     FileTooLarge = 27,
     NoSpace = 28,
     NotSeekable = 29,
@@ -78,6 +80,9 @@ public class LinuxExitException : Exception
 
     /// <summary>The low 8 bits of what <c>exit</c> was given, or 128 and the signal's number, as a shell tells it.</summary>
     public int ExitCode { get; }
+
+    /// <summary>The signal, or 0.</summary>
+    internal int Signal { get; init; }
 }
 
 /// <summary>

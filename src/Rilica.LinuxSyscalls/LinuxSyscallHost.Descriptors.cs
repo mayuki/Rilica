@@ -20,7 +20,9 @@ public sealed partial class LinuxSyscallHost
         get;
         set
         {
-            (value.StandardInput, value.Console) = (field.StandardInput, field.Console);
+            // (those of a program that has started this one have them already)
+            value.StandardInput ??= field.StandardInput;
+            value.Console ??= field.Console;
             field = value;
         }
     } = HostKernel.HasDescriptors ? new KernelDescriptors() : new EmulatedDescriptors(SystemSockets.OfThisSystem);

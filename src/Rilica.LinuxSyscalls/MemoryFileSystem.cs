@@ -40,6 +40,32 @@ public sealed partial class MemoryFileSystem : ProgramFileSystem
 
     internal override bool IsReadOnly => _isReadOnly;
 
+    /// <summary>
+    /// Makes a file that is a program, which other programs start by its path as they start any other (<c>posix_spawn</c>, <c>system</c>,
+    /// <c>popen</c>). It runs in the process of the application then, as the one does that has started it, with the same files, the
+    /// same network, and what that one gives it. The directories of the path are made where they are not there yet.
+    /// </summary>
+    /// <remarks>To read, it is a file without anything to run in it. It is taken away and given another name as any other, and cannot be written.</remarks>
+    /// <param name="path">Such as <c>/bin/ls</c>. A program may be put at several paths.</param>
+    /// <exception cref="IOException">There is something at the path.</exception>
+    public void AddProgram(string path, HostedProgram program)
+    {
+        ArgumentNullException.ThrowIfNull(program);
+        string[] names = NamesOfPath(path);
+        CreateDirectory(string.Join('/', names.SkipLast(1)));
+        names = names.Length == 0 ? names : Find(path, isThere: false);
+        lock (_lock)
+        {
+            var errno = FindDirectoryForNew(names, out var directory);
+            if (errno == LinuxErrno.None)
+            {
+                Add(directory, names[^1], new FileNode(++_lastNumber, ModeOfProgram, program));
+            }
+
+            Check(Answer(errno), path);
+        }
+    }
+
     // ---- What is in it ----
 
     private abstract class Node(long number, int permissions)
@@ -255,6 +281,14 @@ public sealed partial class MemoryFileSystem : ProgramFileSystem
         return 0;
     }
 
+    internal override HostedProgram? FindProgram(ReadOnlySpan<string> names)
+    {
+        lock (_lock)
+        {
+            return Find(names, out var node) == LinuxErrno.None ? (node as FileNode)?.Program : null;
+        }
+    }
+
     internal override long Open(ReadOnlySpan<string> names, FileMode mode, FileAccess access, int permissions, out OpenedFile? file)
     {
         file = null;
@@ -280,6 +314,7 @@ public sealed partial class MemoryFileSystem : ProgramFileSystem
                     : node is DirectoryNode ? LinuxErrno.IsDirectory
                     : node is LinkNode ? LinuxErrno.TooManyLinks
                     : _isReadOnly && access != FileAccess.Read ? LinuxErrno.ReadOnly
+                    : node is FileNode { Program: not null } && (access != FileAccess.Read || mode is FileMode.Create or FileMode.Truncate) ? LinuxErrno.BusyProgram
                     : LinuxErrno.None;
             }
 

@@ -98,7 +98,7 @@ public sealed partial class LinuxSyscallHost
     /// <param name="standard">What the host's caller has the file as, where it is a standard stream of the process's, or null.</param>
     /// <param name="staysAsItIs">Whether it is in a <see cref="DirectoryFileSystem"/> that can only be read, which the system does not know.</param>
     private sealed class SystemFile(
-        LinuxSyscallHost host, SafeFileHandle handle, FileAccess access, string hostPath, Stream? standard = null, bool staysAsItIs = false) : FileDescriptor(access)
+        SafeFileHandle handle, FileAccess access, string hostPath, Stream? standard = null, bool staysAsItIs = false) : FileDescriptor(access)
     {
         /// <summary>Whether the file is written behind its end, where the system does not know (<see cref="HostKernel.HasFileFlags"/>).</summary>
         private bool _appends;
@@ -214,11 +214,7 @@ public sealed partial class LinuxSyscallHost
 
         public override bool IsOfSameFile(FileDescriptor other) => other is SystemFile file && HostKernel.AreOfOneFile(Handle, file.Handle);
 
-        public override void Dispose()
-        {
-            EndLocks(staysOpen: false, host.LockingProgram);
-            Handle.Dispose();
-        }
+        public override void Dispose() => Handle.Dispose();
     }
 
     /// <summary>
@@ -370,16 +366,7 @@ public sealed partial class LinuxSyscallHost
 
         public override long LockWhole(int operation) => file.Locks.OfAll.AskWhole(operation, this);
 
-        public override void EndLocks(bool staysOpen, int program)
-        {
-            var (ofRanges, ofAll) = file.Locks;
-            ofRanges.EndOfProgram(program);
-            if (!staysOpen)
-            {
-                ofRanges.EndOfFile(this);
-                ofAll.EndOfFile(this);
-            }
-        }
+        public override void EndLocks(bool staysOpen, int program) => file.Locks.OfRanges.EndOfProgram(program);
 
         /// <remarks>
         /// Pages that only the program has are a copy of what is not the system's. So what is written to the file later is not seen in them, which a program
@@ -479,7 +466,7 @@ public sealed partial class LinuxSyscallHost
                     }
 
                     HostKernel.Seek(handle, _place, HostKernel.FromStart);
-                    _given = new SystemFile(host, handle, _access, hostPath: "");
+                    _given = new SystemFile(handle, _access, hostPath: "");
                 }
 
                 handle = _given.Handle;
@@ -514,7 +501,9 @@ public sealed partial class LinuxSyscallHost
 
         public override void Dispose()
         {
-            EndLocks(staysOpen: false, host.LockingProgram);
+            var (ofRanges, ofAll) = file.Locks;
+            ofRanges.EndOfFile(this);
+            ofAll.EndOfFile(this);
             _given?.Dispose();
             file.Dispose();
         }

@@ -141,6 +141,22 @@ public abstract class FileAttributeTests(AddressModel model) : IDisposable
     }
 
     [Fact]
+    public void TheMaskOfTheProcessStaysAsItIsWhereSeveralAskForIt()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            Assert.Skip("The process has none.");
+            return;
+        }
+
+        int mask = MaskOfNew("before");
+        Parallel.For(0, 2000, _ => Assert.True(!OperatingSystem.IsWindows() && HostKernel.CreationMask == mask && HostKernel.FindCreationMask() == mask));
+        Assert.Equal(mask, MaskOfNew("after"));
+
+        int MaskOfNew(string name) => 0x1ff & ~(int)Directory.CreateDirectory(PathOf(name), (UnixFileMode)0x1ff).UnixFileMode;
+    }
+
+    [Fact]
     public void ChangesTheTimesOfAFile()
     {
         using var program = Build(

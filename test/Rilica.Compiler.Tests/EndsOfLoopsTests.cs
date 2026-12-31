@@ -31,7 +31,7 @@ public class EndsOfLoopsTests
         new CompiledProgram.Options { Link = static options => (options.ExportAllFunctions, options.AddressModel) = (true, AddressModel.Host) });
 
     /// <summary>Each phi has a value for each way to its block, and each value is computed on all ways to where it is used.</summary>
-    private static void IsInOrder(Function function)
+    internal static void IsInOrder(Function function)
     {
         var dominators = new Dominators(function);
         foreach (var block in function.Blocks)

@@ -383,9 +383,11 @@ current thread, and `LinuxSyscallHost.Run` returning the exit code.
 - **File modes** use OS permissions on Linux and macOS (`open`, `mkdir`, `chmod`). `umask` sets the process umask for
   standalone executables so child processes inherit it; elsewhere it is host-local (since the process umask affects all
   threads and .NET): the process umask applies until the program sets one, after which newly created files get the mask
-  applied via a subsequent `chmod`. Windows tracks only the read-only attribute via `chmod` (not at creation time), and
-  read-only files can still be renamed, replaced, and deleted here as on Linux. `access` delegates to the OS (checking
-  only the read-only attribute on Windows). Extended attributes are unsupported (`ENOTSUP`).
+  applied via a subsequent `chmod`. macOS has no way to read the process umask without setting it, so the host reads it
+  from the mode of a temporary file (which gives a wrong umask if `TMPDIR` is on a file system without modes, such as
+  exFAT). Windows tracks only the read-only attribute via `chmod` (not at creation time), and read-only files can
+  still be renamed, replaced, and deleted here as on Linux. `access` delegates to the OS (checking only the read-only
+  attribute on Windows). Extended attributes are unsupported (`ENOTSUP`).
 - **File metadata (`stat`).** On Linux, `stat` uses `statx` (substituting the program's user as owner), preserving real
   device and inode numbers so programs detect hard links and identical files, and `lstat` identifies symlinks.
   Apple-silicon macOS (`stat`) and Windows (`GetFileInformationByHandleEx`) behave the same. Elsewhere—and with glibc
@@ -1147,7 +1149,8 @@ nginx `master_process off`).
 Programs can spawn child processes on Linux (x64 and Arm64) and macOS (Arm64) via `posix_spawn` and the libc functions
 built on it (`posix_spawnp`, `system`, `popen`). Children run concurrently as they would beside a native program; the
 parent can wait on them (`wait4`, `waitid`), send signals (`kill`), and query their process groups and sessions
-(`getpgid`, `getsid`). On Windows, spawning returns `ENOSYS`.
+(`getpgid`, `getsid`). On Windows, spawning returns `ENOSYS`. Programs that an application registers in a file system
+run inside its process instead, on every OS ([Programs as files](#programs-as-files)).
 
 **Why not `fork`.** The process belongs to .NET, and forking copies only the calling thread—leaving behind GC threads,
 JIT threads, and any thread holding a runtime lock. `fork`, `vfork`, and functions built on them (`daemon`) therefore
@@ -1196,8 +1199,8 @@ Differences from native behavior:
 - **`posix_spawn_file_actions_addopen`** opens files in the parent process: opening a file locked via `fcntl` drops the
   parent's locks, and opening a named pipe (`mkfifo`) blocks other threads from opening or closing files until the peer
   end opens.
-- **`kill(0, ...)` and `kill(-1, ...)`** target only the program and its children, not other processes in the group or
-  owned by the user.
+- **`kill(0, ...)` and `kill(-1, ...)`:** Of the processes of the OS, they reach only the program's children, not others
+  in the group or owned by the user.
 - **Caller-supplied streams** (`LinuxSyscallHost.StandardOutput`) cannot be inherited by child processes: children
   receive `/dev/null` and `Log` is notified. `signalfd` descriptors—and on macOS, emulated `eventfd`, `timerfd`,
   `epoll`, and sockets—are closed in the child.
@@ -1267,7 +1270,7 @@ like `LinuxSyscallHost.Run` except as follows:
   [an in-process network](#a-network-inside-of-an-application) and
   [other file systems](#file-systems-that-an-application-provides)). Environment variables and working directory remain
   isolated to the run regardless of changes. Two differences from a child process: `stdin` defaults to empty unless
-  provided (the console belongs to the application), and child spawning requires `StartsProcesses`.
+  provided (the console belongs to the application), and starting programs of the OS requires `StartsProcesses`.
 - **Dedicated thread:** Runs on its own thread with a 256 MiB stack (matching standalone executables, or 8 MiB if the OS
   refuses). `Completion` never resumes continuations on that thread, so subsequent application work cannot retain the
   program's stack.
@@ -1313,8 +1316,9 @@ like `LinuxSyscallHost.Run` except as follows:
   `F_OFD_SETLK` locks from the program may share state with its POSIX locks (neither blocks the other, and both end
   together); (4) deadlock detection (`EDEADLK`) is absent. `F_GETLK` reports the holding run's ID within the process,
   while external processes see `-1` (as for any OFD lock). On Windows the host already tracks locks per run.
-- **Process impact** is limited to filesystem changes. `umask` and ignored signals are per-run, and `execve` returns
-  `ENOSYS` because replacing the process would kill the application.
+- **Process impact** is limited to filesystem changes. `umask` and ignored signals are per-run. `execve` fails with
+  `ENOSYS`, because replacing the process would kill the application, or on Linux and macOS (Arm64) with `EACCES`
+  without `StartsProcesses`.
 
 Limitations compared to OS processes:
 
@@ -1459,12 +1463,12 @@ in the usage guide has the API and an example. There are three types, all derive
 - **`mmap` with `MAP_SHARED`** needs pages of the OS. The first such call moves the contents to an unnamed file of the
   OS (`memfd` on Linux, a temporary file elsewhere). All later reads and writes use that file. On Windows, a mapped file
   cannot be shortened (`EBUSY`).
-- **Child processes** receive an open file in memory as a descriptor of that same unnamed file. On macOS, all
+- **OS child processes** receive an open file in memory as a descriptor of that same unnamed file. On macOS, all
   descriptors of the file then share one offset.
 - **Watching (`inotify`)** is not available. `inotify_add_watch` returns `ENOSPC`, as when the user has no watches left,
   because programs then check the files periodically instead.
 - **Not available:** named pipes, devices, and sockets. `mkfifo` and `bind` of a Unix socket fail with `EPERM`, as on
-  file systems without them. Child processes cannot find files in memory by a path or start in such a directory
+  file systems without them. OS child processes cannot find files in memory by a path or start in such a directory
   (`ENOENT`).
 
 #### Overlays
@@ -1505,6 +1509,53 @@ in the usage guide has the API and an example. There are three types, all derive
 - **Not available:** the same as in memory. A named pipe, socket, or device in a layer is visible, but opening it fails
   with `ENXIO`.
 
+#### Programs as files
+
+`MemoryFileSystem.AddProgram` makes a `HostedProgram` a file with mode `0755`
+([usage](../usage.md#programs-as-files)). Its content is an ELF header without code, because some programs look at the
+first bytes before they start a file. The code is in `LinuxSyscallHost.ProgramsInside.cs`.
+
+- **Which program is started.** With mounts, the host resolves the path of `posix_spawn` itself (`FindToStart`). For a
+  registered program it creates a second `LinuxSyscallHost` in the process, with its own memory. Any other executable
+  file in memory or in an overlay fails with `ENOEXEC`, unless it is a script (see below). Files outside memory and
+  overlays, except scripts for a registered program, are started by the OS under the rules of
+  [Other programs](#other-programs). With a mount at `/` this fails with `EACCES`, because an OS program would see files
+  that the program itself cannot see.
+- **Speed.** Starting a registered program and waiting for it takes about 0.35 ms, and 0.8 ms for `/bin/true` of the OS
+  (Linux x64).
+- **Descriptors** are shared as on Linux: parent and child have the same file offset, and a `flock` lock ends when both
+  have closed the file. A `Descriptor` therefore counts the programs that hold it. Descriptors of the OS, such as
+  sockets, are duplicated instead. `fcntl` locks belong to one program and are not inherited.
+- **Processes.** `ProgramFamily` lists the program that the application started and all programs started from it. Each
+  has its own process ID. As on Linux, it inherits the process group and session of its parent unless the spawn
+  attributes ask for new ones. `kill` and `wait4` look in this list first and then at the children that the OS knows. A
+  program whose parent has ended gets the first program as its parent, as in a container. No program waits for it then,
+  so its exit status is lost.
+- **End of the first program.** All others are killed, as in a container, and `Completion` waits for them. The
+  application can then reuse its streams and file systems.
+- **Programs that only compute.** Signals, including `SIGKILL`, take effect only at system calls. A started program in
+  an endless loop without system calls therefore never ends: neither `waitpid` of its parent nor `Completion` returns,
+  and `StopAsync` throws `TimeoutException`.
+- **Failures.** An exception that would end a run with `ProgramFailedException` ends a started program as if by
+  `SIGSEGV`, or by `SIGFPE` for a division by zero. The parent can handle this as on Linux, so the application is not
+  told except by `Log`.
+- **Scripts.** For a script (`#!`), the host starts the interpreter if it is a registered program. An interpreter of the
+  OS could not find a script in memory or in an overlay, so the host returns `EACCES` there. At most four scripts can
+  follow each other (`ELOOP`).
+
+Differences from Linux:
+
+- **`fork` is missing,** so a program that starts others with it cannot start registered programs either. `dash` forks
+  even for `sh -c "ls -l"`.
+- **`execve`** of a registered program fails as any other `execve` of a hosted program.
+- **Stop signals** (`SIGSTOP`, `SIGTSTP`) to a registered program fail with `ENOSYS`, because .NET cannot stop its
+  threads.
+- **`signalfd` descriptors** are closed in the started program. For descriptors that the parent added to an inherited
+  `epoll`, `EPOLL_CTL_MOD` and `EPOLL_CTL_DEL` fail with `ENOENT` in the started program.
+- **In an overlay,** a program stays registered when it is copied to the upper layer, but only in this
+  `OverlayFileSystem` object. A new overlay with the same upper layer has a file there that cannot be started
+  (`ENOEXEC`).
+
 #### Tests
 
 - `MountedFileTests` runs a C program with about 400 file operations on each type of file system and compares the
@@ -1512,6 +1563,8 @@ in the usage guide has the API and an example. There are three types, all derive
 - `OverlayTests` compares about 280 results of a C program on an overlay with two lower layers with those of the same
   program on Linux's `overlayfs`.
 - `MountTests` covers mount points, links across mounts, and access from the application.
+- `ProgramFileTests` runs a C program that starts itself in many ways and compares about 230 results with those of the
+  same program on Linux.
 
 ### Where the system is not Linux
 

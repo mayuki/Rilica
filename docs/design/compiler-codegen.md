@@ -793,6 +793,38 @@ depend on instruction contents, such as value liveness and block frequencies, st
   when only an offset into the chosen pointer is accessed, that offset is applied to the base and the masked delta
   added. Min and max stay branches (making them branchless with 65535 slowed LZ4's best compression by 1.7%), as do two
   loop-varying pointers (0.8% slower there).
+- **Branchless range decoding.** LZMA's range decoder takes one of two branches for each bit, on `code < bound`: one
+  sets `range = bound`, the other subtracts `bound` from `range` and `code`, and both update the bit's probability and
+  the symbol. The better the compression, the less predictable the branch. LLVM's backends compute both sides and select
+  with `csel` or `cmov` (`EarlyIfConversion`), which the JIT does not do in loops (see the item above). In
+  host-addressed mode, `DigitsWithoutJumps` therefore selects each result with a mask, the sign of the 64-bit difference
+  `code - bound`: `code` becomes `code - (bound & ~mask)`, and the probability takes one mask and one shift. This is
+  slower than a well-predicted branch (a small decoder took 2.5 times as long on all zeros), so it applies only to code
+  with the shape of such a decoder: in a loop, `<`, `<=`, `>`, or `>=` compares integers of up to 32 bits, one side
+  subtracts the bound from the compared number, and the two sides update a 16-bit probability with `p += (end - p) >> n`
+  and `p -= p >> n`. At most three more values may depend on the outcome, both sides together have at most 14 simple
+  integer instructions, and `!prof` weights of 8 to 1 or more keep the branch. Subtracting the bound alone is not
+  enough: `if (at >= size) { at -= size; … }`, as in a ring buffer, is usually well predicted. xz's `lzma_decode` runs
+  21% more instructions on Arm64, but a simulated branch predictor misses a third as often. Decompression takes 0.935 of
+  its time on an Apple M4 and 0.930 on a Ryzen 7 255.
+- **Loops with several entries.** A decoder that returns when its input runs out (bzip2's `BZ2_decompress`) resumes
+  through a `switch` into the middle of its loops, and Duff's device starts the same way. The JIT recognizes only loops
+  with one entry (`FlowGraphNaturalLoops::Find`). It weighs the blocks of other loops like code that runs once, so their
+  variables end up on the stack. LLVM's backends do recognize such loops. In host-addressed mode, `EntriesOfLoops`
+  therefore gives a loop one entry if a `switch` leads into its middle. This entry, the header, is the first one that is
+  not reached from a `switch`, or the first of all if there is none (Duff's device). The blocks from the other entries
+  up to the header are copied. Jumps from outside lead to the copy, which continues at the header, and phis merge the
+  values after the loop. A phi cannot merge a result with several values (`cmpxchg`, `llvm.*.with.overflow`). If LLVM
+  has moved the `extractvalue` for such a result to a later block, the pass first moves it back to the instruction that
+  computes the result. The other passes for loops, which also need a single entry, then apply as well. At most 1,000
+  instructions are copied per loop. The function may grow to half of the JIT's limit for blocks and three quarters of
+  its limit for local references, counted as one per instruction and per phi that merging may need. A loop stays
+  unchanged if the copy would contain an allocation, a landing pad, or a block whose address is taken, or if an
+  `indirectbr` outside the loop lists a block that would be copied. It also stays unchanged if only a `goto` leads into
+  its middle: with one entry, FLAC's bit reader (`FLAC__bitreader_read_rice_signed_block`) got one more jump per
+  iteration, and decoding took 1.03x the time on an Apple M4. `BZ2_decompress` runs 0.85x as many instructions on Arm64
+  (LLVM's code: 0.79x), and its machine code grows from 17 to 25 KB. On an Apple M4, bzip2 decompresses in 0.88x the
+  time and Brotli in 0.98x.
 - **Loop-latch duplication.** LLVM loops share one latch (step and compare) targeted by every `continue`. Native
   compilers place the latch before the loop header so each iteration takes one jump (to the latch or back to the
   header). The JIT assumes 50/50 branch probability (`ThreeOptLayout`), placing the latch after one predecessor and

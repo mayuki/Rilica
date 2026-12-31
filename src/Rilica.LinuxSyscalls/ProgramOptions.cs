@@ -29,7 +29,8 @@ public sealed class ProgramOptions
     /// need not be there.
     /// </summary>
     /// <remarks>
-    /// The processes that a program starts (<see cref="StartsProcesses"/>) have the system's files alone.
+    /// The processes of the system that a program starts (<see cref="StartsProcesses"/>) have the system's files alone, and with a file
+    /// system at <c>/</c> it starts none. Programs of <see cref="MemoryFileSystem.AddProgram"/> have the same files as the one that starts them.
     /// </remarks>
     public IDictionary<string, ProgramFileSystem> Mounts => field ??= new Dictionary<string, ProgramFileSystem>(StringComparer.Ordinal);
 
@@ -60,7 +61,10 @@ public sealed class ProgramOptions
     /// <summary>The system's sockets, for a program with a <see cref="Network"/>, until a test sets others.</summary>
     internal SystemSockets? SystemSockets { get; init; } = SystemSockets.OfThisSystem;
 
-    /// <summary>Whether the program may start others, each of which is a process of the system's.</summary>
+    /// <summary>
+    /// Whether the program may start others, each of which is a process of the system's. It starts those of
+    /// <see cref="MemoryFileSystem.AddProgram"/> in any case.
+    /// </summary>
     public bool StartsProcesses { get; init; }
 
     /// <summary>The signal that a program is asked to end by (<see cref="RunningProgram.StopAsync"/>).</summary>

@@ -425,7 +425,7 @@ public sealed partial class LinuxSyscallHost
             case 96: // set_tid_address
                 return ThreadId;
             case 173: // getppid
-                return IsTheProcess && HostKernel.HasProcesses ? HostKernel.ParentProcess : 0;
+                return IsTheProcess && HostKernel.HasProcesses ? HostKernel.ParentProcess : ParentOfHosted;
             case 153: // times
                 return GetTimes(a);
             case 158: // getgroups
@@ -438,10 +438,10 @@ public sealed partial class LinuxSyscallHost
                 return _user.Group;
             case 177: // getegid
                 return _user.EffectiveGroup;
-            case 155 when HostKernel.HasProcesses: // getpgid
-                return Of(a, HostKernel.GetGroup);
-            case 156 when HostKernel.HasProcesses: // getsid
-                return Of(a, HostKernel.GetSession);
+            case 155 when HostKernel.HasProcesses || _family is not null: // getpgid
+                return FindInFamily((int)a)?.Group ?? Of(a, HostKernel.GetGroup);
+            case 156 when HostKernel.HasProcesses || _family is not null: // getsid
+                return FindInFamily((int)a)?.Session ?? Of(a, HostKernel.GetSession);
             case 155 or 156 when OperatingSystem.IsWindows():
                 // (which has neither: a program is alone in its own)
                 return (int)a == 0 || (int)a == _processId ? _processId : Error(LinuxErrno.NoProcess);
@@ -492,7 +492,13 @@ public sealed partial class LinuxSyscallHost
                     "The program used its C library before the library was started: call its _initialize by LinuxSyscallHost.Initialize first (or its _start_c by LinuxSyscallHost.Run), or compile it with --start Rilica.LinuxSyscalls.LibraryStart,Rilica.LinuxSyscalls, which starts it by itself.");
 
             default:
-                if (_unknown.Add(number))
+                bool isNew;
+                lock (_unknown)
+                {
+                    isNew = _unknown.Add(number);
+                }
+
+                if (isNew)
                 {
                     Log($"Rilica.LinuxSyscalls: the system call {number} is not supported (ENOSYS)");
                 }

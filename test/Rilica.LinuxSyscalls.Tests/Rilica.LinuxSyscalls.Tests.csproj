@@ -10,7 +10,7 @@
     <ProjectReference Include="..\..\src\Rilica.LinuxSyscalls\Rilica.LinuxSyscalls.csproj" />
     <ProjectReference Include="..\Rilica.TestSupport\Rilica.TestSupport.csproj" />
     <EmbeddedResource Include="..\..\eng\musl\arch\aarch64\syscall_arch.h" LogicalName="syscall_arch.h" />
-    <EmbeddedResource Include="FileCalls.h;FileCalls.c;FileCalls.txt;OverlayCalls.c;OverlayCalls.txt" LogicalName="%(Filename)%(Extension)" />
+    <EmbeddedResource Include="FileCalls.h;FileCalls.c;FileCalls.txt;OverlayCalls.c;OverlayCalls.txt;ProgramCalls.c;ProgramCalls.txt" LogicalName="%(Filename)%(Extension)" />
   </ItemGroup>
 
 </Project>

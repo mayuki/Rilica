@@ -555,10 +555,10 @@ Defaults match `System.Diagnostics.Process` unless noted:
 | `StandardError` | `Stream?` | `null` | Async-written stderr stream (may be the same instance as `StandardOutput`); `null` uses the host process's stderr. |
 | `HasNetwork` | `bool` | `true` | Allows outbound OS network connections. |
 | `Network` | `ProgramNetwork?` | `null` | Private in-process TCP loopback network (see below); `null` uses the OS network directly. |
-| `StartsProcesses` | `bool` | `false` | Allows `posix_spawn`/`system`/`popen` to launch OS child processes (non-Windows). |
+| `StartsProcesses` | `bool` | `false` | Allows `posix_spawn`/`system`/`popen` to launch OS child processes (non-Windows). [Programs as files](#programs-as-files) do not need it. |
 | `StopSignal` | `ProgramSignal` | `ProgramSignal.Terminate` | Signal sent first by `RunningProgram.StopAsync()` / cancellation. |
 | `StopTimeout` | `TimeSpan` | `10s` | Grace period after `StopSignal` before escalating to `ProgramSignal.Kill` (`Timeout.InfiniteTimeSpan` waits indefinitely). |
-| `Log` | `Action<string>?` | `null` | Receiver for unsupported-syscall warnings (once per syscall); `null` writes to host stderr. |
+| `Log` | `Action<string>?` | `null` | Receiver for unsupported-syscall warnings (once per syscall) and failures of [started programs](#programs-as-files); `null` writes to host stderr. |
 
 ### `RunningProgram` and lifecycle
 
@@ -622,7 +622,8 @@ byte[] mp3 = work.ReadAllBytes("/out.mp3");
 - **Memory:** A `MemoryFileSystem` has no size limit, so a program can use up your application's memory.
 - **Not a sandbox:** Mounts select what a program finds by a path. A hosted program still runs with the rights of your
   process ([limitations](design/linux-syscalls.md#a-program-inside-of-an-application)).
-- **Child processes** (`StartsProcesses`) do not see mounts.
+- **OS child processes** (`StartsProcesses`) do not see mounts. With a mount at `/`, a program cannot start any
+  (`EACCES`). [Programs as files](#programs-as-files) see the mounts.
 
 See [design/linux-syscalls.md](design/linux-syscalls.md#file-systems-that-an-application-provides) for details and
 constraints.
@@ -658,6 +659,49 @@ foreach (string path in changes.EnumerateFiles(recursive: true))
 - **Changing layers directly:** Do not change a layer while a program uses the overlay. Between runs you can.
 - **Renaming directories:** Renaming a directory that exists in a lower layer fails with `EXDEV`, as with `overlayfs` on
   Linux. Commands such as `mv` then copy it.
+
+#### Programs as files
+
+`MemoryFileSystem.AddProgram` makes a hosted program an executable file. Other hosted programs start it by its path with
+`posix_spawn`, `system`, or `popen`. It runs inside your application, so it needs neither an OS process nor
+`StartsProcesses`, and it works on Windows too:
+
+```csharp
+var bin = new MemoryFileSystem();
+bin.AddProgram("/ls", Tools.Ls.Program);
+bin.AddProgram("/gzip", Tools.Gzip.Program);
+
+// Can start /bin/ls and /bin/gzip
+await Tools.Backup.RunAsync(new ProgramOptions { Mounts = { ["/bin"] = bin } });
+```
+
+- **Mount point:** The mount hides the directory of the OS. Where `/bin` is a link to `/usr/bin`, as on Ubuntu, a mount
+  at `/bin` hides all of `/usr/bin`. If the program also starts programs of the OS, use another mount point, such as
+  `/tools`, and add it to `PATH`.
+- **Path:** `AddProgram` creates missing parent directories. It throws `IOException` if the path exists. You can
+  register a program at several paths. `Delete` removes it, and runs that have started continue. Programs can rename or
+  delete the file, but not write to it (`ETXTBSY`).
+- **What a started program gets:** the mounts, network, streams, and user of the program that starts it, the same
+  permissions (`HasNetwork`, `StartsProcesses`), and the arguments, environment, working directory, and descriptors that
+  a child process gets on Linux.
+- **Child process:** For the programs, a started program is an ordinary child. It has its own process ID, `waitpid`
+  returns its exit code, `kill` reaches it, and its end sends `SIGCHLD`.
+- **Overlays:** Programs in a layer of an `OverlayFileSystem` can be started too, for example to add `/bin/ls` to a
+  directory of the OS.
+- **Shells:** `system` and `popen` run `/bin/sh -c COMMAND`, so a program must exist there. No existing shell is known
+  to work for this: `dash`, for example, starts each command with `fork`, which
+  [is not supported](design/linux-syscalls.md#other-programs), and can run only its built-in commands. For simple
+  commands, a small program of your own that starts them with `posix_spawn` is enough.
+- **Scripts:** A file that starts with `#!`, including a file of the OS, can be started if its interpreter is a
+  registered program. In memory and in overlays, other interpreters do not work (`EACCES`).
+- **End:** When the program that your application started ends, all programs started from it are killed. `Completion`
+  waits for them. A program in an endless loop without system calls cannot be killed, so `Completion` then never
+  completes.
+- **Failures:** If a started program fails, such as by a null access, it ends as if by a signal (`SIGSEGV`), and `Log`
+  gets the exception. Your application does not get a `ProgramFailedException` for it.
+- **Not supported:** `execve` of a registered program, and stopping one with `SIGSTOP`.
+
+See [design/linux-syscalls.md](design/linux-syscalls.md#programs-as-files) for details.
 
 ### In-process networking (`ProgramNetwork`)
 

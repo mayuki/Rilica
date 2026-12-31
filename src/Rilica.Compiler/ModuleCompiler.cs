@@ -800,12 +800,18 @@ internal sealed partial class ModuleCompiler
                     ChecksumSums.Run(target.Function);
                     ChecksumLoops.Run(this, target.Function);
                     BlockTables.Run(target.Function);
+                    var flow = new FunctionControlFlow(target.Function);
+                    if (UsesHostAddresses)
+                    {
+                        EntriesOfLoops.Run(flow, Options.MethodLimits);
+                    }
+
                     WaysToSwitches.Run(target.Function);
                     PhisApart.Run(target.Function);
                     ValuesKnownOnWays.Run(target.Function);
-                    var flow = new FunctionControlFlow(target.Function);
                     SteppedProducts.Run(this, flow);
                     LateNumbersLast.Run(flow);
+                    DigitsWithoutJumps.Run(this, flow);
                     ChoicesWithoutJumps.Run(this, flow);
                     if (UsesHostAddresses)
                     {

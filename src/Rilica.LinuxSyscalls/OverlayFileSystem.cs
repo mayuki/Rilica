@@ -325,6 +325,13 @@ public sealed partial class OverlayFileSystem : ProgramFileSystem
         return result;
     }
 
+    internal override HostedProgram? FindProgram(ReadOnlySpan<string> names)
+    {
+        using var reading = new Reading(_lock);
+        string[] path = names.ToArray();
+        return Look(path, out var found) == 0 ? ProgramOf(in found, path) : null;
+    }
+
     internal override long GetFileSystem(out HostKernel.FileSystemStatus status)
     {
         long result = _layers[0].GetFileSystem(out status);
@@ -614,6 +621,11 @@ public sealed partial class OverlayFileSystem : ProgramFileSystem
         int layer = found.Layer;
         if (truncates || (access & FileAccess.Write) != 0)
         {
+            if (!IsReadOnly && ProgramOf(in found, names) is not null)
+            {
+                return Error(LinuxErrno.BusyProgram);
+            }
+
             result = IsReadOnly ? Error(LinuxErrno.ReadOnly) : CopyUp(names, in found, withContents: !truncates);
             layer = 0;
         }
