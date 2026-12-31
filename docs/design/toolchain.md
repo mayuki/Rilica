@@ -165,7 +165,7 @@ It is meant for running programs during a build. To distribute a program, use `e
 | `libLLVM.so`, `libLLVMSharp.so` | 54 MB | Read the bitcode |
 | `Rilica.Runtime.dll`, `Rilica.LinuxSyscalls.dll`, `Rilica.Wasi.dll` | 0.3 MB | Merged into the assemblies that `rilica` writes |
 | `sysroot/aarch64-linux-musl` | 1.4 MB | The musl sysroot with an [index](../usage.md#archive-indexes) of `libc.a` |
-| `THIRD-PARTY-NOTICES.md`, `licenses` | | |
+| `LICENSE`, `THIRD-PARTY-NOTICES.md`, `licenses` | | |
 
 - **One sysroot for every clang:** the user's clang only reads the headers. The bitcode of `libc.a` is read by `rilica`,
   whose LLVM must be at least as new as the clang that compiled it.

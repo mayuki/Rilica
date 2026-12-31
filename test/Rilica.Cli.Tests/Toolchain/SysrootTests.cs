@@ -147,7 +147,7 @@ public sealed class SysrootTests : IDisposable
 
         // (the line of the script itself)
         string line = File.ReadLines(Path.Combine(RepositoryRoot, "eng", "musl", "build.sh")).Single(static line => line.StartsWith("sources=\"$(", StringComparison.Ordinal));
-        var result = _commandLine.Run("sh", [("here", sources), ("digest", "sha256sum")], "-c", $"{line}\necho \"${{sources%% *}}\"").Succeeded();
+        var result = _commandLine.Run("sh", [("here", sources), ("digest", OperatingSystem.IsMacOS() ? "shasum -a 256" : "sha256sum")], "-c", $"{line}\necho \"${{sources%% *}}\"").Succeeded();
 
         Assert.Equal(result.Lines.Single(), MuslSysroot.SourcesIn(sources));
     }

@@ -97,7 +97,8 @@ public static class MuslSysroot
         string? fromEnvironment = Environment.GetEnvironmentVariable("RILICA_MUSL_SYSROOT");
         if (!string.IsNullOrEmpty(fromEnvironment))
         {
-            return IsSysroot(fromEnvironment) ? fromEnvironment : throw new InvalidOperationException(
+            // (tests start programs in other directories)
+            return IsSysroot(fromEnvironment) ? System.IO.Path.GetFullPath(fromEnvironment) : throw new InvalidOperationException(
                 $"RILICA_MUSL_SYSROOT ({fromEnvironment}) has no lib/libc.a: a sysroot that eng/musl/build.sh made is expected");
         }
 

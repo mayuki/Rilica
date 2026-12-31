@@ -17,10 +17,10 @@ mkdir -p "$packages"
 rm -f "$packages"/Rilica.*.nupkg
 cd "$root"
 
-# The sysroot has an index of libc.a in it, which the CLI writes. (The tests' own sysroot is this one afterwards: the same,
-# with an index)
+# The sysroot has an index of libc.a in it, which the CLI writes. It is not the one of the tests, which may have the
+# library of C++ too
 dotnet build src/Rilica.Cli -c Release
-RILICA="$(ls "$root"/src/Rilica.Cli/bin/Release/net*/linux-x64/rilica)" eng/musl/build.sh --index
+RILICA_MUSL_OUTPUT="$root/artifacts/package/sysroot" RILICA="$(ls "$root"/src/Rilica.Cli/bin/Release/net*/linux-x64/rilica)" eng/musl/build.sh --index
 
 # (in a directory of its own, so that ordinary builds and this one do not find each other's files)
 pack() {

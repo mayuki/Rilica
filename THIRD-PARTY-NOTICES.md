@@ -41,7 +41,8 @@ THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ## What the NuGet tool contains
 
 The package `Rilica.linux-x64` ([eng/package](eng/package/pack.sh)) also contains the following as machine code. The
-license files are in the package, in the directory `licenses` beside the tool.
+license files are in the package, in the directory `licenses` beside the tool. That of musl is there as
+`sysroot/aarch64-linux-musl/COPYRIGHT`.
 
 - **LLVM** (`libLLVM.so`): Apache License 2.0 with LLVM exceptions, `licenses/libLLVM`.
 - **LLVMSharp** (`libLLVMSharp.so`, and compiled into `rilica`): MIT License, `licenses/libLLVMSharp`.

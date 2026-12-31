@@ -1,3 +1,5 @@
+using System.Globalization;
+
 namespace Rilica.Cli.Toolchain;
 
 /// <summary>How the types of an assembly are called whose name is that of a file.</summary>
@@ -10,19 +12,29 @@ internal static class AssemblyNames
     /// <remarks>Programs of C# have the result in their source: another rule would break them.</remarks>
     public static string NamespaceOf(string assemblyName)
     {
-        if (IsNamespace(assemblyName))
+        if (ReadNamespace(assemblyName) is { } @namespace)
         {
-            return assemblyName;
+            return @namespace;
         }
 
-        string name = string.Concat(assemblyName.Select(static c => IsPartOfName(c) ? c : '_'));
+        string name = string.Concat(WithoutFormatting(assemblyName).Select(static c => IsPartOfName(c) ? c : '_'));
         return IsName(name) ? name : "_" + name;
     }
 
-    /// <summary>Whether a text is one or more names of C# with dots between them.</summary>
-    public static bool IsNamespace(string text) => text.Split('.').All(IsName);
+    /// <summary>The namespace that a text is in the source of a program of C#, or null if it is none.</summary>
+    public static string? ReadNamespace(string text) => WithoutFormatting(text) is var name && name.Split('.').All(IsName) ? name : null;
 
-    private static bool IsName(string name) => name.Length > 0 && !char.IsDigit(name[0]) && name.All(IsPartOfName);
+    /// <summary>Whether a program of C# can have a name in its source as it is.</summary>
+    public static bool IsName(string name) => name.Length > 0 && (IsLetter(name[0]) || name[0] == '_') && name.All(IsPartOfName);
 
-    private static bool IsPartOfName(char c) => char.IsLetterOrDigit(c) || c == '_';
+    /// <remarks>
+    /// C# leaves these characters (Cf, as those that join the letters of Hindi or Persian) out of a name before it looks for
+    /// it: a type that has one in its name is not found, even by a source that has the same one.
+    /// </remarks>
+    private static string WithoutFormatting(string text) => string.Concat(text.Where(static c => char.GetUnicodeCategory(c) != UnicodeCategory.Format));
+
+    private static bool IsLetter(char c) => char.IsLetter(c) || char.GetUnicodeCategory(c) == UnicodeCategory.LetterNumber;
+
+    private static bool IsPartOfName(char c) => IsLetter(c) || char.GetUnicodeCategory(c) is
+        UnicodeCategory.NonSpacingMark or UnicodeCategory.SpacingCombiningMark or UnicodeCategory.DecimalDigitNumber or UnicodeCategory.ConnectorPunctuation;
 }

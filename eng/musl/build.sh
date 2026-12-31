@@ -8,6 +8,7 @@
 #
 # RILICA_MUSL_SOURCE can point to an unpacked source tree in place of the bundled release.
 # RILICA_CLANG names the clang to use, and LLVM_AR the archiver.
+# RILICA_MUSL_OUTPUT names a directory to write to in place of artifacts/musl-sysroot.
 #
 # sysroot.json says what the sysroot was built from. The number in INTERFACE is the version of what the library and
 # Rilica.LinuxSyscalls agree on: raise it with a change here that a rilica built before does not work with, or the
@@ -39,7 +40,9 @@ fi
 
 version=1.2.6
 sha256=d585fd3b613c66151fc3249e8ed44f77020cb5e6c1e635a616d3f9f82460512a
-root="$(cd "$here/../.." && pwd)/artifacts/musl-sysroot"
+root="${RILICA_MUSL_OUTPUT:-$here/../../artifacts/musl-sysroot}"
+mkdir -p "$root"
+root="$(cd "$root" && pwd)"
 sysroot="$root/aarch64"
 
 if [ -n "${LLVM_AR:-}" ]; then
