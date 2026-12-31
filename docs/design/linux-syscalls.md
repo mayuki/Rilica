@@ -917,27 +917,27 @@ Differences from native behavior:
 ### Sockets, and what waits for them
 
 Sockets, pipes, counters (`eventfd`), timers (`timerfd`), `poll`, `select`, and `epoll` are supported on Linux, Windows,
-and macOS (Arm64) in both address models, and watched files (`inotify`) on Linux. On Linux they use native OS
+and macOS (Arm64) in both address models, and file watching (`inotify`) on Linux. On Linux they use native OS
 descriptors; on Windows and macOS the host emulates Linux semantics over OS primitives
 ([Where the system is not Linux](#where-the-system-is-not-linux)). A hosted program can also use
 [an in-process network](#a-network-inside-of-an-application).
 
 **On Linux** (x64 and Arm64), calls pass straight through. Unlike regular files (where one .NET object backs all
-duplicated descriptors), each descriptor of one of these kinds maps directly to an OS descriptor—including after
-`dup`—and syscalls translate only the descriptor number. Programs therefore get exact kernel behavior for shared
-`O_NONBLOCK`, `epoll` lifetime when one duplicate closes, `EPOLLET` edge notifications, and half-closed connections.
-Reimplementing this over .NET's `Socket` would require recreating all of that and does not expose what `epoll` needs.
-AArch64 and x64 share almost all constants and structs for these calls, except `struct epoll_event` (12 bytes on x64,
-with `data` at offset 4) and a few `open` flag values.
+duplicated descriptors), each of these descriptors maps directly to an OS descriptor—including after `dup`—and syscalls
+translate only the descriptor number. Programs therefore get exact kernel behavior for shared `O_NONBLOCK`, `epoll`
+lifetime when one duplicate closes, `EPOLLET` edge notifications, and half-closed connections. Reimplementing this over
+.NET's `Socket` would require recreating all of that and does not expose what `epoll` needs. AArch64 and x64 share
+almost all constants and structs for these calls, except `struct epoll_event` (12 bytes on x64, with `data` at offset 4)
+and a few `open` flag values.
 
-**Timers (`timerfd`)** use the host's clocks. The monotonic clock of a program starts at 0 with its host, so an absolute
-time (`TFD_TIMER_ABSTIME`) on it is passed to the OS as an offset from now. Absolute times of `CLOCK_REALTIME` are
-passed unchanged, which keeps `TFD_TIMER_CANCEL_ON_SET` working on Linux. `CLOCK_REALTIME_ALARM` and
-`CLOCK_BOOTTIME_ALARM` return `EPERM`, as they do for unprivileged programs.
+**Timers (`timerfd`)** use the host's clocks. A program's monotonic clock starts at 0 with its host, so the host
+converts absolute times (`TFD_TIMER_ABSTIME`) on it to the OS's clock. Absolute times of `CLOCK_REALTIME` are passed
+unchanged, which keeps `TFD_TIMER_CANCEL_ON_SET` working on Linux. `CLOCK_REALTIME_ALARM` and `CLOCK_BOOTTIME_ALARM`
+return `EPERM`, as they do for unprivileged programs.
 
-**Watched files (`inotify`)** exist only on Linux. Elsewhere `inotify_init1` returns `ENOSYS`: neither Windows nor macOS
-reports opens, reads, and closes, and a program that expects these events would wait forever, while one without
-`inotify` can check the files periodically.
+**File watching (`inotify`)** is supported only on Linux. Elsewhere `inotify_init1` returns `ENOSYS`: neither Windows
+nor macOS reports opens, reads, and closes, and a program that expects these events would wait forever, while one
+without `inotify` can check the files periodically.
 
 Exceptions to direct passthrough:
 
@@ -1013,9 +1013,9 @@ without `/etc/resolv.conf` resolves any name the host can, including corporate n
   must pass port numbers.
 
 nginx (HTTP, HTTP/2, reverse proxy, `sendfile`), Valkey, curl, BusyBox's `sh`, `wget`, and `nc`, and the libuv test
-suite have been run on it. Of the 413 tests of libuv 1.51.0 that pass natively, 355 pass here (2026-12-31), including
-all that watch files. The others start processes with `fork`, pass descriptors to another process, or need terminals,
-CPU affinity, `setgid`, or the title and path of the native process. Servers requiring `fork` must be configured
+suite have been run on it. Of the 413 libuv 1.51.0 tests that pass natively, 355 pass here (2026-12-31), including all
+that watch files. The others start processes with `fork`, pass descriptors to another process, or need terminals, CPU
+affinity, `setgid`, or the title and path of the native process. Servers requiring `fork` must be configured
 single-process (e.g., nginx `master_process off`).
 
 ### Other programs
