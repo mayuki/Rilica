@@ -482,7 +482,7 @@ internal static class SoftFloat
         }
         else
         {
-            quotient = WideDivision.Divide(high, low, divisorHigh, out rest);
+            quotient = WideDivision.Divide(high, low, divisorHigh, out rest, isNormalized: true);
         }
 
         ulong productHigh = Math.BigMul(quotient, divisorLow, out ulong productLow);

@@ -195,12 +195,13 @@ signatures and key exchange to 1.20 to 1.26x native instructions, in 0.90 to 0.9
 
 Unsigned divisions call `Ops.Divide128` and `Ops.Remainder128`. C mostly uses them for long division by a single word,
 where the upper word of the dividend is the remainder of the previous step and therefore less than the divisor. The
-quotient then fits in one word, and `WideDivision` computes it with x64's `div` instruction (`X86Base.X64.DivRem`, which
-.NET marks as experimental) or, on Arm64, which has no such instruction, with two 64-bit divisions. All other divisions
-use the operators of `UInt128` and `Int128`. For one-word quotients, `UInt128`'s operator uses `div` too, but in .NET 11
-it returns the quotient and the remainder through memory. On an x64 cloud machine, it took 18 ns instead of 8 ns (8 ns
-with .NET 10). There, with .NET 11, LibTomMath writes decimal numbers in 0.46 of its previous time, and mpdecimal
-computes pi in 0.84.
+quotient then fits in one word, and `WideDivision` computes it with x64's `div` instruction or, on Arm64, which has no
+such instruction, with two 64-bit divisions. If the upper word is not less than a one-word divisor, it is divided first.
+.NET marks `X86Base.X64.DivRem` as experimental, so `WideDivision` tries it once and uses 64-bit divisions if a later
+version no longer has it. Divisions by two words and signed divisions use the operators of `UInt128` and `Int128`.
+`UInt128`'s operator uses `div` too, but .NET 11 inlines it only with profile data and otherwise returns the quotient
+and the remainder through memory. Without profile data, on an x64 cloud machine, LibTomMath writes decimal numbers in
+0.45 of its previous time, and mpdecimal computes pi in 0.85; with it, the times stay the same.
 
 **Integers wider than 128 bits.** Neither WebAssembly nor AArch64 C supports them directly (clang caps `_BitInt` at 128
 bits), but LLVM creates them from vectors: after `--lto` inlining, extracting part of a `<32 x i32>` becomes bitcasting
