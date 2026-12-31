@@ -1,6 +1,7 @@
 using System.Reflection;
 using System.Reflection.Emit;
 using Rilica.Linker;
+using Rilica.Runtime;
 using Rilica.TestSupport;
 
 namespace Rilica.Compiler.Tests;
@@ -213,7 +214,7 @@ public sealed unsafe class HostStackTests
 
         __attribute__((noinline)) static long place(int *p, long size) { p[0] = p[size - 1] = 1; return (long)p; }
         long where(long size) { int room[size]; long at = place(room, size); return at + (room[0] - 1); }
-        long aligned(long size) { struct { _Alignas(64) int first; int more[31]; } room[size]; return place(&room[0].first, 32 * size) % 64; }
+        long aligned(long size) { struct { _Alignas(64) int first; int more[31]; } room[size]; return place((int *)room, 32 * size) % 64; }
 
         long callback(long value);
         long through(long value, long size)
@@ -248,8 +249,10 @@ public sealed unsafe class HostStackTests
         });
     }
 
-    [Fact]
-    public void OnlyArraysThatMayHoldPointersNeedLocalloc()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void OnlyArraysThatMayHoldPointersNeedLocalloc(bool isInliningPlanned)
     {
         using var program = Build(
             """
@@ -270,6 +273,7 @@ public sealed unsafe class HostStackTests
             long of_two(long n) { volatile int a[n]; volatile char b[n]; use(a); use(b); return a[0] + b[0]; }
             void use(volatile void *p) { *(volatile char *)p = 0; }
             """,
+            options => options.Inlining.Enabled = isInliningPlanned,
             level: "-O0");
         foreach (string function in (ReadOnlySpan<string>)["of_int", "of_short", "of_float", "of_numbers", "of_rows"])
         {
@@ -293,6 +297,11 @@ public sealed unsafe class HostStackTests
         {
             byte here;
             Assert.InRange((long)&here - where(10), 0, 100_000);
+
+            // (what the thread has in use now: a return alone gives it back, not only what asks next)
+            var pieces = typeof(VariableStack).GetProperty("Pieces", BindingFlags.Static | BindingFlags.NonPublic)!;
+            where(5000);
+            Assert.Equal(0, pieces.GetValue(null));
 
             // By a return, and by an exception once the next function asks
             StartTestCallbacks.OnCall = static value => value == 1 ? throw new InvalidOperationException("thrown") : value;
