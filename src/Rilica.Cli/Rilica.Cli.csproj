@@ -8,14 +8,18 @@
     <PackAsTool>true</PackAsTool>
     <PackageId>Rilica</PackageId>
     <ToolCommandName>rilica</ToolCommandName>
-    <ToolPackageRuntimeIdentifiers>linux-x64</ToolPackageRuntimeIdentifiers>
+    <ToolPackageRuntimeIdentifiers>linux-x64;win-x64</ToolPackageRuntimeIdentifiers>
     <RuntimeIdentifiers>$(ToolPackageRuntimeIdentifiers)</RuntimeIdentifiers>
     <Description>Compiles LLVM IR to .NET assemblies: programs and libraries of C and other languages of LLVM, built by clang, run on .NET without native code.</Description>
     <Authors>Mayuki Sawatari</Authors>
+    <Copyright>Copyright (c) 2026 Mayuki Sawatari</Copyright>
+    <PackageTags>llvm;llvm-ir;cil;msil;compiler;clang;c;musl;arm64;linux</PackageTags>
+    <!-- (THIRD-PARTY-NOTICES.md. The package that names the others has only the README in it) -->
     <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <PackageLicenseExpression Condition="'$(RuntimeIdentifier)' != ''">MIT AND BSD-2-Clause AND BSD-3-Clause AND ISC AND BSL-1.0 AND Unicode-DFS-2016 AND Apache-2.0 WITH LLVM-exception</PackageLicenseExpression>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <PackageProjectUrl>https://github.com/mayuki/Rilica</PackageProjectUrl>
     <RepositoryUrl>https://github.com/mayuki/Rilica</RepositoryUrl>
-    <!-- What is beside the tool is published with it, and would be packed a second time as content for projects -->
-    <IncludeContentInPack>false</IncludeContentInPack>
     <CopyOutputSymbolsToPublishDirectory>false</CopyOutputSymbolsToPublishDirectory>
     <!-- (nor what a debugger reads of the projects that the tool is compiled from) -->
     <AllowedReferenceRelatedFileExtensions>none</AllowedReferenceRelatedFileExtensions>
@@ -70,6 +74,14 @@
     </ItemGroup>
   </Target>
 
+  <!-- What is beside the tool is published with it, and would be packed a second time as content for projects. (The property
+       IncludeContentInPack would leave out the README too) -->
+  <ItemDefinitionGroup Condition="'$(RilicaTool)' == 'true'">
+    <Content>
+      <Pack>false</Pack>
+    </Content>
+  </ItemDefinitionGroup>
+
   <!-- The tool from NuGet has the sysroot with it -->
   <PropertyGroup Condition="'$(RilicaTool)' == 'true'">
     <SysrootToPack>$(MSBuildThisFileDirectory)../../artifacts/package/sysroot/aarch64/</SysrootToPack>
@@ -78,12 +90,14 @@
     <Content Include="$(SysrootToPack)**/*" Link="sysroot/aarch64-linux-musl/%(RecursiveDir)%(Filename)%(Extension)" CopyToPublishDirectory="PreserveNewest" />
     <Content Include="../../LICENSE" Link="LICENSE" CopyToPublishDirectory="PreserveNewest" />
     <Content Include="../../THIRD-PARTY-NOTICES.md" Link="THIRD-PARTY-NOTICES.md" CopyToPublishDirectory="PreserveNewest" />
+    <!-- (the page of the packages on nuget.org) -->
+    <None Include="../../eng/package/README.md" Pack="true" PackagePath="/" />
   </ItemGroup>
   <!-- The licenses of what is compiled into the tool or lies beside it (THIRD-PARTY-NOTICES.md), from the packages that it comes from -->
   <Target Name="AddLicenses" BeforeTargets="ComputeResolvedFilesToPublishList" Condition="'$(RilicaTool)' == 'true' and '$(RuntimeIdentifier)' != ''">
     <ItemGroup>
       <LicensedPackage Include="@(ResolvedILCompilerPack->'%(PackageDirectory)')" Part="dotnet" />
-      <LicensedPackage Include="@(NativeCopyLocalItems->'%(RootDir)%(Directory)../../..')" Part="%(Filename)" />
+      <LicensedPackage Include="@(NativeCopyLocalItems->'%(RootDir)%(Directory)../../..')" Part="$([System.String]::Copy('%(NuGetPackageId)').Split('.')[0])" />
       <LicenseFile Include="%(LicensedPackage.Identity)/LICENSE.*;%(LicensedPackage.Identity)/NOTICE.*;%(LicensedPackage.Identity)/THIRD-PARTY-NOTICES.*" Part="%(LicensedPackage.Part)" />
       <ResolvedFileToPublish Include="@(LicenseFile)" RelativePath="licenses/%(LicenseFile.Part)/%(Filename)%(Extension)" CopyToPublishDirectory="PreserveNewest" />
     </ItemGroup>
@@ -91,7 +105,7 @@
            Text="%(LicensedPackage.Identity) has no license to pack" />
   </Target>
   <Target Name="CheckSysroot" BeforeTargets="PrepareForBuild" Condition="'$(RilicaTool)' == 'true'">
-    <Error Condition="!Exists('$(SysrootToPack)sysroot.json')" Text="The package has the C library in it, which eng/package/pack.sh builds: use that script" />
+    <Error Condition="!Exists('$(SysrootToPack)sysroot.json') or !Exists('$(SysrootToPack)lib/libc++.a')" Text="The package has the libraries of C and C++ in it, which eng/package/pack.sh builds: use that script" />
   </Target>
 
   <!-- What the compile command puts into the assembly of an executable: files beside the tool, which refers to none of them -->

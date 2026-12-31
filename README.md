@@ -129,7 +129,8 @@ rilica compile hello.bc "$MUSL/lib/crt1.o" "$MUSL/lib/libc.a" --executable -o he
 dotnet hello.dll world
 ```
 
-For C++, build LLVM's `libc++` and `libc++abi` into the sysroot and link them before `libc.a`:
+For C++, link LLVM's `libc++` and `libc++abi` before `libc.a`. The .NET tool contains them. In the repository, build
+them into the sysroot first:
 
 ```sh
 eng/libcxx/build.sh                             # once, and again after rebuilding the musl sysroot
@@ -388,10 +389,10 @@ isolated libraries, export `_initialize` and use `LinuxSyscallHost.Initialize` /
   - Pass `-march=armv8-a+crc` to clang so libraries like zlib use hardware CRC32 on Arm64 and folded equivalents on x64;
     override runtime CPU feature reporting with `--machine-cpu` (together with `--executable` or `--main`)
     ([docs/design/aarch64.md](docs/design/aarch64.md#the-processor-that-a-program-finds)).
-  - For assemblies built **only** for Native AOT, pass `--whole-functions` and `--widest-vector 128` to
-    `rilica compile`. On x64 Native AOT, `-p:IlcInstructionSet=x86-64-v3` (or `x86-64-v3%2caes` for AES-heavy code)
-    improves FP and cipher throughput; on Apple Silicon, pass `-p:IlcInstructionSet=apple-m1%2caes` for AES-heavy code
-    and `-mtune=apple-m1` to clang for longer vector loops
+  - For assemblies built **only** for Native AOT, pass `--whole-functions` (except for cryptography, which runs faster
+    without it) and `--widest-vector 128` to `rilica compile`. On x64 Native AOT, `-p:IlcInstructionSet=x86-64-v3` (or
+    `x86-64-v3%2caes` for AES-heavy code) improves FP and cipher throughput; on Apple Silicon, pass
+    `-p:IlcInstructionSet=apple-m1%2caes` for AES-heavy code and `-mtune=apple-m1` to clang for longer vector loops
     ([docs/design/compiler-codegen.md](docs/design/compiler-codegen.md#vectors),
     [docs/programs-benchmark.md](docs/programs-benchmark.md)).
 
@@ -474,11 +475,12 @@ dotnet publish src/Rilica.Cli -c Release -r linux-x64 -p:PublishAot=true
 export PATH="$PWD/src/Rilica.Cli/bin/Release/net10.0/linux-x64/publish:$PATH"
 ```
 
-Package it as a [.NET tool](docs/usage.md#installing-rilica-as-a-net-tool) for x64 Linux, with the musl sysroot inside:
+Package it as a [.NET tool](docs/usage.md#installing-rilica-as-a-net-tool) for x64 Linux or Windows, with musl and
+libc++ inside:
 
 ```sh
 eng/package/pack.sh
-dotnet tool install Rilica --version 0.1.0 --source artifacts/packages --tool-path "$HOME/rilica"
+dotnet tool install Rilica --source artifacts/packages --tool-path "$HOME/rilica"
 ```
 
 ## License

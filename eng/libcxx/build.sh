@@ -5,6 +5,9 @@
 #
 #   eng/libcxx/build.sh
 #
+# RILICA_LIBCXX_VERSION names the major version of libc++, which is that of the clang otherwise. All of clang 18 to 22 take
+# the headers of libc++ 20, which the NuGet tool has for that reason. RILICA_MUSL_OUTPUT is what it was for eng/musl/build.sh.
+#
 # RILICA_LLVM_SOURCE names a tree of llvm-project's sources that is there already; without it they are fetched. RILICA_CLANG
 # names the clang to use, and LLVM_AR the archiver.
 #
@@ -30,16 +33,17 @@ if [ "${1:-}" = --compile ]; then
         -isystem "$("$clang" -print-resource-dir)/include" -c -emit-llvm -o "$4/$2" "$3"
 fi
 
-root="$(cd "$here/../.." && pwd)/artifacts/musl-sysroot"
-sysroot="$root/aarch64"
-if [ ! -f "$sysroot/lib/libc.a" ]; then
-    echo "There is no C library in $sysroot: eng/musl/build.sh builds it" >&2
+root="${RILICA_MUSL_OUTPUT:-$here/../../artifacts/musl-sysroot}"
+if [ ! -f "$root/aarch64/lib/libc.a" ]; then
+    echo "There is no C library in $root/aarch64: eng/musl/build.sh builds it" >&2
     exit 1
 fi
+root="$(cd "$root" && pwd)"
+sysroot="$root/aarch64"
 
-# libc++ is written for the clang of its own version and for few before it, so it is the clang that says which one it is. Of
-# each version it is the last release
-major="$(echo __clang_major__ | "$clang" -E -P -x c -)"
+# libc++ is written for the clang of its own version and for few before it, so it is the clang that says which one it is, unless
+# one is named. Of each version it is the last release
+major="${RILICA_LIBCXX_VERSION:-$(echo __clang_major__ | "$clang" -E -P -x c -)}"
 case "$major" in
     18) version=18.1.8 sha256=0b58557a6d32ceee97c8d533a59b9212d87e0fc4d2833924eb6c611247db2f2a ;;
     19) version=19.1.7 sha256=82401fea7b79d0078043f7598b835284d6650a75b93e64b6f761ea7b63097501 ;;
@@ -47,7 +51,7 @@ case "$major" in
     21) version=21.1.8 sha256=4633a23617fa31a3ea51242586ea7fb1da7140e426bd62fc164261fe036aa142 ;;
     22) version=22.1.8 sha256=922f1817a0df7b1489272d18134ee0087a8b068828f87ac63b9861b1a9965888 ;;
     *)
-        echo "$clang is clang $major: this script knows the libc++ of the versions 18 to 22" >&2
+        echo "This script knows the libc++ of the versions 18 to 22, and not of $major (the version of $clang, or RILICA_LIBCXX_VERSION)" >&2
         exit 1
         ;;
 esac
@@ -98,7 +102,7 @@ else
 fi
 
 if ! grep -q "define _LIBCPP_VERSION ${major}0" "$llvm/libcxx/include/__config"; then
-    echo "$llvm is not of the version $major, which $clang is" >&2
+    echo "$llvm is not of the version $major" >&2
     exit 1
 fi
 
@@ -110,6 +114,9 @@ mkdir -p "$work/include/c++/v1" "$work/abi" "$work/cxx"
 headers="$work/include/c++/v1"
 cp -R "$llvm/libcxx/include/." "$headers/"
 rm -f "$headers/CMakeLists.txt" "$headers"/*.in
+
+# (half of the files of libc++ 20 and later: a second copy for C++03, used only with _LIBCPP_USE_FROZEN_CXX03_HEADERS)
+rm -rf "$headers/__cxx03"
 cp "$llvm/libcxxabi/include/cxxabi.h" "$llvm/libcxxabi/include/__cxxabi_config.h" "$headers/"
 cp "$llvm/libcxx/vendor/llvm/default_assertion_handler.in" "$headers/__assertion_handler"
 

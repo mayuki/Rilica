@@ -239,6 +239,13 @@ internal sealed partial class FunctionCompiler
         EmitValue(instruction.Operands[0], extension);
 
         // The count is a value of the same type as what is shifted; CIL takes it as 32 bits
+        if (type == CilType.I8 && instruction.Operands[1] is Instruction { Op: Opcode.ZExt, Operands: [{ Type: IntType { Bits: <= 32 } } number] } widened && IsInlined(widened))
+        {
+            EmitValue(number, Extension.Zero);
+            _il.Emit(op);
+            return;
+        }
+
         EmitValue(instruction.Operands[1], Extension.Zero);
         if (type == CilType.I8)
         {
@@ -1070,6 +1077,10 @@ internal sealed partial class FunctionCompiler
         }
     }
 
+    /// <summary>Whether the runtime has to look at the address of a volatile access. (A kernel has thousands of them, and all are aligned.)</summary>
+    private bool MayMissAlignment(Instruction access) =>
+        _module.Options.Host != HostKind.Rulidot && (_volatileAccesses ??= new VolatileAccesses(_program, _function)).MayMissAlignment(access);
+
     private void EmitLoad(LoadInst load)
     {
         if (_module.IsThreadPointer(load.Operands[0]))
@@ -1080,11 +1091,11 @@ internal sealed partial class FunctionCompiler
 
         // An atomic load is one the JIT must not move or merge: a volatile one
         EmitAccessAddress(load);
-        EmitLoadFromAddress(load.Type, load.Align, load.IsVolatile || load.Ordering != AtomicOrdering.NotAtomic);
+        EmitLoadFromAddress(load.Type, load.Align, load.IsVolatile || load.Ordering != AtomicOrdering.NotAtomic, MayMissAlignment(load));
     }
 
     /// <summary>Loads a value of a type from the host address on the stack, zero-extended to its CIL type.</summary>
-    private void EmitLoadFromAddress(IRType type, int align, bool isVolatile)
+    private void EmitLoadFromAddress(IRType type, int align, bool isVolatile, bool mayMissAlignment = false)
     {
         long size = type.StoreSize;
         switch (type)
@@ -1093,17 +1104,20 @@ internal sealed partial class FunctionCompiler
                 EmitVectorLoad(vector, isVolatile);
                 return;
             case FloatType { Bits: 32 }:
-                EmitAccessPrefixes(align, size, isVolatile);
+                EmitAccessPrefixes(isVolatile ? 1 : align, size, isVolatile);
                 _il.Emit(ILOpCode.Ldind_r4);
                 return;
             case FloatType { Bits: 64 }:
-                EmitAccessPrefixes(align, size, isVolatile);
+                EmitAccessPrefixes(isVolatile ? 1 : align, size, isVolatile);
                 _il.Emit(ILOpCode.Ldind_r8);
                 return;
         }
 
         switch (size)
         {
+            case 2 or 4 or 8 when mayMissAlignment:
+                Ops($"LoadVolatile{size * 8}", size == 8 ? CilType.I8 : CilType.I4, CilType.Ptr);
+                break;
             case 1:
                 EmitAccessPrefixes(align, size, isVolatile);
                 _il.Emit(ILOpCode.Ldind_u1);
@@ -1173,7 +1187,7 @@ internal sealed partial class FunctionCompiler
         // An integer whose width is no whole number of bytes is stored with zeros above it
         bool isPartial = value.Type is IntType { Bits: var bits } && bits % 8 != 0;
         EmitTyped(value, isPartial ? Extension.Zero : Extension.Any);
-        EmitStoreToAddress(value.Type, store.Align, store.IsVolatile || store.Ordering != AtomicOrdering.NotAtomic);
+        EmitStoreToAddress(value.Type, store.Align, store.IsVolatile || store.Ordering != AtomicOrdering.NotAtomic, MayMissAlignment(store));
         if (store.Ordering == AtomicOrdering.SequentiallyConsistent)
         {
             EmitFence();
@@ -1205,7 +1219,7 @@ internal sealed partial class FunctionCompiler
     }
 
     /// <summary>Stores the value on the stack through the host address under it.</summary>
-    private void EmitStoreToAddress(IRType type, int align, bool isVolatile)
+    private void EmitStoreToAddress(IRType type, int align, bool isVolatile, bool mayMissAlignment = false)
     {
         long size = type.StoreSize;
         if (type is VectorType or FloatType)
@@ -1220,11 +1234,11 @@ internal sealed partial class FunctionCompiler
                 EmitVectorStore(vector, isVolatile);
                 return;
             case FloatType { Bits: 32 }:
-                EmitAccessPrefixes(align, size, isVolatile);
+                EmitAccessPrefixes(isVolatile ? 1 : align, size, isVolatile);
                 _il.Emit(ILOpCode.Stind_r4);
                 return;
             case FloatType { Bits: 64 }:
-                EmitAccessPrefixes(align, size, isVolatile);
+                EmitAccessPrefixes(isVolatile ? 1 : align, size, isVolatile);
                 _il.Emit(ILOpCode.Stind_r8);
                 return;
         }
@@ -1232,6 +1246,11 @@ internal sealed partial class FunctionCompiler
         var cil = CilTypes.Of(type);
         switch (size)
         {
+            case 2 or 4 or 8 when mayMissAlignment:
+                var number = size == 8 ? CilType.I8 : CilType.I4;
+                EmitConvert(cil, number, signed: false);
+                Ops($"StoreVolatile{size * 8}", CilType.Void, CilType.Ptr, number);
+                break;
             case 1:
                 EmitAccessPrefixes(align, size, isVolatile);
                 _il.Emit(ILOpCode.Stind_i1);

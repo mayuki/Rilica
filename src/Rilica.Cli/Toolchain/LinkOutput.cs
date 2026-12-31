@@ -13,8 +13,8 @@ internal abstract class LinkOutput : IDisposable
     /// <param name="requested">The path that the command line has after <c>-o</c>.</param>
     protected LinkOutput(string requested)
     {
-        // A link to /dev/null asks whether there is anything against it. (/dev/shm has files as any other directory)
-        if (Path.GetDirectoryName(Path.GetFullPath(requested)) == "/dev" && File.Exists(requested))
+        // A link to /dev/null asks whether there is anything against it
+        if (FileSystem.IsDevice(requested))
         {
             _temporary = Directory.CreateTempSubdirectory("rilica-");
             requested = Path.Combine(_temporary.FullName, "a.dll");

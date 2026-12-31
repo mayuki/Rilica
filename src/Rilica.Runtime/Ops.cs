@@ -418,6 +418,93 @@ public static unsafe partial class Ops
     }
 
     /// <summary>
+    /// A volatile load by a program whose pointer may not be aligned, though its type says so. The instruction that the JIT has for it on Arm64 faults
+    /// at such an address, while machine code has a plain load there.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static int LoadVolatile16(nint address)
+    {
+        if (!ArmBase.IsSupported || (address & 1) == 0)
+        {
+            return Volatile.Read(ref *(ushort*)address);
+        }
+
+        int value = Unsafe.ReadUnaligned<ushort>((void*)address);
+        Volatile.ReadBarrier();
+        return value;
+    }
+
+    /// <inheritdoc cref="LoadVolatile16"/>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static int LoadVolatile32(nint address)
+    {
+        if (!ArmBase.IsSupported || (address & 3) == 0)
+        {
+            return Volatile.Read(ref *(int*)address);
+        }
+
+        int value = Unsafe.ReadUnaligned<int>((void*)address);
+        Volatile.ReadBarrier();
+        return value;
+    }
+
+    /// <inheritdoc cref="LoadVolatile16"/>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static long LoadVolatile64(nint address)
+    {
+        if (!ArmBase.IsSupported || (address & 7) == 0)
+        {
+            return Volatile.Read(ref *(long*)address);
+        }
+
+        long value = Unsafe.ReadUnaligned<long>((void*)address);
+        Volatile.ReadBarrier();
+        return value;
+    }
+
+    /// <summary>A volatile store by a program whose pointer may not be aligned (<see cref="LoadVolatile16"/>).</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static void StoreVolatile16(nint address, int value)
+    {
+        if (!ArmBase.IsSupported || (address & 1) == 0)
+        {
+            Volatile.Write(ref *(short*)address, (short)value);
+            return;
+        }
+
+        Volatile.WriteBarrier();
+        Unsafe.WriteUnaligned((void*)address, (short)value);
+    }
+
+    /// <inheritdoc cref="StoreVolatile16"/>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static void StoreVolatile32(nint address, int value)
+    {
+        if (!ArmBase.IsSupported || (address & 3) == 0)
+        {
+            Volatile.Write(ref *(int*)address, value);
+            return;
+        }
+
+        Volatile.WriteBarrier();
+        Unsafe.WriteUnaligned((void*)address, value);
+    }
+
+    /// <inheritdoc cref="StoreVolatile16"/>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static void StoreVolatile64(nint address, long value)
+    {
+        if (!ArmBase.IsSupported || (address & 7) == 0)
+        {
+            Volatile.Write(ref *(long*)address, value);
+            return;
+        }
+
+        Volatile.WriteBarrier();
+        Unsafe.WriteUnaligned((void*)address, value);
+    }
+
+    /// <summary>
     /// Tells the processor that the thread waits for another one in a loop: what C code says with AArch64's <c>yield</c>,
     /// <c>wfe</c> and <c>isb</c>. It gives no time to other threads of the system, and is no instruction on a processor
     /// without one for it.

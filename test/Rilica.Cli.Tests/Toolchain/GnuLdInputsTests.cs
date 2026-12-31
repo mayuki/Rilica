@@ -135,6 +135,7 @@ public sealed class GnuLdInputsTests : IDisposable
         Assert.False(Read("-lm").HasCLibrary);
         Assert.Equal(["sysroot/lib/libc++.a", "sysroot/lib/libc++abi.a"], NamesOf("-lstdc++"));
         Assert.Equal(["sysroot/lib/libc++.a", "sysroot/lib/libc++abi.a"], NamesOf("-lc++", "-lc++abi"));
+        Assert.Equal(["sysroot/lib/libc++abi.a"], NamesOf("-lsupc++"));
     }
 
     [Fact]

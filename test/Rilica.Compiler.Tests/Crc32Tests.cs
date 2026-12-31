@@ -327,6 +327,39 @@ public unsafe class Crc32Tests
         }
     }
 
+    /// <summary>A shift by a byte from before the loop, which is not cut off in the loop.</summary>
+    [Fact]
+    public void ALoopMayShiftByAByte()
+    {
+        using var program = BuildLoop("""
+            define i32 @loop(i32 %sum, ptr %words, i8 %by, i32 %bound) {
+            entry:
+              %count = zext i8 %by to i32
+              br label %turn
+            turn:
+              %i = phi i32 [ 0, %entry ], [ %i.next, %turn ]
+              %s = phi i32 [ %sum, %entry ], [ %s.next, %turn ]
+              %place = phi ptr [ %words, %entry ], [ %place.next, %turn ]
+              %data = load i64, ptr %place, align 1
+              %s.next = call i32 @llvm.aarch64.crc32x(i32 %s, i64 %data)
+              %place.next = getelementptr i8, ptr %place, i64 8
+              %i.next = add i32 %i, 1
+              %shifted = shl i32 %i.next, %count
+              %again = icmp ult i32 %i.next, %bound
+              br i1 %again, label %turn, label %exit
+            exit:
+              ret i32 %s.next
+            }
+            """);
+        Assert.True(IsAtOnce(program, "loop"));
+
+        long[] words = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
+        fixed (long* first = words)
+        {
+            Assert.Equal(words.Aggregate(3, Ops.Crc32X), program.Call<int>("loop", 3, (nint)first, (byte)3, 10));
+        }
+    }
+
     /// <summary>What is beside a masked pointer may be at the other end of the memory.</summary>
     [Fact]
     public void AMemoryOfTheProgramsOwnIsReadByTheLoop()

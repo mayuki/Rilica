@@ -296,10 +296,11 @@ public unsafe class ValuesInBranchesTests
     [InlineData("load i64", "", "far", false)]
     public void ALoadGoesOverNothingThatWrites(string load, string between, string first, bool isMoved)
     {
-        // The two pointers are the same: what is loaded is what was there before it is written. The far way writes too
+        // The two pointers are the same: what is loaded is what was there before it is written. The far way writes too.
+        // (A volatile load that says it is aligned is a call of the runtime, which looks whether it is)
         using var program = Build($$"""
             define i64 @run(ptr %p, ptr %q, i64 %a) {
-              %v = {{load}}, ptr %p {{(load.Contains("atomic", StringComparison.Ordinal) ? "seq_cst" : "")}}, align 8
+              %v = {{load}}, ptr %p {{(load.Contains("atomic", StringComparison.Ordinal) ? "seq_cst" : "")}}, align {{(load.Contains("volatile", StringComparison.Ordinal) ? 1 : 8)}}
               {{between}}
               %c = icmp slt i64 %a, 10
               br i1 %c, label %{{first}}, label %end

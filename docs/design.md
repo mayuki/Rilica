@@ -49,4 +49,5 @@ use, and how the compiler reports them. Missing in the compiler itself:
   across threads. (Hosted programs, whose state is also an object, do give each thread its own.)
 - **Unsplittable oversized functions.** Large functions are split at single-entry dominated regions ([A function as
   several methods](design/compiler-codegen.md#a-function-as-several-methods)). A single long basic block has no such
-  regions and stays one method, which the JIT will not optimize. None of the benchmarked programs contain one.
+  regions and stays one method. The JIT does not optimize it if it exceeds the JIT's limits (none of the benchmarked
+  programs contain one), and helpers past the limit for inlining stay calls (`ge25519_elligator2` in libsodium).
