@@ -277,6 +277,10 @@ byte[] mp3 = work.ReadAllBytes("/out.mp3");
 - **Memory:** A `MemoryFileSystem` has no size limit, so a program can use up your application's memory.
 - **Not a sandbox:** Mounts select what a program finds by a path. A hosted program still runs with the rights of your
   process ([limitations](design/linux-syscalls.md#a-program-inside-of-an-application)).
+- **Child processes** (`StartsProcesses`) do not see mounts.
+
+See [design/linux-syscalls.md](design/linux-syscalls.md#file-systems-that-an-application-provides) for details and
+constraints.
 
 #### Overlays
 
@@ -290,26 +294,25 @@ await Tools.Generator.RunAsync(new ProgramOptions { WorkingDirectory = "/site", 
 
 foreach (string path in changes.EnumerateFiles(recursive: true))
 {
-    Console.WriteLine(path); // Such as "/index.html", or "/.wh.old.html" for a deleted "/old.html"
+    Console.WriteLine(path); // Such as "/index.html", or the mark "/.wh.old.html" of a deleted "/old.html"
 }
 ```
 
 - **Layers:** `upper` covers the first lower layer, which covers the second, and so on. Directories with the same path
   are merged. A lower layer can be an overlay itself; `upper` cannot. The same object as two layers throws
   `ArgumentException`.
-- **Changes:** Before a program changes a file of a lower layer, the overlay copies the whole file to `upper`. For a
-  deleted file `name`, `upper` gets an empty file `.wh.name`, as in the layers of container images. Programs do not see
-  such names and cannot create them (`EPERM`).
+- **Changes:** Before a program changes a file of a lower layer, its mode, or its times, or opens it for writing, the
+  overlay copies the whole file to `upper`.
+- **Deletions:** When a file or directory `name` of a lower layer is deleted or renamed, `upper` gets an empty file
+  `.wh.name`, as in the layers of container images. This mark can stay when the program creates `name` again, so `name`
+  is deleted only if `upper` has `.wh.name` but not `name`. Programs do not see marks and cannot create files with such
+  names (`EPERM`).
 - **Keeping changes:** Use a `DirectoryFileSystem` as `upper` to keep the changes on disk. A new overlay with the same
   layers continues from there.
 - **Read-only:** If `upper` is read-only, so is the overlay.
 - **Changing layers directly:** Do not change a layer while a program uses the overlay. Between runs you can.
 - **Renaming directories:** Renaming a directory that exists in a lower layer fails with `EXDEV`, as with `overlayfs` on
   Linux. Commands such as `mv` then copy it.
-
-Child processes (`StartsProcesses`) do not see mounts. See
-[design/linux-syscalls.md](design/linux-syscalls.md#file-systems-that-an-application-provides) for details and
-constraints.
 
 ### In-process networking (`ProgramNetwork`)
 

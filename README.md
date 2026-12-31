@@ -160,8 +160,8 @@ await using RunningProgram hello = Tools.Hello.Start(new ProgramOptions
 exitCode = await hello.Completion;
 ```
 
-`Mounts` gives a program files in memory, a directory under another path, or a directory that stays as it is while the
-program changes files in it:
+`Mounts` gives a program files in memory, a directory under another path, or an overlay, which keeps the program's
+changes apart and leaves the directory unchanged:
 
 ```csharp
 var files = new MemoryFileSystem();

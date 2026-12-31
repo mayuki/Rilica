@@ -258,7 +258,7 @@ one of each family.
 | Watching files (`inotify`) | The system's | No: `ENOSYS`, without a compiler warning | The same | The same |
 | Network interfaces, `AF_NETLINK`, `AF_PACKET`, `cmsg` | Yes, except in a program with a `ProgramNetwork` | No | No | No |
 | [In-process network](design/linux-syscalls.md#a-network-inside-of-an-application) | TCP; UDP uses the system's network | The same | The same, but only for connections inside the process | The same |
-| [File systems of the application](design/linux-syscalls.md#file-systems-that-an-application-provides) (`ProgramOptions.Mounts`): files in memory, directories at other paths, overlays. In memory and in overlays: no named pipes, devices, sockets, or `inotify`. Child processes do not see mounts | Yes | Yes | Yes, except `MAP_SHARED` of files in memory and any `mmap` of files in directories | Yes |
+| [File systems of the application](design/linux-syscalls.md#file-systems-that-an-application-provides) (`ProgramOptions.Mounts`): files in memory, directories at other paths, overlays. In memory and in overlays: no named pipes, devices, sockets, or `inotify`. Child processes do not see mounts | Yes | Yes | Yes, except `MAP_SHARED` of files in memory and any `mmap` of files in directories (also as layers of an overlay) | Yes |
 | File modes and owners | Yes | Yes | Yes | Only whether a file is writable |
 | Named pipes (`mkfifo`) | Yes | Yes | Yes | No: `EPERM` |
 | File system space (`statfs`) | Yes | Yes | No: `ENOSYS` | Yes, except the number of files |
@@ -312,9 +312,9 @@ The owner chose these as stages, so the rest is not decided against.
 and have their own streams (first stage, 2026-12-27).
 [An in-process network](design/linux-syscalls.md#a-network-inside-of-an-application) was the second (2026-12-28).
 [File systems of the application](design/linux-syscalls.md#file-systems-that-an-application-provides) are the third
-(requested 2026-12-31): in-memory files, mounted directories, and overlays exist; programs registered as executable files
-and file systems that an application implements itself are being added. A memory limit is a later stage that waits for a
-request.
+(requested 2026-12-31): in-memory files, mounted directories, and overlays exist; programs registered as executable
+files and file systems that an application implements itself are being added. A memory limit is a later stage that waits
+for a request.
 
 The following were chosen during implementation. The owner was not asked, or not about this alone, so each can change:
 
