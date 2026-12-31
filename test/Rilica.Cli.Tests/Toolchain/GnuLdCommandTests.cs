@@ -274,8 +274,7 @@ public sealed class GnuLdCommandTests : IDisposable
         Assert.SkipWhen(OperatingSystem.IsWindows(), "There is no sh.");
         Assert.SkipWhen(MuslSysroot.Path is null, CommandLine.NoSysroot);
         File.WriteAllText(At("hello.c"), Hello);
-        File.WriteAllText(At("ld.lld"), $"#!/bin/sh\nexec '{CommandLine.Dotnet}' '{CommandLine.Tool}' ld.lld \"$@\"\n");
-        _commandLine.Run("/bin/chmod", [], "+x", "ld.lld").Succeeded();
+        _commandLine.Script("ld.lld", $"exec '{CommandLine.Dotnet}' '{CommandLine.Tool}' ld.lld \"$@\"");
         CommandLine.Result Compile((string, string?)[] environment, params string[] arguments) => _commandLine.Run(
             Clang.Path!, environment, [$"--target={Clang.TripleAArch64}", $"--sysroot={MuslSysroot.Path}", $"--gcc-toolchain={MuslSysroot.Path}", "-flto=full", $"--ld-path={At("ld.lld")}", .. arguments]);
 

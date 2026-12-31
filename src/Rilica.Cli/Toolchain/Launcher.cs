@@ -85,20 +85,9 @@ internal static class Launcher
         return $"{~crc} {data.Length}";
     }
 
-    /// <summary>Writes the script for a program, as a file that may be run by whom the user lets run new programs.</summary>
+    /// <summary>Writes the script for a program.</summary>
     /// <param name="path">The script.</param>
     /// <param name="assembly">The assembly, which is there.</param>
-    public static void Write(string path, string assembly)
-    {
-        var options = new FileStreamOptions { Mode = FileMode.Create, Access = FileAccess.Write };
-        if (!OperatingSystem.IsWindows())
-        {
-            const UnixFileMode run = UnixFileMode.UserExecute | UnixFileMode.GroupExecute | UnixFileMode.OtherExecute;
-            const UnixFileMode readAndWrite = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.GroupRead | UnixFileMode.GroupWrite | UnixFileMode.OtherRead | UnixFileMode.OtherWrite;
-            options.UnixCreateMode = run | readAndWrite; // (the system takes from it what the umask has)
-        }
-
-        using var stream = new FileStream(path, options);
-        stream.Write(Encoding.UTF8.GetBytes(TextFor(Path.GetFileNameWithoutExtension(assembly), ChecksumOf(File.ReadAllBytes(assembly)))));
-    }
+    public static void Write(string path, string assembly) =>
+        FileSystem.WriteScript(path, TextFor(Path.GetFileNameWithoutExtension(assembly), ChecksumOf(File.ReadAllBytes(assembly))));
 }

@@ -4,15 +4,16 @@
 
 *Part of the [Rilica design documentation](../design.md).*
 
-An existing build calls a C compiler, and the compiler calls a linker. For AArch64 Linux, Rilica takes the linker's
-place: clang compiles as usual, and `rilica ld.lld` makes a .NET assembly instead of an ELF file.
+An existing build calls a C compiler, and the compiler calls a linker. Rilica has both for AArch64 Linux: `rilica cc` is
+clang with a few options set, and `rilica ld.lld` makes a .NET assembly instead of an ELF file.
 
 ```text
 hello.c
-  │ clang -flto=full -c
+  │ rilica cc -c                    becomes clang --target=... --sysroot=... -flto=full -c
   ▼
 hello.o (LLVM bitcode)
-  │ clang --ld-path=.../ld.lld      starts the linker with the command line of GNU ld
+  │ rilica cc -o hello              becomes clang --ld-path=.../ld.lld ...
+  │ clang                           starts the linker with the command line of GNU ld
   │ rilica ld.lld                   maps arguments, start files, and libraries, then compiles
   ▼
 hello.dll, hello.runtimeconfig.json, and hello (a script that starts the assembly)
@@ -24,6 +25,50 @@ hello.dll, hello.runtimeconfig.json, and hello (a script that starts the assembl
 - **`rilica ld.lld` is not `rilica ld`.** `rilica ld` reads the command line of `wasm-ld`, which kernel builds use. The
   same option can mean something else there: `--export-dynamic` exports every function, and `-r` writes an object.
 - **The result is that of `rilica compile --executable`**, byte for byte, for the same inputs.
+
+## The compiler
+
+`CcCommand` passes clang's own options through and changes only what would make output that Rilica cannot link: the
+target, the object format, and the linker ([usage](../usage.md#how-options-are-handled)). `CcArguments` reads the
+command line, including response files, only to find these options.
+
+- **`-flto=full` makes objects bitcode.** It is not set where no object is made (`-S`, `-E`, `-M`, `-fsyntax-only`):
+  `-S` would write LLVM IR instead of assembly. An assembly file (`.S`) becomes an ELF object, which the linker lifts
+  ([Machine code](aarch64.md)).
+- **The added options are between `--start-no-unused-arguments` and `--end-no-unused-arguments`.** Otherwise,
+  `-c -Werror` fails because clang does not use `--ld-path`.
+- **`--no-default-config` and the removed environment variables** (`CPATH` and others) keep the host's headers out.
+  clang searches the directories of these variables even with `--sysroot`. `--gcc-toolchain` names the sysroot, which
+  has no GCC, because clang 18 otherwise finds the host's cross compiler and searches its glibc first.
+
+**`rilica cc` replaces itself with clang (`execve`)** instead of waiting for a child process. The build sees one
+process, so a signal reaches clang directly, and nothing keeps running after a build was stopped. Before that, `Exec`
+restores `SIGPIPE`, which the .NET runtime ignores: an ignored signal would stay ignored in clang. If an option is
+removed from a response file, clang gets the rest as an anonymous file (`memfd_create`, `/dev/fd/N`), because nobody
+would be left to delete a temporary one.
+
+### The directory of a toolchain
+
+A build calls its compiler by a path and stores that path (in `config.status`, for example). `ToolchainDirectory`
+creates one with scripts that call `rilica` with the clang and the sysroot that were found:
+
+| Path | Content |
+|---|---|
+| `bin/aarch64-unknown-linux-musl-clang`, `-cc` | `rilica cc` |
+| `bin/aarch64-unknown-linux-musl-ld` | `rilica ld.lld` with the sysroot, for a build that links without the compiler |
+| `bin/aarch64-unknown-linux-musl-ar`, `-ranlib`, `-nm` | Links to LLVM's tools, if they are installed |
+| `libexec/ld.lld` | `rilica ld.lld`, which clang gets as `--ld-path` |
+| `toolchain.json` | What the directory was created from, for information only |
+
+- **The names have the target as a prefix**, so that adding `bin` to `PATH` does not hide the host's tools. With
+  `--host=aarch64-unknown-linux-musl`, Autoconf finds `ar`, `ranlib`, and `nm` by these names. The compiler must be
+  given as `CC`, because Autoconf prefers the host's `gcc` to a prefixed `cc` or `clang`.
+- **The directory name contains a hash of everything it depends on**: the scripts, the version of `rilica`, clang's
+  path, size, and date, and the sysroot's description. A different clang gets a different directory, and an existing
+  directory never changes, so old build trees keep working.
+- **It is created under a temporary name and then renamed**, because `make -j` may start several first compilers at
+  once.
+- **The scripts contain no logic.** Everything that can be tested is in C#.
 
 ## Arguments of the linker
 
@@ -70,16 +115,10 @@ would report hundreds of undefined symbols instead of the cause.
 
 ## Files that a link writes
 
-`ProgramOutput` writes three files for `-o app`:
+For `-o app`, `ProgramOutput` writes the assembly `app.dll`, its runtime configuration, and a script named `app`
+([usage](../usage.md#building-existing-c-projects)). The script exists because a build expects the file that it asked
+for, and may run it.
 
-| File | Content |
-|---|---|
-| `app.dll` | The assembly |
-| `app.runtimeconfig.json` | Its runtime configuration |
-| `app` | A shell script that starts `app.dll`, so that the build finds the file it asked for and can run it |
-
-- **`-o app.dll` and `-o app.exe` write no script**, only the assembly and `app.runtimeconfig.json`.
-- **`--rilica-debug=portable`** adds `app.pdb`.
 - **Old files are deleted before the link**, and a failed link leaves none of them. Otherwise a new script could
   start an old assembly.
 - **An `app.dll` that is not an assembly named `app` made by Rilica is an error.** The build does not know that this
@@ -107,7 +146,7 @@ It is meant for running programs during a build. To distribute a program, use `e
 `eng/package/pack.sh` makes [a tool with one package per system](https://learn.microsoft.com/dotnet/core/tools/rid-specific-tools):
 `Rilica`, which only names the others, and `Rilica.linux-x64` (62 MB), which contains:
 
-| Files | Size in the package | Why |
+| Files | Size in the package | Purpose |
 |---|---|---|
 | `rilica` | 6 MB | The CLI, compiled by Native AOT: linking a small program takes 0.1 s instead of 1 s, and a build links often |
 | `libLLVM.so`, `libLLVMSharp.so` | 54 MB | Read the bitcode |

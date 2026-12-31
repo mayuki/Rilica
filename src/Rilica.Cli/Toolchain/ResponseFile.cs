@@ -12,12 +12,25 @@ internal static class ResponseFile
     /// <remarks>An argument of this form that no file is there for stays as it is: it may be the name of an input.</remarks>
     public static List<string> Expand(IEnumerable<string> arguments) => Expand(arguments, 0);
 
+    /// <summary>Whether an argument names a file that has others in it.</summary>
+    public static bool IsOne(string argument) => IsOne(argument, out _);
+
+    private static bool IsOne(string argument, out string path)
+    {
+        path = argument is ['@', .. var rest] ? rest : "";
+        return File.Exists(path);
+    }
+
+    /// <summary>The content of a file that has the arguments in it.</summary>
+    public static string Join(IEnumerable<string> arguments) =>
+        string.Concat(arguments.Select(static argument => $"\"{argument.Replace(@"\", @"\\", StringComparison.Ordinal).Replace("\"", "\\\"", StringComparison.Ordinal)}\"\n"));
+
     private static List<string> Expand(IEnumerable<string> arguments, int depth)
     {
         var expanded = new List<string>();
         foreach (string argument in arguments)
         {
-            if (argument is not ['@', .. { Length: > 0 } path] || !File.Exists(path))
+            if (!IsOne(argument, out string path))
             {
                 expanded.Add(argument);
                 continue;
