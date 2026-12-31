@@ -8,8 +8,8 @@ LLVM IR does not contain the types that a C header declares: every pointer is `p
 parameters have no names. The exports of a library are therefore `int compress2(void*, void*, void*, long, int)`
 unless the compiler is told more. A *type description* tells it: with `CompilerOptions.Types`
 (`rilica compile --types`), the same export is
-`int compress2(byte* dest, ulong* destLen, byte* source, ulong sourceLen, int level)`, and the structures and
-enumerations of the header are types of the assembly.
+`int compress2(byte* dest, ulong* destLen, byte* source, ulong sourceLen, int level)`, the structures and enumerations
+of the header are types of the assembly, and its macros are constants.
 
 - **The compiler does not know C.** It reads only the description, which contains facts: names, types, sizes, and
   offsets. How they were obtained does not matter to it, so its tests need no headers, and a description can be
@@ -133,9 +133,9 @@ Rilica contains no C parser and does not use libclang: the types come from clang
 
 ### Macros
 
-The preprocessor also lists all definitions of macros (`-dD`). Those of the library's own files that are defined after
-the last header are asked for in a run of clang of their own, because most headers have macros that are not expressions,
-and their errors must not affect the questions about the types. Each macro has two lines, for its value and its type:
+The preprocessor also lists all definitions of macros (`-dD`). Those of the library's own files that still apply after
+the last header are asked for in a separate run of clang, because most headers have macros that are not expressions, and
+their errors must not affect the questions about the types. Each macro has two lines, for its value and its type:
 
 ```c
 enum { rilica_probe_value_0 = (Z_OK) };
@@ -152,7 +152,7 @@ typedef __typeof__((Z_OK)) rilica_probe_type_0;
 - **An integer has the type that it has in C:** `int`, `unsigned`, `long`, or `unsigned long`. Smaller types become
   `int`, as in every expression of C.
 - **Strings and floating-point numbers are constants only as literals.** Strings of wide characters and those that are
-  not valid UTF-8 are left out.
+  not valid UTF-8 are left out. A `float` literal becomes `f64` with the value that it has as a `float`.
 - **`#define PARTS 1, 2` is not a constant.** In the parentheses of the question it has the value 2, but it is meant as
   a list.
 - **A macro with the name of an enumerator** (`#define SAME SAME`) replaces it in `Constants`, as it does in C.
@@ -182,7 +182,7 @@ added.
 | `int f()` without a prototype | `skipped`, except in C23, where it means `int f(void)` |
 | Bit-fields, `T data[]`, `T data[0]`, and fields whose type is an empty structure | `omitted` |
 | Fields that are larger than 128 MiB or end after the first 128 MiB of a structure | `omitted`: the runtime loads no such type |
-| Macros with parameters, and those whose value is not an integer, a string literal, or a floating-point literal | Nothing. `-v` says how many have no value |
+| Macros with parameters, and those whose value is not an integer, a string literal, or a floating-point literal | Nothing. `-v` says how many of the macros that were asked for are constants |
 
 A variable of such a type is not in the description at all. Only `-v` names it, and its method returns `void*`.
 
@@ -254,7 +254,7 @@ the header and the compiled code disagree about 'compress2':
 |---|---|
 | Number of parameters, and whether there are variable arguments | What a pointer points to |
 | Width of integers and floating-point numbers | Sign of integers |
-| Pointer, integer, or floating point | Enumerators |
+| Pointer, integer, or floating point | Values of enumerators and constants |
 | Size of variables | Everything else about variables |
 | With `-g`: size of structures and unions, offsets of their fields | Types of fields |
 

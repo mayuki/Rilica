@@ -1032,12 +1032,12 @@ static unsafe int Compress(ReadOnlySpan<byte> input, Span<byte> output)
 | `va_list` as a parameter | `void*` to a `va_list`, which only C can fill |
 | A variable that is exported | A method that returns a pointer to it |
 
-- **The headers are not read with the options of the build.** Repeat those that change the declarations with
-  `--header-flag` (`"headerFlags"`): `-D` and `-I`, and also `-fsigned-char`, `-fshort-enums`, `-fpack-struct`, and
-  `-fshort-wchar`.
+- **The headers are not read with the options of the build.** Repeat those that change the declarations or the macros
+  with `--header-flag` (`"headerFlags"`): `-D` and `-I`, and also `-fsigned-char`, `-fshort-enums`, `-fpack-struct`,
+  and `-fshort-wchar`.
 - **A header that does not match is an error** if it declares another number of parameters, a parameter or a result of
   another size or kind (pointer, integer, or floating point), or a variable of another size. Some differences, such as
-  signs, [are never found](design/typed-exports.md#the-comparison-with-the-program).
+  signs and the values of constants, [are never found](design/typed-exports.md#the-comparison-with-the-program).
 - **Compile the library with `-g`** to have its structures compared too: a different size, or fields at other offsets,
   is then an error. Without `-g`, such a difference is not found, and C can write past the end of a structure that C#
   has created. Autoconf uses `-g` by default. Otherwise, set it before the first build, for example with
@@ -1055,17 +1055,21 @@ static unsafe int Compress(ReadOnlySpan<byte> input, Span<byte> output)
   (`"untyped"`) adds others.
 - **Some fields are missing:** bit-fields, arrays without a length, and types that C# does not have
   ([list](design/typed-exports.md#what-has-no-description)). They are zero if C# creates the structure.
-- **`NAME.types.json`** is written beside the `.dll`. It contains the types, and the functions (`skipped`) and fields
-  (`omitted`) that have no C# type. The next link replaces the file. To change a type, copy the file to another name,
-  edit it, and use it as `--types` (`"types"`) instead of the headers.
+- **`NAME.types.json`** is written beside the `.dll`. It contains the types and constants, and the functions
+  (`skipped`) and fields (`omitted`) that have no C# type. The next link replaces the file. To change a type, copy the
+  file to another name, edit it, and use it as `--types` (`"types"`) instead of the headers.
 - **Arrays of pointers** in a structure need a cast, because C# cannot index them: `((byte**)&s.names)[i]`.
 - **Structures aligned to more than 8 bytes** (`_Alignas(64)`) need memory from `NativeMemory.AlignedAlloc`: .NET does
   not guarantee more than 8 bytes for its arrays and local variables.
 - **If the namespace is the name of a type** (`cJSON`), C# takes `cJSON` for the namespace. Choose another one with
   `--namespace` (`"namespace"`).
 - **A macro is a constant** if it has no parameters and its value is an integer, a string literal, or a floating-point
-  literal. Others are missing, such as `1.0 / 4`, pointers, and names of types. A string is a C# `string`: a parameter
-  of type `byte*` needs `"text"u8` or a function such as `zlibVersion()` instead.
+  literal. Others are missing, such as `1.0 / 4`, pointers, and names of types, and so are names that C reserves (`_A`,
+  `__a`). Some constants need a conversion as an argument:
+  - Strings are `string`. For a `byte*`, write the text again (`fixed (byte* text = "text"u8)`), or use a function such
+    as `zlibVersion()`.
+  - Floating-point numbers are `double`, also `1.1f`. For a `float`, write `(float)SCALE`.
+  - Integers are not converted to an enumeration: write `(color)DEFAULT_COLOR`.
 
 ### Callbacks and function pointers
 
