@@ -792,15 +792,17 @@ depend on instruction contents, such as value liveness and block frequencies, st
   when only an offset into the chosen pointer is accessed, that offset is applied to the base and the masked delta
   added. Min and max stay branches (making them branchless with 65535 slowed LZ4's best compression by 1.7%), as do two
   loop-varying pointers (0.8% slower there).
-- **Digits without jumps.** A range decoder (LZMA's) goes one of two ways for each bit: `if (code < bound) { range = bound;
-  } else { range -= bound; code -= bound; }`, updating the bit's probability and the symbol in both. The better the
-  compression, the less predictable the way, and LLVM's back ends therefore compute both and use `csel` or `cmov`
-  (`EarlyIfConversion`). In host-addressed mode, `DigitsWithoutJumps` computes both and chooses each result by a mask, the
-  sign of the 64-bit difference `code - bound`: `code - (bound & ~mask)` for the number itself, one mask and one shift for
-  LZMA's probability. It applies in loops, to comparisons of up to 32 bits where one way subtracts the bound from the
-  compared number, at least one other value depends on the outcome, and both ways together hold at most 14 simple integer
-  instructions. In `xz`'s `lzma_decode` on Arm64, 21% more instructions run and a third as many branches are mispredicted;
-  decompression takes 0.935 of its previous time on Apple M4 and 0.930 on a Ryzen 7 255.
+- **Branchless range decoding.** LZMA's range decoder takes one of two branches for each bit, on `code < bound`: one
+  sets `range = bound`, the other subtracts `bound` from `range` and `code`, and both update the bit's probability and
+  the symbol. The better the compression, the less predictable the branch. LLVM's backends compute both sides and select
+  with `csel` or `cmov` (`EarlyIfConversion`), which the JIT does not do in loops (see the item above). In
+  host-addressed mode, `DigitsWithoutJumps` therefore selects each result with a mask, the sign of the 64-bit difference
+  `code - bound`: `code` becomes `code - (bound & ~mask)`, and the probability takes one mask and one shift. Because
+  this costs more than a well-predicted branch, it applies only where the pattern itself shows that data decides: in a
+  loop, `<`, `<=`, `>`, or `>=` compares integers of up to 32 bits, one side subtracts the bound from the compared
+  number, one to four other values depend on the outcome, and both sides together have at most 14 simple integer
+  instructions. xz's `lzma_decode` runs 21% more instructions on Arm64, but a simulated branch predictor misses a third
+  as often. Decompression takes 0.935 of its time on an Apple M4 and 0.930 on a Ryzen 7 255.
 - **Loop-latch duplication.** LLVM loops share one latch (step and compare) targeted by every `continue`. Native
   compilers place the latch before the loop header so each iteration takes one jump (to the latch or back to the
   header). The JIT assumes 50/50 branch probability (`ThreeOptLayout`), placing the latch after one predecessor and
