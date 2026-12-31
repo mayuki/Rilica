@@ -126,16 +126,21 @@ rilica compile program.bc $MUSL/lib/crt1.o $MUSL/lib/libc.a --executable -o prog
 dotnet program.dll ARGUMENTS
 ```
 
-- **Output files.** `program.dll` — statically linked with the parts of the runtime and host it uses
-  ([One assembly with all that it uses](#one-assembly-with-all-that-it-uses)) and marked as an executable rather than a
-  DLL in its PE header — and `program.runtimeconfig.json`, which `dotnet` requires to run an assembly. The runtime
-  config targets .NET 10 or later and disables the background GC thread and globalization data, which C programs do not
-  use and would otherwise wait on at startup.
+- **Output files.** `program.dll`, marked as an executable rather than a DLL in its PE header, and
+  `program.runtimeconfig.json`, which `dotnet` requires to run an assembly. The runtime config targets .NET 10 or later
+  and disables the background GC thread and globalization data, which C programs do not use and would otherwise wait on
+  at startup.
+- **Two forms of the assembly.** A program for Arm64 Linux has a class by which an application runs it, and carries its
+  host as compressed copies ([One assembly for both uses](#one-assembly-for-both-uses)). WASI programs, programs with
+  linear memory, and those compiled with `--main` or `--static-link` have no such class, and are statically linked with
+  the parts of the runtime and host they use
+  ([One assembly with all that it uses](#one-assembly-with-all-that-it-uses)).
 - **`Main`** (`CompilerOptions.Main`, `ModuleCompiler.Main.cs`) is only a few instructions: it passes command-line
   arguments and function pointers for the program to `ProgramStart.Run` in the host assembly, and returns its exit code.
 
   | Address model | Host | `Run` |
   |---|---|---|
+  | Host addresses, with the class | `Rilica.LinuxSyscalls` | `(string[] arguments, delegate*<ProgramInstance> create)` |
   | Host addresses | `Rilica.LinuxSyscalls` | `(string[] arguments, delegate*<void*, void> start)` |
   | Linear memory | `Rilica.LinuxSyscalls` | `(string[] arguments, long minimum, delegate*<LinearMemory, void> initialize, delegate*<long, void> start)` |
   | Linear memory | `Rilica.Wasi` | `(string[] arguments, long minimum, delegate*<LinearMemory, void> initialize, delegate*<void> start)` |
@@ -207,16 +212,16 @@ out/program ARGUMENTS
 ```
 
 All options of [any published .NET application](https://learn.microsoft.com/dotnet/core/deploying/) apply. For busybox
-with 34 commands (a 534 KB `program.dll` taking 50 ms for `echo` under `dotnet`), results on Linux x64 with .NET 11:
+with 36 commands (a 682 KB `program.dll` taking 71 ms for `echo` under `dotnet`), results on Linux x64 with .NET 11:
 
 | Options | What is in `out` | Needs .NET | `echo` |
 |---|---|---|---|
-| none | `program` (78 KB), `program.dll`, `program.runtimeconfig.json` | yes | 50 ms |
-| `-p:PublishSingleFile=true --self-contained false` | 0.6 MB | yes | 50 ms |
-| the same and `-p:PublishReadyToRun=true` | 1.7 MB | yes | 38 ms |
-| `-p:PublishSingleFile=true` | 74 MB | no | 51 ms |
-| the same and `-p:PublishTrimmed=true -p:PublishReadyToRun=true` | 21 MB | no | 37 ms |
-| `-p:PublishAot=true` | 3.0 MB | no | 6 ms |
+| none | `program` (78 KB), `program.dll`, `program.runtimeconfig.json` | yes | 71 ms |
+| `-p:PublishSingleFile=true --self-contained false` | 0.8 MB | yes | 72 ms |
+| the same and `-p:PublishReadyToRun=true` | 3.4 MB | yes | 42 ms |
+| `-p:PublishSingleFile=true` | 74 MB | no | 73 ms |
+| the same and `-p:PublishTrimmed=true -p:PublishReadyToRun=true` | 23 MB | no | 35 ms |
+| `-p:PublishAot=true` | 4.0 MB | no | 6 ms |
 
 `-r RID` (`win-x64`, `osx-arm64`) targets another OS or architecture. Only Native AOT requires
 [the target system's linker and libraries](https://learn.microsoft.com/dotnet/core/deploying/native-aot/cross-compile),
@@ -291,9 +296,19 @@ API, and examples.
 
 ### One assembly for both uses
 
-`--executable --hosted NAMESPACE.CLASS` (`CompilerOptions.Main` and `CompilerOptions.Hosted`) produces a hosted program
-that `dotnet program.dll` also runs as a process.
+`--executable` produces a hosted program that `dotnet program.dll` also runs as a process (`CompilerOptions.Main` and
+`CompilerOptions.Hosted`), if the program is for Arm64 Linux and no option excludes it
+([usage](../usage.md#executables-in-an-application)).
 
+- **It is the default** because the class costs little where it is not needed (below), while a program without it must be
+  linked again before an application can run it, which is laborious for a program that a Makefile links.
+  `rilica ld.lld` has the same default. `--static-link` selects the other form.
+- **Name of the class.** Without `--hosted`, `HostedRequest.DefaultClassOf` derives it from the assembly's name, by the
+  same rule as the namespace of a library. A program named `Rilica`, or `Rilica.` with anything after it, has no class,
+  because the class would hide Rilica's own namespaces.
+- **Only an explicit `--hosted` writes the DLLs of the host beside the assembly.** A project that refers to the class
+  needs them, but a program that only starts does not. Without this distinction, every directory in which a build links
+  a program would contain them, and a program would use the DLLs of an older Rilica that it finds there.
 - **State.** The program's state is an object in both uses, so the compiled functions exist only once. `Main` passes the
   function that creates the state to `ProgramStart.Run(string[] arguments, delegate*<ProgramInstance> create)`. From
   there on, the program owns the process like any [standalone executable](#a-program-that-starts-by-itself). Its memory
@@ -302,8 +317,8 @@ that `dotnet program.dll` also runs as a process.
 - **The host assembly is embedded, not merged.** The application, and every program it runs, must share the types of
   `Rilica.LinuxSyscalls`. If two programs each contained them as public types, C# could not tell them apart (CS0433). So
   the assembly references the host, and carries it and the `Rilica.Runtime` it needs as Brotli-compressed resources
-  (`ModuleCompiler.Carrying.cs`). Assemblies that `--import` binds are carried in the same way, so `--reference` must name
-  them.
+  (`ModuleCompiler.Carrying.cs`). Assemblies that `--import` binds are carried in the same way, so `--reference` must
+  name them.
 - **Finding it.** `Main` calls `CarriedAssemblies.Provide` (`Rilica.Runtime`), which handles
   `AssemblyLoadContext.Resolving`, before the runtime compiles the method that calls the host. The event is raised only
   for an assembly that is found nowhere else, so a host beside the program takes precedence. Applications never use the
@@ -311,24 +326,26 @@ that `dotnet program.dll` also runs as a process.
 - **Trimming and Native AOT.** Applications published in these ways have the host in them, because they reference it,
   and Native AOT could not load a copy at run time. An embedded `ILLink.Substitutions.xml` therefore removes the
   compressed copies.
-- **Publishing the program itself.** For Native AOT, trimming, and ReadyToRun, `Executable.csproj` reads the names of
-  the embedded assemblies from `ILLink.Substitutions.xml` and references the files with these names beside the program.
-  The results start as fast as those of a program compiled with `--executable` alone. With Native AOT, they also have
-  the same size. With ReadyToRun (a framework-dependent single file), they are 0.8 MB larger, because without trimming
-  they contain all of the host and also the compressed copies. If one of the files is missing, publishing fails and
-  names it. Without this check, Native AOT and trimming would produce a program that fails at startup, and ReadyToRun
-  one that starts slowly, because its embedded host is not compiled ahead of time.
+- **Publishing the program itself.** For Native AOT, trimming, and ReadyToRun, `Executable.csproj` decompresses the
+  embedded assemblies into its intermediate directory and references them there. The program therefore needs no DLLs
+  beside it, and is always published with the host that it was compiled with. Without the references, Native AOT and
+  trimming would produce a program that fails at startup, and ReadyToRun one that starts slowly, because its embedded
+  host is not compiled ahead of time. MSBuild has no function for Brotli, so this is a task in C# in the project
+  (`RoslynCodeTaskFactory`). The results start as fast as those of a program compiled with `--static-link`. With Native
+  AOT, they also have the same size. With ReadyToRun (a framework-dependent single file), they are 0.8 MB larger,
+  because without trimming they contain all of the host and also the compressed copies.
 - **Cost** (Linux x64, .NET 11, a program that prints one line):
 
-  | | `--executable` | `--executable --hosted` | `--hosted` |
+  | | `--executable --static-link` | `--executable` | `--hosted` |
   |---|---|---|---|
-  | Assembly | 485 KB | 323 KB (in an application, also the 660 KB) | 52 KB, and 660 KB for the two host assemblies |
-  | Start with `dotnet` | 60 ms | 67 ms (61 ms with the host assemblies beside it) | - |
+  | Assembly | 551 KB | 374 KB (in an application, also the 807 KB) | 53 KB, and 807 KB for the two host assemblies |
+  | Start with `dotnet` | 63 ms | 71 ms (64 ms with the host assemblies beside it) | - |
 
   Across 35 benchmark cases of seven libraries, the instance state costs 0.4% under the JIT; QuickJS, the most affected,
   is 6% slower. Native AOT shows no difference.
-- **Compression** uses Brotli quality 9 rather than the maximum of 11, which would save another 19 KB but add 1.2
-  seconds to every compilation.
+- **Compression** uses Brotli quality 5, which takes 22 ms. Quality 9 would save 2 KB and take 66 ms, and the maximum of
+  11 would save 27 KB and take 1.5 seconds, in every compilation. A compilation takes no longer than with
+  `--static-link`.
 
 ## An assembly for Rulidot's host
 

@@ -349,7 +349,9 @@ rilica compile app.bc "$MUSL/lib/crt1.o" "$MUSL/lib/libc.a" --executable -o app.
 dotnet app.dll arg1 arg2
 ```
 
-- Embeds the used parts of `Rilica.Runtime` and `Rilica.LinuxSyscalls` and writes `app.runtimeconfig.json` beside it.
+- Writes `app.dll` and `app.runtimeconfig.json`. The program needs no other files of Rilica.
+- For Arm64 Linux, `app.dll` also contains a class that
+  [runs the program inside a .NET application](#executables-in-an-application).
 - Uses `--address-model host` by default on Arm64 Linux (pass `--address-model isolated` for isolated linear memory).
 - Runs on Linux, Windows, and macOS using the host process's arguments, environment, standard streams, files, and exit
   code. On Windows, paths such as `C:\data` in arguments and environment variables are translated, and `HOME` defaults
@@ -458,9 +460,10 @@ rilica compile app.bc "$MUSL/lib/crt1.o" "$MUSL/lib/libc.a" --hosted Tools.App -
 This also copies `Rilica.LinuxSyscalls.dll` and `Rilica.Runtime.dll` to the directory of `Tools.App.dll`. Reference
 `Tools.App.dll` and `Rilica.LinuxSyscalls.dll` from your .NET project.
 
-**For a program with a Makefile or `configure`,** [build it](#building-existing-c-projects) first. Then link its objects
-and its own archives again with `--hosted`: they are the files on the link command that `make` prints (with `V=1` if it
-prints only `CCLD`). For GNU sed:
+**A program with a Makefile or `configure`** already has such a class
+([Executables in an application](#executables-in-an-application)) when you [build it](#building-existing-c-projects). To
+choose the name of the class and to get the two DLLs, link its objects and its own archives again with `--hosted`: they
+are the files on the link command that `make` prints (with `V=1` if it prints only `CCLD`). For GNU sed:
 
 ```sh
 rilica env ./configure --host=aarch64-unknown-linux-musl
@@ -472,28 +475,35 @@ rilica compile sed/*.o lib/libsed.a "$MUSL/lib/crt1.o" "$MUSL/lib/libc.a" --host
 > **Safety:** Hosted programs always use `--address-model host`. A memory fault or unbounded recursion in the compiled
 > program affects the host process just as in native code.
 
-### One assembly for both uses (`--executable --hosted`)
+### Executables in an application
 
-With both options, the assembly contains the class and also starts by itself:
+An Arm64 Linux program compiled with `--executable`, or built with `rilica make`, `rilica env`, or `rilica cc`, contains
+the class too. The same assembly starts by itself and runs inside an application:
 
 ```sh
-rilica compile app.bc "$MUSL/lib/crt1.o" "$MUSL/lib/libc.a" --executable --hosted Tools.App -o Tools.App.dll
+rilica compile app.bc "$MUSL/lib/crt1.o" "$MUSL/lib/libc.a" --executable -o Tools.App.dll
 dotnet Tools.App.dll arg1 arg2
 ```
 
+- **The class has the name of the assembly:** `Tools.App` for `Tools.App.dll`, and `app` (without a namespace) for
+  `app.dll`. Characters that C# does not allow become `_` (`lua5.4` → `lua5_4`). `--namespace Tools` puts the class of
+  `app.dll` in a namespace (`Tools.app`), and `--hosted Tools.App` sets its whole name.
+- **To run it in an application**, reference it and `Rilica.LinuxSyscalls.dll`, with `Rilica.Runtime.dll` beside it. If
+  you add `--hosted`, these two DLLs are written beside the assembly.
 - **To start it**, only `Tools.App.dll` and `Tools.App.runtimeconfig.json` are needed. The assembly contains compressed
-  copies of `Rilica.LinuxSyscalls.dll` and `Rilica.Runtime.dll` ([how it works and what it
-  costs](design/compiler-packaging.md#one-assembly-for-both-uses)). If these two DLLs are beside it, they are used
-  instead. They must not be older than the copies, or the program can end with a `MissingMethodException`.
-- **Assemblies of `--import`** are also included, so `--reference` must name their files, as with `--executable` alone.
-- **To run it in an application**, reference it and `Rilica.LinuxSyscalls.dll` (with `Rilica.Runtime.dll` beside it), as
-  without `--executable`. An application does not use the compressed copies.
+  copies of the two DLLs ([how it works and what it
+  costs](design/compiler-packaging.md#one-assembly-for-both-uses)). If the DLLs are beside it, they are used instead.
+  They must not be older than the copies, or the program can end with a `MissingMethodException`.
+- **Assemblies of `--import`** are also included, so `--reference` must name their files, and those of the assemblies
+  that they use.
 - **Native AOT and trimming:** an application that uses the class can be published in this way; the compressed copies
-  are left out.
-- **To publish the program itself**, see [Publishing with the .NET SDK](#publishing-with-the-net-sdk). Native AOT,
-  trimming, and ReadyToRun need more files beside the assembly: the two DLLs, which `--hosted` writes there, and the
-  assemblies of `--import`, which you must copy there.
-- `--main` cannot be combined with `--hosted`.
+  are left out. The program itself [can be published](#publishing-with-the-net-sdk) too.
+
+`--static-link` leaves the class out. The assembly then contains the used parts of `Rilica.LinuxSyscalls` instead of the
+compressed copies, and exposes only `Exports`. With `dotnet`, it starts about 9 ms sooner, and a few programs run faster
+(QuickJS by 6%). With Native AOT, there is no difference. Options that the class does not support have the same effect:
+`--main`, `--address-model isolated`, `--state static`, `--callback-slots`, `--public-type`, `--export`, and an
+`--import` for the module `env`. WebAssembly programs never have the class.
 
 ### Generated class API
 
@@ -928,12 +938,12 @@ wasi_snapshot_preview1=Rilica.Wasi.WasiSnapshotPreview1,Rilica.Wasi` instead of 
 | | `--whole-archive FILE` | Link every member of an archive (repeatable). |
 | | `-T, --script FILE` | GNU `ld` linker script for data layout. |
 | | `--export NAME` / `--export-if-defined NAME` / `--export-all` | Export symbols on `Exports`. |
-| **Packaging** | `--executable` | Emit a runnable `.dll` + `.runtimeconfig.json` (implies `--static-link`, except with `--hosted`). |
+| **Packaging** | `--executable` | Emit a runnable `.dll` + `.runtimeconfig.json`. For Arm64 Linux, it [also runs in an application](#executables-in-an-application). |
 | | `--main TYPE,ASSEMBLY` | Custom entry point; replaces `--executable`. |
-| | `--hosted NAMESPACE.CLASS` | Emit an in-process hosted class for Arm64 Linux. With `--executable`, the assembly [also starts by itself](#one-assembly-for-both-uses---executable---hosted). |
+| | `--hosted NAMESPACE.CLASS` | Emit an in-process hosted class for Arm64 Linux, and the DLLs that it needs. With `--executable`, it names the class that [such a program has anyway](#executables-in-an-application). |
 | | `--import MODULE=TYPE,ASSEMBLY` | Bind an import module to static methods on `TYPE`. |
 | | `--reference FILE` | Validate `--import`/`--start`/`--main` against `FILE` (and merge with `--static-link`). |
-| | `--static-link` | Merge used parts of `Rilica.Runtime` and `--reference` assemblies into the output. |
+| | `--static-link` | Merge used parts of `Rilica.Runtime` and `--reference` assemblies into the output. With `--executable`, leave out [the class for applications](#executables-in-an-application). |
 | | `--public-type NAMESPACE.TYPE` | Keep a merged type public under `--static-link`. |
 | | `--start TYPE,ASSEMBLY` | Lazy initializer for `--address-model host` libraries. |
 | | `--assembly-name NAME` / `--namespace NAME` | Override output assembly name or generated namespace. |

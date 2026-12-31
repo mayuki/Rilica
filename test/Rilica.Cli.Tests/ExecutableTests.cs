@@ -196,11 +196,11 @@ public sealed partial class ExecutableTests : IDisposable
     }
 
     [Theory]
-    [InlineData(Library.Musl)]
+    [InlineData(Library.Musl, "--static-link")]
     [InlineData(Library.Wasi)]
-    public void IsOneAssemblyAndWhatTheRuntimeReadsForIt(Library library)
+    public void IsOneAssemblyAndWhatTheRuntimeReadsForIt(Library library, params string[] options)
     {
-        Assert.Equal(0, Compile(library, "int main(void) { return 0; }", "--executable"));
+        Assert.Equal(0, Compile(library, "int main(void) { return 0; }", ["--executable", .. options]));
         Assert.Equal(["program.dll", "program.o", "program.runtimeconfig.json"], Directory.GetFiles(_directory).Select(Path.GetFileName).Order());
 
         using var image = new PEReader(File.OpenRead(At("program.dll")));

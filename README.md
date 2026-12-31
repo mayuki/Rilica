@@ -47,14 +47,14 @@ Full support matrix and limitations: [docs/support-status.md](docs/support-statu
   quiche, which includes BoringSSL. Unsupported IR and missing symbols are reported upfront per function rather than
   silently miscompiled.
 - **Standalone executables and Native AOT.** `rilica compile --executable` emits a single assembly runnable with
-  `dotnet program.dll` (e.g., busybox with 34 applets in 534 KB). Published via `eng/executable/Executable.csproj` with
-  Native AOT, it becomes a standalone native binary with no .NET runtime (3.0 MB, ~6 ms startup for `echo`).
+  `dotnet program.dll` (e.g., busybox with 36 applets in 682 KB). Published via `eng/executable/Executable.csproj` with
+  Native AOT, it becomes a standalone native binary with no .NET runtime (4.0 MB, ~6 ms startup for `echo`).
   *(Experimental; CLI/API may change.)*
 - **In-process hosted execution.** `rilica compile --hosted` emits a .NET class (`RunAsync` / `Start`) accepting any
   `Stream` for stdin/stdout/stderr, with cancellation and concurrent instances in one process. Servers such as nginx can
   run on an application-private `ProgramNetwork` without opening an OS port, and programs can read and write files that
-  exist only in memory. With `--executable` added, the same assembly also starts by itself with `dotnet`.
-  *(Experimental; CLI/API may change.)*
+  exist only in memory. An Arm64 Linux program compiled with `--executable` has this class as well, so one assembly
+  serves both uses. *(Experimental; CLI/API may change.)*
 - **C#-callable libraries.** With `--address-model host`, `--start`, and `--static-link`, a C library shares the process
   address space and .NET's `NativeMemory` heap
   ([docs/design/linux-syscalls.md](docs/design/linux-syscalls.md#a-malloc-that-is-nets)), supports multi-threaded calls
@@ -142,9 +142,9 @@ rilica compile shapes.bc "$MUSL/lib/crt1.o" "$MUSL/lib/libc++.a" "$MUSL/lib/libc
 For Rust, `eng/rust/rilica-cc.sh` serves as rustc's linker, so that `cargo run` and `cargo test` work; see
 [Rust programs](docs/usage.md#rust-programs).
 
-`hello.dll` bundles what it uses from `Rilica.Runtime` and `Rilica.LinuxSyscalls`, writes `hello.runtimeconfig.json`
-beside it, and runs on Linux, Windows, and macOS with the host process's arguments, environment, streams, files, and
-exit code. Pointers default to the host address model (pass `--address-model isolated` for isolated linear memory). Use
+`hello.dll` contains everything it needs from Rilica. It needs only `hello.runtimeconfig.json` beside it, and runs on
+Linux, Windows, and macOS with the host process's arguments, environment, streams, files, and exit code. Pointers
+default to the host address model (pass `--address-model isolated` for isolated linear memory). Use
 `--main TYPE,ASSEMBLY` for a custom entry point; see
 [A program that starts by itself](docs/design/compiler-packaging.md#a-program-that-starts-by-itself) and
 [Windows path rules](docs/design/linux-syscalls.md#windows-paths-and-console).
@@ -209,16 +209,21 @@ inside the application—opening no OS port—and accept `Stream` connections vi
 pointers are host addresses, memory errors in the compiled program can still affect the host process
 ([docs/design/linux-syscalls.md](docs/design/linux-syscalls.md#a-program-inside-of-an-application)).
 
-Add `--executable` to get an assembly that an application can run and that also starts by itself
-(`dotnet Tools.Hello.dll world`):
+A program compiled with `--executable` has such a class too, so the same assembly runs in an application and starts by
+itself. The class has the name of the assembly, here `hello`:
 
 ```sh
-rilica compile hello.bc "$MUSL/lib/crt1.o" "$MUSL/lib/libc.a" --executable --hosted Tools.Hello -o Tools.Hello.dll
+rilica compile hello.bc "$MUSL/lib/crt1.o" "$MUSL/lib/libc.a" --executable -o hello.dll
+dotnet hello.dll world
 ```
 
-Started by itself, it needs only `Tools.Hello.dll` and `Tools.Hello.runtimeconfig.json`. An application still references
+```csharp
+int exitCode = await hello.RunAsync(["world"]);
+```
+
+Started by itself, it needs only `hello.dll` and `hello.runtimeconfig.json`. An application still references
 `Rilica.LinuxSyscalls.dll` as well, with `Rilica.Runtime.dll` beside it
-([details](docs/usage.md#one-assembly-for-both-uses---executable---hosted)).
+([details](docs/usage.md#executables-in-an-application)).
 
 ### 4. Call a C library from C#
 

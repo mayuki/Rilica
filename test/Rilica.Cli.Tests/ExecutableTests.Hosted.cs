@@ -123,6 +123,34 @@ public sealed partial class ExecutableTests
         Assert.DoesNotContain(assembly.GetReferencedAssemblies(), static name => name.Name == "Rilica.Runtime");
     }
 
+    /// <summary>What a program that starts by itself shows: the class by which an application runs it, or what it exports.</summary>
+    [Theory]
+    [InlineData("program")]
+    [InlineData("Tools.Program", "--assembly-name", "Tools.Program")]
+    [InlineData("Tools.lua5_4", "--assembly-name", "lua5.4", "--namespace", "Tools")]
+    [InlineData("My.Tool", "--hosted", "My.Tool")]
+    [InlineData("program.Exports", "--static-link")]
+    [InlineData("program.Exports", "--state", "static")]
+    [InlineData("program.Exports", "--address-model", "isolated")]
+    [InlineData("program.Exports", "--export", "main")]
+    [InlineData("Rilica.Exports", "--assembly-name", "Rilica")]
+    public async Task AnApplicationCanRunWhatStartsByItself(string type, params string[] options)
+    {
+        Assert.Equal(0, Compile(Library.Musl, "int main(void) { return 3; }", ["--executable", .. options]));
+        var assembly = Assembly.Load(File.ReadAllBytes(At("program.dll")));
+        Assert.Equal([type], assembly.GetExportedTypes().Select(static shown => shown.FullName));
+        bool isForApplications = !type.EndsWith(".Exports", StringComparison.Ordinal);
+        Assert.Equal(isForApplications, assembly.GetReferencedAssemblies().Any(static name => name.Name == "Rilica.LinuxSyscalls"));
+
+        // (these are for a project that refers to the class, which is one that somebody has named)
+        Assert.Equal(options.Contains("--hosted"), File.Exists(At("Rilica.LinuxSyscalls.dll")));
+        if (isForApplications)
+        {
+            var program = (HostedProgram)assembly.GetType(type)!.GetProperty("Program")!.GetValue(null)!;
+            Assert.Equal(3, await program.RunAsync([], TestContext.Current.CancellationToken));
+        }
+    }
+
     [Fact]
     public void AnApplicationRunsNoProgramOfAnotherKind()
     {

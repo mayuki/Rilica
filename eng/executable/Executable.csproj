@@ -54,24 +54,59 @@
   <Target Name="CheckProgram" BeforeTargets="_CheckForInvalidConfigurationAndPlatform;Restore;CollectPackageReferences">
     <Error Condition="'$(RilicaAssembly)' == ''" Text="Name the assembly that `rilica compile --executable` wrote: -p:RilicaAssembly=/path/to/program.dll" />
     <Error Condition="!Exists('$(_ProgramAssembly)')" Text="There is no assembly $(_ProgramAssembly) (RilicaAssembly)" />
+  </Target>
 
-    <!-- An assembly that an application can run as well has its host in it compressed, and nothing can be trimmed or compiled ahead
-         there. So the files that these were made of, which `rilica` writes beside the program, are referred to. They are found by the
-         resource that has a trimmer leave the compressed ones out. (Without the check nobody would say that the host is missing, and
-         the program would not start.) -->
-    <PropertyGroup Condition="'$(PublishAot)' == 'true' Or '$(PublishTrimmed)' == 'true' Or '$(PublishReadyToRun)' == 'true'">
-      <_ProgramDirectory>$([System.IO.Path]::GetDirectoryName('$(_ProgramAssembly)'))</_ProgramDirectory>
-      <_Carried>$([System.Text.RegularExpressions.Regex]::Match($([System.IO.File]::ReadAllText('$(_ProgramAssembly)')), '&lt;resource name="Rilica\.LinuxSyscalls\.dll\.br" action="remove"/>(&lt;resource name="[^"]+" action="remove"/>)*'))</_Carried>
-      <_Carried>$([System.Text.RegularExpressions.Regex]::Replace($(_Carried), '&lt;resource name="|" action="remove"/>', ';'))</_Carried>
-      <_Carried>$(_Carried.Replace('&amp;amp;', '&amp;'))</_Carried>
-    </PropertyGroup>
+  <!-- A program that applications can run as well has its host in it compressed (docs/design/compiler-packaging.md, One assembly for
+       both uses), and nothing can be trimmed or compiled ahead there. So the assemblies are taken out of it, and are referred to. -->
+  <UsingTask TaskName="TakeAssembliesOut" TaskFactory="RoslynCodeTaskFactory" AssemblyFile="$(MSBuildToolsPath)/Microsoft.Build.Tasks.Core.dll">
+    <ParameterGroup>
+      <Program Required="true" />
+      <Directory Required="true" />
+      <Names ParameterType="System.String[]" Output="true" />
+    </ParameterGroup>
+    <Task>
+      <Using Namespace="System.IO.Compression" />
+      <Using Namespace="System.Reflection" />
+      <Code Type="Fragment" Language="cs"><![CDATA[
+        // (none of its code runs. The task is compiled for .NET Standard, which has no Brotli: that is had by its name)
+        var program = Assembly.Load(File.ReadAllBytes(Program));
+        var brotli = Type.GetType("System.IO.Compression.BrotliStream, System.IO.Compression.Brotli", throwOnError: true);
+        var names = new List<string>();
+        foreach (string resource in program.GetManifestResourceNames().Where(resource => resource.EndsWith(".dll.br", StringComparison.Ordinal)))
+        {
+            using (var compressed = program.GetManifestResourceStream(resource))
+            using (var image = new MemoryStream())
+            {
+                compressed.Position = sizeof(int); // (the length)
+                using (var stream = (Stream)Activator.CreateInstance(brotli, compressed, CompressionMode.Decompress))
+                {
+                    stream.CopyTo(image);
+                }
+
+                // A file that is not newer has nothing compiled again
+                string name = Path.GetFileNameWithoutExtension(resource), path = Path.Combine(Directory, name);
+                if (!File.Exists(path) || !File.ReadAllBytes(path).SequenceEqual(image.ToArray()))
+                {
+                    System.IO.Directory.CreateDirectory(Directory);
+                    File.WriteAllBytes(path, image.ToArray());
+                }
+
+                names.Add(name.Replace("%", "%25").Replace(";", "%3B"));
+            }
+        }
+
+        Names = names.ToArray();
+      ]]></Code>
+    </Task>
+  </UsingTask>
+
+  <Target Name="ReferToHost" BeforeTargets="ResolveAssemblyReferences" Condition="'$(PublishAot)' == 'true' Or '$(PublishTrimmed)' == 'true' Or '$(PublishReadyToRun)' == 'true'">
+    <TakeAssembliesOut Program="$(_ProgramAssembly)" Directory="$(IntermediateOutputPath)host">
+      <Output TaskParameter="Names" ItemName="_HostFile" />
+    </TakeAssembliesOut>
     <ItemGroup>
-      <_CarriedFile Include="$([MSBuild]::Unescape($(_Carried)))" />
-      <_HostFile Include="@(_CarriedFile->'$(_ProgramDirectory)/%(Filename)')" />
-      <_MissingFile Include="@(_HostFile)" Condition="!Exists('%(FullPath)')" />
-      <Reference Include="@(_HostFile)" />
+      <Reference Include="@(_HostFile->'$(IntermediateOutputPath)host/%(Identity)')" />
     </ItemGroup>
-    <Error Condition="'@(_MissingFile)' != ''" Text="$(_ProgramAssembly) was compiled with --hosted, and to trim it or compile it ahead of time takes the assemblies that it refers to beside it: there is no @(_MissingFile->'%(FullPath)', ', ')" />
   </Target>
 
   <!-- In place of the compiler of C#. What the SDK makes of the assembly it makes again only where the assembly is newer,
