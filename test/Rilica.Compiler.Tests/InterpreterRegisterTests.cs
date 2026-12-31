@@ -429,6 +429,73 @@ public class InterpreterRegisterTests
         Assert.Equal(loads, LoadsOfRests(program) - LoadsOfRests(without));
     }
 
+    /// <summary>
+    /// An instruction in a method of its own that ends at many places, each with another constant for what changes: that is read where the part has it, and
+    /// not from the local that the end of the function's own code has it in (<paramref name="isRead"/>: that reads each constant twice).
+    /// </summary>
+    [Theory]
+    [InlineData(AddressModel.Host, true)]
+    [InlineData(AddressModel.Host, false)]
+    [InlineData(AddressModel.Isolated, true)]
+    public unsafe void APartThatIsLeftAtManyPlacesHandsOverConstants(AddressModel model, bool isRead)
+    {
+        const int Exits = 8;
+        string exits(Func<int, string> of) => string.Concat(Enumerable.Range(0, Exits).Select(of));
+        string source = Interpreter(Constants, more: 0)
+            .Replace("%x0 = add i64 %x, %o0", exits(static i => $"""
+                %v.{i} = call i64 @work(i64 %o0)
+                %b.{i} = and i64 %v.{i}, 7
+                %e.{i} = icmp eq i64 %b.{i}, 0
+                br i1 %e.{i}, label %exit{i}, label %go{i}
+                exit{i}:
+                %left.{i} = call i64 @work(i64 {i})
+                %next0.{i} = getelementptr i8, ptr %pc, i64 4
+                br label %start
+                go{i}:
+
+                """) + "%x0 = add i64 %x, %o0")
+            .Replace("[ %next0, %op0 ]", $"[ %next0, %go{Exits - 1} ]" + exits(static i => $", [ %next0.{i}, %exit{i} ]"))
+            .Replace("[ %x0, %op0 ]", $"[ %x0, %go{Exits - 1} ]" + exits(static i => $", [ %k{i}, %exit{i} ]"))
+            .Replace("[ %y, %op0 ]", $"[ %y, %go{Exits - 1} ]" + exits(static i => $", [ %y, %exit{i} ]"));
+        if (isRead)
+        {
+            source = source.Replace("%r = mul i64 %y, 31", "%q.0 = add i64 %y, 0\n" + exits(static i => $"%c.{i} = xor i64 %q.{i}, %k{i}\n%q.{i + 1} = mul i64 %c.{i}, %k{i}\n") + $"%r = mul i64 %q.{Exits}, 31");
+        }
+
+        using var whole = Build(source, model, instructions: 20_000);
+        using var program = Build(source, model, instructions: 1400);
+        Assert.Empty(PartsOf(whole));
+        Assert.NotEmpty(PartsOf(program));
+        var random = new Random(3);
+        int[] code = [.. Enumerable.Range(0, 200).Select(i => (i % 2 == 0 ? 0 : random.Next(20)) | (random.Next(1 << 20) << 8)), 255];
+        long[] constants = [.. Enumerable.Range(0, Constants).Select(_ => random.NextInt64())];
+        for (int length = 1; length < 200; length++)
+        {
+            int last = code[length];
+            code[length] = 255;
+            Assert.Equal((length, Run(whole)), (length, Run(program)));
+            code[length] = last;
+        }
+
+        long Run(CompiledProgram of)
+        {
+            of.Call("begin");
+            if (model == AddressModel.Host)
+            {
+                fixed (int* at = code)
+                fixed (long* constant = constants)
+                {
+                    return of.Call<long>("run", (nint)at, 5L, (nint)constant);
+                }
+            }
+
+            const long Code = 1 << 20, Constant = Code + 4096;
+            MemoryMarshal.AsBytes(code.AsSpan()).CopyTo(of.Memory.GetSpan(Code, code.Length * sizeof(int)));
+            MemoryMarshal.AsBytes(constants.AsSpan()).CopyTo(of.Memory.GetSpan(Constant, constants.Length * sizeof(long)));
+            return of.Call<long>("run", Code, 5L, Constant);
+        }
+    }
+
     /// <summary>What is computed for the loop before it, and read there as well, is loaded only after a call.</summary>
     [Theory]
     [InlineData("%first = xor i64 %k0, %k1\n%second = mul i64 %first, %k0", 0)]
