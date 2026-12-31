@@ -1,5 +1,6 @@
 using System.Reflection;
 using System.Reflection.Metadata;
+using System.Security.Cryptography;
 using System.Text;
 using Rilica.Compiler.Emit;
 using Rilica.Compiler.Types;
@@ -16,6 +17,9 @@ internal sealed partial class ModuleCompiler
 
     /// <summary>The types that are made of those of the description, by the names that they have there.</summary>
     private readonly Dictionary<string, TypeDef> _describedTypes = new(StringComparer.Ordinal);
+
+    /// <summary>The types that stand for arrays in C#, of which a field or a pointer has one.</summary>
+    private readonly Dictionary<CType.Array, TypeDef> _arrayTypes = [];
 
     private void CheckTypes()
     {
@@ -82,8 +86,8 @@ internal sealed partial class ModuleCompiler
     // ---- The types ----
 
     /// <summary>
-    /// Declares the structures, unions and enumerations of the description, in the namespace itself and under their names of C. The
-    /// layout is the one that the C compiler gave: the runtime computes none.
+    /// Declares the structures, unions and enumerations of the description, in the namespace itself and under their names of C, and a class
+    /// with its constants. The layout is the one that the C compiler gave: the runtime computes none.
     /// </summary>
     private void DefineDescribedTypes()
     {
@@ -97,7 +101,43 @@ internal sealed partial class ModuleCompiler
         {
             _describedTypes[name] = DefineDescribedType(TakeNameOfType(name), type);
         }
+
+        // (a field can be of any of them, so that they all have to be there first)
+        foreach (var (name, type) in types.Types)
+        {
+            if (type is DescribedRecord record)
+            {
+                _describedTypes[name].Fields.AddRange(record.Fields.Select(field => new FieldDef
+                {
+                    Name = field.Name,
+                    Attributes = FieldAttributes.Public,
+                    Signature = Signature.Field(Sig(field.Type)),
+                    Offset = (int)field.Offset,
+                }));
+            }
+        }
+
+        if (types.Constants.Count > 0)
+        {
+            // (not in Exports: `using static` of this class brings the constants alone)
+            Writer.DefineType(_namespace, "Constants", StaticClass, ObjectType).Fields.AddRange(
+                types.Constants.Select(static constant => Literal(constant.Key, SigOfConstant(constant.Value.Value), constant.Value.Value)));
+        }
+
+        // What the types are of, for whoever compares two assemblies: only facts, and nothing of where the headers were
+        Writer.AddAssemblyMetadata(_systemRuntime, "Rilica.Types", $"sha256:{Convert.ToHexStringLower(SHA256.HashData(types.ToJson()))}");
     }
+
+    private static SigType SigOfConstant(object value) => value switch
+    {
+        int => SigType.Int32,
+        uint => SigType.UInt32,
+        long => SigType.Int64,
+        ulong => SigType.UInt64,
+        double => SigType.Double,
+        string => SigType.String,
+        _ => throw new ArgumentOutOfRangeException(nameof(value)),
+    };
 
     private TypeDef DefineDescribedType(string name, DescribedType type)
     {
@@ -126,6 +166,60 @@ internal sealed partial class ModuleCompiler
             ? Writer.DefineType(_namespace, name, Attributes | TypeAttributes.ExplicitLayout, valueType, (int)record.Size, (int)Math.Min(record.Align, 128))
             : Writer.DefineType(_namespace, name, Attributes | TypeAttributes.SequentialLayout, valueType, layoutSize: 1, layoutPack: 0);
     }
+
+    /// <summary>
+    /// The type that is an array in C#: <c>[InlineArray(64)] struct InlineArray64_byte</c>, whose elements C# reads by an index and as a span.
+    /// A buffer of fixed size (<c>fixed byte message[64]</c>) can have numbers only as its elements.
+    /// </summary>
+    private TypeDef ArrayTypeOf(CType.Array array)
+    {
+        if (!_arrayTypes.TryGetValue(array, out var defined))
+        {
+            var element = Sig(array.Element);
+            const TypeAttributes Attributes = TypeAttributes.Public | TypeAttributes.Sealed | TypeAttributes.SequentialLayout | TypeAttributes.BeforeFieldInit;
+            _arrayTypes[array] = defined = Writer.DefineType(
+                _namespace, TakeNameOfType($"InlineArray{array.Count}_{NameOf(array.Element)}"), Attributes, Writer.GetTypeReference(_systemRuntime, "System", "ValueType"));
+            defined.Fields.Add(new FieldDef { Name = "Element", Attributes = FieldAttributes.Public, Signature = Signature.Field(element) });
+            Writer.MakeInlineArray(_systemRuntime, defined, array.Count);
+        }
+
+        return defined;
+
+        string NameOf(CType type) => type switch
+        {
+            CType.Basic { Type: var basic } => s_namesInCSharp[basic],
+            CType.Named { Name: var name } => _describedTypes[name].Name,
+            CType.Array inner => ArrayTypeOf(inner).Name,
+
+            // (of a pointer to an array that has no type, as Sig has it)
+            CType.Pointer { Element: CType.Array inner } when !HasType(inner) => "void_ptr",
+            CType.Pointer pointer => $"{NameOf(pointer.Element)}_ptr",
+            _ => throw new ArgumentOutOfRangeException(nameof(type)),
+        };
+    }
+
+    private static readonly Dictionary<BasicType, string> s_namesInCSharp = new()
+    {
+        [BasicType.Void] = "void",
+        [BasicType.Func] = "void",
+        [BasicType.Bool] = "bool",
+        [BasicType.I8] = "sbyte",
+        [BasicType.U8] = "byte",
+        [BasicType.I16] = "short",
+        [BasicType.U16] = "ushort",
+        [BasicType.I32] = "int",
+        [BasicType.U32] = "uint",
+        [BasicType.I64] = "long",
+        [BasicType.U64] = "ulong",
+        [BasicType.F32] = "float",
+        [BasicType.F64] = "double",
+    };
+
+    /// <summary>
+    /// Whether there can be a type for an array that only a pointer points to: its elements have to have a size, and the runtime loads none
+    /// that is larger than its fields can be. (The arrays of fields are looked at by <see cref="TypeDescription.Check"/>.)
+    /// </summary>
+    private bool HasType(CType.Array array) => Options.Types!.SizeOf(array) is > 0 and <= TypeDescription.LargestField;
 
     /// <summary>A value of an integer as the type that the metadata has for a constant of it.</summary>
     private static object ValueOf(BasicType type, Int128 value) => type switch
@@ -164,7 +258,8 @@ internal sealed partial class ModuleCompiler
     {
         CType.Basic basic => Sig(basic.Type),
         CType.Named named => SigType.ValueType(_describedTypes[named.Name].Handle),
-        CType.Pointer { Element: CType.Array } => s_pointer,
+        CType.Array array => SigType.ValueType(ArrayTypeOf(array).Handle),
+        CType.Pointer { Element: CType.Array array } when !HasType(array) => s_pointer,
         CType.Pointer pointer => SigType.Pointer(Sig(pointer.Element)),
         _ => throw new ArgumentOutOfRangeException(nameof(type)),
     };
@@ -173,8 +268,8 @@ internal sealed partial class ModuleCompiler
 
     /// <summary>
     /// Finds the exports that the description has, and looks at whether it says the same of each as the program. What the two
-    /// can disagree about is the number of the arguments, the width of integers, and what is a pointer, an integer or a floating-point
-    /// number: the IR has no more of a type than that.
+    /// can disagree about is the number of the arguments, the width of integers, what is a pointer, an integer or a floating-point
+    /// number, and the size of a variable: the IR has no more of a type than that.
     /// </summary>
     private void FindTypedExports()
     {
@@ -212,17 +307,26 @@ internal sealed partial class ModuleCompiler
             _typedExports.Add(export.Name, function);
         }
 
+        foreach (var export in Program.AddressExports)
+        {
+            if (!Options.Untyped.Contains(export.Name) && types.Variables.TryGetValue(export.Name, out var type) && !HasSizeOf(export, type))
+            {
+                disagreements.Add(
+                    $"the header and the compiled code disagree about '{export.Name}':\n  it is {type} ({types.SizeOf(type)} bytes) in {types.Name}, and has {export.Size} bytes in the program");
+            }
+        }
+
         if (disagreements.Count > 0)
         {
             const int Told = 10;
             var text = new StringBuilder().AppendJoin('\n', disagreements.Take(Told));
             if (disagreements.Count > Told)
             {
-                text.Append($"\nand about {disagreements.Count - Told} more functions");
+                text.Append($"\nand about {disagreements.Count - Told} more");
             }
 
             throw new CompileException(
-                text.Append("\n  note: the header may have been read with other options than the program was compiled with (-D, -I). A function named by --untyped keeps the types that the program has").ToString());
+                text.Append("\n  note: the header may have been read with other options than the program was compiled with (-D, -I). What --untyped names keeps the types that the program has").ToString());
         }
     }
 
@@ -231,6 +335,17 @@ internal sealed partial class ModuleCompiler
         IsStructure(function.Returns) || function.Parameters.Any(parameter => IsStructure(parameter.Type));
 
     private bool IsStructure(CType type) => type is CType.Named { Name: var name } && Options.Types!.Types[name] is DescribedRecord;
+
+    /// <summary>Whether a variable of the program has as many bytes as one of its type, which is all that the program says of it.</summary>
+    private bool HasSizeOf(AddressExport export, CType type)
+    {
+        // (the header need not say how large it is: extern struct hidden instance;)
+        long size = Options.Types!.SizeOf(type);
+        return export.Size is not { } compiled || size == 0 || compiled == size ||
+
+            // The array without a length at the end of a structure has its elements after the structure
+            (compiled > size && type is CType.Named);
+    }
 
     /// <summary>What the description says of a function that the function of the program is not, or null if they agree.</summary>
     private string? DisagreementOf(DescribedFunction function, FunctionType compiled)
@@ -292,6 +407,15 @@ internal sealed partial class ModuleCompiler
             BasicType.F64 => compiled is FloatType { Bits: 64 },
             _ => false,
         };
+
+    /// <summary>
+    /// What the method of an exported variable returns: a pointer to the variable, or to the first element of an array, as the name of an
+    /// array is in C.
+    /// </summary>
+    private SigType PointerToVariable(string name) =>
+        Options.Types is { } types && !Options.Untyped.Contains(name) && types.Variables.TryGetValue(name, out var type)
+            ? Sig(new CType.Pointer(type is CType.Array { Element: var element } ? element : type))
+            : s_pointer;
 
     private byte[] SignatureOf(DescribedFunction function)
     {

@@ -75,6 +75,90 @@ public sealed class TypeDescriptionTests
         Assert.Equal("long double", description.Skipped["wide_add"]);
     }
 
+    /// <summary>The file as it is written: what this reads is the format that people see, so that it is here as it is.</summary>
+    [Fact]
+    public void WritesWhatItReads()
+    {
+        const string Written =
+            """
+            {
+              "schema": 1,
+              "target": "aarch64-unknown-linux-musl",
+              "abi": { "pointer": 8, "long": 8, "charIsSigned": false },
+              "functions": {
+                "compress2": {
+                  "returns": "i32",
+                  "parameters": [
+                    { "name": "dest", "type": "u8*", "c": "Bytef *" },
+                    { "name": "level", "type": "i32" }
+                  ]
+                },
+                "gzprintf": {
+                  "returns": "void",
+                  "parameters": [],
+                  "variadic": true
+                }
+              },
+              "variables": {
+                "names": "u8*[10]"
+              },
+              "types": {
+                "z_stream": {
+                  "kind": "struct",
+                  "tag": "z_stream_s",
+                  "typedef": "z_stream",
+                  "size": 16,
+                  "align": 8,
+                  "fields": [
+                    { "name": "next_in", "offset": 0, "type": "u8*" },
+                    { "name": "state", "offset": 8, "type": "internal_state*" }
+                  ],
+                  "omitted": {
+                    "bits": "a bit-field"
+                  }
+                },
+                "number": {
+                  "kind": "union",
+                  "size": 8,
+                  "align": 8,
+                  "fields": []
+                },
+                "internal_state": {
+                  "kind": "opaque",
+                  "tag": "internal_state"
+                },
+                "kind": {
+                  "kind": "enum",
+                  "type": "i64",
+                  "members": {
+                    "LEAST": -9223372036854775808,
+                    "MOST": 9223372036854775807
+                  }
+                }
+              },
+              "constants": {
+                "Z_DATA_ERROR": { "type": "i32", "value": -3 },
+                "ONES": { "type": "u32", "value": 4294967295 },
+                "LONG": { "type": "i64", "value": -1 },
+                "ALL": { "type": "u64", "value": 18446744073709551615 },
+                "HALF": { "type": "f64", "value": 0.1 },
+                "TWO": { "type": "f64", "value": 2 },
+                "HUGE": { "type": "f64", "value": 1.7976931348623157E+308 },
+                "TEXT": { "type": "string", "value": "1.3.1 \"é\" <\\>\u0001\n" }
+              },
+              "skipped": {
+                "wide_add": "long double"
+              }
+            }
+
+            """;
+        var description = Read(Written);
+        description.Check();
+        Assert.Equal(Written.ReplaceLineEndings("\n"), Encoding.UTF8.GetString(description.ToJson()));
+        Assert.Equal("1.3.1 \"é\" <\\>\u0001\n", description.Constants["TEXT"].Value);
+        Assert.Equal(2.0, description.Constants["TWO"].Value);
+    }
+
     [Theory]
     [InlineData("void")]
     [InlineData("u8**")]
@@ -146,6 +230,10 @@ public sealed class TypeDescriptionTests
     [InlineData(""" "types": { "s": { "kind": "struct", "size": 6, "align": 4, "fields": [] } } """, "types: s: the size 6 is no multiple of the alignment 4")]
     [InlineData(""" "types": { "s": { "kind": "struct", "size": 8, "align": 4, "fields": [{ "name": "a", "offset": 4, "type": "i32[2]" }] } } """, "types: s: field 'a': 8 bytes at 4 are not within the 8 bytes of the type")]
     [InlineData(""" "types": { "s": { "kind": "struct", "size": 8, "align": 4, "fields": [{ "name": "a", "offset": 0, "type": "i32" }, { "name": "a", "offset": 4, "type": "i32" }] } } """, "types: s: field 'a': another field has this name")]
+    [InlineData(""" "types": { "s": { "kind": "struct", "size": 4, "align": 4, "fields": [{ "name": "", "offset": 0, "type": "i32" }] } } """, "types: s: field '': it has to have a name")]
+    [InlineData(""" "types": { "s": { "kind": "struct", "size": 4, "align": 4, "fields": [{ "name": "a\u0000b", "offset": 0, "type": "i32" }] } } """, "types: s: field 'a\0b': this is no name of C")]
+    [InlineData(""" "types": { "e": { "kind": "enum", "type": "u8", "members": { "a b": 1 } } } """, "types: e: 'a b': this is no name of C")]
+    [InlineData(""" "constants": { "": { "type": "i32", "value": 1 } } """, "constants: '': it has to have a name")]
     [InlineData(""" "types": { "s": { "kind": "struct", "size": 4, "align": 4, "fields": [{ "name": "a", "offset": 4, "type": "e" }] }, "e": { "kind": "struct", "size": 0, "align": 1, "fields": [] } } """, "types: s: field 'a': 'e' has no size, which a field of .NET always has: leave the field out")]
     [InlineData(""" "types": { "s": { "kind": "struct", "size": 4, "align": 4, "fields": [{ "name": "a", "offset": 0, "type": "t[1]" }] }, "t": { "kind": "struct", "size": 4, "align": 4, "fields": [{ "name": "b", "offset": 0, "type": "s" }] } } """, "types: s: the type contains itself")]
     public void TellsWhatDoesNotFitTogether(string items, string message) => Assert.Equal("a.types.json: " + message, ErrorOf(items));

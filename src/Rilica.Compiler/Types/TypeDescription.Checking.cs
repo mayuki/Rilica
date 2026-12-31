@@ -49,9 +49,10 @@ public sealed partial record TypeDescription
             {
                 var parameter = function.Parameters[i];
                 string whereItIs = $"{where}: parameter {i + 1} '{parameter.Name}'";
-                if (parameter.Name.Length == 0 || !names.Add(parameter.Name))
+                CheckName(parameter.Name, whereItIs);
+                if (!names.Add(parameter.Name))
                 {
-                    throw Wrong(whereItIs, parameter.Name.Length == 0 ? "it has to have a name" : "another parameter has this name");
+                    throw Wrong(whereItIs, "another parameter has this name");
                 }
 
                 CheckValue(parameter.Type, whereItIs);
@@ -65,6 +66,20 @@ public sealed partial record TypeDescription
             {
                 CheckValueOrArray(type, $"variables: {name}");
             }
+        }
+
+        foreach (string name in Constants.Keys)
+        {
+            CheckName(name, $"constants: '{name}'");
+        }
+    }
+
+    /// <summary>Looks at a name that the assembly gets as it is: a zero would end it there, so that two names could be one.</summary>
+    private void CheckName(string name, string where)
+    {
+        if (!CType.IsName(name))
+        {
+            throw Wrong(where, name.Length == 0 ? "it has to have a name" : "this is no name of C");
         }
     }
 
@@ -80,21 +95,27 @@ public sealed partial record TypeDescription
         foreach (var field in record.Fields)
         {
             string whereItIs = $"{where}: field '{field.Name}'";
-            if (field.Name.Length == 0 || !names.Add(field.Name))
+            CheckName(field.Name, whereItIs);
+            if (!names.Add(field.Name))
             {
-                throw Wrong(whereItIs, field.Name.Length == 0 ? "it has to have a name" : "another field has this name");
+                throw Wrong(whereItIs, "another field has this name");
             }
 
             CheckValueOrArray(field.Type, whereItIs);
-            long size = SizeOf(field.Type, whereItIs);
+            long size = SizeOf(field.Type);
             if (size == 0)
             {
                 throw Wrong(whereItIs, $"'{field.Type}' has no size, which a field of .NET always has: leave the field out");
             }
 
-            if (field.Offset + size > record.Size)
+            if (size > record.Size - field.Offset)
             {
                 throw Wrong(whereItIs, $"{size} bytes at {field.Offset} are not within the {record.Size} bytes of the type");
+            }
+
+            if (field.Offset + size > LargestField)
+            {
+                throw Wrong(whereItIs, $"{size} bytes at {field.Offset} are more than a field of .NET can have, or farther away: leave the field out");
             }
         }
     }
@@ -108,6 +129,7 @@ public sealed partial record TypeDescription
 
         foreach (var (name, value) in enumeration.Members)
         {
+            CheckName(name, $"{where}: '{name}'");
             if (value < least || value > most)
             {
                 throw Wrong($"{where}: {name}", $"{value} is no value of {new CType.Basic(enumeration.Type)}");
@@ -207,26 +229,25 @@ public sealed partial record TypeDescription
         }
     }
 
-    /// <summary>The bytes that a value of a type has.</summary>
-    internal long SizeOf(CType type) => SizeOf(type, "types");
+    /// <summary>Where a field can end at most: the runtime loads no type with a field whose offset or size has more than 27 bits, and keeps some of the numbers.</summary>
+    internal const long LargestField = (1 << 27) - 8;
 
-    private long SizeOf(CType type, string where)
+    /// <summary>The bytes that a value of a type has, or 0 for what has none.</summary>
+    internal long SizeOf(CType type) => type switch
     {
-        long size = type switch
+        CType.Pointer => Abi.Pointer,
+
+        // (as large as can be if the number has no place for it, which is too large for everything)
+        CType.Array array => (long)Int128.Min((Int128)SizeOf(array.Element) * array.Count, long.MaxValue),
+        CType.Basic { Type: var basic } => SizeOf(basic),
+        CType.Named { Name: var name } => Types[name] switch
         {
-            CType.Pointer => Abi.Pointer,
-            CType.Array array => SizeOf(array.Element, where) * array.Count,
-            CType.Basic { Type: var basic } => SizeOf(basic),
-            CType.Named { Name: var name } => Types[name] switch
-            {
-                DescribedRecord record => record.Size,
-                DescribedEnum enumeration => SizeOf(enumeration.Type),
-                _ => 0,
-            },
+            DescribedRecord record => record.Size,
+            DescribedEnum enumeration => SizeOf(enumeration.Type),
             _ => 0,
-        };
-        return size <= int.MaxValue ? size : throw Wrong(where, $"'{type}' is larger than a type of .NET can be");
-    }
+        },
+        _ => 0,
+    };
 
     private static int SizeOf(BasicType type) => type switch
     {
