@@ -797,7 +797,8 @@ byte-for-byte identical.
   them that way: the JIT treats them as the two fields of the struct and generates no memory access, and unlike
   `UInt128`'s constructor and operators no method needs inlining. This changes the function's signature, so it is limited
   to functions that only this program calls, and only by name. Exported functions, functions with an address in the
-  table, functions called from machine code, and both sides of a `musttail` call keep the result in memory.
+  table, functions called from machine code, and both sides of a `musttail` call keep the result in memory. On an Apple
+  M4, QuickJS runs loops and sorts in 0.96 of the previous time, and objects, arrays, and strings in 0.99.
 - **Variadic arguments** are laid out on the stack by the caller per AAPCS64: 8-byte slots, 16-byte-aligned values at
   16-byte boundaries, and structs as in memory. The address of the first slot is passed as an extra final argument.
   `va_start` initializes the 32-byte AArch64 `va_list` with no remaining register slots (`__gr_offs` and `__vr_offs` set
