@@ -97,3 +97,27 @@ linked as. If it is a symbolic link, it looks beside the target too.
 
 It is meant for running programs during a build. To distribute a program, use `eng/executable/Executable.csproj`
 ([how executables are published](compiler-packaging.md#a-program-that-starts-by-itself)).
+
+## `rilica` as a .NET tool
+
+`eng/package/pack.sh` makes [a tool with one package per system](https://learn.microsoft.com/dotnet/core/tools/rid-specific-tools):
+`Rilica`, which only names the others, and `Rilica.linux-x64` (62 MB), which contains:
+
+| Files | Size in the package | Why |
+|---|---|---|
+| `rilica` | 6 MB | The CLI, compiled by Native AOT: linking a small program takes 0.1 s instead of 1 s, and a build links often |
+| `libLLVM.so`, `libLLVMSharp.so` | 54 MB | Read the bitcode |
+| `Rilica.Runtime.dll`, `Rilica.LinuxSyscalls.dll`, `Rilica.Wasi.dll` | 0.3 MB | Merged into the assemblies that `rilica` writes |
+| `sysroot/aarch64-linux-musl` | 1.4 MB | The musl sysroot with an [index](../usage.md#archive-indexes) of `libc.a` |
+| `THIRD-PARTY-NOTICES.md`, `licenses` | | |
+
+- **One sysroot for every clang:** the user's clang only reads the headers. The bitcode of `libc.a` is read by `rilica`,
+  whose LLVM must be at least as new as the clang that compiled it.
+- **Built on Ubuntu 24.04:** a Native AOT binary runs on the Linux version it was built on
+  [and newer ones](https://learn.microsoft.com/dotnet/core/deploying/native-aot/#publish-native-aot-using-the-cli).
+  `libLLVM.so` from NuGet needs glibc 2.38, so `rilica` itself must not need a newer one. `eng/package/check.sh` checks
+  this.
+- **No package for other systems:** build `rilica` from the repository there. There is no package for all systems
+  either, because it would have to contain libLLVM for each of them.
+- **Ordinary builds are unaffected:** the project sets the properties of the package only with `-p:RilicaTool=true`, which
+  the script passes.
