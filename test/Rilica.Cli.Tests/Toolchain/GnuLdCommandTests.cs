@@ -209,8 +209,14 @@ public sealed class GnuLdCommandTests : IDisposable
         Assembly("app.dll", "Other");
         Assert.Equal(refused, ErrorOf(link));
 
-        // (a library app.so leaves an app.dll too)
+        // (one of that name may still be another's, and so may the files beside it)
         Assembly("app.dll", "app");
+        File.WriteAllText(At("app.pdb"), "its symbols");
+        Assert.Equal(refused, ErrorOf(link));
+        Links(link.Replace("/app ", "/app.dll "));
+        Assert.Equal("its symbols", File.ReadAllText(At("app.pdb")));
+
+        File.Delete(At("app.pdb"));
         File.WriteAllText(At("app"), "an old program");
         Links(link);
         Assert.Equal("hello\n", Run("app.dll").Succeeded().Output);

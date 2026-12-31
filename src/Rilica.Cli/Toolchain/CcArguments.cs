@@ -124,6 +124,12 @@ internal sealed class CcArguments
             case "-fno-lto" or "-ffat-lto-objects":
                 MachineCode.Add(word);
                 return 1;
+            case "--sysroot=":
+                return 1; // (of a variable that has no value: clang would take the headers of the host)
+            case "--sysroot" when next is "":
+                return 2;
+            case "-mbig-endian" or "-EB":
+                throw new ToolchainException($"this compiler is for {Toolchain.Sysroot.Target}, and has no {word}");
             case ['-', 'f', 'u', 's', 'e', '-', 'l', 'd', '=', ..] or ['-', '-', 'l', 'd', '-', 'p', 'a', 't', 'h', '=', ..]:
                 return 1;
         }

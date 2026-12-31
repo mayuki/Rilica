@@ -66,7 +66,7 @@ internal sealed class ProgramOutput : IDisposable
         }
 
         // The build knows nothing of this file. One that is there and is none of ours is of another rule
-        if (_launcher is not null && File.Exists(Assembly) && !IsAssemblyOf(Assembly, Name))
+        if (_launcher is not null && File.Exists(Assembly) && !IsOfRilica(Assembly, Name))
         {
             throw new ToolchainException($"{Assembly} already exists and was not made by this link: remove it, or give the program another name");
         }
@@ -80,11 +80,15 @@ internal sealed class ProgramOutput : IDisposable
             File.Delete(_launcher);
         }
 
-        // (without the assembly, files of these names are not known to be of one)
+        // (the other files are only known by the assembly to be of one of ours)
         if (File.Exists(Assembly))
         {
-            File.Delete(Path.ChangeExtension(Assembly, ".runtimeconfig.json"));
-            File.Delete(Path.ChangeExtension(Assembly, ".pdb"));
+            if (IsOfRilica(Assembly, Name))
+            {
+                File.Delete(Path.ChangeExtension(Assembly, ".runtimeconfig.json"));
+                File.Delete(Path.ChangeExtension(Assembly, ".pdb"));
+            }
+
             File.Delete(Assembly);
         }
     }
@@ -94,25 +98,27 @@ internal sealed class ProgramOutput : IDisposable
     {
         if (_launcher is not null)
         {
-            Launcher.Write(_launcher, Name);
+            Launcher.Write(_launcher, Assembly);
         }
     }
 
     public void Dispose() => _temporary?.Delete(recursive: true);
 
-    /// <summary>Whether a file is the assembly of a name.</summary>
-    private static bool IsAssemblyOf(string path, string name)
+    /// <summary>Whether a file is an assembly of a name that Rilica has made of a program or a library.</summary>
+    /// <remarks>It is known by its types: an attribute would be one more thing in all of them.</remarks>
+    private static bool IsOfRilica(string path, string name)
     {
         try
         {
             using var image = new PEReader(File.OpenRead(path));
-            if (!image.HasMetadata)
+            if (!image.HasMetadata || image.GetMetadataReader() is not { IsAssembly: true } metadata ||
+                metadata.GetString(metadata.GetAssemblyDefinition().Name) != name)
             {
                 return false;
             }
 
-            var metadata = image.GetMetadataReader();
-            return metadata.IsAssembly && metadata.GetString(metadata.GetAssemblyDefinition().Name) == name;
+            var types = metadata.TypeDefinitions.Select(handle => metadata.GetString(metadata.GetTypeDefinition(handle).Name)).ToHashSet(StringComparer.Ordinal);
+            return types.IsSupersetOf(["State", "Imports", "Exports", "DataImage", "DataRelocations"]);
         }
         catch (Exception e) when (e is BadImageFormatException or IOException)
         {

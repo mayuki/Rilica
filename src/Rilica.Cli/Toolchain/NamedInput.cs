@@ -32,9 +32,18 @@ internal static class NamedInput
             throw new ToolchainException($"cannot open {path}: {e.Message}");
         }
 
-        return !source.IsArchive && ProblemOf(source.Members[0].Data) is { } problem
-            ? throw new ToolchainException($"{path}{problem}")
-            : source;
+        if (!source.IsArchive && ProblemOf(source.Members[0].Data) is { } problem)
+        {
+            throw new ToolchainException($"{path}{problem}");
+        }
+
+        // (of a whole archive every object is named. Others may have objects for more than one processor)
+        if (wholeArchive && source.IsArchive && source.Members.Find(static member => ElfObject.Identify(member.Data.Span) is { IsAArch64Object: false }) is { } other)
+        {
+            throw new ToolchainException($"{other.Name}{ProblemOf(other.Data)}");
+        }
+
+        return source;
     }
 
     /// <summary>Why a file cannot be linked, as a message goes on after its name; null for one that may be.</summary>

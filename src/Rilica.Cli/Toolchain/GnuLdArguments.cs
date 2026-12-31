@@ -125,7 +125,7 @@ internal sealed class GnuLdArguments
             "no-export-dynamic", "fatal-warnings", "no-fatal-warnings", "warn-common", "relax", "no-relax", "M", "print-map", "cref");
         Value(
             null,
-            "dynamic-linker", "hash-style", "plugin", "plugin-opt", "rpath", "rpath-link", "soname", "exclude-libs", "icf", "Map", "version-script");
+            "dynamic-linker", "hash-style", "plugin", "plugin-opt", "rpath", "rpath-link", "soname", "exclude-libs", "icf", "Map", "version-script", "mllvm");
         Optional(null, "build-id", "color-diagnostics", "threads");
         Letter(null, "O", "h");
         Letter(

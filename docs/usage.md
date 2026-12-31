@@ -125,10 +125,10 @@ All options go to clang unchanged, except these:
 | Option | Effect |
 |---|---|
 | `-flto=thin`, `-flto=auto`, `-flto=jobserver` | Compiled as `-flto=full`, with a note |
-| `-fno-lto`, `-ffat-lto-objects` | Ignored with a warning: objects are always LLVM bitcode |
+| `-fno-lto`, `-ffat-lto-objects` | Ignored with a warning: objects compiled from C are always LLVM bitcode |
 | `--target=...` | An error unless it is AArch64 Linux with musl |
 | `-fuse-ld=...`, `--ld-path=...` | Ignored |
-| `--sysroot=DIR` | Used instead of [the default sysroot](#where-the-sysroot-is-found) |
+| `--sysroot=DIR` | Used instead of [the default sysroot](#where-the-sysroot-is-found). Ignored if `DIR` is empty |
 | `-print-prog-name=ld` | Prints the path of Rilica's linker |
 
 - **Host directories are kept out.** clang sees neither its configuration files nor variables such as `CPATH`,
@@ -642,6 +642,9 @@ clang --target=aarch64-unknown-linux-musl --sysroot="$(rilica sysroot)" -flto=fu
 | `-Wl,--rilica-debug[=embedded\|portable\|none]` | As `--debug` of `rilica compile`. Without a value: `embedded`. |
 
 - **Not supported:** shared libraries (`-shared`, or a `.so` as an input), linker scripts, and `-r`.
+- **An undefined function is an error** even if only unused functions call it. `--gc-sections` does not change that.
+- **`argv[0]` is the path of the `.dll`**, so a program that chooses its command by the name of a link (like BusyBox)
+  does not work.
 - **Diagnostics:** see [Environment variables](#environment-variables). The equivalent `rilica compile` command is
   among what `RILICA_VERBOSE=1` prints.
 

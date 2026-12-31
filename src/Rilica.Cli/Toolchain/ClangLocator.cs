@@ -10,6 +10,9 @@ internal static partial class ClangLocator
     /// <summary>The variable that names the clang to use.</summary>
     public const string Variable = "RILICA_CLANG";
 
+    /// <summary>A variable that the programs have which are run as clang. A script that runs this tool again would never end.</summary>
+    public const string Mark = "RILICA_RUNS_CLANG";
+
     /// <summary>The oldest version that programs are compiled with.</summary>
     public const int OldestVersion = 18;
 
@@ -44,7 +47,8 @@ internal static partial class ClangLocator
     {
         try
         {
-            using var process = Process.Start(new ProcessStartInfo(clang, ["--version"]) { RedirectStandardOutput = true, RedirectStandardError = true })!;
+            using var process = Process.Start(
+                new ProcessStartInfo(clang, ["--version"]) { RedirectStandardOutput = true, RedirectStandardError = true, Environment = { [Mark] = "1" } })!;
             var error = process.StandardError.ReadToEndAsync();
             var match = VersionPattern.Match(process.StandardOutput.ReadToEnd());
             process.WaitForExit();
