@@ -196,23 +196,25 @@ directory without changing the Makefile, write a `rilica.json` in the project's 
 }
 ```
 
-The names in `targets` are paths of outputs relative to `rilica.json`, as the linker gets them after `-o`. With libtool,
-that is `lib/.libs/libexpat.so.1.10.2`. `RILICA_VERBOSE=1` shows whether an output has settings.
+The names in `targets` are the paths of the outputs (the files after `-o`, not the `.dll`), relative to `rilica.json`.
+If `make -C src` links with `-o app`, the name is `src/app`. With libtool, it is `lib/.libs/libexpat.so.1.10.2`. A name
+that matches no output has no effect. `RILICA_VERBOSE=1` shows whether an output has settings.
 
 | Item | Effect |
 |---|---|
-| `copyTo` | After the link, copy the assembly to this path, relative to `rilica.json`, and create its directory. For a program, `.runtimeconfig.json` is copied too, so that `dotnet dist/app.dll` works. With `"debug": "portable"`, so is the `.pdb`. Must end in `.dll`, and for a library also be the name of the assembly |
+| `copyTo` | After the link, copy the assembly to this path, relative to `rilica.json`, and create its directory. For a program, `.runtimeconfig.json` is copied too, so that `dotnet dist/app.dll` works. With portable debug information, so is the `.pdb`. The path must end in `.dll`. For a library, the file name must be that of the assembly (`ZLib.dll` for `ZLib`) |
 | `assemblyName` | As `--rilica-assembly-name` of [`rilica ld.lld`](#rilica-ldlld). Only for libraries |
 | `exports` | As `--rilica-export`, a list. Only for libraries |
 | `namespace` | As `--rilica-namespace` |
 | `lto` | `true` or `false`. As `--rilica-lto` |
 | `debug` | `"embedded"` (or `true`), `"portable"`, or `"none"` (or `false`). As `--rilica-debug`. Also needs `-g` in `CFLAGS` |
 
-- **`defaults`** applies to all outputs, also to the test programs of `configure`. It can contain `namespace`, `lto`, and
-  `debug`.
+- **`defaults`** applies to all outputs, including the test programs of `configure`. It can contain `namespace`, `lto`,
+  and `debug`.
 - **Precedence:** options on the command line (`-Wl,--rilica-...`), then `targets`, then `defaults`.
-- **Which file:** the first `rilica.json` in the directory where the linker runs or in one above it, or the file that
-  `RILICA_SETTINGS` names. Use an absolute path there, because `make -C` changes the directory.
+- **Which file:** the nearest `rilica.json` in the directory where the linker runs or in one above it, or the file that
+  `RILICA_SETTINGS` names. `RILICA_SETTINGS` should be an absolute path, because `make -C` changes the directory.
+- **Only links by `rilica cc` and `rilica ld.lld` read it**, not `rilica compile`, `rilica ld`, or `rilica library`.
 - **Changes need a new link.** `make` does not know this file, so delete the output first.
 - **Comments and trailing commas are allowed.** An unknown item is an error.
 
@@ -752,8 +754,8 @@ With `-shared` only. They are an error for a program, so do not pass them to `co
 | `-Wl,--rilica-export-file=FILE` | The same with names from a file, one per line. `#` begins a comment. |
 | `-Wl,--rilica-assembly-name=NAME` | Name of the assembly and of the `.dll`. Default: the file name up to `.so` (`libz.so.1.3.1` → `libz`). |
 
-- **For builds that you cannot change,** [`rilica.json`](#settings-for-an-output-rilicajson) sets the same for each
-  output.
+- **For builds that you cannot change,** [`rilica.json`](#settings-for-an-output-rilicajson) sets these options for
+  single outputs, and can also copy the assembly.
 - **Not supported:** a `.so` as an input, linker scripts, and `-r`.
 - **An undefined function is an error** even if only unused functions call it. `--gc-sections` does not change that.
 - **`argv[0]` is the path of the `.dll`**, so a program that chooses its command by the name of a link (like BusyBox)

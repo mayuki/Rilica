@@ -193,7 +193,7 @@ For `-shared -o libfoo.so.1.2`, `LibraryOutput` writes the assembly under that n
   one directory, and takes any output of the linker as a failure. The conflict is therefore neither an error nor a
   warning: the program has the `.dll`, in either order, and `RILICA_VERBOSE=1` shows it.
 
-### Settings of an output
+## Settings of an output
 
 `TargetSettings` reads `rilica.json` ([usage](../usage.md#settings-for-an-output-rilicajson)) at the start of each link.
 `GnuLdArguments` takes its values for everything that the command line does not contain.
@@ -201,8 +201,8 @@ For `-shared -o libfoo.so.1.2`, `LibraryOutput` writes the assembly under that n
 - **An output is identified by its path, not by its file name**, because projects often have the same name in several
   directories, such as `test/app` and `src/app`. Both paths are compared without symbolic links: `$PWD` in
   `RILICA_SETTINGS` can contain one, but the working directory of a process does not.
-- **Every link checks the whole file.** A typing error then stops the build at the first link, instead of having no
-  effect.
+- **Every link checks the whole file.** An unknown item or a wrong type then stops the build at the first link. A wrong
+  path in `targets` cannot be found this way, because a link knows only its own output.
 - **`copyTo` replaces any file**, unlike the outputs beside a program, because the user named the path. A failed link
   leaves the previous copy, just as a failed build leaves installed files.
 
