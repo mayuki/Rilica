@@ -71,5 +71,10 @@ internal static class CompileCommand
         {
             logger.LogInformation("Wrote {Output}: `dotnet {Program}` runs the program", executable.WriteRuntimeConfiguration(output), output);
         }
+
+        foreach (string copy in hosted?.CopyReferences(options, output) ?? [])
+        {
+            logger.LogInformation("Wrote {Output}, which {Program} needs", copy, output);
+        }
     }
 }

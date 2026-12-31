@@ -335,7 +335,8 @@ internal sealed partial class ModuleCompiler
 
         if (_inliningSummary.OverBudget > 0)
         {
-            _logger.LogWarning(
+            // (no warning: there is nothing that a user of a library could do about it)
+            _logger.LogInformation(
                 "Methods estimated to come to more than {Budget} locals with what is inlined into them, where the JIT may stop inlining: {Count}, the largest '{Name}' with {Locals}",
                 _inliningSummary.Budget, _inliningSummary.OverBudget, _inliningSummary.Largest, _inliningSummary.LargestLocals);
         }

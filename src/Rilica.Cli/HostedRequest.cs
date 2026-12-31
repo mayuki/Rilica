@@ -31,4 +31,23 @@ internal sealed class HostedRequest(HostedClass hosted)
         request.AddressModel = AddressModel.Host;
         ExecutableRequest.AddReferences(options, [options.RuntimeAssemblyName, hosted.HostAssembly]);
     }
+
+    /// <summary>Copies the assemblies that the class needs beside it, where a project that refers to it finds them.</summary>
+    /// <param name="output">The path of the assembly.</param>
+    /// <returns>The paths of the copies.</returns>
+    public List<string> CopyReferences(CompilerOptions options, string output)
+    {
+        var copies = new List<string>();
+        foreach (var reference in options.References.Where(reference => reference.Name == options.RuntimeAssemblyName || reference.Name == hosted.HostAssembly))
+        {
+            string copy = Path.Combine(Path.GetDirectoryName(output) ?? "", reference.Name + ".dll");
+            if (Path.GetFullPath(copy) != Path.GetFullPath(reference.Path))
+            {
+                File.Copy(reference.Path, copy, overwrite: true);
+                copies.Add(copy);
+            }
+        }
+
+        return copies;
+    }
 }

@@ -76,6 +76,8 @@ public sealed partial class ExecutableTests
     {
         Assert.Equal(0, Compile(Library.Musl, SurroundingsOfThread, "--hosted", "Media.Tool"));
         Assert.False(File.Exists(At("program.runtimeconfig.json")));
+        Assert.All(["Rilica.LinuxSyscalls.dll", "Rilica.Runtime.dll"], name =>
+            Assert.Equal(File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, name)), File.ReadAllBytes(At(name))));
         File.WriteAllText(At("application.csproj"), ProjectOfApplication);
         File.WriteAllText(At("Application.cs"), Application);
         var (exitCode, output, error) = Start(
