@@ -76,7 +76,7 @@ The projects are in `src` and `test` under the repository root.
   | Document | Content |
   |---|---|
   | [README.md](../README.md) | What Rilica is and what it can do, with a short example of each use. It repeats parts of `usage.md` on purpose: a reader should see at a glance what is possible, so do not reduce its "Usage" section to links |
-  | [usage.md](usage.md) | How to use the CLI and the hosting APIs (`--executable`, `--hosted`, `ProgramOptions`, `ProgramNetwork`, and C# library calls) |
+  | [usage.md](usage.md) | How to use the CLI and the hosting APIs (`--executable`, `--hosted`, `ProgramOptions`, `Mounts`, `ProgramNetwork`, and C# library calls) |
   | [support-status.md](support-status.md) | What is supported and what is not. A change that adds or removes a feature updates its row there |
   | [design.md](design.md) and `docs/design/` | How the toolkit is built and why |
   | [kernel.md](kernel.md) | How to build a kernel, and what was measured |

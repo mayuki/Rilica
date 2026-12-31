@@ -256,6 +256,7 @@ one of each family.
 | Sockets, `epoll` | The system's | [Through `poll`](design/linux-syscalls.md#where-the-system-is-not-linux) | Through `poll` | Through `WSAPoll` |
 | Network interfaces, `AF_NETLINK`, `AF_PACKET`, `cmsg` | Yes, except in a program with a `ProgramNetwork` | No | No | No |
 | [In-process network](design/linux-syscalls.md#a-network-inside-of-an-application) | TCP; UDP uses the system's network | The same | The same, but only for connections inside the process | The same |
+| [File systems of the application](design/linux-syscalls.md#file-systems-that-an-application-provides) (`ProgramOptions.Mounts`): files in memory, directories at other paths | Yes | Yes | Yes, except shared mappings (`MAP_SHARED`) | Yes |
 | File modes and owners | Yes | Yes | Yes | Only whether a file is writable |
 | Named pipes (`mkfifo`) | Yes | Yes | Yes | No: `EPERM` |
 | File system space (`statfs`) | Yes | Yes | No: `ENOSYS` | Yes, except the number of files |
@@ -307,8 +308,11 @@ The project's owner decided against these. Do not start them without being asked
 The owner chose these as stages, so the rest is not decided against.
 [Programs inside an application](design/linux-syscalls.md#a-program-inside-of-an-application) can be run and stopped,
 and have their own streams (first stage, 2026-12-27).
-[An in-process network](design/linux-syscalls.md#a-network-inside-of-an-application) was the second (2026-12-28). A
-private file system and a memory limit are later stages that wait for a request.
+[An in-process network](design/linux-syscalls.md#a-network-inside-of-an-application) was the second (2026-12-28).
+[File systems of the application](design/linux-syscalls.md#file-systems-that-an-application-provides) are the third
+(requested 2026-12-31): in-memory files and mounted directories exist; overlays, programs registered as executable files,
+and file systems that an application implements itself are being added. A memory limit is a later stage that waits for a
+request.
 
 The following were chosen during implementation. The owner was not asked, or not about this alone, so each can change:
 

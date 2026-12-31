@@ -1,0 +1,413 @@
+-- names
+mkdir("d", 0755) = 0
+mkdir("d", 0755): EEXIST
+mkdir("d/", 0755): EEXIST
+mkdir("no/d", 0755): ENOENT
+mkdir("e/", 0700) = 0
+put("f", "text") = 0
+mkdir("f", 0755): EEXIST
+mkdir("f/x", 0755): ENOTDIR
+mkdir(".", 0755): EEXIST
+mkdir("..", 0755): EEXIST
+put("d/one", "1") = 0
+put("d/two", "22") = 0
+d: 40755 2 links, size 0
+e: 40700 2 links, size 0
+f: 100644 1 links, size 4
+no: ENOENT
+f/x: ENOTDIR
+f/: ENOTDIR
+d/.: 40755 2 links, size 0
+d/..: 40755 4 links, size 0
+: ENOENT
+.: ./4 ../4 d/4 e/4 f/8
+d: ./4 ../4 one/8 two/8
+f: none
+no: none
+rmdir("d"): ENOTEMPTY
+rmdir("f"): ENOTDIR
+rmdir("no"): ENOENT
+rmdir("e/."): EINVAL
+rmdir("e") = 0
+rmdir("e"): ENOENT
+unlink("d"): EISDIR
+unlink("no"): ENOENT
+unlink("f/"): ENOTDIR
+unlink("f/x"): ENOTDIR
+rename("no", "x"): ENOENT
+rename("d/one", "one") = 0
+rename("one", "d"): EISDIR
+rename("d", "one"): ENOTDIR
+rename("d", "d/in"): EINVAL
+rename("one", "no/one"): ENOENT
+rename("d/two", "one") = 0
+22
+mkdir("e", 0755) = 0
+rename("d", "e") = 0
+.: ./4 ../4 e/4 f/8 one/8
+put("e/x", "") = 0
+mkdir("d", 0755) = 0
+rename("d", "e"): ENOTEMPTY
+rename("e", "d/") = 0
+rename("one", "one") = 0
+rename("one", "two/"): ENOTDIR
+rename("one/", "two"): ENOTDIR
+rename(".", "two"): EBUSY
+rename("d", "."): EBUSY
+rename("d/", "e/") = 0
+renameat2(AT_FDCWD, "one", AT_FDCWD, "f", RENAME_NOREPLACE): EEXIST
+renameat2(AT_FDCWD, "one", AT_FDCWD, "g", RENAME_NOREPLACE) = 0
+.: ./4 ../4 e/4 f/8 g/8
+put(name, "") = 1
+mkdir(name, 0755): ENAMETOOLONG
+access(name, F_OK): ENAMETOOLONG
+rename("g", name): ENAMETOOLONG
+put(name, "x") = 0
+unlink(name) = 0
+-- links
+mkdir("a", 0755) = 0
+mkdir("b", 0755) = 0
+mkdir("b/c", 0755) = 0
+put("b/f", "in b") = 0
+put("b/c/f", "in c") = 0
+put("f", "here") = 0
+symlink("../b/c", "a/up") = 0
+symlink("b/f", "to") = 0
+symlink("nothing", "lost") = 0
+symlink("loop", "loop") = 0
+symlink("b", "dir") = 0
+symlink("x", "to"): EEXIST
+symlink("", "empty"): ENOENT
+symlink("x", "no/x"): ENOENT
+symlink("x", "new/"): ENOENT
+in c
+in b
+in b
+(none)
+(none)
+in b
+here
+(none)
+(none)
+(none)
+readlink("to", text, 100) = 3
+b/f
+readlink("f", text, 100): EINVAL
+readlink("no", text, 100): ENOENT
+readlink("dir/", text, 100): EINVAL
+readlink("a/up", text, 2) = 2
+readlink("b", text, 100): EINVAL
+to: 120777 1 links, size 3
+dir: 120777 1 links, size 1
+dir/: 40755 3 links, size 0
+lost: 120777 1 links, size 7
+loop: 120777 1 links, size 4
+open("to", O_RDONLY | O_NOFOLLOW): ELOOP
+open("dir", O_RDONLY | O_NOFOLLOW | O_DIRECTORY): ENOTDIR
+open("to", O_CREAT | O_EXCL | O_WRONLY, 0644): EEXIST
+open("loop", O_RDONLY): ELOOP
+open("lost", O_CREAT | O_EXCL | O_WRONLY, 0644): EEXIST
+put("lost", "found") = 0
+found
+nothing: 100644 1 links, size 5
+unlink("dir/"): ENOTDIR
+rmdir("dir"): ENOTDIR
+rmdir("dir/"): ENOTDIR
+unlink("dir") = 0
+rename("to", "b/to") = 0
+readlink("b/to", text, 100) = 3
+(none)
+link("f", "hard") = 0
+is("f", "hard") = 1
+f: 100644 2 links, size 4
+link("f", "hard"): EEXIST
+link("no", "x"): ENOENT
+link("a", "x"): EPERM
+link("f", "no/x"): ENOENT
+link("f", "x/"): ENOENT
+link("b/to", "tolink") = 0
+tolink: 120777 2 links, size 3
+linkat(AT_FDCWD, "a/up/f", AT_FDCWD, "cf", AT_SYMLINK_FOLLOW) = 0
+rename("f", "hard") = 0
+f: 100644 2 links, size 4
+put("f", "longer") = 0
+longer
+unlink("f") = 0
+hard: 100644 1 links, size 6
+chdir("a/up") = 0
+access("../f", F_OK) = 0
+access("../../f", F_OK): ENOENT
+in c
+chdir("../..") = 0
+chdir("f"): ENOENT
+chdir("hard"): ENOTDIR
+chdir("no"): ENOENT
+realpath(".", root) == root = 1
+realpath("a/up/f", real) == real = 1
+/b/c/f
+d >= 0 = 1
+faccessat(d, "up/f", F_OK, 0) = 0
+mkdirat(d, "new", 0755) = 0
+unlinkat(d, "new", AT_REMOVEDIR) = 0
+unlinkat(d, "no", 0): ENOENT
+fchdir(d) = 0
+access("up", F_OK) = 0
+chdir("..") = 0
+close(d) = 0
+faccessat(f, "x", F_OK, 0): ENOTDIR
+fchdir(f): ENOTDIR
+close(f) = 0
+faccessat(99, "x", F_OK, 0): EBADF
+.: ./4 ../4 a/4 b/4 cf/8 hard/8 loop/10 lost/10 nothing/8 tolink/10
+a: ./4 ../4 up/10
+-- contents
+f >= 0 = 1
+f: 100640 1 links, size 0
+open("f", O_CREAT | O_EXCL | O_RDWR, 0640): EEXIST
+open("f", O_RDONLY | O_DIRECTORY): ENOTDIR
+open(".", O_WRONLY): EISDIR
+open(".", O_CREAT | O_RDONLY, 0644): EISDIR
+open("new/", O_CREAT | O_WRONLY, 0644): EISDIR
+open("no/f", O_CREAT | O_WRONLY, 0644): ENOENT
+open("f/x", O_RDONLY): ENOTDIR
+open("no", O_RDWR): ENOENT
+open("no", O_TRUNC | O_WRONLY): ENOENT
+write(f, "0123456789", 10) = 10
+read(f, b, 10) = 0
+lseek(f, 0, SEEK_CUR) = 10
+lseek(f, 2, SEEK_SET) = 2
+read(f, b, 3) = 3
+234
+lseek(f, -2, SEEK_END) = 8
+read(f, b, 10) = 2
+lseek(f, -1, SEEK_SET): EINVAL
+lseek(f, 0, 9): EINVAL
+lseek(f, -100, SEEK_CUR): EINVAL
+pread(f, b, 4, 8) = 2
+pread(f, b, 4, 100) = 0
+pread(f, b, 4, -1): EINVAL
+pwrite(f, "AB", 2, 4) = 2
+lseek(f, 0, SEEK_CUR) = 10
+0123AB6789
+lseek(f, 20, SEEK_SET) = 20
+write(f, "z", 1) = 1
+f: 100640 1 links, size 21
+pread(f, b, 1, 15) = 1
+b[0] = 0
+ftruncate(f, 5) = 0
+lseek(f, 0, SEEK_CUR) = 21
+0123A
+ftruncate(f, 8) = 0
+pread(f, b, 8, 0) = 8
+b[6] = 0
+ftruncate(f, -1): EINVAL
+truncate("f", 3) = 0
+truncate("no", 3): ENOENT
+truncate(".", 3): EISDIR
+012
+g >= 0 = 1
+write(g, "de", 2) = 2
+lseek(g, 0, SEEK_CUR) = 5
+lseek(g, 0, SEEK_SET) = 0
+write(g, "fg", 2) = 2
+syscall(SYS_pwrite64, g, "h", 1, 0L) = 1
+012defgh
+read(g, b, 1): EBADF
+fcntl(g, F_GETFL) & (O_ACCMODE | O_APPEND) = 1025
+fcntl(g, F_SETFL, 0) = 0
+pwrite(g, "X", 1, 0) = 1
+X12defgh
+close(g) = 0
+write(g, "x", 1): EBADF
+ftruncate(g, 0): EINVAL
+fallocate(g, 0, 0, 10): EBADF
+read(g, b, 2) = 2
+lseek(h, 0, SEEK_CUR) = 2
+close(g) = 0
+read(h, b, 100) = 6
+read(h, b, 100) = 0
+close(h) = 0
+read(h, b, 1): EBADF
+lseek(f, 0, SEEK_SET) = 0
+writev(f, v, 2) = 5
+preadv(f, w, 2, 0) = 8
+memcmp(b + 50, "eg", 2): no error
+fsync(f) = 0
+fdatasync(f) = 0
+posix_fallocate(f, 0, 30) = 0
+f: 100640 1 links, size 30
+fallocate(f, FALLOC_FL_KEEP_SIZE, 0, 100) = 0
+f: 100640 1 links, size 30
+fallocate(f, FALLOC_FL_PUNCH_HOLE | FALLOC_FL_KEEP_SIZE, 1, 2) = 0
+pread(f, b, 5, 0) = 5
+b[0] = 97
+b[1] = 0
+b[2] = 0
+b[3] = 100
+fallocate(f, FALLOC_FL_PUNCH_HOLE, 1, 2): EOPNOTSUPP
+fallocate(f, 0, 0, 0): EINVAL
+unlink("f") = 0
+f: ENOENT
+pread(f, b, 1, 0) = 1
+fstat(f, &s) = 0
+s.st_nlink = 0
+put("f", "new") = 0
+pread(f, b, 1, 0) = 1
+b[0] = 97
+close(f) = 0
+write(f, big, 300) = 300
+write(f, big + 300, 131000) = 131000
+write(f, big + 131300, 268700) = 268700
+pread(f, back, 400000, 0) = 400000
+memcmp(big, back, 400000) = 0
+ftruncate(f, 131073) = 0
+ftruncate(f, 270000) = 0
+pread(f, back, 400000, 0) = 270000
+memcmp(big, back, 131073) = 0
+z = 0
+pwrite(f, "end", 3, 3000000000) = 3
+big: 100644 1 links, size 3000000003
+pread(f, back, 5, 2999999998) = 5
+memcmp(back, "\0\0end", 5) = 0
+s.st_blocks * 512 < 1000000 = 1
+close(f) = 0
+-- attributes
+put("f", "x") = 0
+f: 100640 1 links, size 1
+mkdir("d", 0777) = 0
+d: 40750 2 links, size 0
+chmod("f", 04751) = 0
+f: 104751 1 links, size 1
+chmod("no", 0644): ENOENT
+fchmod(f, 0600) = 0
+f: 100600 1 links, size 1
+chmod("d", 01777) = 0
+d: 41777 2 links, size 0
+utimensat(AT_FDCWD, "f", t, 0) = 0
+stat("f", &s) = 0
+s.st_atim.tv_sec = 1000
+s.st_atim.tv_nsec = 5
+s.st_mtim.tv_sec = 2000
+s.st_mtim.tv_nsec = 7
+s.st_ctim.tv_sec > 100000 = 1
+futimens(f, t) = 0
+fstat(f, &s) = 0
+s.st_atim.tv_sec = 1000
+s.st_mtim.tv_sec > 100000 = 1
+utimensat(AT_FDCWD, "no", NULL, 0): ENOENT
+utimensat(AT_FDCWD, "f", t, 0): EINVAL
+symlink("f", "l") = 0
+fchmodat(AT_FDCWD, "l", 0644, 0) = 0
+l: 120777 1 links, size 1
+f: 100644 1 links, size 1
+utimensat(AT_FDCWD, "l", old, AT_SYMLINK_NOFOLLOW) = 0
+lstat("l", &s) = 0
+s.st_mtim.tv_sec = 6
+stat("f", &s) = 0
+s.st_mtim.tv_sec == 6 = 0
+chown("f", -1, -1) = 0
+chown("f", geteuid(), getegid()) = 0
+lchown("l", geteuid(), -1) = 0
+fchown(f, -1, getegid()) = 0
+chown("no", -1, -1): ENOENT
+stat("f", &s) = 0
+s.st_uid == geteuid() && s.st_gid == getegid() = 1
+access("f", R_OK | W_OK) = 0
+access("f", X_OK): EACCES
+access("d", X_OK) = 0
+access("no", F_OK): ENOENT
+access("f/x", F_OK): ENOTDIR
+access("f/", F_OK): ENOTDIR
+access("d/", F_OK) = 0
+access("l", F_OK) = 0
+statfs("f", &v) = 0
+v.f_namelen = 255
+statfs("no", &v): ENOENT
+fstatfs(f, &v) = 0
+close(f) = 0
+put("m", "1") = 0
+utimensat(AT_FDCWD, "m", old, 0) = 0
+put("m", "2") = 0
+stat("m", &s) = 0
+s.st_mtim.tv_sec > 100000 = 1
+utimensat(AT_FDCWD, "d", old, 0) = 0
+put("d/x", "") = 0
+stat("d", &s) = 0
+s.st_mtim.tv_sec > 100000 = 1
+utimensat(AT_FDCWD, "d", old, 0) = 0
+unlink("d/x") = 0
+stat("d", &s) = 0
+s.st_mtim.tv_sec > 100000 = 1
+mknod("node", S_IFREG | 0644, 0) = 0
+node: 100640 1 links, size 0
+mknod("node", S_IFREG | 0644, 0): EEXIST
+mknod("no/x", S_IFREG, 0): ENOENT
+-- locks
+put("f", "0123456789abcdef") = 0
+fcntl(f, F_SETLK, &l) = 0
+fcntl(g, F_SETLK, &r) = 0
+fcntl(g, F_GETLK, &l) = 0
+l.l_type == F_UNLCK = 1
+fcntl(o, F_SETLK, &l) = 0
+fcntl(o, F_SETLK, &l): EBADF
+fcntl(f, F_OFD_SETLK, &l) = 0
+fcntl(f, F_SETLK, &l) = 0
+fcntl(f, F_OFD_SETLK, &l): EAGAIN
+fcntl(g, F_OFD_GETLK, &q) = 0
+q.l_type == F_WRLCK = 1
+q.l_start = 0
+q.l_len = 10
+q.l_pid: no error
+fcntl(g, F_OFD_SETLK, &q): EAGAIN
+fcntl(g, F_OFD_SETLK, &q): EAGAIN
+fcntl(f, F_SETLK, &q): EINVAL
+flock(f, LOCK_EX) = 0
+flock(g, LOCK_SH | LOCK_NB): EAGAIN
+flock(g, LOCK_UN) = 0
+flock(f, LOCK_SH) = 0
+flock(g, LOCK_SH | LOCK_NB) = 0
+flock(f, LOCK_EX | LOCK_NB): EAGAIN
+close(g) = 0
+flock(f, LOCK_EX | LOCK_NB) = 0
+flock(o, LOCK_SH | LOCK_NB): EAGAIN
+close(f) = 0
+flock(o, LOCK_EX | LOCK_NB) = 0
+flock(o, 7): EINVAL
+-- maps
+put("f", "0123456789") = 0
+truncate("f", 5000) = 0
+p != MAP_FAILED = 1
+memcmp(p, "0123456789", 11) = 0
+pread(f, b, 1, 0) = 1
+b[0] = 48
+p[4999] = 0
+munmap(p, 5000) = 0
+q != MAP_FAILED = 1
+q[0] = 0
+mmap(NULL, 100, PROT_READ, MAP_PRIVATE, w, 0): EACCES
+mmap(NULL, 100, PROT_READ, MAP_PRIVATE, f, 5): EINVAL
+mmap(NULL, 100, PROT_READ | PROT_WRITE, MAP_SHARED, o, 0): EACCES
+s != MAP_FAILED = 1
+t != MAP_FAILED = 1
+t[1] = 83
+pread(o, b, 3, 0) = 3
+0S2
+pwrite(w, "W", 1, 2) = 1
+s[2] = 87
+lseek(f, 0, SEEK_CUR) = 0
+write(f, "AB", 2) = 2
+t[0] = 65
+msync(s, 5000, MS_SYNC) = 0
+ftruncate(f, 4) = 0
+f: 100644 1 links, size 4
+ftruncate(f, 9000) = 0
+s[4000] = 0
+ABW3
+unlink("f") = 0
+t[0] = 85
+close(f) | close(o) | close(w) = 0
+s[1] = 66
+munmap(s, 5000) = 0
+munmap(t, 5000) = 0
+put("f", "again") = 0
+again

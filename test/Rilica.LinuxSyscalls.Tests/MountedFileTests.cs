@@ -1,0 +1,80 @@
+using System.Text;
+using Rilica.TestSupport;
+
+namespace Rilica.LinuxSyscalls.Tests;
+
+/// <summary>What the calls on files answer in the file systems that an application gives a program (<see cref="ProgramOptions.Mounts"/>).</summary>
+/// <remarks>
+/// <c>FileCalls.c</c> tells of each of some 400 calls what it has answered. <c>FileCalls.txt</c> is what it tells as a program of Linux, on
+/// <c>tmpfs</c> (<c>gcc -w FileCalls.c</c>, run with the path of an empty directory).
+/// </remarks>
+public sealed class MountedFileTests(MountedFileTests.CallsProgram calls) : IClassFixture<MountedFileTests.CallsProgram>
+{
+    public sealed class CallsProgram : IDisposable
+    {
+        private readonly CompiledProgram _compiled = LinuxProgram.BuildHosted(ReadResource("FileCalls.c"), "-w", "-D_GNU_SOURCE");
+
+        public HostedProgram Program => LinuxProgram.HostedIn(_compiled);
+
+        public void Dispose() => _compiled.Dispose();
+    }
+
+    private static CancellationToken Cancellation => TestContext.Current.CancellationToken;
+
+    private static string ReadResource(string name)
+    {
+        using var reader = new StreamReader(typeof(MountedFileTests).Assembly.GetManifestResourceStream(name)!);
+        return reader.ReadToEnd().ReplaceLineEndings("\n");
+    }
+
+    private async Task<string> RunAsync(string directory, params (string Path, ProgramFileSystem Files)[] mounts)
+    {
+        using var output = new MemoryStream();
+        var options = new ProgramOptions { Arguments = [directory], StandardOutput = output };
+        foreach (var (path, files) in mounts)
+        {
+            options.Mounts.Add(path, files);
+        }
+
+        Assert.Equal(0, await calls.Program.RunAsync(options, Cancellation));
+        return Encoding.UTF8.GetString(output.ToArray());
+    }
+
+    [Fact]
+    public async Task FilesInMemoryAnswerAsThoseOfLinux() => AssertAnswers(await RunAsync("/work", ("/work", new MemoryFileSystem())));
+
+    [Fact]
+    public async Task FilesInMemoryAnswerAsThoseOfLinuxInAnotherRoot()
+    {
+        var root = new MemoryFileSystem();
+        root.CreateDirectory("/work/here");
+        AssertAnswers(await RunAsync("/work/here", ("/", root)));
+    }
+
+    [Fact]
+    public async Task AMountedDirectoryAnswersAsAnyOther()
+    {
+        Assert.SkipUnless(OperatingSystem.IsLinux(), "Other systems do not answer all of the calls as Linux does.");
+        string directory = Directory.CreateTempSubdirectory("rilica-mounted-").FullName;
+        try
+        {
+            // (the locks are the system's there, to which those of a program and of an open file are of one kind: HostedLockTests)
+            AssertAnswers(await RunAsync("/work", ("/work", new DirectoryFileSystem(directory))), exceptLocks: true);
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    /// <summary>Compares line by line, so that a failure names the call.</summary>
+    private static void AssertAnswers(string answers, bool exceptLocks = false)
+    {
+        string[] expected = Read(ReadResource("FileCalls.txt")), actual = Read(answers);
+        string[] different = [.. expected.Zip(actual).Where(static pair => pair.First != pair.Second).Select(static pair => $"{pair.First}, but not: {pair.Second}")];
+        Assert.True(different.Length == 0, string.Join('\n', different));
+        Assert.Equal(expected.Length, actual.Length);
+
+        string[] Read(string text) => (exceptLocks ? text[..text.IndexOf("-- locks", StringComparison.Ordinal)] + text[text.IndexOf("-- maps", StringComparison.Ordinal)..] : text).Split('\n');
+    }
+}

@@ -45,7 +45,9 @@ public sealed partial class LinuxSyscallHost
     }
 
     /// <summary>Whether a path is that of a symbolic link, wherever it leads and whether there is anything.</summary>
-    private bool IsLink(string hostPath) => !IsOfTheProgramAlone(hostPath) && !IsDevice(hostPath) && new FileInfo(hostPath).LinkTarget is not null;
+    private bool IsLink(string hostPath) => IsElsewhere(hostPath, out var files, out string[] names)
+        ? files.GetStatus(names, out var status) == 0 && (status.Mode & ModeKind) == ModeSymbolicLink
+        : !IsOfTheProgramAlone(hostPath) && !IsDevice(hostPath) && new FileInfo(hostPath).LinkTarget is not null;
 
     private long ChangeMode(long directory, long path, long mode, long flags)
     {
@@ -54,7 +56,7 @@ public sealed partial class LinuxSyscallHost
             return Error(LinuxErrno.Invalid);
         }
 
-        var errno = Resolve(directory, path, out _, out string hostPath, follows: (flags & AtSymbolicLinkNoFollow) == 0);
+        var errno = Resolve(directory, path, out string[] parts, out string hostPath, follows: (flags & AtSymbolicLinkNoFollow) == 0);
         if (errno != LinuxErrno.None)
         {
             return Error(errno);
@@ -66,11 +68,21 @@ public sealed partial class LinuxSyscallHost
             return Error(LinuxErrno.NotSupported);
         }
 
-        return ChangeMode(hostPath, mode);
+        return ChangeMode(parts, hostPath, mode);
     }
 
-    private long ChangeMode(string hostPath, long mode)
+    private long ChangeMode(string[] parts, string hostPath, long mode)
     {
+        if (IsElsewhere(hostPath, out var files, out string[] names))
+        {
+            return ChangeModeElsewhere(files, names, (int)mode & ModePermissions);
+        }
+
+        if (RefuseInReadOnly(parts, hostPath) is not LinuxErrno.None and var refusal)
+        {
+            return Error(refusal);
+        }
+
         if (IsOfTheProgramAlone(hostPath) || IsDevice(hostPath))
         {
             return Error(LinuxErrno.NotPermitted);
@@ -87,10 +99,9 @@ public sealed partial class LinuxSyscallHost
             case null:
                 return Error(LinuxErrno.BadDescriptor);
             case FileDescriptor file:
-                HostKernel.SetMode(file.Handle, (int)mode & ModePermissions);
-                return 0;
+                return file.SetMode((int)mode & ModePermissions);
             case DirectoryDescriptor directory:
-                return ChangeMode(HostPathOf(directory.Parts), mode);
+                return ChangeMode(directory.Parts, HostPathOf(directory.Parts), mode);
             case var open when TerminalOf(open) is { } terminal:
                 HostKernel.SetMode(terminal, (int)mode & ModePermissions);
                 return 0;
@@ -112,12 +123,22 @@ public sealed partial class LinuxSyscallHost
         }
 
         bool follows = (flags & AtSymbolicLinkNoFollow) == 0;
-        var errno = Resolve(directory, path, out _, out string hostPath, follows);
-        return errno != LinuxErrno.None ? Error(errno) : ChangeOwner(hostPath, user, group, follows);
+        var errno = Resolve(directory, path, out string[] parts, out string hostPath, follows);
+        return errno != LinuxErrno.None ? Error(errno) : ChangeOwner(parts, hostPath, user, group, follows);
     }
 
-    private long ChangeOwner(string hostPath, uint user, uint group, bool follows)
+    private long ChangeOwner(string[] parts, string hostPath, uint user, uint group, bool follows)
     {
+        if (IsElsewhere(hostPath, out var files, out string[] names))
+        {
+            return ChangeOwnerElsewhere(files, names, user, group);
+        }
+
+        if (RefuseInReadOnly(parts, hostPath, follows) is not LinuxErrno.None and var refusal)
+        {
+            return Error(refusal);
+        }
+
         if (HasOwners)
         {
             return HostKernel.SetOwner(hostPath, user, group, follows);
@@ -132,8 +153,8 @@ public sealed partial class LinuxSyscallHost
     private long ChangeOwner(long descriptor, uint user, uint group) => Find(descriptor) switch
     {
         null => Error(LinuxErrno.BadDescriptor),
-        FileDescriptor file when HasOwners => HostKernel.SetOwner(file.Handle, user, group),
-        DirectoryDescriptor directory => ChangeOwner(HostPathOf(directory.Parts), user, group, follows: true),
+        FileDescriptor file when HasOwners || file is ContentFile => file.SetOwner(user, group),
+        DirectoryDescriptor directory => ChangeOwner(directory.Parts, HostPathOf(directory.Parts), user, group, follows: true),
         var open when HasOwners && TerminalOf(open) is { } terminal => HostKernel.SetOwner(terminal, user, group),
         _ => LeaveOwner(user, group),
     };
@@ -160,10 +181,11 @@ public sealed partial class LinuxSyscallHost
             return Error(LinuxErrno.Invalid);
         }
 
+        string[] parts;
         string hostPath;
         if (path != 0)
         {
-            var errno = Resolve(directory, path, out _, out hostPath, follows: (flags & AtSymbolicLinkNoFollow) == 0);
+            var errno = Resolve(directory, path, out parts, out hostPath, follows: (flags & AtSymbolicLinkNoFollow) == 0);
             if (errno != LinuxErrno.None)
             {
                 return Error(errno);
@@ -176,9 +198,9 @@ public sealed partial class LinuxSyscallHost
                 case null:
                     return Error((int)directory == CurrentDirectoryDescriptor ? LinuxErrno.Fault : LinuxErrno.BadDescriptor);
                 case FileDescriptor file:
-                    return HostKernel.SetTimes(file.Handle, accessed, modified);
+                    return file.SetTimes(accessed, modified);
                 case DirectoryDescriptor found:
-                    hostPath = HostPathOf(found.Parts);
+                    (parts, hostPath) = (found.Parts, HostPathOf(found.Parts));
                     break;
                 case var open when TerminalOf(open) is { } terminal:
                     return HostKernel.SetTimes(terminal, accessed, modified);
@@ -188,6 +210,16 @@ public sealed partial class LinuxSyscallHost
         }
 
         bool follows = (flags & AtSymbolicLinkNoFollow) == 0 || (path != 0 && EndsAsDirectory(path));
+        if (IsElsewhere(hostPath, out var files, out string[] names))
+        {
+            return ChangeTimesElsewhere(files, names, accessed, modified);
+        }
+
+        if (RefuseInReadOnly(parts, hostPath, follows) is not LinuxErrno.None and var refusal)
+        {
+            return Error(refusal);
+        }
+
         return IsOfTheProgramAlone(hostPath) ? Error(LinuxErrno.NotPermitted)
 
             // (as anybody may whose time that is on Linux, who may write it)
@@ -209,10 +241,12 @@ public sealed partial class LinuxSyscallHost
             return Error(LinuxErrno.Invalid);
         }
 
-        var errno = Resolve(CurrentDirectoryDescriptor, path, out _, out string hostPath);
+        var errno = Resolve(CurrentDirectoryDescriptor, path, out string[] parts, out string hostPath);
         return errno != LinuxErrno.None ? Error(errno)
+            : IsElsewhere(hostPath, out var files, out string[] names) ? TruncateElsewhere(files, names, length)
             : IsDirectory(hostPath) ? Error(LinuxErrno.IsDirectory)
             : IsDevice(hostPath) ? Error(LinuxErrno.Invalid)
+            : RefuseInReadOnly(parts, hostPath) is not LinuxErrno.None and var refusal ? Error(refusal)
             : HostKernel.Truncate(hostPath, length);
     }
 
@@ -223,15 +257,16 @@ public sealed partial class LinuxSyscallHost
     private long LockWhole(long descriptor, long operation)
     {
         const long Shared = 1, Exclusive = 2, AtOnce = 4, Free = 8;
-        SafeFileHandle handle;
+        FileDescriptor? file = null;
+        SafeFileHandle? handle = null;
         lock (_lock)
         {
             switch (Get(descriptor))
             {
                 case null:
                     return Error(LinuxErrno.BadDescriptor);
-                case FileDescriptor file when (operation & ~AtOnce) is Shared or Exclusive or Free:
-                    handle = file.Handle;
+                case FileDescriptor open when (operation & ~AtOnce) is Shared or Exclusive or Free:
+                    file = open;
                     break;
 
                 // (by which programs that use a serial port keep others from it)
@@ -244,7 +279,7 @@ public sealed partial class LinuxSyscallHost
         }
 
         // (where the locks are not the system's, the program gets every one that it asks for: see LockRange)
-        return HostKernel.HasLocks ? HostKernel.LockWhole(handle, (int)operation) : 0;
+        return file is not null ? file.LockWhole((int)operation) : HostKernel.HasLocks ? HostKernel.LockWhole(handle!, (int)operation) : 0;
     }
 
     private long Link(long directory, long path, long newDirectory, long newPath, long flags)
@@ -254,16 +289,21 @@ public sealed partial class LinuxSyscallHost
             return Error(LinuxErrno.Invalid);
         }
 
-        var errno = Resolve(directory, path, out _, out string from, follows: (flags & AtSymbolicLinkFollow) != 0);
+        var errno = Resolve(directory, path, out string[] fromParts, out string from, follows: (flags & AtSymbolicLinkFollow) != 0);
         if (errno != LinuxErrno.None)
         {
             return Error(errno);
         }
 
-        errno = ResolveName(newDirectory, newPath, out _, out string to, out var end);
+        errno = ResolveName(newDirectory, newPath, out string[] toParts, out string to, out var end);
         if (errno != LinuxErrno.None)
         {
             return Error(errno);
+        }
+
+        if (_mounts is not null && LinkWithMounts(fromParts, from, toParts, to, end, EndsAsDirectory(path)) is { } result)
+        {
+            return result;
         }
 
         using var name = Use(to);
@@ -294,6 +334,12 @@ public sealed partial class LinuxSyscallHost
             return Error(errno);
         }
 
+        if (IsElsewhere(hostPath, out var files, out string[] rest))
+        {
+            long refusal = RefuseNew(files, rest);
+            return refusal != 0 ? refusal : end != PathEnd.Name ? Error(LinuxErrno.NoEntry) : files.MakeSymbolicLink(rest, text);
+        }
+
         using var name = Use(hostPath);
         if (Path.Exists(hostPath) || IsOfTheProgramAlone(hostPath) || IsDevice(hostPath))
         {
@@ -303,6 +349,11 @@ public sealed partial class LinuxSyscallHost
         if (end != PathEnd.Name || !Directory.Exists(Path.GetDirectoryName(hostPath)))
         {
             return Error(MissingEntry(hostPath));
+        }
+
+        if (IsReadOnly(names))
+        {
+            return Error(LinuxErrno.ReadOnly);
         }
 
         if (_root != FileSystemRoot && (text[0] == '/' || text.Split('/').Contains("..") || Follow([], text, out _) != LinuxErrno.None))
@@ -322,7 +373,7 @@ public sealed partial class LinuxSyscallHost
                 }
 
                 (text, isDirectory) = (HostPathOf(parts), IsDirectory(HostPathOf(parts)));
-                if (IsDevice(text))
+                if (IsDevice(text) || IsElsewhere(text))
                 {
                     // (Windows would find nothing there)
                     return Error(LinuxErrno.NotPermitted);

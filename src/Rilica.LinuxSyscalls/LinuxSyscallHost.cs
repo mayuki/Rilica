@@ -165,12 +165,12 @@ public sealed partial class LinuxSyscallHost : IDisposable
     /// What the program has for a file of the process's. Two descriptors of one open file (<c>&gt; out 2&gt;&amp;1</c>) are one
     /// thing where the host keeps for the system what they have in common, as if the program had made one of the other.
     /// </summary>
-    private FileDescriptor ProcessFile(SafeFileHandle file, Stream stream)
+    private SystemFile ProcessFile(SafeFileHandle file, Stream stream)
     {
-        var made = new FileDescriptor(this, file, HostKernel.GetAccess(file), hostPath: "", stream);
+        var made = new SystemFile(this, file, HostKernel.GetAccess(file), hostPath: "", stream);
         foreach (var open in _descriptors)
         {
-            if (open is FileDescriptor other && (other.CanRead, other.CanWrite) == (made.CanRead, made.CanWrite) && HostKernel.AreOfOneOpenFile(other.Handle, file))
+            if (open is SystemFile other && (other.CanRead, other.CanWrite) == (made.CanRead, made.CanWrite) && HostKernel.AreOfOneOpenFile(other.Handle, file))
             {
                 return other;
             }
@@ -320,7 +320,7 @@ public sealed partial class LinuxSyscallHost : IDisposable
         _descriptors[descriptor] switch
         {
             StreamDescriptor standard => standard.Stream,
-            FileDescriptor { StandardStream: { } stream } => stream,
+            SystemFile { StandardStream: { } stream } => stream,
             _ => throw new InvalidOperationException("The stream is closed."),
         };
 
@@ -417,7 +417,8 @@ public sealed partial class LinuxSyscallHost : IDisposable
 
     private WindowsUser? TakeUser() => _windowsUser = !HasDrives || _isLibrary ? null : new WindowsUser(_currentDirectory, parts =>
         parts is [[var letter, ':']] ? Environment.GetLogicalDrives().Any(drive => drive[0] == letter) ? true : null
-        : HostPathOf(parts) is var path && !IsOfTheProgramAlone(path) && Path.Exists(path) ? Directory.Exists(path)
+        : HostPathOf(parts) is var path && IsElsewhere(path) ? DirectoryAt(path) switch { LinuxErrno.None => true, LinuxErrno.NotDirectory => false, _ => null }
+        : !IsOfTheProgramAlone(path) && Path.Exists(path) ? Directory.Exists(path)
         : null, WithLongNames, EnvironmentVariables.ContainsKey("GATEWAY_INTERFACE"));
 
     /// <summary>
