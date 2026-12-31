@@ -1312,8 +1312,9 @@ like `LinuxSyscallHost.Run` except as follows:
   `F_OFD_SETLK` locks from the program may share state with its POSIX locks (neither blocks the other, and both end
   together); (4) deadlock detection (`EDEADLK`) is absent. `F_GETLK` reports the holding run's ID within the process,
   while external processes see `-1` (as for any OFD lock). On Windows the host already tracks locks per run.
-- **Process impact** is limited to filesystem changes. `umask` and ignored signals are per-run, and `execve` returns
-  `ENOSYS` because replacing the process would kill the application.
+- **Process impact** is limited to filesystem changes. `umask` and ignored signals are per-run. `execve` fails with
+  `EACCES` without `StartsProcesses` and otherwise with `ENOSYS`, because replacing the process would kill the
+  application.
 
 Limitations compared to OS processes:
 
@@ -1510,33 +1511,36 @@ in the usage guide has the API and an example. There are three types, all derive
 first bytes before they start a file. The code is in `LinuxSyscallHost.ProgramsInside.cs`.
 
 - **Which program is started.** With mounts, the host resolves the path of `posix_spawn` itself (`FindToStart`). For a
-  registered program it creates a second `LinuxSyscallHost` in the process, with its own memory. Any other file outside
-  of memory and overlays is started by the OS under the rules of [Other programs](#other-programs). With a mount at `/`
-  this fails with `EACCES`, because an OS program would see files that the program itself cannot see.
+  registered program it creates a second `LinuxSyscallHost` in the process, with its own memory. Any other file in
+  memory or in an overlay fails with `ENOEXEC`, unless it is a script (see below). Files outside memory and overlays,
+  except scripts for a registered program, are started by the OS under the rules of [Other programs](#other-programs).
+  With a mount at `/` this fails with `EACCES`, because an OS program would see files that the program itself cannot
+  see.
 - **Speed.** Starting a registered program and waiting for it takes about 0.35 ms, and 0.8 ms for `/bin/true` of the OS
   (Linux x64).
 - **Descriptors** are shared as on Linux: parent and child have the same file offset, and a `flock` lock ends when both
   have closed the file. A `Descriptor` therefore counts the programs that hold it. Descriptors of the OS, such as
   sockets, are duplicated instead. `fcntl` locks belong to one program and are not inherited.
 - **Processes.** `ProgramFamily` lists the program that the application started and all programs started from it. Each
-  has its own process ID, process group, and session. `kill` and `wait4` look there first and then at the children that
-  the OS knows. A program whose parent has ended gets the first program as its parent, as in a container. No program
-  waits for it then, so its exit status is lost.
+  has its own process ID. As on Linux, it inherits the process group and session of its parent unless the spawn
+  attributes ask for new ones. `kill` and `wait4` look in this list first and then at the children that the OS knows. A
+  program whose parent has ended gets the first program as its parent, as in a container. No program waits for it then,
+  so its exit status is lost.
 - **End of the first program.** All others are killed, as in a container, and `Completion` waits for them. The
   application can then reuse its streams and file systems. A program that computes without system calls delays this, as
   it delays `StopAsync`.
 - **Failures.** An exception that would end a run with `ProgramFailedException` ends a started program as if by
   `SIGSEGV`, or by `SIGFPE` for a division by zero. The parent can handle this as on Linux, so the application is not
   told except by `Log`.
-- **Scripts.** For a script (`#!`) in memory or in an overlay, the host starts the interpreter if it is a registered
-  program. An interpreter of the OS could not find the script, so the host returns `EACCES`. Scripts can name other
-  scripts as their interpreter up to four times.
+- **Scripts.** For a script (`#!`), the host starts the interpreter if it is a registered program. An interpreter of the
+  OS could not find a script in memory or in an overlay, so the host returns `EACCES` there. At most four scripts can
+  follow each other (`ELOOP`).
 
 Differences from Linux:
 
 - **`fork` is missing,** so a program that starts others with it cannot start registered programs either. `dash` forks
   even for `sh -c "ls -l"`.
-- **`execve`** of a registered program returns `ENOSYS`.
+- **`execve`** of a registered program fails as any other `execve` of a hosted program.
 - **Stop signals** (`SIGSTOP`, `SIGTSTP`) to a registered program fail with `ENOSYS`, because .NET cannot stop its
   threads.
 - **`signalfd` descriptors** are closed in the started program.

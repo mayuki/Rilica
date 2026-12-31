@@ -237,7 +237,7 @@ Defaults match `System.Diagnostics.Process` unless noted:
 | `StartsProcesses` | `bool` | `false` | Allows `posix_spawn`/`system`/`popen` to launch OS child processes (non-Windows). [Programs as files](#programs-as-files) do not need it. |
 | `StopSignal` | `ProgramSignal` | `ProgramSignal.Terminate` | Signal sent first by `RunningProgram.StopAsync()` / cancellation. |
 | `StopTimeout` | `TimeSpan` | `10s` | Grace period after `StopSignal` before escalating to `ProgramSignal.Kill` (`Timeout.InfiniteTimeSpan` waits indefinitely). |
-| `Log` | `Action<string>?` | `null` | Receiver for unsupported-syscall warnings (once per syscall); `null` writes to host stderr. |
+| `Log` | `Action<string>?` | `null` | Receiver for unsupported-syscall warnings (once per syscall) and failures of [started programs](#programs-as-files); `null` writes to host stderr. |
 
 ### `RunningProgram` and lifecycle
 
@@ -357,22 +357,26 @@ await Tools.Backup.RunAsync(new ProgramOptions { Mounts = { ["/bin"] = bin } });
 - **Path:** `AddProgram` creates missing parent directories. It throws `IOException` if the path exists. You can
   register a program at several paths. `Delete` removes it, and runs that have started continue. Programs can rename or
   delete the file, but not write to it (`ETXTBSY`).
-- **What a started program gets:** the mounts, network, streams, and user of the program that starts it, and the
-  arguments, environment, working directory, and descriptors that a child process gets on Linux.
+- **What a started program gets:** the mounts, network, streams, and user of the program that starts it, the same
+  permissions (`HasNetwork`, `StartsProcesses`), and the arguments, environment, working directory, and descriptors that
+  a child process gets on Linux.
 - **Child process:** For the programs, a started program is an ordinary child. It has its own process ID, `waitpid`
   returns its exit code, `kill` reaches it, and its end sends `SIGCHLD`.
 - **Overlays:** Programs in a layer of an `OverlayFileSystem` can be started too, for example to add `/bin/ls` to a
   directory of the OS.
-- **Shells:** `system` and `popen` run `/bin/sh`, so a program must exist there. Shells that start commands with `fork`,
-  such as `dash`, can run only their built-in commands as a hosted program, because
-  [`fork` is not supported](design/linux-syscalls.md#other-programs).
-- **Scripts:** A file in memory or in an overlay that starts with `#!` can be started if its interpreter is a registered
-  program.
+- **Shells:** `system` and `popen` run `/bin/sh -c COMMAND`, so a program must exist there. No existing shell is known
+  to work for this: `dash`, for example, starts each command with `fork`, which
+  [is not supported](design/linux-syscalls.md#other-programs), and can run only its built-in commands. For simple
+  commands, a small program of your own that starts them with `posix_spawn` is enough.
+- **Scripts:** A file that starts with `#!` can be started if its interpreter is a registered program, also a file of
+  the OS. In memory and in overlays, other interpreters do not work (`EACCES`).
 - **End:** When the program that your application started ends, all programs started from it are killed. `Completion`
   waits for them.
 - **Failures:** If a started program fails, such as by a null access, it ends as if by a signal (`SIGSEGV`), and `Log`
   gets the exception. Your application does not get a `ProgramFailedException` for it.
-- **Not supported:** `execve` of a registered program (`ENOSYS`), and stopping one with `SIGSTOP`.
+- **Not supported:** `execve` of a registered program, and stopping one with `SIGSTOP`.
+
+See [design/linux-syscalls.md](design/linux-syscalls.md#programs-as-files) for details.
 
 ### In-process networking (`ProgramNetwork`)
 

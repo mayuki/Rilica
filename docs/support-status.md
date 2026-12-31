@@ -30,7 +30,7 @@ this was found](#how-this-was-found) describes how to repeat that.
 | Precompiled static C libraries | Partly | Libraries with `setjmp`, constructors, or thread-local variables; more is not planned. 26 of 39 tested libraries compile ([Objects of other compilers](#objects-of-other-compilers)) |
 | Threads | Partly | Only in host-addressed programs |
 | Files, memory, sockets, `epoll`, signals | Yes | Small things ([System calls](#system-calls)) |
-| Starting programs (`posix_spawn`, `execve`) | Partly | Windows, except [programs that an application registers](design/linux-syscalls.md#programs-as-files) |
+| Starting programs (`posix_spawn`, `execve`) | Partly | Windows, except `posix_spawn` of [programs that an application registers](design/linux-syscalls.md#programs-as-files) |
 | `fork` | Not planned | |
 | `dlopen` | No | |
 | Terminal settings (`tcgetattr`) | Partly | Intel macOS: programs cannot read raw keypresses |
@@ -247,7 +247,7 @@ one of each family.
 
 | Feature | Linux x64, Arm64 | macOS Arm64 | macOS x64 | Windows |
 |---|---|---|---|---|
-| Starting other programs | Yes | Yes | No | No: `ENOSYS` |
+| Starting programs of the OS | Yes | Yes | No | No: `ENOSYS` |
 | [Signals from other processes](design/linux-syscalls.md#signals-of-other-processes), in standalone executables | Yes | Yes, except `SIGUSR1` | No | Console events only: Ctrl+C (`SIGINT`), Ctrl+Break (`SIGQUIT`), closing the window (`SIGHUP`), shutdown (`SIGTERM`), and [window resizes](design/linux-syscalls.md#the-windows-console) (`SIGWINCH`) |
 | [Terminal settings](design/linux-syscalls.md#terminals) (`tcgetattr`, `tcsetattr`), `/dev/tty` | Yes | Yes | No | [Yes](design/linux-syscalls.md#the-windows-console), without job control |
 | Creating pseudo-terminals (`openpty`) | Yes | No: `ENOTTY` | No | No |
