@@ -540,6 +540,7 @@ both combine.)
 | Function | Attribute | Rationale |
 |---|---|---|
 | Marked `noinline` or `cold` in IR, or [must make a tail call](compiler-memory-and-calls.md#calls-that-must-be-tail-calls) | `NoInlining` | Prevents the JIT from inlining the smallest ones and spending its inlining budget on them |
+| Correct only as a method of its own: calls `setjmp`, or tells its [dynamic-size locals](compiler-memory-and-calls.md#the-stack) apart by its frame | `NoInlining`, even with `--no-inlining` | Not an optimization |
 | Up to 100 bytes of CIL, staying under 300 bytes including inlined callees | `AggressiveInlining` | Inlined at every call site |
 | Up to 1,000 bytes with one call site, not address-taken or called by the host, staying under 3,000 bytes | `AggressiveInlining` | No second copy is created |
 | Any other | *(none)* | Left to the JIT |
@@ -949,8 +950,8 @@ disables splitting):
   0.94–1.03x regardless of splitting).
 
 Dynamic stack frames (VLAs, `alloca`) split normally in linear-memory programs, where parts can update the program's
-stack pointer. In host-addressed mode, `localloc` memory belongs to the allocating method and disappears on return, so
-every allocating block and every block dominating it stays in the root method. QuickJS's interpreter loop
+stack pointer. In host-addressed mode, the memory of dynamic-size locals belongs to the allocating method and ends with
+it, so every allocating block and every block dominating it stays in the root method. QuickJS's interpreter loop
 (`JS_CallInternal`, which `alloca`s its stack at entry) requires this: without splitting, a call-heavy script runs 26x
 native instructions on Arm64, dropping to 1.7x with splitting and
 [what is done for an interpreter's loop](#from-one-instruction-of-an-interpreter-to-the-next).
@@ -1053,17 +1054,29 @@ than 10 live integers and pointers:
   ([A function as several methods](#a-function-as-several-methods)) count as calls unless the part returns the value.
   Values computed for the current instruction before the `switch` (notably its opcode) receive the same treatment when
   needed after a call.
-- **Loop-invariant values stay in memory:** each use loads them directly. Any later loop continuing from such a value
+- **Loop-invariant values stay in memory**, not in callee-saved registers. Any later loop continuing from such a value
   after the interpreter finishes (`for (p = buffer; p < top; p++) release(p)`) gets its own local instead of spilling
   each iteration.
+- **Repeated reads load once up to the next call** (`FunctionCompiler.Rests.cs`): if a loop-invariant value (or the
+  frame's address) is read again before the next call, the first read also puts it into an ordinary local. So does the
+  instruction that computes it before the loop: QuickJS sets up the frame of each call there and reads the same values
+  several times. The local is not needed after a call, so it takes no callee-saved register and is never spilled.
+  Keeping such a local alive across calls did not help: the JIT stores it where it is computed.
+- **Spill slots lie near the end of the frame:** the JIT places locals in the order of their CIL index, and on Arm64 a
+  local more than 256 bytes from the frame pointer takes two instructions (`mov x17, #-416; ldr x2, [x29, x17]`). In a
+  function with an interpreter's loop, the slots used around calls therefore come first, then loop-invariant values,
+  those read most often first.
 
-Copying to an ordinary local does nothing because the JIT sees both are identical and eliminates the copy. Instead,
-spill slots are locals whose addresses appear in a dead integer sum: the JIT treats them as address-taken, keeps them
-in memory, and drops the dead sum.
+Copying to an ordinary local does nothing for a value needed after a call because the JIT sees both are identical and
+eliminates the copy. Instead, spill slots are locals whose addresses appear in a dead integer sum: the JIT treats them
+as address-taken, keeps them in memory, and drops the dead sum.
 
 Loops with fewer live values stay unchanged (Lua's has seven, which the JIT keeps in registers), as do loops where more
 than four values change per instruction: SQLite's has eight, nearly all of its instructions make calls, and the extra
 copies increased instructions in its function by 8%.
+
+Loading repeated reads once and ordering the slots reduce QuickJS's Arm64 instructions to 0.952 to 0.995x, and
+`JS_CallInternal` from about 9,950 to 8,500 instructions of code.
 
 ## The registers around a call that a loop seldom makes
 
@@ -1078,9 +1091,10 @@ Because each call incurs a store and reload per value, a value is spilled only w
 most 0.3 of its loop reads and writes, and each call runs at most 0.3 times as often as any block containing a read or
 write. A 0.5 threshold fails: an unknown `if` defaults to 0.5, and if its call actually runs every iteration, the loop
 takes twice as long (x64, 12 values). Reads and writes in blocks visited by fewer than a quarter of loop iterations are
-excluded, as are interpreter loops (whose dynamic frequencies cannot be inferred from code). Values live across more
-than 32 calls in one loop are skipped, since individual estimates may hold while their sum fails. Functions where no
-call has more live values across it than callee-saved registers (10 on Arm64) are untouched.
+excluded, as are interpreter loops, whose dynamic frequencies cannot be inferred from code. A loop inside one of the
+interpreter's instructions, such as the one in which QuickJS frees the arguments of a call, is treated like any other.
+Values live across more than 32 calls in one loop are skipped, since individual estimates may hold while their sum
+fails. Functions where no call has more live values across it than callee-saved registers (10 on Arm64) are untouched.
 
 The frequency estimator adds one heuristic beyond LLVM's: a decrement-to-zero test (`if (--left == 0)`) is estimated
 true once in 6 times unless one branch exits the loop (`BlockFrequencies.CountedDown`), modeling bit/byte buffer
