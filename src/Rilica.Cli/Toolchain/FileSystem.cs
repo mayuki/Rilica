@@ -34,6 +34,23 @@ internal static class FileSystem
             : path;
     }
 
+    /// <summary>
+    /// Whether two paths are of one file, which is there. A file system can take <c>foo</c> and <c>Foo</c> for one: then its directory lists
+    /// only one of them. Where that cannot be told they are the same.
+    /// </summary>
+    public static bool AreSame(string path, string other)
+    {
+        (path, other) = (PathWithoutLinks(RealPathOf(path)), PathWithoutLinks(RealPathOf(other)));
+        if (path == other || !string.Equals(path, other, StringComparison.OrdinalIgnoreCase))
+        {
+            return path == other;
+        }
+
+        string directory = Path.GetDirectoryName(path)!;
+        return directory != Path.GetDirectoryName(other) ||
+            Directory.EnumerateFiles(directory).Select(Path.GetFileName).Count(name => name == Path.GetFileName(path) || name == Path.GetFileName(other)) < 2;
+    }
+
     private static string DirectoryWithoutLinks(string path)
     {
         string own = PathWithoutLinks(path);

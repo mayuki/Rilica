@@ -976,7 +976,8 @@ int code = libcurl.Exports.curl_easy_setopt(handle, 10002, arguments);
 ### Types from C headers
 
 Name the headers of the library, and its functions get the types that the headers declare. `rilica library` makes all
-functions public that the headers declare and the library defines, unless you name some with `--export`:
+functions public that the headers declare and the library defines (also hidden ones), unless you name some with
+`--export`:
 
 ```sh
 rilica library libz.a --header zlib.h -o Zlib.dll
@@ -1032,9 +1033,9 @@ static unsafe int Compress(ReadOnlySpan<byte> input, Span<byte> output)
 - **The headers are not read with the options of the build.** Repeat those that change the declarations with
   `--header-flag` (`"headerFlags"`): `-D` and `-I`, and also `-fsigned-char`, `-fshort-enums`, `-fpack-struct`, and
   `-fshort-wchar`.
-- **A header that does not match is an error** if it declares another number of parameters, or a parameter, a result, or
-  a variable of another size or kind (pointer, integer, or floating point). To build in spite of an error, name the
-  function with `--untyped`.
+- **A header that does not match is an error** if it declares another number of parameters, a parameter or a result of
+  another size or kind (pointer, integer, or floating point), or a variable of another size. To build in spite of an
+  error, name the function with `--untyped`.
 - **Build with `-g`** (for example `CFLAGS="-g -O2"`), and a structure that has another size or other fields in the
   header is an error too. Without `-g`, this difference is not found, and C and C# overwrite each other's data. `-g`
   does not change the assembly. Some differences, such as signs,
@@ -1261,7 +1262,7 @@ code. Name at least one function or a header, or use `--list`.
 | `--export FUNCTION` | Make a function public as `<namespace>.Exports.FUNCTION` (repeatable). |
 | `--export-file FILE` | Read function names from a file, one per line (repeatable). `#` begins a comment. |
 | `--export-pattern GLOB` | Make every function public that `--list` prints and that matches (`*`, `?`, `[a-z]`; repeatable). |
-| `--header FILE` | Give the public functions the [types that they have in this header](#types-from-c-headers) (repeatable). Without an `--export` option, make all functions public that the headers declare and the inputs define. |
+| `--header FILE` | Give the public functions the [types that they have in this header](#types-from-c-headers) (repeatable). Without an `--export` option, make all functions public that the headers declare and the inputs define, also hidden ones. |
 | `--header-flag=FLAG` | An option for the clang that reads the headers, such as `-DNAME` or `-Iinclude` (repeatable). |
 | `--types FILE` | A [type description](#rilica-types) to use instead of `--header`. It selects functions in the same way. |
 | `--untyped NAME` | With `--header` or `--types`: leave this function the types of the program, or this structure without fields (repeatable). |
@@ -1302,7 +1303,7 @@ rilica types include/foo.h -o foo.types.json -- -Iinclude -DFOO_WIDE=1
 | `--sysroot DIR` | The C library whose headers are used ([default](#where-the-sysroot-is-found)). |
 | `--clang PATH` | The clang that reads the headers, version 18 to 22. Default: `RILICA_CLANG`, or the one on `PATH`. |
 | `-v, --verbose` | Say which functions, variables, and fields are not described, and why. Also print the commands that start clang. |
-| `-- OPTION...` | Options for clang. Pass those with which the library is compiled if they change the header: `-D`, `-U`, `-I`, `-include`, `-std`, and options such as `-fshort-enums`. Options for what clang writes (`-c`, `-o`, `-MMD`, `-P`) have no effect. |
+| `-- OPTION...` | Options for clang. Pass those with which the library is compiled if they change the header: `-D`, `-U`, `-I`, `-include`, `-std`, and options such as `-fshort-enums`. Options for what clang writes (`-c`, `-o`, `-MMD`, `-P`) and for another target (`--target`, `--sysroot`) have no effect. A file with options (`@FILE`) is an error. |
 
 - **Functions** are described if they are declared in the headers that you name, or in files that these include and
   that are not system headers. Use `-isystem DIR` instead of `-I DIR` for the headers of other libraries. Files in the

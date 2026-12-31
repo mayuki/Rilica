@@ -69,7 +69,7 @@ public sealed class LibraryTypesTests : IDisposable
         words = [$"--rilica-clang={Clang.Path}", "--sysroot=<sysroot>", .. words];
         if (_settings is null)
         {
-            return _commandLine.Link(string.Join(' ', words));
+            return _commandLine.Link(words);
         }
 
         var (exitCode, output, error) = _commandLine.RilicaWith(
@@ -147,6 +147,11 @@ public sealed class LibraryTypesTests : IDisposable
         Assert.Equal(File.ReadAllBytes(At("build/Point.types.json")), File.ReadAllBytes(At("dist/Point.types.json")));
         Assert.Equal(("point*", "Void*"), (ParameterOf("dist/Point.dll", "point_sum", "Points"), ParameterOf("dist/Point.dll", "point_move", "Points")));
 
+        // (the message says what has an effect on these headers, and not the option of the linker, which is for its own)
+        Set(""" "headers": ["../../include/point.h"] """);
+        Assert.Contains("such as -I or -D: headerFlags in rilica.json gives them to clang", ErrorOf(LinkLibrary("build/libpoint.so")));
+        Set(""" "headers": ["../../include/point.h"], "headerFlags": ["-I../../include/base"], "untyped": ["point_move"] """);
+
         // What the command line names is in the place of what the file does
         Links("build/libpoint.so", [OfHeader, .. s_flags]);
         Assert.Equal("Void*", ParameterOf("build/Point.dll", "point_move", "Points"));
@@ -172,7 +177,7 @@ public sealed class LibraryTypesTests : IDisposable
         Links("libpoint.so");
 
         Assert.Equal(
-            $"rilica ld.lld: error: {_commandLine.Directory}/libpoint.types.json already exists and was not made by this link, which writes the types of the headers there: remove it, or give it another name",
+            $"rilica ld.lld: error: {Path.Combine(_commandLine.Directory, "libpoint.types.json")} already exists and was not made by this link, which writes the types of the headers there: remove it, or give it another name",
             ErrorOf(LinkLibrary("libpoint.so", [OfHeader, .. s_flags])));
         Assert.StartsWith(
             "rilica: error: libpoint.types.json already exists",
@@ -187,6 +192,51 @@ public sealed class LibraryTypesTests : IDisposable
         Assert.True(File.Exists(At("libpoint.types.json")));
         Links("libpoint.so.2");
         Assert.False(File.Exists(At("libpoint.types.json")));
+    }
+
+    [Fact]
+    public void DoNotRemoveADescriptionThatIsNotOfTheLink()
+    {
+        Compile();
+        string[] line = ["library", "point.o", "-o", "Point.dll"];
+        _commandLine.Rilica([.. line, "--header", "include/point.h", "--header-flag=-Iinclude/base"]).Succeeded();
+        byte[] description = File.ReadAllBytes(At("Point.types.json"));
+
+        // By a name that this file system may take for the same, or that is a link to it
+        string given = File.Exists(At("point.types.json")) ? "point.types.json" : "link.json";
+        if (given == "link.json")
+        {
+            File.CreateSymbolicLink(At(given), "Point.types.json");
+        }
+
+        _commandLine.Rilica([.. line, "--types", given]).Succeeded();
+        Assert.Equal(description, File.ReadAllBytes(At("Point.types.json")));
+
+        // Of a library whose link failed beside a program of its name, the types stay for the other version
+        _commandLine.Compile("main.o", "int main(void) { return 0; }");
+        Assert.Equal((0, "", ""), Link("-o", "<dir>/tool", "crt1.o", "crti.o", "<dir>/main.o", "-lc", "crtn.o"));
+        Links("tool.so.1", [OfHeader, .. s_flags]);
+        Assert.Contains("clang cannot read the headers", ErrorOf(LinkLibrary("tool.so.2", OfHeader)));
+        Assert.True(File.Exists(At("tool.types.json")));
+    }
+
+    [Fact]
+    public void AreNoFileOfTheLinkItself()
+    {
+        Compile();
+        string header = File.ReadAllText(At("include/point.h"));
+        Assert.EndsWith("is an input, and the output would take its place", ErrorOf(LinkLibrary("include/point.h", [OfHeader, .. s_flags])));
+        Assert.Equal(header, File.ReadAllText(At("include/point.h")));
+        Assert.EndsWith(
+            "Point.types.json would be both the assembly and the description of its types: give the output another name",
+            ErrorOf(LinkLibrary("Point.types.json", [OfHeader, "--rilica-assembly-name=Point", .. s_flags])));
+
+        Directory.CreateDirectory(At("libpoint.types.json"));
+        Assert.EndsWith("libpoint.types.json: Is a directory", ErrorOf(LinkLibrary("libpoint.so", [OfHeader, .. s_flags])));
+        Assert.Equal(["point.c", "point.o"], _commandLine.Files);
+
+        // (without headers it is nothing to the link)
+        Links("libpoint.so");
     }
 
     /// <summary>LDFLAGS are of every link of a build.</summary>
@@ -210,7 +260,7 @@ public sealed class LibraryTypesTests : IDisposable
         string error = ErrorOf(LinkLibrary("libpoint.so", [OfHeader, "--rilica-header-flag=-DSHORT", .. s_flags]));
         Assert.StartsWith("rilica ld.lld: error: the header and the compiled code disagree about 'point_sum':\n  the result is i16 in point.h, and i64 in the program\n", error);
         Assert.EndsWith(
-            "\n  note: headerFlags in rilica.json (or -Wl,--rilica-header-flag=-DNAME) gives clang an option to read the headers with, and " +
+            "\n  note: -Wl,--rilica-header-flag=-DNAME gives clang an option to read the headers with, and " +
             "untyped in rilica.json (or -Wl,--rilica-untyped=NAME) leaves out the types of a function or a variable, or the fields of a structure",
             error);
         Assert.Equal(["point.c", "point.o"], _commandLine.Files);
@@ -223,7 +273,7 @@ public sealed class LibraryTypesTests : IDisposable
         Assert.Contains("none of the 4 exported functions is declared in other.h", error);
         Assert.EndsWith("gives clang an option to read the headers with", error);
         Assert.Contains(
-            "note: they may need options of the build, such as -I or -D: headerFlags in rilica.json (or -Wl,--rilica-header-flag=-DNAME) gives them to clang",
+            "note: they may need options of the build, such as -I or -D: -Wl,--rilica-header-flag=-DNAME gives them to clang",
             ErrorOf(LinkLibrary("libpoint.so", OfHeader)));
     }
 
@@ -304,6 +354,20 @@ public sealed class LibraryTypesTests : IDisposable
         Assert.Equal(
             "rilica: error: no function to make public: other.h declares none that the inputs define for others. The inputs define 4: point_flags, point_move, point_sum, undeclared (--list prints them all)",
             ErrorOfLibrary("libpoint.a", "--header", "other.h", "-o", "Point.dll"));
+    }
+
+    /// <summary>What hides functions from the users of a shared library does not hide them from those of an archive.</summary>
+    [Fact]
+    public void SayWhichHiddenFunctionsArePublic()
+    {
+        Write("include/point.h", Header);
+        Write("include/base/coordinate.h", "typedef long coordinate;\n");
+        _commandLine.Compile("point.o", Source, "-Iinclude", "-Iinclude/base", "-fvisibility=hidden");
+
+        _commandLine.Rilica("library", "point.o", "--header", "include/point.h", "--header-flag=-Iinclude/base", "-o", "Point.dll").Succeeded();
+
+        Assert.Equal(["point_flags", "point_move", "point_sum"], _commandLine.ExportsOf("Point.dll"));
+        Assert.Equal("433 255", _commandLine.Use("Point.dll", Call));
     }
 
     /// <summary>C# takes the first name of a namespace for that, wherever a type has the name too.</summary>

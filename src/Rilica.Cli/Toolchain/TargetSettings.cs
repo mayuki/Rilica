@@ -110,6 +110,11 @@ internal sealed class TargetSettings
                 case "targets":
                     foreach (var item in ItemsOf(part.Value, "targets: "))
                     {
+                        if (item.Name.Contains('\0'))
+                        {
+                            throw new FormatException("targets: the path of a target has the character \\u0000");
+                        }
+
                         var settings = new TargetSettings { File = file, IsTarget = true };
                         settings.ReadItems(item.Value, $"targets: {item.Name}: ", ofAll: false);
                         string path = FileSystem.PathWithoutLinks(Path.GetFullPath(item.Name, Path.GetDirectoryName(file)!));
@@ -203,12 +208,15 @@ internal sealed class TargetSettings
                 _itemsOfLibrary.Add(item.Name);
             }
 
-            string Text() => value.ValueKind == JsonValueKind.String ? value.GetString()! : throw Error("a string");
+            string Text() => value.ValueKind == JsonValueKind.String ? Checked(value.GetString()!) : throw Error("a string");
             string[]? AsList() =>
                 value.ValueKind == JsonValueKind.Array && value.GetArrayLength() > 0 &&
                 value.EnumerateArray().All(static text => text.ValueKind == JsonValueKind.String && text.GetString()!.Length > 0)
-                    ? [.. value.EnumerateArray().Select(static text => text.GetString()!)]
+                    ? [.. value.EnumerateArray().Select(text => Checked(text.GetString()!))]
                     : null;
+
+            // (it ends a path and a word of a command line)
+            string Checked(string text) => text.Contains('\0') ? throw Error("without the character \\u0000") : text;
             bool? AsBoolean() => value.ValueKind switch { JsonValueKind.True => true, JsonValueKind.False => false, _ => null };
             FormatException Error(string expected) => new($"{where}{item.Name} has to be {expected}");
         }

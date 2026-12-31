@@ -340,7 +340,7 @@ internal sealed class GnuLdArguments
                 File = Types,
                 Directory = _directoryOfHeaders ?? Directory.GetCurrentDirectory(),
                 Ways = new(
-                    "headerFlags in rilica.json (or -Wl,--rilica-header-flag=-DNAME)", "untyped in rilica.json (or -Wl,--rilica-untyped=NAME)",
+                    _directoryOfHeaders is null ? "-Wl,--rilica-header-flag=-DNAME" : "headerFlags in rilica.json", "untyped in rilica.json (or -Wl,--rilica-untyped=NAME)",
                     "namespace in rilica.json (or -Wl,--rilica-namespace=NAME)"),
             };
     }

@@ -24,6 +24,12 @@ internal sealed record ExportCandidate(string Name, string Origin, bool IsAlias)
 /// <param name="LeftOut">How many definitions are none, by the reason.</param>
 internal sealed record ExportCandidates(IReadOnlyList<ExportCandidate> Names, IReadOnlyDictionary<string, int> LeftOut)
 {
+    /// <summary>
+    /// The hidden functions that would be candidates otherwise. Hidden is what a shared library does not make known; who links an archive or
+    /// an object can call them, so they are public if a header of the library declares them.
+    /// </summary>
+    public required IReadOnlySet<string> HiddenNames { get; init; }
+
     public const string Hidden = "hidden", Local = "local to a file", Inline = "inline", Data = "data", MachineCode = "machine code", Unnameable = "with a name that C# cannot write";
 
     /// <inheritdoc cref="Of(IReadOnlyList{InputSource}, AssemblyOptions)"/>
@@ -52,6 +58,7 @@ internal sealed record ExportCandidates(IReadOnlyList<ExportCandidate> Names, IR
             .Where(static function => function is { IsDeclaration: true, Visibility: Visibility.Hidden })
             .Select(static function => function.Name)
             .ToHashSet(StringComparer.Ordinal);
+        var hiddenNames = new HashSet<string>(StringComparer.Ordinal);
         bool IsHidden(GlobalValue value) => value.Visibility == Visibility.Hidden || hidden.Contains(value.Name);
         void LeaveOut(string reason, int count = 1) => leftOut[reason] = leftOut.GetValueOrDefault(reason) + count;
 
@@ -106,6 +113,10 @@ internal sealed record ExportCandidates(IReadOnlyList<ExportCandidate> Names, IR
                     if (isFunction && !value.IsLocal && !isInline)
                     {
                         Define(name, default);
+                        if (IsHidden(value) && isNameable)
+                        {
+                            hiddenNames.Add(name);
+                        }
                     }
 
                     // (the constants and the variables of a file alone are too many to be told)
@@ -126,7 +137,7 @@ internal sealed record ExportCandidates(IReadOnlyList<ExportCandidate> Names, IR
             }
         }
 
-        return new ExportCandidates([.. definitions.Values.Select(static definition => definition.Candidate).OfType<ExportCandidate>()], leftOut);
+        return new ExportCandidates([.. definitions.Values.Select(static definition => definition.Candidate).OfType<ExportCandidate>()], leftOut) { HiddenNames = hiddenNames };
     }
 
     /// <summary>What the link takes for a name: a function for others, or one that is not for them (null).</summary>

@@ -82,8 +82,13 @@ internal sealed class LibraryOutput : LinkOutput
 
     public override void Check(IEnumerable<string> inputs, ILogger logger)
     {
-        base.Check(inputs, logger);
+        base.Check(inputs.Concat(Types?.Headers.Select(header => Path.GetFullPath(header, Types.Directory)) ?? []), logger);
         _ = IsBesideItsProgram;
+        if (PathOfTypes is { } description && Path.GetFullPath(description) == Path.GetFullPath(Requested))
+        {
+            throw new ToolchainException($"{Requested} would be both the assembly and the description of its types: give the output another name");
+        }
+
         if (WrittenTypes is { } types)
         {
             DescriptionFile.CheckRoom(types, Name);
@@ -98,10 +103,11 @@ internal sealed class LibraryOutput : LinkOutput
 
     public override void Remove()
     {
-        // The copy may be of another version of the library (libfoo.so.2 beside libfoo.so.1), which stays if this link fails
+        // The copy may be of another version of the library (libfoo.so.2 beside libfoo.so.1), which stays if this link fails, and so do its
+        // types. (Beside a program of the name there is no copy)
         string assembly = _copy ?? Requested;
         bool isLibrary = File.Exists(assembly) && KindOf(assembly) == Earlier.Library;
-        if (!isLibrary || _copy is null || IsCopyOfRequested(_copy))
+        if (_copy is null || (isLibrary ? IsCopyOfRequested(_copy) : File.Exists(Requested)))
         {
             RemoveTypes(PlaceOfTypes);
             if (isLibrary)

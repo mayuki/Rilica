@@ -123,13 +123,49 @@ public sealed class HeaderReaderTests : IDisposable
     [Fact]
     public void OptionsForWhatClangWritesHaveNoEffect()
     {
-        Write("include/part.h", "int function(void);\n");
+        Write("include/part.h", "int function(char of[SIZE]);\n");
         Write("library.h", "#include <part.h>\n");
 
-        var description = Read(_directory.FullName, ["library.h"], ["-P", "-c", "-MMD", "-MP", "-MF", "part.d", "-MTpart.o", "-Wp,-MD,other.d", "-o", "part.o", "-opart.o", "-E", "-Iinclude"]);
+        var description = Read(
+            _directory.FullName, ["library.h"],
+            [
+                "-P", "-c", "-MMD", "-MP", "-MF", "part.d", "-MTpart.o", "-Wp,-MD,other.d", "-Wp,-P,-DSIZE=1,-MMD,third.d", "-o", "part.o", "-opart.o", "--output=part.o", "--output", "part.o",
+                "-dM", "-save-temps", "-E", "-Iinclude",
+            ]);
 
         Assert.Equal(["function"], description.Functions.Keys);
         Assert.Equal(["library.h", "part.h"], _directory.GetFiles("*", SearchOption.AllDirectories).Select(static file => file.Name).Order(StringComparer.Ordinal));
+    }
+
+    /// <summary>The size of a structure is the one of the build, for the one processor that there is.</summary>
+    [Fact]
+    public void OptionsDoNotChangeTheTarget()
+    {
+        Write("library.h", "typedef struct { char data[\n#ifdef __aarch64__\n32\n#else\n4\n#endif\n]; } block;\n");
+
+        var description = Read(_directory.FullName, ["library.h"], ["--target=x86_64-unknown-linux-gnu", "-target", "x86_64-unknown-linux-gnu", "-xc++", "--sysroot=nowhere"]);
+
+        Assert.Equal(32, Assert.IsType<DescribedRecord>(description.Types["block"]).Size);
+    }
+
+    [Theory]
+    [InlineData("--version")]
+    [InlineData("-###")]
+    [InlineData("-DX -fuse-line-directives")]
+    public void TellsOfOptionsWithWhichClangDoesNotReadTheHeaders(string flags)
+    {
+        Write("library.h", "int function(void);\n");
+
+        Assert.Equal($"clang does something else than read the headers with one of these options: {Shell.Line(flags.Split(' '))}", ProblemOf(["library.h"], flags.Split(' ')));
+    }
+
+    [Fact]
+    public void TellsOfAFileOfOptions()
+    {
+        Write("library.h", "int function(void);\n");
+        Write("options", "-o library.h");
+
+        Assert.Equal("@options names a file with options, which is not read for headers: give the options themselves", ProblemOf(["library.h"], ["@options"]));
     }
 
     [Fact]
@@ -196,7 +232,7 @@ public sealed class HeaderReaderTests : IDisposable
         File.WriteAllText(path, text);
     }
 
-    private string ProblemOf(string[] headers) => Assert.Throws<ToolchainException>(() => Read(_directory.FullName, headers)).Message;
+    private string ProblemOf(string[] headers, string[]? flags = null) => Assert.Throws<ToolchainException>(() => Read(_directory.FullName, headers, flags)).Message;
 
     private static TypeDescription Read(string directory, string[] headers, string[]? flags = null, ILogger? logger = null)
     {
