@@ -939,9 +939,9 @@ header in C# yourself. The parameters and results of the functions have these ty
 | A structure by value | One to four `float` or `double` members of the same type: one parameter for each. Otherwise one or two `long` that contain its bytes, or `void*` to a copy if it is larger than 16 bytes. If a result does not fit in one value, the method returns `void` and has an additional first parameter `void*` for it |
 | `...` (variable arguments) | One `void*` |
 
-With [`rilica compile --types`](#rilica-compile), the functions have the types of the C header instead, and its
-enumerations and structures (without their fields) are in the assembly. The type description is a JSON file that you
-write by hand ([format](design/typed-exports.md#the-type-description)).
+With [`rilica compile --types`](#rilica-compile), functions and variables have the types of the C header instead, and
+its enumerations, structures, and constants are in the assembly. The type description is a JSON file that you write by
+hand ([format](design/typed-exports.md#the-type-description)).
 
 **Variable arguments** are passed as the address of an area with 8 bytes per argument (16 bytes at a multiple of 16 for
 `long double` and `__int128`). It must have at least 64 bytes, and be larger for more than eight arguments:
@@ -1129,8 +1129,8 @@ wasi_snapshot_preview1=Rilica.Wasi.WasiSnapshotPreview1,Rilica.Wasi` instead of 
 | | `--public-type NAMESPACE.TYPE` | Keep a merged type public under `--static-link`. |
 | | `--start TYPE,ASSEMBLY` | Lazy initializer for `--address-model host` libraries. |
 | | `--assembly-name NAME` / `--namespace NAME` | Override output assembly name or generated namespace. |
-| **C types** | `--types FILE` | Give the exported functions the types of their C headers, as [a type description](design/typed-exports.md#the-type-description) lists them, and define its structures and enumerations. Only for host-addressed Arm64 Linux libraries. |
-| | `--untyped NAME` | Only with `--types`, for a name in the description: leave the types of an exported function as they are without a description (repeatable). |
+| **C types** | `--types FILE` | Give the exported functions the types of their C headers, as [a type description](design/typed-exports.md#the-type-description) lists them, and define its structures, enumerations, and constants. Only for host-addressed Arm64 Linux libraries. |
+| | `--untyped NAME` | Only with `--types`, for a name in the description: leave the types of an exported function or variable as they are without a description (repeatable). |
 | **Memory & runtime** | `--address-model isolated\|host` | Pointer model (`host` is default for Arm64 `--executable` and required for `--hosted`). |
 | | `--state static\|instance` | Store program state in static fields or an explicit state object. |
 | | `--atomics` | Emit real atomic operations for multi-threaded execution. |
