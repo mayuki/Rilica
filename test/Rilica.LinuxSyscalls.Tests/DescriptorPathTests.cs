@@ -430,6 +430,64 @@ public sealed class DescriptorPathTests : IDisposable
         Assert.Equal(("1 0\n", "", 0), (program.Output, program.Error, code));
     }
 
+    [Fact]
+    public void AreWatchedWhileAnotherThreadOpensFiles()
+    {
+        Assert.SkipUnless(OperatingSystem.IsLinux(), "Only Linux tells what is done with files.");
+        using var program = LinuxProgram.BuildWithLibc(
+            """
+            #include <fcntl.h>
+            #include <poll.h>
+            #include <pthread.h>
+            #include <stdio.h>
+            #include <sys/inotify.h>
+            #include <unistd.h>
+
+            static int begin[2], end[2];
+
+            static void *look(void *unused)
+            {
+                char text;
+                read(begin[0], &text, 1);
+                close(open("file", O_RDONLY));
+                write(end[1], "x", 1);
+                return unused;
+            }
+
+            static unsigned next(int watcher)
+            {
+                struct inotify_event event;
+                return read(watcher, &event, sizeof event) == sizeof event ? event.mask : 0;
+            }
+
+            int main(void)
+            {
+                char path[100];
+                pthread_t thread;
+                int file = open("file", O_RDWR | O_CREAT, 0600), watcher = inotify_init1(IN_NONBLOCK);
+                sprintf(path, "/proc/self/fd/%d", file);
+                pipe(begin), pipe(end);
+                pthread_create(&thread, 0, look, 0);
+
+                /* (nothing in between that asks for a file, by which the host would have given back what it had for the path) */
+                struct pollfd wait = { end[0], POLLIN };
+                int watch = inotify_add_watch(watcher, path, IN_OPEN | IN_CLOSE_NOWRITE);
+                write(begin[1], "x", 1);
+                int ended = poll(&wait, 1, 10000);
+                printf("%d %d ", watch, ended);
+                for (int i = 0; i < 3; i++) printf("%x ", next(watcher));
+                fflush(stdout);
+                _exit(0);
+            }
+            """,
+            AddressModel.Host);
+        program.Host.RootDirectory = LinuxSyscallHost.FileSystemRoot;
+        program.Host.CurrentDirectory = _directory;
+
+        int code = program.Run();
+        Assert.Equal(("1 1 20 10 0 ", "", 0), (program.Output, program.Error, code));
+    }
+
     [Theory]
     [InlineData(AddressModel.Isolated)]
     [InlineData(AddressModel.Host)]

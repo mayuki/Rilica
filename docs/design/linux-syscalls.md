@@ -568,6 +568,9 @@ current thread, and `LinuxSyscallHost.Run` returning the exit code.
 
   (`readlink` on a Windows-style path returns the Linux-style path as if it were a symlink, because `realpath` walks
   from `/` to `/` and would otherwise treat the entire string as a single component.)
+- **`HOME` on Windows** defaults to the value of `USERPROFILE`, because Windows does not set it and Linux programs look
+  for their settings there. This applies to standalone executables, self-starting libraries, and, by default, hosted
+  programs.
 - **Invalid Windows filenames** are rejected regardless of caller: alternate data streams (`file.txt:stream`),
   drive-relative paths (`C:file.txt`), drives outside the root, names containing `<>"|?*` or control characters, and
   names consisting only of dots and spaces.
@@ -1020,18 +1023,30 @@ Differences from native behavior:
 
 ### Sockets, and what waits for them
 
-Sockets, pipes, counters (`eventfd`), `poll`, `select`, and `epoll` are supported on Linux, Windows, and macOS (Arm64)
-in both address models. On Linux they use native OS descriptors; on Windows and macOS the host emulates Linux semantics
-over OS primitives ([Where the system is not Linux](#where-the-system-is-not-linux)). A hosted program can also use
+Sockets, pipes, counters (`eventfd`), timers (`timerfd`), `poll`, `select`, and `epoll` are supported on Linux, Windows,
+and macOS (Arm64) in both address models, and file watching (`inotify`) on Linux. On Linux they use native OS
+descriptors; on Windows and macOS the host emulates Linux semantics over OS primitives
+([Where the system is not Linux](#where-the-system-is-not-linux)). A hosted program can also use
 [an in-process network](#a-network-inside-of-an-application).
 
 **On Linux** (x64 and Arm64), calls pass straight through. Unlike regular files (where one .NET object backs all
-duplicated descriptors), each socket, pipe, `eventfd`, or `epoll` descriptor maps directly to an OS descriptor—including
-after `dup`—and syscalls translate only the descriptor number. Programs therefore get exact kernel behavior for shared
-`O_NONBLOCK`, `epoll` lifetime when one duplicate closes, `EPOLLET` edge notifications, and half-closed connections.
-Reimplementing this over .NET's `Socket` would require recreating all of that and does not expose what `epoll` needs.
-AArch64 and x64 share almost all constants and structs for these calls, except `struct epoll_event` (12 bytes on x64,
-with `data` at offset 4) and a few `open` flag values.
+duplicated descriptors), each of these descriptors maps directly to an OS descriptor—including after `dup`—and syscalls
+translate only the descriptor number. Programs therefore get exact kernel behavior for shared `O_NONBLOCK`, `epoll`
+lifetime when one duplicate closes, `EPOLLET` edge notifications, and half-closed connections. Reimplementing this over
+.NET's `Socket` would require recreating all of that and does not expose what `epoll` needs. AArch64 and x64 share
+almost all constants and structs for these calls, except `struct epoll_event` (12 bytes on x64, with `data` at offset 4)
+and a few `open` flag values.
+
+**Timers (`timerfd`)** use the host's clocks. A program's monotonic clock starts at 0 with its host, so the host
+converts absolute times (`TFD_TIMER_ABSTIME`) on it to the OS's clock. Absolute times of `CLOCK_REALTIME` are passed
+unchanged, which keeps `TFD_TIMER_CANCEL_ON_SET` working on Linux. `CLOCK_REALTIME_ALARM` and `CLOCK_BOOTTIME_ALARM`
+return `EPERM`, as they do for unprivileged programs. `CLOCK_BOOTTIME` is the same as `CLOCK_MONOTONIC`, also for
+`clock_gettime`, so it does not count the time that the machine is suspended.
+
+**File watching (`inotify`)** is supported only on Linux. Elsewhere `inotify_init1` returns `ENOSYS`: neither Windows
+nor macOS reports opens, reads, and closes, and a program that expects these events would wait forever, while one
+without `inotify` can check the files periodically. Removing a directory inside a watched one also reports that it was
+opened and read, because the host looks into it first.
 
 Exceptions to direct passthrough:
 
@@ -1107,9 +1122,10 @@ without `/etc/resolv.conf` resolves any name the host can, including corporate n
   must pass port numbers.
 
 nginx (HTTP, HTTP/2, reverse proxy, `sendfile`), Valkey, curl, BusyBox's `sh`, `wget`, and `nc`, and the libuv test
-suite have been run on it. libuv tests that pass on Linux but fail here involve spawning processes, waiting on signals,
-directory watching (`inotify`), descriptor passing, or system/priority queries. Servers requiring `fork` must be
-configured single-process (e.g., nginx `master_process off`).
+suite have been run on it. Of the 413 libuv 1.51.0 tests that pass natively, 356 pass here (2026-12-31), including all
+that watch files. The others start processes with `fork`, pass descriptors to another process, or need CPU affinity,
+`setgid`, or the title and path of the native process. Servers requiring `fork` must be configured single-process (e.g.,
+nginx `master_process off`).
 
 ### Other programs
 
@@ -1168,8 +1184,8 @@ Differences from native behavior:
 - **`kill(0, ...)` and `kill(-1, ...)`** target only the program and its children, not other processes in the group or
   owned by the user.
 - **Caller-supplied streams** (`LinuxSyscallHost.StandardOutput`) cannot be inherited by child processes: children
-  receive `/dev/null` and `Log` is notified. `signalfd` descriptors—and on macOS, emulated `eventfd`, `epoll`, and
-  sockets—are closed in the child.
+  receive `/dev/null` and `Log` is notified. `signalfd` descriptors—and on macOS, emulated `eventfd`, `timerfd`,
+  `epoll`, and sockets—are closed in the child.
 - **In libraries**, `umask` and ignored signals are not propagated to children because both are process-wide OS
   settings.
 - **`SIGTERM`, `SIGPIPE`**, and protected signals ignored at startup: .NET replaces the first two before the program
@@ -1379,14 +1395,14 @@ verifies identical behavior.
 
 ### Where the system is not Linux
 
-Windows and macOS provide sockets but lack Linux's `epoll` and `eventfd`, and Windows pipes cannot be polled alongside
-sockets at all. The host therefore uses emulated .NET descriptor objects (`EmulatedDescriptors`) implementing Linux
-semantics. On Linux, programs configured with [an in-process network](#a-network-inside-of-an-application) use the same
-implementation.
+Windows and macOS provide sockets but lack Linux's `epoll`, `eventfd`, and `timerfd`, and Windows pipes cannot be polled
+alongside sockets at all. The host therefore uses emulated .NET descriptor objects (`EmulatedDescriptors`) implementing
+Linux semantics. On Linux, programs configured with [an in-process network](#a-network-inside-of-an-application) use the
+same implementation.
 
-- **`eventfd`, `socketpair` endpoints, and Windows pipes are pure .NET objects.** The OS knows nothing of them and no
-  other process can inherit them. macOS pipes use real OS pipes so [other programs](#other-programs) can inherit them,
-  retaining macOS's 512-byte atomic write guarantee (`PIPE_BUF`) rather than Linux's 4,096 bytes.
+- **`eventfd`, `timerfd`, `socketpair` endpoints, and Windows pipes are pure .NET objects.** The OS knows nothing of
+  them and no other process can inherit them. macOS pipes use real OS pipes so [other programs](#other-programs) can
+  inherit them, retaining macOS's 512-byte atomic write guarantee (`PIPE_BUF`) rather than Linux's 4,096 bytes.
 - **All other sockets use OS APIs directly** (Winsock or macOS libc) rather than .NET's `Socket`, which hides peer-close
   details, urgent bytes, and raw socket options. Underlying sockets are always non-blocking; blocking syscalls wait via
   `poll`, just like `epoll`. `SystemSockets` shares translation logic between both OSes, converting addresses, options,
@@ -1401,6 +1417,9 @@ implementation.
   `POLLHUP` for both half-close and full close, while macOS reports it for whichever half is queried. The host then
   probes each half or peeks the next byte to determine which combination of `POLLIN`, `POLLRDHUP`, `POLLHUP`, and
   `POLLERR` Linux would report.
+- **An emulated `timerfd` counts expirations from the clock when it is read** instead of once per expiration, so a short
+  interval costs nothing while nobody reads. It wakes waiting threads once, and is armed again by the next read, as
+  Linux does.
 
 The same C test programs run on all platforms and are compared against native Linux output. On Linux they run a second
 time through `EmulatedDescriptors` over Linux sockets configured to mimic `WSAPoll` and macOS `poll` behavior.
@@ -1410,6 +1429,10 @@ Differences from Linux:
 - **Idle connections scale linearly.** Each `poll` call scans every watched descriptor: 4 µs with 1 connection, 15 µs
   with 100, and 0.3 ms with 1,000 (measured on Linux with `EmulatedDescriptors`; native `epoll` takes 2.5 µs regardless
   of count).
+- **`EPOLLET` on `inotify` descriptors** (on Linux, with an in-process network) reports new events only after the
+  program has read the earlier ones.
+- **Setting the system clock** does not affect a `timerfd` that is already set: `CLOCK_REALTIME` timers keep their
+  remaining time, and `TFD_TIMER_CANCEL_ON_SET` has no effect.
 - **Path-based Unix sockets (`AF_UNIX`)** support neither abstract names nor `SO_PASSCRED`. Windows supports only
   `SOCK_STREAM` (macOS supports datagrams too), and paths exceeding `sun_path` after prepending `RootDirectory` fail
   with `ENAMETOOLONG`. `SOCK_SEQPACKET` works only with `socketpair`.
