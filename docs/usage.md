@@ -65,6 +65,71 @@ MUSL="$(rilica sysroot)"
   - Systems with `libxml2.so.16` instead of `libxml2.so.2`, such as Ubuntu 26.04: `apt-get install libllvm22`. The tool
     uses the system's LLVM 22 whenever it is installed.
 
+## Building existing C projects
+
+`rilica cc` is a C compiler for builds on Linux. It runs clang for `aarch64-unknown-linux-musl` with the musl sysroot,
+and links with [`rilica ld.lld`](#rilica-ldlld):
+
+```sh
+rilica cc -O2 -c main.c util.c
+rilica cc main.o util.o -o app
+./app arg1 arg2
+```
+
+`-o app` writes three files, which belong together:
+
+| File | |
+|---|---|
+| `app.dll` | The program. `dotnet app.dll` runs it on any system. |
+| `app.runtimeconfig.json` | What `dotnet` needs to start it. |
+| `app` | A shell script that starts `app.dll`, so that a build can run what it has linked. |
+
+With `-o app.dll`, no script is written.
+
+### The compiler for a Makefile
+
+A build needs a compiler that it can call by one path. `rilica cc` creates such a compiler when it runs for the first
+time:
+
+```sh
+LD="$(rilica cc -print-prog-name=ld)"           # .../bin/aarch64-unknown-linux-musl-ld
+make CC="${LD%ld}clang" AR="${LD%ld}ar" RANLIB="${LD%ld}ranlib"
+```
+
+- **Location:** `~/.local/share/rilica/toolchains/`, or `$RILICA_HOME/toolchains/`. `XDG_DATA_HOME` replaces
+  `~/.local/share`.
+- **Contents:** `aarch64-unknown-linux-musl-clang`, `-cc`, and `-ld`, and links to LLVM's `ar`, `ranlib`, and `nm` if
+  they are installed.
+- **One directory for each combination** of clang, sysroot, and `rilica` version. Existing directories never change, so
+  a configured build keeps its compiler.
+
+### How options are handled
+
+All options go to clang unchanged, except these:
+
+| Option | Effect |
+|---|---|
+| `-flto=thin`, `-flto=auto` | Compiled as `-flto=full`, with a note |
+| `-fno-lto`, `-ffat-lto-objects` | Ignored with a warning: objects are always LLVM bitcode |
+| `--target=...` | An error unless it is AArch64 Linux with musl |
+| `-fuse-ld=...`, `--ld-path=...` | Ignored |
+| `--sysroot=DIR` | Used instead of [the default sysroot](#where-the-sysroot-is-found) |
+
+- **Host directories are kept out.** clang does not see `CPATH`, `C_INCLUDE_PATH`, `LIBRARY_PATH`, or its configuration
+  files. Name directories for the target with `-I` and `-L`.
+- **Objects are not ELF files.** GNU `nm`, `objdump`, and `strip` cannot read them. Use LLVM's tools.
+- **Not supported:** C++, shared libraries (`-shared`), and other hosts than Linux.
+
+### Environment variables
+
+| Variable | Effect |
+|---|---|
+| `RILICA_CLANG` | The clang to use, as a name or a path. Default: `clang`, then `clang-22` to `clang-18` |
+| `RILICA_MUSL_SYSROOT` | The [sysroot](#where-the-sysroot-is-found) |
+| `RILICA_HOME` | Where compilers for builds are created |
+| `RILICA_VERBOSE=1` | Print the clang and `rilica compile` commands that run |
+| `RILICA_LOG=FILE` | Append these commands, notes, and warnings to a file instead. Use it with `configure` scripts, which treat any message as a failure |
+
 ## Standalone executables (`--executable`)
 
 Link a program with `main`, `crt1.o`, and `libc.a`:
@@ -538,8 +603,9 @@ code. Name at least one function, or use `--list`.
 
 ### `rilica ld.lld`
 
-`rilica ld.lld` is a linker for clang. It takes the command line of GNU ld and lld for AArch64 Linux, and writes
-a .NET assembly together with a shell script that starts it:
+`rilica ld.lld` is the linker of [`rilica cc`](#building-existing-c-projects). It takes the command line of GNU ld and
+lld for AArch64 Linux, and writes a .NET assembly together with a shell script that starts it. clang can also use it
+directly:
 
 ```sh
 printf '#!/bin/sh\nexec rilica ld.lld "$@"\n' > ld.lld && chmod +x ld.lld    # the file must have this name
@@ -553,8 +619,6 @@ clang --target=aarch64-unknown-linux-musl --sysroot="$(rilica sysroot)" -flto=fu
 | `-Wl,--rilica-lto` | As `--lto` of `rilica compile`. |
 | `-Wl,--rilica-debug[=embedded\|portable\|none]` | As `--debug` of `rilica compile`. Without a value: `embedded`. |
 
-- **Output:** `-o hello` writes `hello`, `hello.dll`, and `hello.runtimeconfig.json`. Keep them together. `-o hello.dll`
-  writes no script.
 - **Not supported:** shared libraries (`-shared`, or a `.so` as an input), linker scripts, and `-r`.
 - **Diagnostics:** with `RILICA_VERBOSE=1` in the environment, it prints the ignored arguments, progress logs, and the
   equivalent `rilica compile` command.
@@ -563,7 +627,7 @@ See [Building C projects](design/toolchain.md) for how arguments, start files, a
 
 ### Where the sysroot is found
 
-`rilica library`, `rilica ld.lld`, and `rilica sysroot` use the first of these:
+`rilica cc`, `rilica library`, `rilica ld.lld`, and `rilica sysroot` use the first of these:
 
 1. `--sysroot DIR`
 2. The environment variable `RILICA_MUSL_SYSROOT`

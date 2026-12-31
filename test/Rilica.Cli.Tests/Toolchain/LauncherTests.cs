@@ -10,21 +10,10 @@ public sealed class LauncherTests : IDisposable
     public LauncherTests()
     {
         Assert.SkipWhen(OperatingSystem.IsWindows(), "There is no sh.");
-        Directory.CreateDirectory(_commandLine.At("bin"));
-        Script("bin/dotnet", "printf '<%s>' \"$@\"; exit 7");
+        _commandLine.Script("bin/dotnet", "printf '<%s>' \"$@\"; exit 7");
     }
 
     public void Dispose() => _commandLine.Dispose();
-
-    private void Script(string name, string text)
-    {
-        File.WriteAllText(_commandLine.At(name), $"#!/bin/sh\n{text}\n");
-        MakeExecutable(name);
-    }
-
-#pragma warning disable CA1416 // (the constructor skips on Windows)
-    private void MakeExecutable(string name) => File.SetUnixFileMode(_commandLine.At(name), UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
-#pragma warning restore CA1416
 
     /// <summary>Makes a program: the script and a file in the place of its assembly.</summary>
     private void Program(string name)
@@ -97,7 +86,7 @@ public sealed class LauncherTests : IDisposable
     public void IsKnownAsWhatItIs()
     {
         Program("app");
-        Script("other", "exit 0");
+        _commandLine.Script("other", "exit 0");
 
         Assert.True(Launcher.IsOne(File.ReadAllBytes(_commandLine.At("app"))));
         Assert.False(Launcher.IsOne(File.ReadAllBytes(_commandLine.At("other"))));

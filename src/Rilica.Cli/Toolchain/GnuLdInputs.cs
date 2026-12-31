@@ -43,7 +43,7 @@ internal sealed record GnuLdInputs(List<InputSource> Sources, bool HasStartFile,
         var archives = new Dictionary<string, int>(StringComparer.Ordinal);
         foreach (var (path, wholeArchive) in inputs)
         {
-            string file = RealPathOf(path);
+            string file = FileSystem.RealPathOf(path);
             if (archives.TryGetValue(file, out int known))
             {
                 if (wholeArchive)
@@ -89,24 +89,9 @@ internal sealed record GnuLdInputs(List<InputSource> Sources, bool HasStartFile,
 
         // By the names alone, a program's own start would go: clang gives the name only where the sysroot has no such file
         return name is "crt1.o" or "Scrt1.o" or "rcrt1.o" or "gcrt1.o" or "crti.o" or "crtn.o" &&
-            (!File.Exists(path) || RealPathOf(Path.GetDirectoryName(Path.GetFullPath(path))!) == RealPathOf(Path.Combine(sysroot.Directory, "lib")))
+            (!File.Exists(path) || FileSystem.RealPathOf(Path.GetDirectoryName(Path.GetFullPath(path))!) == FileSystem.RealPathOf(Path.Combine(sysroot.Directory, "lib")))
             ? name is "crti.o" or "crtn.o" ? ToolchainFile.None : ToolchainFile.Start
             : null;
-    }
-
-    /// <summary>The path of a file or of a directory where it is, if the last part of a path is a symbolic link.</summary>
-    private static string RealPathOf(string path)
-    {
-        path = Path.GetFullPath(path);
-        try
-        {
-            FileSystemInfo entry = Directory.Exists(path) ? new DirectoryInfo(path) : new FileInfo(path);
-            return Path.TrimEndingDirectorySeparator(entry.ResolveLinkTarget(returnFinalTarget: true)?.FullName ?? path);
-        }
-        catch (IOException)
-        {
-            return path; // (what is wrong with it is told when it is read)
-        }
     }
 }
 

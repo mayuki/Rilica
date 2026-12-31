@@ -7,16 +7,18 @@ using Rilica.Compiler;
 using Rilica.Compiler.Rulidot;
 using Rilica.Linker;
 
-// The linker as a build calls it has the command line of wasm-ld, which is not this tool's own
-if (args.Length > 0 && args[0] == "ld")
+// The command lines of these are those of other tools, whose options are not this tool's own (`rilica cc --version` is clang's)
+switch (args)
 {
-    return LdCommand.Run(args[1..]);
-}
-
-// Nor has the one that clang starts for Linux, which is that of GNU ld
-if (args.Length > 0 && args[0] == GnuLdCommand.Name)
-{
-    return GnuLdCommand.Run(args[1..]);
+    case ["ld", .. var rest]:
+        return LdCommand.Run(rest);
+    case [GnuLdCommand.Name, .. var rest]:
+        return GnuLdCommand.Run(rest);
+    case [CcCommand.Name, .. var rest]:
+        return CcCommand.Run(rest);
+    case ["c++", ..]:
+        Console.Error.WriteLine("rilica c++: error: C++ is not set up yet");
+        return 1;
 }
 
 var root = new RootCommand("Rilica: LLVM IR to CIL");

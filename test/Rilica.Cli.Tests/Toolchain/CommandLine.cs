@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Text;
+using Rilica.Cli.Toolchain;
 using Rilica.TestSupport;
 
 namespace Rilica.Cli.Tests.Toolchain;
@@ -48,7 +49,15 @@ public sealed class CommandLine : IDisposable
 
     /// <summary>Runs the tool with variables of the environment; one that is null is not there.</summary>
     public Result RilicaWith((string Name, string? Value)[] environment, params string[] arguments) =>
-        Run(Dotnet, [("RILICA_MUSL_SYSROOT", MuslSysroot.Path), .. environment], [Tool, .. arguments]);
+        Run(Dotnet, [("RILICA_MUSL_SYSROOT", MuslSysroot.Path), ("RILICA_CLANG", Clang.Path), ("RILICA_HOME", At("home")), .. environment], [Tool, .. arguments]);
+
+    /// <summary>Writes a script that can be run.</summary>
+    public string Script(string name, string text)
+    {
+        System.IO.Directory.CreateDirectory(Path.GetDirectoryName(At(name))!);
+        FileSystem.WriteScript(At(name), $"#!/bin/sh\n{text}\n");
+        return At(name);
+    }
 
     /// <summary>Runs a command in the directory.</summary>
     public Result Run(string command, (string Name, string? Value)[] environment, params string[] arguments)

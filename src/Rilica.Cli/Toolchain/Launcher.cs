@@ -43,18 +43,6 @@ internal static class Launcher
 
         """;
 
-    /// <summary>Writes the script for a program, as a file that may be run by whom the user lets run new programs.</summary>
-    public static void Write(string path, string name)
-    {
-        var options = new FileStreamOptions { Mode = FileMode.Create, Access = FileAccess.Write };
-        if (!OperatingSystem.IsWindows())
-        {
-            const UnixFileMode run = UnixFileMode.UserExecute | UnixFileMode.GroupExecute | UnixFileMode.OtherExecute;
-            const UnixFileMode readAndWrite = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.GroupRead | UnixFileMode.GroupWrite | UnixFileMode.OtherRead | UnixFileMode.OtherWrite;
-            options.UnixCreateMode = run | readAndWrite; // (the system takes from it what the umask has)
-        }
-
-        using var stream = new FileStream(path, options);
-        stream.Write(Encoding.UTF8.GetBytes(TextFor(name)));
-    }
+    /// <summary>Writes the script for a program.</summary>
+    public static void Write(string path, string name) => FileSystem.WriteScript(path, TextFor(name));
 }

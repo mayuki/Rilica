@@ -29,6 +29,8 @@
     <RuntimeIdentifier Condition="'$(RuntimeIdentifier)' == '' and '$(RilicaTool)' != 'true'">$(NETCoreSdkRuntimeIdentifier)</RuntimeIdentifier>
     <SelfContained Condition="'$(PublishAot)' != 'true'">false</SelfContained>
     <IsAotCompatible>true</IsAotCompatible>
+    <!-- (what LibraryImport writes) -->
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
 
   <ItemGroup>

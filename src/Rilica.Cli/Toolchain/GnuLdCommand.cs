@@ -19,7 +19,7 @@ internal static class GnuLdCommand
 
     internal static int Run(IReadOnlyList<string> commandLine, TextWriter output, TextWriter error)
     {
-        var logger = new MessageLogger($"rilica {Name}", error, MessageLogger.IsVerboseByEnvironment);
+        var logger = MessageLogger.ForBuild($"rilica {Name}", error);
         try
         {
             var arguments = GnuLdArguments.Parse(commandLine);
