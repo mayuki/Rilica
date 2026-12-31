@@ -25,6 +25,12 @@ public static class ModuleLoader
     /// </summary>
     public const string DefaultPasses = "default<O2>";
 
+    /// <summary>
+    /// The major version of the LLVM that reads the modules, which <c>Directory.Packages.props</c> pins: for who wants to know
+    /// it without having the library loaded. Bitcode of a later one cannot be read.
+    /// </summary>
+    public const int LlvmMajorVersion = 22;
+
     private static readonly Lock s_targetsLock = new();
     private static bool s_targetsInitialized;
 

@@ -2,6 +2,7 @@ using System.CommandLine;
 using Microsoft.Extensions.Logging;
 using Rilica.AArch64;
 using Rilica.Cli;
+using Rilica.Cli.Toolchain;
 using Rilica.Compiler;
 using Rilica.Compiler.Rulidot;
 using Rilica.Linker;
@@ -183,20 +184,13 @@ compile.SetAction(result =>
     options.PublicTypes.AddRange(result.GetValue(publicTypes) ?? []);
     options.Inlining.Enabled = !result.GetValue(noInlining);
     options.MethodLimits.Split = !result.GetValue(wholeFunctions);
-    switch (result.GetValue(debug))
+    if (!CompileCommand.TryParseDebug(result.GetValue(debug), out var debugInformation))
     {
-        case null or "none":
-            break;
-        case "portable":
-            options.DebugInformation = DebugInformation.Portable;
-            break;
-        case "embedded":
-            options.DebugInformation = DebugInformation.Embedded;
-            break;
-        default:
-            Console.Error.WriteLine("rilica: error: --debug takes portable, embedded or none");
-            return 2;
+        Console.Error.WriteLine($"rilica: error: {CompileCommand.DebugValues}");
+        return 2;
     }
+
+    options.DebugInformation = debugInformation;
 
     switch (result.GetValue(debugInlined))
     {
@@ -423,6 +417,9 @@ compile.SetAction(result =>
     return CompileCommand.Run(request, options, program, outputPath, logger, hostedProgram);
 });
 root.Add(compile);
+
+root.Add(LibraryCommand.Create());
+root.Add(SysrootCommand.Create());
 
 // ---- modules ----
 var moduleLibraries = new Argument<string[]>("libraries") { Description = "Libraries of C# with hooks of a kernel ([KernelInit], [ProcFile]) or its input driver ([KernelInput])", Arity = ArgumentArity.OneOrMore };

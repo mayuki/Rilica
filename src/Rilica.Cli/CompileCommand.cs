@@ -7,6 +7,21 @@ namespace Rilica.Cli;
 
 internal static class CompileCommand
 {
+    /// <summary>What there is to say of a value that <see cref="TryParseDebug"/> does not take.</summary>
+    public const string DebugValues = "--debug takes portable, embedded or none";
+
+    /// <summary>Reads a value of <c>--debug</c>, or that there is none.</summary>
+    public static bool TryParseDebug(string? value, out DebugInformation debug)
+    {
+        debug = value switch
+        {
+            "portable" => DebugInformation.Portable,
+            "embedded" => DebugInformation.Embedded,
+            _ => DebugInformation.None,
+        };
+        return value is null or "none" or "portable" or "embedded";
+    }
+
     /// <param name="executable">What makes the program one that starts by itself, or null.</param>
     /// <param name="hosted">What makes the program one that an application runs, or null.</param>
     public static int Run(LinkRequest request, CompilerOptions options, ExecutableRequest? executable, string output, ILogger logger, HostedRequest? hosted = null)
