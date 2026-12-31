@@ -1482,7 +1482,8 @@ in the usage guide has the API and an example. There are three types, all derive
   its mode, owner, and times, and is then renamed. If the process ends in between, programs cannot see what is left. The
   copy skips blocks of zeros. Meanwhile, calls that look up, open, or change names in the overlay wait. Reading and
   writing open files does not. If the owner may not write to the parent directory, its copy in the upper layer is made
-  writable for that moment, because a program can change such a file on Linux too.
+  writable for that moment, because a program can change such a file on Linux too. If the process ends in that moment,
+  the directory stays writable.
 - **Open files.** `FileState` belongs to all descriptors of a file, whichever layer it came from. After a copy,
   descriptors that were opened before read from the copy, as on Linux since 4.19. Mappings made before keep the old
   contents. Locks and inode numbers stay the same. A new overlay with the same layers gives copied files other inode
@@ -1499,7 +1500,7 @@ in the usage guide has the API and an example. There are three types, all derive
   mark of such a name, deleting or renaming the other file fails in the same way.
 - **Long names.** A mark adds four bytes to a name, and names are limited to 255 bytes. A file of a lower layer whose
   name has more than 251 bytes therefore cannot be deleted or renamed (`ENAMETOOLONG`).
-- **Access times** of files in a lower directory change when a program reads them, as without an overlay. `overlayfs`
+- **Access times** of files in a lower layer change when a program reads them, as without an overlay. `overlayfs`
   leaves them unchanged.
 - **Not available:** the same as in memory. A named pipe, socket, or device in a layer is visible, but opening it fails
   with `ENXIO`.

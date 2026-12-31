@@ -376,6 +376,22 @@ public sealed class OverlayTests(OverlayTests.CallsProgram calls) : IClassFixtur
         Assert.Equal(layers.Length, numbers.Distinct().Count());
     }
 
+    /// <summary>The name of a mark is longer than that of the file.</summary>
+    [Fact]
+    public void KeepsAFileOfALowerLayerWhoseNameLeavesNoRoomForAMark()
+    {
+        var (upper, lower) = (new MemoryFileSystem(), new MemoryFileSystem());
+        string most = new('a', 251), longer = new('b', 252);
+        lower.WriteAllBytes($"/{most}", "a"u8);
+        lower.WriteAllBytes($"/{longer}", "b"u8);
+        var overlay = new OverlayFileSystem(upper, lower);
+        Assert.Equal(0, overlay.Remove([most], isDirectory: false));
+        Assert.Equal(-(long)LinuxErrno.NameTooLong, overlay.Remove([longer], isDirectory: false));
+        Assert.Equal(-(long)LinuxErrno.NameTooLong, overlay.Rename([longer], ["c"], replaces: true));
+        Assert.Equal([$"/{longer}"], overlay.EnumerateFiles());
+        Assert.Equal("b", TextOf(overlay, $"/{longer}"));
+    }
+
     [Fact]
     public void AFileThatIsOpenedAgainIsNoOther()
     {
