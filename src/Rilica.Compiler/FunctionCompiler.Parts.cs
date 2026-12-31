@@ -140,6 +140,9 @@ internal sealed partial class FunctionCompiler
         _part = part;
         _il = _parts[part].Il;
         _markedLine = _parts[part].MarkedLine;
+
+        // (what the code of the function's method has in locals beside its places in memory, another method has not)
+        _restsHeld = 0;
     }
 
     /// <summary>
@@ -586,7 +589,14 @@ internal sealed partial class FunctionCompiler
 
             foreach (int local in taken[number])
             {
-                _il.LoadLocal(local);
+                if (local == _frameLocal)
+                {
+                    EmitFrameLocal();
+                }
+                else
+                {
+                    _il.LoadLocal(local);
+                }
             }
 
             _il.EmitToken(ILOpCode.Call, part.Method!.Token, arguments[number].Length + taken[number].Count, 1);

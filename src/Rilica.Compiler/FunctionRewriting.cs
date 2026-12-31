@@ -125,6 +125,11 @@ internal abstract class FunctionRewriting(Function function)
                         used.Add(operand);
                     }
                 }
+
+                if (instruction is CallInst { Callee: Instruction callee })
+                {
+                    used.Add(callee);
+                }
             }
 
             isDone = true;
