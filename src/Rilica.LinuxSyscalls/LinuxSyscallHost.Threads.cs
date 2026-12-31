@@ -25,36 +25,59 @@ public sealed partial class LinuxSyscallHost
     /// that of <see cref="AtomicWaiters"/>. A program with a memory of its own has one: nobody waits when there is a
     /// wake, and nothing ends a wait but the time it is given, or a signal.
     /// </summary>
-    private unsafe long Futex(long address, long operation, long value, long timeout)
+    /// <param name="bits">With the two operations that have them, for which of 32 bits it waits or wakes.</param>
+    private unsafe long Futex(long address, long operation, int value, long timeout, long second, uint bits)
     {
-        const long OperationMask = 0x7f, Wait = 0, Wake = 1, Requeue = 3;
-        switch (operation & OperationMask)
+        const long Private = 0x80, ByRealTime = 0x100, Wait = 0, Wake = 1, Requeue = 3, WaitForBits = 9, WakeForBits = 10;
+        long asked = operation & ~(Private | ByRealTime);
+        bool isByRealTime = (operation & ByRealTime) != 0;
+        if (asked is not (Wait or Wake or Requeue or WaitForBits or WakeForBits) || (isByRealTime && asked != WaitForBits))
         {
-            case Wake:
-                return TakesHostAddresses ? AtomicWaiters.Notify((void*)address, (int)Math.Clamp(value, 0, int.MaxValue)) : 0;
+            return Error(LinuxErrno.NotImplemented);
+        }
+
+        if (asked is Wait or Wake or Requeue)
+        {
+            bits = uint.MaxValue;
+        }
+
+        if (address % sizeof(int) != 0 || bits == 0)
+        {
+            return Error(LinuxErrno.Invalid);
+        }
+
+        switch (asked)
+        {
+            // (Linux looks at the number when it has woken one)
+            case Wake or WakeForBits:
+                return TakesHostAddresses ? AtomicWaiters.Notify((void*)address, Math.Max(value, 1), bits) : 0;
 
             // Wakes some, and has others wait at another address (as many as the argument in the timeout's place says).
             // Those are woken as well: each looks at what it waits for again, and then waits there itself.
             case Requeue:
-                return TakesHostAddresses
-                    ? AtomicWaiters.Notify((void*)address, (int)Math.Clamp(Math.Max(value, 0) + Math.Max(timeout, 0), 0, int.MaxValue))
+                int others = (int)timeout;
+                return value < 0 || others < 0 || second % sizeof(int) != 0 ? Error(LinuxErrno.Invalid)
+                    : TakesHostAddresses ? AtomicWaiters.Notify((void*)address, (int)Math.Min((long)value + others, int.MaxValue))
                     : 0;
 
-            case Wait:
+            default:
                 Int128? time = null;
                 if (timeout != 0 && (time = ReadTime(timeout)) is null)
                 {
                     return Error(LinuxErrno.Invalid);
                 }
 
-                return TakesHostAddresses ? WaitForThread(address, (int)value, time) : WaitAlone(address, (int)value, time);
+                if (asked == WaitForBits && time is { } end)
+                {
+                    // (until then, and not for as long)
+                    time = Int128.Max(end - Now(isByRealTime ? 0 : 1)!.Value, 0);
+                }
 
-            default:
-                return Error(LinuxErrno.NotImplemented);
+                return TakesHostAddresses ? WaitForThread(address, value, time, bits) : WaitAlone(address, value, time);
         }
     }
 
-    private unsafe long WaitForThread(long address, int value, Int128? time)
+    private unsafe long WaitForThread(long address, int value, Int128? time, uint bits)
     {
         // (the address is checked, and then read under the lock of those that wait there)
         _ = _memory.GetSpan(address, sizeof(int));
@@ -62,7 +85,7 @@ public sealed partial class LinuxSyscallHost
         long limit = time is { } given ? (long)Int128.Min(given, long.MaxValue) : -1, begun = Stopwatch.GetTimestamp();
         for (long left = limit; ;)
         {
-            switch (AtomicWaiters.Wait32((int*)address, value, left, thread.Waits))
+            switch (AtomicWaiters.Wait32((int*)address, value, left, thread.Waits, bits))
             {
                 case AtomicWaiters.Woken:
                     return 0;
@@ -87,7 +110,8 @@ public sealed partial class LinuxSyscallHost
         }
 
         // (a handler may be what changes it, if anything is that calls one)
-        if (time is null && !CurrentSignals.Group.Timer.IsSet)
+        var group = CurrentSignals.Group;
+        if (time is null && !group.Timer.IsSet && !(_hasHandlers && group.HasSenders))
         {
             throw new InvalidOperationException($"The program waits at 0x{address:x} for another thread, and there is none: it would wait forever.");
         }

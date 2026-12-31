@@ -35,15 +35,16 @@ internal sealed class CutProducts
 
     private CutProducts(Function function) => _function = function;
 
-    public static void Run(Function function)
+    public static void Run(FunctionControlFlow flow)
     {
+        var function = flow.Function;
         if (function.Blocks.Exists(static block => block.Instructions.Exists(static i => FactorsOf(i) is not null)))
         {
-            new CutProducts(function).Run();
+            new CutProducts(function).Run(flow.Dominators);
         }
     }
 
-    private void Run()
+    private void Run(Dominators dominators)
     {
         foreach (var operand in _function.Blocks.SelectMany(static block => block.Instructions).SelectMany(static instruction => instruction.Operands))
         {
@@ -51,7 +52,7 @@ internal sealed class CutProducts
         }
 
         var innermost = new IReadOnlySet<int>?[_function.Blocks.Count];
-        foreach (var blocks in new Dominators(_function).Loops().Select(static loop => loop.Blocks).OrderByDescending(static blocks => blocks.Count))
+        foreach (var blocks in dominators.Loops().Select(static loop => loop.Blocks).OrderByDescending(static blocks => blocks.Count))
         {
             foreach (int block in blocks)
             {

@@ -29,7 +29,7 @@ public sealed partial class LinuxSyscallHost
             case 94 when CurrentThread?.Group is { } group && group == _program: // exit_group
                 return EndProcess((int)(a & 0xff));
             case 98: // futex
-                return Futex(a, b, c, d);
+                return Futex(a, b, (int)c, d, e, (uint)f);
             case 101: // nanosleep
                 return SleepFor(clock: 1, flags: 0, a, b);
             case 113: // clock_gettime
@@ -64,7 +64,7 @@ public sealed partial class LinuxSyscallHost
             case 134: // rt_sigaction
                 return SetSignalAction(a, b, c, d, e, f);
             case 135: // rt_sigprocmask
-                return SetSignalMask(a, b, c, d);
+                return SetSignalMask(a, b, c, d, isForLibrary: e == BlocksForItself);
             case 136: // rt_sigpending
                 return GetPendingSignals(a, b);
             case 137: // rt_sigtimedwait

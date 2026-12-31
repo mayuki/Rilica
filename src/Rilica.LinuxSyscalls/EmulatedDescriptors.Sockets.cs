@@ -593,7 +593,8 @@ internal sealed unsafe partial class EmulatedDescriptors
 
             lock (Lock)
             {
-                if (_connection == Connection.MadeUntold)
+                // (another thread may have asked meanwhile and been told so: Linux tells it to each that waited)
+                if (IsConnected)
                 {
                     _connection = Connection.Made;
                     return 0;

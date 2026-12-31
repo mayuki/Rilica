@@ -37,7 +37,7 @@ internal static unsafe class HostAllocator
         private int _first;
 
         /// <summary>The place of an address.</summary>
-        public static int Of(long block) => (int)((ulong)(block / LeastAlignment * 0x9E37_79B9) >> 16) & (Length - 1);
+        public static int Of(long block) => (int)(((ulong)block / LeastAlignment * 0x9E37_79B9) >> 16) & (Length - 1);
     }
 
     private static Counts s_counts;
@@ -187,5 +187,7 @@ internal static unsafe class HostAllocator
         }
     }
 
+    // (each free asks this, and a program that keeps count of its memory at each malloc too. By itself the JIT leaves it a call)
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static bool MayBeAligned(long block) => (block & (LeastAlignment - 1)) == 0 && s_counts[Counts.Of(block)] != 0;
 }

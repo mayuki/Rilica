@@ -716,12 +716,29 @@ public sealed class ProgramNetworkTests(ProgramNetworkTests.SocketsProgram socke
 
     // ---- What the application does with it ----
 
-    /// <summary>A port that nobody has in the operating system, as far as that can be known.</summary>
+    private static int s_lastPort = Random.Shared.Next(10_000, 30_000);
+
+    /// <summary>
+    /// A port that nobody has in the operating system, as far as that can be known, and another one each time. It is none that the
+    /// system chooses for whoever asks for any, or connects (from 32768 on, or 49152): a test closes it and opens it again, and
+    /// another one could have been given it meanwhile.
+    /// </summary>
     private static int FindFreePort()
     {
-        using var listener = new TcpListener(IPAddress.Loopback, 0);
-        listener.Start();
-        return ((IPEndPoint)listener.LocalEndpoint).Port;
+        while (true)
+        {
+            int port = Interlocked.Increment(ref s_lastPort);
+            try
+            {
+                using var listener = new TcpListener(IPAddress.Loopback, port);
+                listener.Start();
+                return port;
+            }
+            catch (SocketException error) when (error.SocketErrorCode is SocketError.AddressAlreadyInUse or SocketError.AccessDenied)
+            {
+                // Somebody has it, or Windows keeps it for somebody
+            }
+        }
     }
 
     private static bool IsOpenInTheSystem(int port) =>
@@ -1056,12 +1073,21 @@ public sealed class ProgramNetworkTests(ProgramNetworkTests.SocketsProgram socke
         Assert.Throws<ArgumentOutOfRangeException>(() => new ProgramNetwork { SystemPorts = [0] });
     }
 
-    [Fact]
-    public async Task IsOneThingForSeveralThreads()
+    [Theory]
+    [InlineData(Systems.This)]
+    [InlineData(Systems.MacOS)]
+    [InlineData(Systems.Windows)]
+    public async Task IsOneThingForSeveralThreads(Systems system)
     {
         int port = FindFreePort(), free = FindFreePort();
         using var error = new MemoryStream();
-        var options = new ProgramOptions { Arguments = ["races", $"{port}", $"{free}"], StandardError = error, Network = new ProgramNetwork { SystemPorts = [port, free] } };
+        var options = new ProgramOptions
+        {
+            Arguments = ["races", $"{port}", $"{free}"],
+            StandardError = error,
+            Network = new ProgramNetwork { SystemPorts = [port, free] },
+            SystemSockets = SocketsOf(system),
+        };
         int exitCode = await _program.RunAsync(options, Cancellation).WaitAsync(s_patience, Cancellation);
         Assert.Equal((0, ""), (exitCode, TextOf(error)));
     }

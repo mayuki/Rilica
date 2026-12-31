@@ -24,6 +24,18 @@ internal static unsafe partial class HostKernel
     /// </summary>
     public static void TakeInterruptions() => _ = PosixThreads.ParentProcess();
 
+    /// <summary>
+    /// Has the thread that asks, and those that it starts from now on, be brought back also where the process was started to
+    /// block the signal for that.
+    /// </summary>
+    public static void AllowInterruptions()
+    {
+        if (Interruption.Number is > 0 and var number)
+        {
+            UnblockNumbers(SignalSet.Of(number));
+        }
+    }
+
     private static class PosixThreads
     {
         public static readonly delegate* unmanaged<nint> Self = (delegate* unmanaged<nint>)Find("pthread_self");

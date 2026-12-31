@@ -6,7 +6,8 @@ namespace Rilica.TestSupport;
 
 /// <summary>
 /// The C library of the tests of programs for Linux on AArch64: musl as bitcode. It is no part of the repository:
-/// <c>eng/musl/build.sh</c> builds it, and a test that needs it is skipped where it is not there.
+/// <c>eng/musl/build.sh</c> builds it, and a test that needs it is skipped where it is not there. So is one of C++'s library,
+/// which <c>eng/libcxx/build.sh</c> puts beside it.
 /// </summary>
 public static class MuslSysroot
 {
@@ -15,6 +16,9 @@ public static class MuslSysroot
 
     /// <summary>The sysroot's directory (<c>RILICA_MUSL_SYSROOT</c>, or what the script built), or null.</summary>
     public static string? Path => s_path.Value;
+
+    /// <summary>Whether the sysroot has the library of C++ too.</summary>
+    public static bool HasCxx => Path is not null && File.Exists(PathOf("libc++.a"));
 
     private static string? Find()
     {
@@ -62,11 +66,21 @@ public static class MuslSysroot
         ModuleLoader.Load(CompileToBitcode(source, fileName, options), fileName);
 
     /// <inheritdoc cref="CompileFile"/>
-    public static byte[] CompileToBitcode(string source, string fileName, params string[] options) => Clang.Run(
+    public static byte[] CompileToBitcode(string source, string fileName, params string[] options) => CompileToBitcode(source, fileName, [], options);
+
+    /// <summary>Compiles a program of C++ against the headers of its library, which come before those of C's.</summary>
+    public static Module CompileCxx(string source, params string[] options) =>
+        ModuleLoader.Load(CompileCxxToBitcode(source, options), "program.cc");
+
+    /// <inheritdoc cref="CompileCxx"/>
+    public static byte[] CompileCxxToBitcode(string source, params string[] options) => CompileToBitcode(
+        source, "program.cc", ["-isystem", System.IO.Path.Combine(Path!, "include", "c++", "v1")], ["-std=c++20", .. options]);
+
+    private static byte[] CompileToBitcode(string source, string fileName, string[] firstHeaders, string[] options) => Clang.Run(
         source,
         fileName,
         [
-            "-nostdinc", "-isystem", System.IO.Path.Combine(Path!, "include"), "-isystem", s_clangHeaders.Value,
+            "-nostdinc", .. firstHeaders, "-isystem", System.IO.Path.Combine(Path!, "include"), "-isystem", s_clangHeaders.Value,
             "-O2", "-emit-llvm", .. options,
         ],
         Clang.TripleAArch64);
@@ -80,12 +94,12 @@ public static class MuslSysroot
     /// </summary>
     public static Module ReadObject(string name) => ModuleLoader.Load(File.ReadAllBytes(PathOf(name)), name);
 
-    /// <summary>Reads the members of the library, as the tool does: all at once.</summary>
-    public static Module[] ReadLibrary()
+    /// <summary>Reads the members of the library, or of another beside it, as the tool does: all at once.</summary>
+    public static Module[] ReadLibrary(string name = "libc.a")
     {
-        var members = Archive.Read(PathOf("libc.a"));
+        var members = Archive.Read(PathOf(name));
         var modules = new Module[members.Count];
-        Parallel.For(0, members.Count, i => modules[i] = ModuleLoader.Load(members[i].Data.Span, $"libc.a({members[i].Name})"));
+        Parallel.For(0, members.Count, i => modules[i] = ModuleLoader.Load(members[i].Data.Span, $"{name}({members[i].Name})"));
         return modules;
     }
 }

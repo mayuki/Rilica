@@ -86,8 +86,11 @@ internal sealed class EndsOfLoops
         }
     }
 
-    public static void Run(Function function)
+    public static void Run(Function function) => Run(new FunctionControlFlow(function));
+
+    public static void Run(FunctionControlFlow flow)
     {
+        var function = flow.Function;
         if (function.Blocks.Count < 3)
         {
             return;
@@ -95,8 +98,8 @@ internal sealed class EndsOfLoops
 
         // An end that is the start of a loop itself, one within this one or none but itself, stays: what it computes comes back to it, and a copy
         // would be a second way into that loop
-        var dominators = new Dominators(function);
-        var all = dominators.Loops().ToList();
+        var dominators = flow.Dominators;
+        var all = dominators.Loops();
         var starts = all.Select(static loop => loop.Header).ToHashSet();
         var loops = all.SelectMany(loop => loop.Latches.Where(latch => !starts.Contains(latch)).Select(latch => (End: function.Blocks[latch], Start: function.Blocks[loop.Header])))
             .Where(static loop => CodeOf(loop.End) is not null).ToList();

@@ -129,6 +129,13 @@ public sealed class MethodLimits
     /// function's method, where it costs no call.
     /// </summary>
     public int SmallestPart { get; set; } = 96;
+
+    /// <summary>
+    /// How many times these limits a function may be with the parts that the JIT is told to inline into its method again. With 0 it is told so of
+    /// none, and with 1 of those that the method has room for within the limits. The JIT looks at its limits before it inlines, so what comes of it is one optimized method. That takes it as long as
+    /// the method is large, which is what it has the limits for.
+    /// </summary>
+    public double InlinedParts { get; set; } = 3;
 }
 
 public sealed class CompilerOptions
