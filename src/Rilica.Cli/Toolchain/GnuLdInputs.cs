@@ -2,9 +2,10 @@ namespace Rilica.Cli.Toolchain;
 
 /// <summary>What a command line of GNU ld links, found and read.</summary>
 /// <param name="Sources">The inputs in their order, with the start file of the C library before them.</param>
-/// <param name="HasStartFile">Whether the command line has the start file of a program.</param>
+/// <param name="Own">Those that are neither the toolchain's nor of its sysroot.</param>
+/// <param name="HasStartFile">Whether the command line has the start file of a program, or of a library.</param>
 /// <param name="HasCLibrary">Whether it has the C library.</param>
-internal sealed record GnuLdInputs(List<InputSource> Sources, bool HasStartFile, bool HasCLibrary)
+internal sealed record GnuLdInputs(List<InputSource> Sources, List<InputSource> Own, bool HasStartFile, bool HasCLibrary)
 {
     /// <summary>Finds and reads the inputs.</summary>
     /// <remarks>
@@ -23,7 +24,7 @@ internal sealed record GnuLdInputs(List<InputSource> Sources, bool HasStartFile,
             {
                 inputs.AddRange(search.Find(input.Name).Select(path => (path, input.WholeArchive)));
             }
-            else if (KindOf(input.Name, sysroot) is { } kind)
+            else if (KindOf(input.Name, sysroot, arguments.IsShared) is { } kind)
             {
                 hasStartFile |= kind == ToolchainFile.Start;
             }
@@ -36,7 +37,7 @@ internal sealed record GnuLdInputs(List<InputSource> Sources, bool HasStartFile,
         var sources = new List<InputSource>();
         if (hasStartFile)
         {
-            sources.Add(NamedInput.Read(sysroot.PathOf("crt1.o"), wholeArchive: false));
+            sources.Add(NamedInput.Read(sysroot.PathOf(arguments.IsShared ? "crt1-reactor.o" : "crt1.o"), wholeArchive: false));
         }
 
         // An archive that is named again has nothing new, unless it is to be linked whole there
@@ -63,13 +64,26 @@ internal sealed record GnuLdInputs(List<InputSource> Sources, bool HasStartFile,
             sources.Add(source);
         }
 
-        return new GnuLdInputs(sources, hasStartFile, search.HasFoundCLibrary);
+        string ofSysroot = FileSystem.RealPathOf(sysroot.Directory) + Path.DirectorySeparatorChar;
+        var own = sources.Where(source => !FileSystem.RealPathOf(source.Path).StartsWith(ofSysroot, StringComparison.Ordinal)).ToList();
+        return new GnuLdInputs(sources, own, hasStartFile, search.HasFoundCLibrary);
     }
+
+    /// <summary>
+    /// What to say of an input that has the name of a start file and is not the sysroot's, or null if there is none. clang takes
+    /// that of a GCC for the same processor where one is installed, whose C library is another.
+    /// </summary>
+    public string? NoteOnOtherStartFile =>
+        Own.Find(static source => IsStartOfProgram(Path.GetFileName(source.Path)) || Path.GetFileName(source.Path) == "crti.o") is { } other
+            ? $"\nnote: {other.Path} is not of the sysroot: if clang has it from an installed GCC, --gcc-toolchain=\"$(rilica sysroot)\" prevents that"
+            : null;
+
+    private static bool IsStartOfProgram(string name) => name is "crt1.o" or "Scrt1.o" or "rcrt1.o" or "gcrt1.o";
 
     /// <summary>A file that the compiler's driver adds to a program's own.</summary>
     private enum ToolchainFile
     {
-        /// <summary>What a program begins with, for which the sysroot has one.</summary>
+        /// <summary>What a program or a library begins with, for which the sysroot has one.</summary>
         Start,
 
         /// <summary>One that has nothing for a program here: the ends of functions in machine code, or the compiler's own functions.</summary>
@@ -77,7 +91,7 @@ internal sealed record GnuLdInputs(List<InputSource> Sources, bool HasStartFile,
     }
 
     /// <summary>Which file of the compiler's or of the C library's an input is, or null for one of the user's.</summary>
-    private static ToolchainFile? KindOf(string path, Sysroot sysroot)
+    private static ToolchainFile? KindOf(string path, Sysroot sysroot, bool isShared)
     {
         string name = Path.GetFileName(path);
         if (new Glob("crtbegin*.o").Matches(name) || new Glob("crtend*.o").Matches(name) ||
@@ -88,10 +102,17 @@ internal sealed record GnuLdInputs(List<InputSource> Sources, bool HasStartFile,
         }
 
         // By the names alone, a program's own start would go: clang gives the name only where the sysroot has no such file
-        return name is "crt1.o" or "Scrt1.o" or "rcrt1.o" or "gcrt1.o" or "crti.o" or "crtn.o" &&
-            (!File.Exists(path) || FileSystem.RealPathOf(Path.GetDirectoryName(Path.GetFullPath(path))!) == FileSystem.RealPathOf(Path.Combine(sysroot.Directory, "lib")))
-            ? name is "crti.o" or "crtn.o" ? ToolchainFile.None : ToolchainFile.Start
-            : null;
+        bool startsProgram = IsStartOfProgram(name);
+        if (!(startsProgram || name is "crti.o" or "crtn.o") ||
+            (File.Exists(path) && FileSystem.RealPathOf(Path.GetDirectoryName(Path.GetFullPath(path))!) != FileSystem.RealPathOf(Path.Combine(sysroot.Directory, "lib"))))
+        {
+            return null;
+        }
+
+        // Of a library, clang names what goes around its functions that start it, and no file that starts a program
+        return !isShared ? startsProgram ? ToolchainFile.Start : ToolchainFile.None :
+            startsProgram ? throw new ToolchainException($"{name} starts a program, and -shared makes a library") :
+            name == "crti.o" ? ToolchainFile.Start : ToolchainFile.None;
     }
 }
 

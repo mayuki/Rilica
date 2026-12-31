@@ -25,6 +25,9 @@ internal sealed record ExportCandidates(IReadOnlyList<ExportCandidate> Names, IR
 {
     public const string Hidden = "hidden", Local = "local to a file", Inline = "inline", Data = "data", MachineCode = "machine code";
 
+    /// <inheritdoc cref="Of(IReadOnlyList{InputSource}, AssemblyOptions)"/>
+    public static ExportCandidates Of(IReadOnlyList<InputSource> sources) => Of(sources, new AssemblyOptions(Compiler.Compiler.IsCompiled, HasModuleLevel: true));
+
     /// <summary>Looks for them.</summary>
     /// <param name="sources">
     /// The inputs whose functions are meant: neither the start of the library nor the C library. All members of an archive

@@ -34,29 +34,13 @@ public sealed class LibraryCommandTests : IDisposable
         _commandLine.Compile("longer.o", "#include <string.h>\nint longer(const char *a, const char *b) { return strlen(a) > strlen(b); }"),
         _commandLine.Compile("unused.o", "int words_unused(void) { return 1; }"));
 
-    /// <summary>The names of the functions that an assembly shows.</summary>
-    private string[] ExportsOf(string assembly, string? @namespace = null)
-    {
-        var context = new AssemblyLoadContext("library", isCollectible: true);
-        try
-        {
-            var type = context.LoadFromStream(new MemoryStream(File.ReadAllBytes(_commandLine.At(assembly))))
-                .GetType($"{@namespace ?? Path.GetFileNameWithoutExtension(assembly)}.Exports", throwOnError: true)!;
-            return [.. type.GetMethods(BindingFlags.Public | BindingFlags.Static | BindingFlags.DeclaredOnly).Select(static method => method.Name).Order(StringComparer.Ordinal)];
-        }
-        finally
-        {
-            context.Unload();
-        }
-    }
-
     [Fact]
     public void MakesOneFileThatCSharpCalls()
     {
         _commandLine.Rilica("library", WordsLibrary(), "-o", "Words.dll",
             "--export", "words_join", "--export", "words_free", "--export", "words_calls", "--export", "words_longest").Succeeded();
 
-        Assert.Equal(["words_calls", "words_free", "words_join", "words_longest"], ExportsOf("Words.dll"));
+        Assert.Equal(["words_calls", "words_free", "words_join", "words_longest"], _commandLine.ExportsOf("Words.dll"));
 
         // (as a program does that has nothing but this file)
         byte[] library = File.ReadAllBytes(_commandLine.At("Words.dll"));
@@ -128,10 +112,10 @@ public sealed class LibraryCommandTests : IDisposable
         File.WriteAllText(_commandLine.At("names.txt"), "# what is public\nwords_join  # makes a text\n\n  words_free\n");
 
         _commandLine.Rilica("library", library, "-o", "Files.dll", "--export-file", "names.txt", "--export", "words_free").Succeeded();
-        Assert.Equal(["words_free", "words_join"], ExportsOf("Files.dll"));
+        Assert.Equal(["words_free", "words_join"], _commandLine.ExportsOf("Files.dll"));
 
         _commandLine.Rilica("library", library, "-o", "Patterns.dll", "--export-pattern", "words_[cf]*", "--export-pattern", "long?r").Succeeded();
-        Assert.Equal(["longer", "words_calls", "words_free"], ExportsOf("Patterns.dll"));
+        Assert.Equal(["longer", "words_calls", "words_free"], _commandLine.ExportsOf("Patterns.dll"));
     }
 
     [Theory]
@@ -142,7 +126,7 @@ public sealed class LibraryCommandTests : IDisposable
     {
         _commandLine.Rilica(["library", WordsLibrary(), "-o", file, "--export", "words_calls", .. option is null ? [] : (string[])["--namespace", option]]).Succeeded();
 
-        Assert.Equal(["words_calls"], ExportsOf(file, @namespace));
+        Assert.Equal(["words_calls"], _commandLine.ExportsOf(file, @namespace));
         Assert.Equal(Path.GetFileNameWithoutExtension(file), AssemblyName.GetAssemblyName(_commandLine.At(file)).Name);
     }
 
@@ -151,7 +135,7 @@ public sealed class LibraryCommandTests : IDisposable
     {
         _commandLine.Rilica("library", WordsLibrary(), "-o", "Words.dll", "--whole-archive", "--lto", "--export-pattern", "words_*").Succeeded();
 
-        Assert.Equal(["words_calls", "words_free", "words_join", "words_longest", "words_unused"], ExportsOf("Words.dll"));
+        Assert.Equal(["words_calls", "words_free", "words_join", "words_longest", "words_unused"], _commandLine.ExportsOf("Words.dll"));
     }
 
     [Fact]
@@ -173,7 +157,7 @@ public sealed class LibraryCommandTests : IDisposable
 
         _commandLine.Rilica(["library", input, .. libraries, "-o", "Root.dll", "--export", "root"]).Succeeded();
 
-        Assert.Equal(["root"], ExportsOf("Root.dll"));
+        Assert.Equal(["root"], _commandLine.ExportsOf("Root.dll"));
     }
 
     // ---- Errors ----

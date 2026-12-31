@@ -1,0 +1,105 @@
+using Microsoft.Extensions.Logging;
+
+namespace Rilica.Cli.Toolchain;
+
+/// <summary>
+/// The files of a library: the assembly under the name that was asked for (<c>libfoo.so.1.2</c>), and a copy that a project of
+/// .NET can refer to (<c>libfoo.dll</c>).
+/// </summary>
+/// <remarks>
+/// Both are files, and none is a link to the other: a Makefile makes links to the file it asked for, copies it and installs it,
+/// and knows nothing of the other.
+/// </remarks>
+internal sealed class LibraryOutput : LinkOutput
+{
+    public const string AdviceForName = "-Wl,--rilica-assembly-name=NAME gives the library another name";
+
+    /// <summary>The assembly by its name, where that is not the file that was asked for.</summary>
+    private readonly string? _copy;
+
+    /// <param name="requested">The path that the command line has after <c>-o</c>.</param>
+    /// <param name="name">The name of the assembly, or null for that of the file.</param>
+    /// <exception cref="ToolchainException">The file is one of another assembly.</exception>
+    public LibraryOutput(string requested, string? name)
+        : base(requested)
+    {
+        string nameOfFile = NameOf(Path.GetFileName(Requested));
+        if (IsAssemblyRequested && name is not null && name != nameOfFile && Requested == requested)
+        {
+            throw new ToolchainException($"--rilica-assembly-name={name}: the assembly in {requested} has the name {nameOfFile}");
+        }
+
+        Name = name ?? nameOfFile;
+        _copy = IsAssemblyRequested ? null : Path.Combine(Path.GetDirectoryName(Requested) ?? "", Name + ".dll");
+    }
+
+    public override string Assembly => Requested;
+
+    public override string Name { get; }
+
+    /// <summary>The file with the lines of the source, where it is one of its own.</summary>
+    public string Symbols => Path.Combine(Path.GetDirectoryName(Requested) ?? "", Name + ".pdb");
+
+    protected override IEnumerable<string> Files => [Requested, .. _copy is null ? (string[])[] : [_copy], Symbols];
+
+    /// <summary>Whether a program of the library's name is there, whose assembly and symbols stay.</summary>
+    public bool IsBesideItsProgram => _copy is not null && EarlierAt(_copy) == Earlier.Program;
+
+    /// <summary>The name of a file without <c>.so</c> and the version after it, or without <c>.dll</c>.</summary>
+    internal static string NameOf(string file)
+    {
+        if (Path.GetExtension(file) is ".dll" or ".exe")
+        {
+            return Path.GetFileNameWithoutExtension(file);
+        }
+
+        for (int i = 1; (i = i < file.Length ? file.IndexOf(".so", i, StringComparison.Ordinal) : -1) > 0; i++)
+        {
+            if (i + 3 == file.Length || file[i + 3] == '.')
+            {
+                return file[..i];
+            }
+        }
+
+        return file;
+    }
+
+    public override void Check(IEnumerable<string> inputs, ILogger logger)
+    {
+        base.Check(inputs, logger);
+        _ = IsBesideItsProgram;
+    }
+
+    public override void Remove()
+    {
+        File.Delete(Requested);
+        if (_copy is null)
+        {
+            File.Delete(Symbols);
+        }
+        else if (EarlierAt(_copy) == Earlier.Library)
+        {
+            File.Delete(_copy);
+            File.Delete(Symbols);
+        }
+    }
+
+    public override void Finish(ILogger logger)
+    {
+        if (_copy is null)
+        {
+            return;
+        }
+
+        // (the program may have been linked meanwhile)
+        if (IsBesideItsProgram)
+        {
+            // Said only to whom asks: scripts that configure a build make both, and take a linker that says anything for one that failed
+            logger.LogInformation("{Copy} is a program's, and the library is in {Requested} alone. {Advice}", _copy, Requested, AdviceForName);
+            return;
+        }
+
+        File.Copy(Requested, _copy, overwrite: true);
+        logger.LogInformation("Wrote {Copy}, the same assembly for projects of .NET", _copy);
+    }
+}

@@ -185,6 +185,14 @@ pointers are host addresses, memory errors in the compiled program can still aff
 
 ### 4. Call a C library from C#
 
+If a library's Makefile builds a shared library, `rilica env` makes it write a .NET assembly instead (on Linux; see
+[Shared libraries](docs/usage.md#shared-libraries)). For zlib, this creates `libz.dll`:
+
+```sh
+rilica env ./configure
+rilica env make libz.so.1.3.1
+```
+
 `rilica library` turns a static library into one DLL with the functions you name:
 
 ```sh

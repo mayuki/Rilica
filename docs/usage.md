@@ -144,6 +144,32 @@ creates:
 - **LLVM's `ar`, `ranlib`, and `nm`** are also in it if they are installed in the version of clang (package `llvm` on
   Ubuntu and Debian). The host's `ar` works too.
 
+### Shared libraries
+
+With `-shared`, `rilica cc` makes a .NET class library, so the Makefile of a C library also builds it for C#. For zlib:
+
+```sh
+rilica env ./configure
+rilica env make libz.so.1.3.1
+```
+
+This writes the same assembly twice: `libz.so.1.3.1`, which the Makefile expects, and `libz.dll`, which a C# project can
+reference. C# calls its functions as `libz.Exports.compress2(...)` ([Calling libraries from C#](#calling-libraries-from-c)).
+
+- **Public functions** are those that a shared library would export: all that are not `static`, hidden
+  (`-fvisibility=hidden`), or `local` in the version script (`--version-script`). Functions of an archive (`.a`) are
+  public only if it is linked with `--whole-archive`. To choose them yourself, use
+  [`--rilica-export`](#rilica-ldlld).
+- **Programs cannot link against it.** They need the static library (`libz.a`), so build only the library, as above, or
+  configure the project without shared libraries. For projects that use libtool:
+  - For the library, build only its directory (`rilica env make -C lib`). The `.dll` is in `lib/.libs`.
+  - For the programs, use `./configure --disable-shared`.
+- **All functions that it uses must be linked into it**, except those of the C library, which is included. An undefined
+  function is an error, so a plugin cannot call functions of the program that loads it.
+- **`make install` does not copy the `.dll`.** Copy it yourself.
+- **A program and a library with the same name** (`foo` and `foo.so`) both need `foo.dll`. The program gets it, and the
+  library is only in `foo.so`. `-Wl,--rilica-assembly-name=NAME` gives the library another name.
+
 ### How options are handled
 
 All options go to clang unchanged, except these:
@@ -160,7 +186,7 @@ All options go to clang unchanged, except these:
 - **Host directories are kept out.** clang sees neither its configuration files nor variables such as `CPATH`,
   `C_INCLUDE_PATH`, and `LIBRARY_PATH`. Name directories for the target with `-I` and `-L`.
 - **Objects are not ELF files.** GNU `nm`, `objdump`, and `strip` cannot read them. Use LLVM's tools.
-- **Not supported:** C++, shared libraries (`-shared`), and hosts other than Linux.
+- **Not supported:** C++, programs that link against a `.so`, and hosts other than Linux.
 
 ### Environment variables
 
@@ -443,6 +469,9 @@ static unsafe long Compress(ReadOnlySpan<byte> input, Span<byte> output)
   `rilica compile --public-type Rilica.LinuxSyscalls.LinuxSyscallHost` (and any exception types you want to catch, e.g.
   `Rilica.Runtime.TrapException`).
 
+If the library has a Makefile that builds a shared library, the Makefile can also build the `.dll`
+([Shared libraries](#shared-libraries)).
+
 [samples/ZlibFromCSharp](../samples/ZlibFromCSharp) is a complete example: zlib 1.3.1 behind safe `Span` APIs.
 
 ### Callbacks and function pointers
@@ -648,8 +677,8 @@ code. Name at least one function, or use `--list`.
 ### `rilica ld.lld`
 
 `rilica ld.lld` is the linker of [`rilica cc`](#building-existing-c-projects). It takes the command line of GNU ld and
-lld for AArch64 Linux, and writes a .NET assembly together with a shell script that starts it. clang can also use it
-directly:
+lld for AArch64 Linux, and writes a .NET assembly together with a shell script that starts it, or with `-shared` a class
+library. clang can also use it directly:
 
 ```sh
 printf '#!/bin/sh\nexec rilica ld.lld "$@"\n' > ld.lld && chmod +x ld.lld    # the file must have this name
@@ -663,7 +692,15 @@ clang --target=aarch64-unknown-linux-musl --sysroot="$(rilica sysroot)" -flto=fu
 | `-Wl,--rilica-lto` | As `--lto` of `rilica compile`. |
 | `-Wl,--rilica-debug[=embedded\|portable\|none]` | As `--debug` of `rilica compile`. Without a value: `embedded`. |
 
-- **Not supported:** shared libraries (`-shared`, or a `.so` as an input), linker scripts, and `-r`.
+With `-shared` only:
+
+| Option | Summary |
+|---|---|
+| `-Wl,--rilica-export=FUNCTION` | Make only the named functions public (repeatable). They may be hidden or in an archive, as with `--export` of [`rilica library`](#rilica-library). A version script has no effect then. |
+| `-Wl,--rilica-export-file=FILE` | The same with names from a file, one per line. `#` begins a comment. |
+| `-Wl,--rilica-assembly-name=NAME` | Name of the assembly and of the `.dll`. Default: the file name up to `.so` (`libz.so.1.3.1` → `libz`). |
+
+- **Not supported:** a `.so` as an input, linker scripts, and `-r`.
 - **Diagnostics:** see [Environment variables](#environment-variables). The equivalent `rilica compile` command is
   among what `RILICA_VERBOSE=1` prints.
 

@@ -15,6 +15,7 @@ internal static class CompileLine
         .. request.Inputs.SelectMany(static input => input is { IsArchive: true, WholeArchive: true } ? (string[])["--whole-archive", input.Path] : [input.Path]),
         .. request.Exports.SelectMany(static name => (string[])["--export", name]),
         .. kind,
+        .. options.AssemblyName != Path.GetFileNameWithoutExtension(output) ? ["--assembly-name", options.AssemblyName] : (string[])[],
         .. options.Namespace != options.AssemblyName ? ["--namespace", options.Namespace!] : (string[])[],
         .. request.LinkedPasses is not null ? ["--lto"] : (string[])[],
         .. options.DebugInformation != DebugInformation.None ? ["--debug", options.DebugInformation == DebugInformation.Portable ? "portable" : "embedded"] : (string[])[],

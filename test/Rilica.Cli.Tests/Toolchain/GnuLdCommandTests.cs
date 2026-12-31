@@ -32,27 +32,11 @@ public sealed class GnuLdCommandTests : IDisposable
     /// <summary>The path of a file as the lines have it, and so the messages, on every system.</summary>
     private string At(string name) => $"{_commandLine.Directory}/{name}";
 
-    /// <summary>
-    /// Runs the linker in this process. The words are those of a line that clang wrote, in which <c>&lt;sysroot></c> and
-    /// <c>&lt;dir></c> stand for the directories.
-    /// </summary>
-    private (int ExitCode, string Output, string Error) Link(string line)
-    {
-        Assert.SkipWhen(MuslSysroot.Path is null, CommandLine.NoSysroot);
-        var (output, error) = (new StringWriter(), new StringWriter());
-        string[] arguments = [.. line.Split(' ').Select(word => word.Replace("<sysroot>", MuslSysroot.Path).Replace("<dir>", _commandLine.Directory))];
-        return (GnuLdCommand.Run(arguments, output, error), output.ToString(), error.ToString());
-    }
+    private (int ExitCode, string Output, string Error) Link(string line) => _commandLine.Link(line);
 
-    private void Links(string line) => Assert.Equal((0, "", ""), Link(line));
+    private void Links(string line) => _commandLine.Links(line);
 
-    private string ErrorOf(string line)
-    {
-        var (exitCode, output, error) = Link(line);
-        Assert.Equal((1, ""), (exitCode, output));
-        Assert.StartsWith("rilica ld.lld: error: ", error);
-        return error["rilica ld.lld: error: ".Length..].TrimEnd();
-    }
+    private string ErrorOf(string line) => _commandLine.ErrorOfLink(line);
 
     private CommandLine.Result Run(string assembly, params string[] arguments) => _commandLine.Run(CommandLine.Dotnet, [], [At(assembly), .. arguments]);
 
@@ -118,6 +102,11 @@ public sealed class GnuLdCommandTests : IDisposable
         Assert.Equal(nothing, ErrorOf(Begin + " -o <dir>/app -L<sysroot>/lib <dir>/hello.o"));
         Assert.Equal(nothing, ErrorOf(Begin + " -o <dir>/app -L<sysroot>/lib <dir>/hello.o -lgcc --as-needed -lgcc_s --no-as-needed -lc"));
 
+        // (as clang 18 has it where a GCC for AArch64 is installed)
+        _commandLine.Compile("Scrt1.o", "void _start(void) {}");
+        string another = $"\nnote: {At("Scrt1.o")} is not of the sysroot: if clang has it from an installed GCC, --gcc-toolchain=\"$(rilica sysroot)\" prevents that";
+        Assert.Equal(nothing + another, ErrorOf(Begin + " -o <dir>/app <dir>/Scrt1.o <dir>/hello.o -lc"));
+
         const string note = "\nnote: the command line has no -lc (-nodefaultlibs or -nolibc)";
         string error = ErrorOf(Begin + " -o <dir>/app Scrt1.o crti.o crtbeginS.o -L<sysroot>/lib <dir>/hello.o crtendS.o crtn.o");
         Assert.StartsWith("undefined symbols:\n  ", error);
@@ -132,8 +121,8 @@ public sealed class GnuLdCommandTests : IDisposable
         Assert.StartsWith("undefined data symbols:\n  v", ErrorOf("--sysroot=<sysroot> -o <dir>/app crt1.o <dir>/data.o -lc"));
 
         Assert.Equal("no input files", ErrorOf("--sysroot=<sysroot> -o <dir>/app"));
-        Assert.Equal("-shared is not supported yet", ErrorOf("--sysroot=<sysroot> -shared -o <dir>/libapp.so <dir>/hello.o"));
         Assert.StartsWith("--rilica-assembly-name is for -shared", ErrorOf("--sysroot=<sysroot> --rilica-assembly-name=x -o <dir>/app crt1.o <dir>/hello.o -lc"));
+        Assert.StartsWith("--rilica-export and --rilica-export-file are for -shared", ErrorOf("--sysroot=<sysroot> --rilica-export=main -o <dir>/app crt1.o <dir>/hello.o -lc"));
         Assert.DoesNotContain(_commandLine.Files, static file => file.StartsWith("app", StringComparison.Ordinal));
     }
 
@@ -201,7 +190,7 @@ public sealed class GnuLdCommandTests : IDisposable
     {
         _commandLine.Compile("hello.o", Hello);
         const string link = "--sysroot=<sysroot> -o <dir>/app crt1.o <dir>/hello.o -lc";
-        string refused = $"{At("app.dll")} already exists and was not made by this link: remove it, or give the program another name";
+        string refused = $"{At("app.dll")} already exists and was not made by this link: remove it, or give the output another name";
 
         File.WriteAllText(At("app.dll"), "something else");
         Assert.Equal(refused, ErrorOf(link));
