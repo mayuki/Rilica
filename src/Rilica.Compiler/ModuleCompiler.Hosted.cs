@@ -118,7 +118,7 @@ internal sealed partial class ModuleCompiler
         var exitCode = SigType.Generic(System("System.Threading.Tasks", "Task`1"), SigType.Int32);
         var running = SigType.Class(HostedType("RunningProgram"));
 
-        _hosted = (type, initializer, Define(CreateName, MethodAttributes.Private, InstanceSig, []), getter, program,
+        _hosted = (type, initializer, Define(CreateName, _main is null ? MethodAttributes.Private : MethodAttributes.Assembly, InstanceSig, []), getter, program,
         [
             Call("RunAsync", exitCode, arguments, cancellation),
             Call("RunAsync", exitCode, options, cancellation),

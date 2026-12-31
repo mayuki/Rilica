@@ -25,8 +25,11 @@ public abstract class ProgramInstance
     /// <summary>What answers the program's system calls.</summary>
     internal LinuxSyscallHost Host { get; set; } = null!;
 
-    /// <summary>The program's <c>malloc</c>.</summary>
-    internal ProgramBlocks Blocks { get; } = new();
+    /// <summary>
+    /// The blocks of the program's <c>malloc</c>, which are freed at its end; null for one that is all of the process, whose end frees
+    /// them (<see cref="HostAllocator"/>).
+    /// </summary>
+    internal ProgramBlocks? Blocks { get; set; }
 
     /// <summary>
     /// The state of a further thread. It has all in common with this one but what is each thread's own, which the program's code makes
@@ -37,7 +40,7 @@ public abstract class ProgramInstance
     /// <summary>Gives everything back that the program had, whether or not it did so itself.</summary>
     internal void GiveBack()
     {
-        Blocks.FreeAll();
+        Blocks?.FreeAll();
         Release();
     }
 }
