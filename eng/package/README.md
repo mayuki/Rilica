@@ -12,13 +12,12 @@ The tool runs on x64 Linux with glibc 2.38 or later, such as Ubuntu 24.04 and De
 compiles runs on Linux, Windows, and macOS with .NET 10 or later.
 
 - The .NET 10 SDK or later
-- clang 18 to 22 (`apt-get install clang`, `winget install LLVM.LLVM`)
+- clang 18 to 22. Linux: `apt-get install clang`. Windows: `winget install LLVM.LLVM --version 22.1.8`, and add
+  `C:\Program Files\LLVM\bin` to `PATH`
 - On Linux, libraries for LLVM: `apt-get install libz3-4 libxml2 libedit2`, or `apt-get install libllvm22` on systems
   without `libxml2.so.2`, such as Ubuntu 26.04
 
-`rilica cc`, `make`, and `env` need Linux, for example in WSL. On Windows,
-[compile with clang](https://github.com/mayuki/Rilica/blob/main/docs/usage.md#compiling-to-bitcode), and link with
-`rilica compile` or `rilica library`.
+The commands that build existing projects (`rilica cc`, `make`, and `env`) need Linux, for example in WSL.
 
 The C library (musl) and the C++ standard library (LLVM's libc++) come with the tool. Rust programs need files from the
 [repository](https://github.com/mayuki/Rilica) as well.
@@ -29,7 +28,7 @@ dotnet tool install --global Rilica --prerelease
 
 ## Compile a C program
 
-`rilica cc` takes the options of clang, and `rilica c++` does the same for C++:
+On Linux, `rilica cc` takes the options of clang, and `rilica c++` does the same for C++:
 
 ```sh
 rilica cc -O2 hello.c -o hello
@@ -43,9 +42,19 @@ rilica make -j4
 src/lua -e 'print("Hello from " .. _VERSION)'
 ```
 
+On Windows, compile with clang and link with `rilica compile`:
+
+```powershell
+$sysroot = rilica sysroot
+clang --target=aarch64-unknown-linux-musl "--sysroot=$sysroot" -flto=full -O2 -c hello.c
+rilica compile hello.o "$sysroot/lib/crt1.o" "$sysroot/lib/libc.a" --executable -o hello.dll
+dotnet hello.dll world
+```
+
 ## Call a C library from C#
 
-Name a header, and the functions that it declares become public, with the types of C. In the source directory of zlib:
+Name a header, and the functions that it declares become public, with the types of C. In the source directory of zlib on
+Linux ([on Windows](https://github.com/mayuki/Rilica/tree/main/samples/ZlibFromCSharp)):
 
 ```sh
 rilica env ./configure --static

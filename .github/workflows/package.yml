@@ -95,6 +95,22 @@ jobs:
       - name: Install and use it
         run: eng/package/check.sh "$RUNNER_TEMP/tool" | tee -a "$GITHUB_STEP_SUMMARY"
 
+      # (check.sh starts the program by its path. This is what one types, and what eng/package/README.md says of Windows)
+      - name: Use it in PowerShell
+        shell: pwsh
+        working-directory: ${{ runner.temp }}/tool/work
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $env:PATH = "$env:RUNNER_TEMP\tool\bin;$env:PATH"
+          $sysroot = rilica sysroot
+          clang --target=aarch64-unknown-linux-musl "--sysroot=$sysroot" -flto=full -O2 -c library.c
+          rilica library library.o --header library.h -o FromPowerShell.dll
+          Set-Content hello.c "#include <stdio.h>`nint main(int count, char **arguments) { printf('Hello %s\n', arguments[1]); }"
+          (Get-Content -Raw hello.c).Replace("'", '"') | Set-Content hello.c
+          clang --target=aarch64-unknown-linux-musl "--sysroot=$sysroot" -flto=full -O2 -c hello.c
+          rilica compile hello.o "$sysroot/lib/crt1.o" "$sysroot/lib/libc.a" --executable -o hello.dll
+          if ((dotnet hello.dll world) -ne 'Hello world') { throw 'hello.dll says something else' }
+
       # (without the one that names all systems, which is in the other artifact)
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
