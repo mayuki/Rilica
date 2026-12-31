@@ -238,8 +238,9 @@ An alias is compared with the function that it names. If none of the exported fu
 an error too: the header belongs to another library, or its declarations depend on a macro.
 
 A name in `CompilerOptions.Untyped` is not compared. A function or variable then has the types of the program, and a
-structure has no fields, like one that the header only declares. A function that takes or returns such a structure
-itself has the types of the program too, and a field of such a type is omitted.
+structure has no fields, like one that the header only declares. A function that takes or returns such a structure by
+value has the types of the program too, and a field of such a type is omitted. The name of an enumeration is an error,
+because enumerations are not compared.
 
 ### Structures in the debug information
 
@@ -250,11 +251,13 @@ the program was compiled with `-g`.
 - **`RecordReader` (`Rilica.Llvm`) reads the layouts** into `Module.Records` when the program has a description. It
   follows the metadata from the compile units (types of variables and casts) and the functions (types of parameters and
   local variables). LLVM's C API has no functions for the members of a structure or the target of a typedef, only for
-  the operands of a node. Their numbers change between versions of LLVM, so the reader tells them apart by their kind.
+  the operands of a node. The position of an operand changes between versions of LLVM, so the reader identifies operands
+  by their kind.
 - **With `--lto`, it reads them before the passes**, which remove functions and with them the way to their types.
 - **`RecordComparison` looks for the type by its tag and by its typedef.** Each C file can have its own structure of
   the same name, so one that agrees is enough. A structure that no file uses is not in the debug information and not
-  compared. Types of functions, C++ classes, and C++ namespaces are ignored.
+  compared. Types of functions, C++ classes, and C++ namespaces are ignored. A type without a tag and a typedef
+  (`<structure>_<field>`) is not compared itself, only its offset in the outer structure.
 - **A type agrees if its size is the same and it has the same fields at the same offsets**, without the bit-fields and
   the fields in `omitted`. Members of an unnamed structure or union count as fields of the outer type, as in the
   description.

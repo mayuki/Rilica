@@ -301,7 +301,7 @@ All paths in the file are relative to `rilica.json`.
 | `headers` | Give the public functions the [types of these headers](#types-from-c-headers), a list. Only for libraries |
 | `headerFlags` | Options for the clang that reads the headers, a list: `["-DNAME", "-Iinclude"]`. Only for libraries |
 | `types` | A [type description](#rilica-types) to use instead of `headers`. Only for libraries |
-| `untyped` | With `headers` or `types`: functions that keep the types of the program, and structures without fields, a list. Only for libraries |
+| `untyped` | With `headers` or `types`: functions that keep the types of the program, and structures that get no fields, a list. Only for libraries |
 | `namespace` | As `--rilica-namespace` |
 | `lto` | `true` or `false`. As `--rilica-lto` |
 | `debug` | `"embedded"` (or `true`), `"portable"`, or `"none"` (or `false`). As `--rilica-debug`. Also needs `-g` in `CFLAGS` |
@@ -1034,12 +1034,16 @@ static unsafe int Compress(ReadOnlySpan<byte> input, Span<byte> output)
   `--header-flag` (`"headerFlags"`): `-D` and `-I`, and also `-fsigned-char`, `-fshort-enums`, `-fpack-struct`, and
   `-fshort-wchar`.
 - **A header that does not match is an error** if it declares another number of parameters, a parameter or a result of
-  another size or kind (pointer, integer, or floating point), or a variable of another size. To build in spite of an
-  error, name the function with `--untyped`.
-- **Build with `-g`** (for example `CFLAGS="-g -O2"`), and a structure that has another size or other fields in the
-  header is an error too. Without `-g`, this difference is not found, and C and C# overwrite each other's data. `-g`
-  does not change the assembly. Some differences, such as signs,
-  [are never found](design/typed-exports.md#the-comparison-with-the-program).
+  another size or kind (pointer, integer, or floating point), or a variable of another size. Some differences, such as
+  signs, [are never found](design/typed-exports.md#the-comparison-with-the-program).
+- **Compile the library with `-g`** to have its structures compared too: a different size, or fields at other offsets,
+  is then an error. Without `-g`, such a difference is not found, and C can write past the end of a structure that C#
+  has created. Autoconf uses `-g` by default. Otherwise, set it before the first build, for example with
+  `CFLAGS="-g -O2" rilica env ./configure`. `-v` says how many structures were compared. `-g` alone does not change the
+  assembly.
+- **To build in spite of such an error,** name the function or the structure with `--untyped` (`"untyped"`). The
+  function then keeps the types of the program. The structure has no fields, so C# can only use pointers to it that the
+  library returns.
 - **A header that declares none of the public functions is an error too.** Therefore, pass header options to `make`, not
   to `configure`, which links test libraries. If a build links several shared libraries, use `rilica.json`: `LDFLAGS`
   would give all of them the same headers.
