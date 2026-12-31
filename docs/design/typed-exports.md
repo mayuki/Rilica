@@ -6,16 +6,15 @@
 
 LLVM IR does not contain the types that a C header declares: every pointer is `ptr`, integers have no sign, and
 parameters have no names. The exports of a library are therefore `int compress2(void*, void*, void*, long, int)`
-unless the compiler is told more. A *type description* tells it: with `CompilerOptions.Types` (`rilica compile
---types`), the same export is `int compress2(byte* dest, ulong* destLen, byte* source, ulong sourceLen, int level)`,
-and the structures and enumerations of the header are types of the assembly.
+unless the compiler is told more. A *type description* tells it: with `CompilerOptions.Types`
+(`rilica compile --types`), the same export is
+`int compress2(byte* dest, ulong* destLen, byte* source, ulong sourceLen, int level)`, and the structures and
+enumerations of the header are types of the assembly.
 
 - **The compiler does not know C.** It reads only the description, which contains facts: names, types, sizes, and
-  offsets. How they were obtained does not matter to it, so its tests need no headers, and a description can be
-  written or corrected by hand.
-- **Without a description nothing changes:** the output is the same, byte for byte.
+  offsets. Rilica cannot create a description from headers yet, so it is written by hand.
 - **Only for libraries that C# calls:** AArch64 Linux, `--address-model host`, and static state. A linear-memory
-  program has no pointers that C# could use, and a hosted or standalone program has no public exports.
+  program has no pointers that C# could use, and a hosted or standalone program is started instead of called.
 
 ## The type description
 
@@ -31,7 +30,7 @@ A JSON file with this content (comments and trailing commas are allowed):
       "returns": "i32",
       "parameters": [{ "name": "strm", "type": "z_stream*", "c": "z_streamp" }, { "name": "flush", "type": "i32" }]
     },
-    "gzprintf": { "returns": "i32", "parameters": [{ "name": "file", "type": "gzFile_s*" }], "variadic": true }
+    "gzprintf": { "returns": "i32", "parameters": [{ "name": "file", "type": "gzFile_s*" }, { "name": "format", "type": "u8*" }], "variadic": true }
   },
   "variables": { "verbose": "i32" },
   "types": {
@@ -55,7 +54,7 @@ A JSON file with this content (comments and trailing commas are allowed):
 |---|---|
 | `schema` | The version of the format. Any other number is an error |
 | `target` | The triple. It has to name the target of the program |
-| `abi` | What clang says of the target. `pointer` has to be 8 |
+| `abi` | Facts about the target. `pointer` has to be 8 |
 | `source` | How the description was made. The compiler ignores it |
 | `functions` | By symbol name. `c` is the type as the header writes it, for messages |
 | `variables` | By symbol name |
@@ -63,15 +62,21 @@ A JSON file with this content (comments and trailing commas are allowed):
 | `constants` | `type` is `i32`, `u32`, `i64`, `u64`, `f64`, or `string` |
 | `skipped` | Functions whose types cannot be described, with the reason |
 
+`schema`, `target`, and `abi` (with all three items) are required. So are `returns` and `parameters` of a function,
+`name` and `type` of a parameter, and everything that the example shows for a type except `tag`, `typedef`, and
+`omitted`.
+
 **A type** is `void`, `bool`, `i8`, `u8`, `i16`, `u16`, `i32`, `u32`, `i64`, `u64`, `f32`, `f64`, `func` (a function,
 only as `func*`), or a name from `types`, followed by any number of `*` and `[N]`. Arrays of arrays are written from
-the inside: `int m[3][4]` is `i32[4][3]`. `const` and `volatile` are not kept.
+the inside: `int m[3][4]` is `i32[4][3]`. `void` is only a result or the target of a pointer, and arrays are only
+fields, variables, and targets of pointers. `const`, `volatile`, and `restrict` are left out: a type that contains
+them is an error.
 
-**Everything is checked when it is read** (`TypeDescription.Read` and `Check`), because the file may have been written
-by hand and a mistake would otherwise appear as a `TypeLoadException` in the user's program. Unknown items are errors.
-So are unknown type names, fields outside their structure, a size that is not a multiple of the alignment, enumerators
-outside the range of their type, structures that contain themselves, and arrays without elements (the runtime does not
-load an `InlineArray` of length 0).
+**Everything is checked before the program is compiled** (`TypeDescription.Read` and `Check`), because the file may
+have been written by hand and a mistake would otherwise appear as a `TypeLoadException` in the user's program. Unknown
+items are errors. So are unknown type names, fields outside their structure, a size that is not a multiple of the
+alignment, enumerators outside the range of their type, structures that contain themselves, and arrays without
+elements (omit such a field).
 
 ## The types in the assembly
 
@@ -83,36 +88,41 @@ Structures, unions, and enumerations are defined directly in the library's names
 | `char`, `unsigned char` | `byte` (a plain `char` is unsigned on AArch64) |
 | `signed char`, `short`, `int`, `long` | `sbyte`, `short`, `int`, `long` |
 | Unsigned integers | `ushort`, `uint`, `ulong`. `size_t` is `ulong` and not `nuint`: the compiled code always reads 64 bits |
+| `float`, `double` | `float`, `double` |
 | `_Bool` | `bool` |
 | Pointers | Pointers to the type |
-| Function pointers | `void*` |
+| Function pointers, pointers to arrays | `void*` |
+| Structures and unions | A structure of the same size |
 | A type without definition | An empty structure, so that C# distinguishes pointers to different types |
-| Enumerations | An `enum` with the same members and the integer type that clang chose |
+| Enumerations | An `enum` with the same members and the integer type that the description gives |
 
 - **Fields, constants, and the types of variables** are read and checked, but they are not in the assembly yet: a
   structure has its size and no fields.
-- **Structures have an explicit layout** with the size that clang computed. The runtime does not compute any layout,
-  because nothing guarantees that it follows C's rules for `packed`, `aligned`, and bit-fields. The packing size is
-  the alignment in C: with the default, the runtime would round a packed structure of 9 bytes up to 16.
+- **Structures have an explicit layout** with the size that the description gives. The runtime does not compute any
+  layout, because nothing guarantees that it follows C's rules for `packed`, `aligned`, and bit-fields. The packing
+  size is the alignment in C, at most 128: with the default, the runtime would round a packed structure of 9 bytes up
+  to 16.
 - **A name that the compiler uses gets a `_` at the end** (`Exports_`). The compiler's own names are listed in
   `ModuleCompiler.IsNameOfCompiler`. `F0` and `Frame64` are known only by their form, because these types are created
   while functions are compiled.
 
 ## The exports
 
-A described export has only the typed method. An additional untyped overload would make calls with `null` or `void*`
-ambiguous. Exports that the description does not contain, or that `CompilerOptions.Untyped` names, keep the types of
-the IR, and so do functions that take or return a structure by value.
+A described export has only the typed method. With an additional untyped overload, C# would reject calls such as
+`compress2(to, &length, from, 3, 5)` as ambiguous: the pointers fit the typed method better, and the constant `3` fits
+`long` better than `ulong`. Exports that the description does not contain, or that `CompilerOptions.Untyped` names,
+keep the types of the IR, and so do functions that take or return a structure by value. Functions that are described
+but not exported are ignored.
 
-- **Parameters have the names of the header.** The area of variable arguments is the last parameter, `void*
-  arguments`.
+- **Parameters have the names of the header.** The area of variable arguments is the last parameter,
+  `void* arguments`.
 - **`bool` arguments are normalized:** any non-zero byte is `true` in .NET, but only 1 is in C.
 - **Results are converted to their size.** The IR leaves the upper bits of a `char` or `short` result undefined.
 
 ## The comparison with the program
 
-The header may have been read with other options than the program was compiled with. The compiler therefore compares
-each described export with the function's type in the IR, and stops at a difference:
+The description may not match the program, for example because it was written from a header with other macros. The
+compiler therefore compares each described export with the function's type in the IR, and stops at a difference:
 
 ```text
 the header and the compiled code disagree about 'compress2':
@@ -122,7 +132,7 @@ the header and the compiled code disagree about 'compress2':
 | Compared | Not visible in the IR |
 |---|---|
 | Number of parameters, and whether there are variable arguments | What a pointer points to |
-| Width of integers | Sign of integers |
+| Width of integers and floating-point numbers | Sign of integers |
 | Pointer, integer, or floating point | Layout of structures |
 
 An alias is compared with the function that it names. If none of the exported functions is in the description, that is
