@@ -54,6 +54,9 @@ internal sealed class AstNode
     /// <summary>The value of a constant expression or a literal.</summary>
     public string? Value { get; set; }
 
+    /// <summary>The operator of an expression that has one.</summary>
+    public string? Operator { get; set; }
+
     public IReadOnlyList<AstNode> Inner { get; set; } = [];
 
     /// <summary>The nodes under it that are types.</summary>
@@ -80,7 +83,7 @@ internal ref struct ClangAst
     private ClangAst(ReadOnlySpan<byte> json)
     {
         // (as deep as an expression is nested; clang itself goes as deep when it writes it)
-        _reader = new Utf8JsonReader(json, new JsonReaderOptions { MaxDepth = 1_000_000 });
+        _reader = new Utf8JsonReader(json, new JsonReaderOptions { MaxDepth = 1_000_000, AllowMultipleValues = true });
         _strings = new HashSet<string>(StringComparer.Ordinal).GetAlternateLookup<ReadOnlySpan<char>>();
     }
 
@@ -91,6 +94,20 @@ internal ref struct ClangAst
         var ast = new ClangAst(json);
         ast._reader.Read();
         return ast.ReadNode().Inner;
+    }
+
+    /// <summary>Reads declarations of which each is described by itself.</summary>
+    /// <inheritdoc cref="Read"/>
+    public static List<AstNode> ReadSeveral(ReadOnlySpan<byte> json)
+    {
+        var ast = new ClangAst(json);
+        var nodes = new List<AstNode>();
+        while (ast._reader.Read())
+        {
+            nodes.Add(ast.ReadNode());
+        }
+
+        return nodes;
     }
 
     private AstNode ReadNode()
@@ -142,6 +159,10 @@ internal ref struct ClangAst
             else if (_reader.ValueTextEquals("value"u8))
             {
                 node.Value = Text();
+            }
+            else if (_reader.ValueTextEquals("opcode"u8))
+            {
+                node.Operator = Text();
             }
             else if (_reader.ValueTextEquals("isImplicit"u8))
             {
