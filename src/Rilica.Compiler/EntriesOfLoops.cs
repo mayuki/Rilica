@@ -42,15 +42,20 @@ internal sealed class EntriesOfLoops
     /// <returns>How many loops have fewer entries than before.</returns>
     public static int Run(FunctionControlFlow flow, MethodLimits limits)
     {
-        // A way back to a block that not every way leads through is one around such a loop
-        var dominators = flow.Dominators;
-        if (!flow.Function.Blocks.Exists(static block => block.Terminator is SwitchInst) ||
-            !dominators.Order.Any(block => dominators.Successors[block].Any(to => !dominators.IsBefore(block, to) && !dominators.IsDominatedBy(block, to))))
+        var function = flow.Function;
+        var entries = new EntriesOfLoops(function, limits);
+        if (function.Blocks.Count >= entries._mostBlocks || SizeOf(function) >= entries._mostInstructions || !function.Blocks.Exists(static block => block.Terminator is SwitchInst))
         {
             return 0;
         }
 
-        var entries = new EntriesOfLoops(flow.Function, limits);
+        // A way back to a block that not every way leads through is one around such a loop
+        var dominators = flow.Dominators;
+        if (!dominators.Order.Any(block => dominators.Successors[block].Any(to => !dominators.IsBefore(block, to) && !dominators.IsDominatedBy(block, to))))
+        {
+            return 0;
+        }
+
         int divided = 0;
         while (entries.DivideOne())
         {
@@ -209,14 +214,59 @@ internal sealed class EntriesOfLoops
 
         var before = _function.Blocks.ToArray();
         var blocks = reached.Select(block => before[block]).ToList();
+        var inside = loop.Select(block => before[block]).ToHashSet();
         int size = blocks.Sum(static block => block.Instructions.Count);
-        if (size > MostCopied || before.Length + blocks.Count > _mostBlocks || before.Sum(static block => block.Instructions.Count) + size > _mostInstructions ||
-            !blocks.TrueForAll(CanBeCopied))
+        if (size > MostCopied || before.Length + blocks.Count > _mostBlocks || SizeOf(_function) + size > _mostInstructions || !blocks.TrueForAll(CanBeCopied))
         {
             return false;
         }
 
-        var inside = loop.Select(block => before[block]).ToHashSet();
+        // A jump to an address that a program has computed goes where it went. (It may name a block whose address nothing takes)
+        var isCopiedToo = blocks.ToHashSet();
+        if (Array.Exists(before, block => block.Terminator is IndirectBrInst jump && !inside.Contains(block) && Dominators.SuccessorsOf(jump).Any(isCopiedToo.Contains)))
+        {
+            return false;
+        }
+
+        // What other blocks take of these: each value may need a phi wherever the ways out of the loop lead
+        var taken = new HashSet<Value>(ReferenceEqualityComparer.Instance);
+        var parts = new List<ExtractValueInst>();
+        foreach (var user in before.SelectMany(static block => block.Instructions))
+        {
+            foreach (var value in user.Operands.OfType<Instruction>().Where(value => value.Parent != user.Parent && isCopiedToo.Contains(value.Parent)))
+            {
+                if (value.Type.IsAggregate)
+                {
+                    if (user is not ExtractValueInst part)
+                    {
+                        return false;
+                    }
+
+                    parts.Add(part);
+                    taken.Add(part);
+                }
+                else if (!isCopiedToo.Contains(user.Parent))
+                {
+                    taken.Add(value);
+                }
+            }
+        }
+
+        int exits = blocks.SelectMany(block => successors[block.Index]).Distinct().Count(block => !reached.Contains(block));
+        if (SizeOf(_function) + size + ((long)taken.Count * exits) > _mostInstructions)
+        {
+            return false;
+        }
+
+        // (what an instruction gives of several values, such as `cmpxchg`, is no value that a phi may have: it is taken apart where it is made)
+        foreach (var part in parts)
+        {
+            var whole = (Instruction)part.Operands[0];
+            part.Parent.Instructions.Remove(part);
+            part.Parent = whole.Parent;
+            part.Parent.Instructions.Insert(part.Parent.Instructions.IndexOf(whole) + 1, part);
+        }
+
         var copyOf = new Dictionary<Value, Value>(ReferenceEqualityComparer.Instance);
         foreach (var block in blocks)
         {
@@ -280,6 +330,8 @@ internal sealed class EntriesOfLoops
         Value Now(Value value) => copyOf.GetValueOrDefault(value, value);
         BasicBlock Target(BasicBlock block) => (BasicBlock)Now(block);
     }
+
+    private static int SizeOf(Function function) => function.Blocks.Sum(static block => block.Instructions.Count);
 
     // (a block with a number is one whose address is taken, and what is allocated twice would be two variables)
     private static bool CanBeCopied(BasicBlock block) => block is { Number: 0, Terminator: not (IndirectBrInst or BranchInst { IsOfLanding: true }) } &&

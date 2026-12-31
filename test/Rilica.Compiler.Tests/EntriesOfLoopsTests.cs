@@ -1,6 +1,7 @@
 using System.Text;
 using Rilica.IR;
 using Rilica.Linker;
+using Rilica.Llvm;
 using Rilica.TestSupport;
 
 namespace Rilica.Compiler.Tests;
@@ -262,6 +263,110 @@ public class EntriesOfLoopsTests
         }
     }
 
+    [Fact]
+    public void ResultsOfTwoValuesAreTakenApartWhereTheyAreMade()
+    {
+        // LLVM moves the `extractvalue` that gives the old word, or the product, out of the loop
+        const string Source = """
+            static unsigned word = 5;
+            __attribute__((noinline)) int more(int x) { return x * 3 + 1; }
+            __attribute__((noinline)) unsigned run(int state, unsigned n)
+            {
+                unsigned i = 0, seen;
+                switch (state) { case 0: break; case 1: goto body; default: return 0; }
+                for (;;)
+                {
+                    if (i >= n) return 1;
+                    more(i);
+                    body:
+                    seen = i;
+                    if (!__atomic_compare_exchange_n(&word, &seen, i + 9, 0, 5, 5) && i > 3) return seen * 3;
+                    i++;
+                }
+            }
+            __attribute__((noinline)) long multiply(int state, long n)
+            {
+                long i = n, sum = 1, product;
+                switch (state) { case 0: break; case 1: goto body; default: return 0; }
+                for (;;)
+                {
+                    if (i <= 0) return sum;
+                    more(i);
+                    body:
+                    sum = sum * 1001 + i;
+                    if (__builtin_mul_overflow(sum, i + 1000, &product) && i != 2) return product;
+                    i--;
+                }
+            }
+            void set(unsigned value) { word = value; }
+            """;
+        foreach (string name in (string[])["run", "multiply"])
+        {
+            var function = Load(Source, name);
+            Assert.True(Array.Exists([.. function.Blocks.SelectMany(static block => block.Instructions)],
+                static instruction => instruction is ExtractValueInst && ((Instruction)instruction.Operands[0]).Parent != instruction.Parent));
+            Assert.Equal(1, Divide(function));
+        }
+
+        using var program = Build(Source);
+        for (int state = 0; state < 3; state++)
+        {
+            for (int n = 0; n < 12; n++)
+            {
+                foreach (uint start in (ReadOnlySpan<uint>)[0, 3, 5, 9, 100])
+                {
+                    program.Call<object?>("set", (int)start);
+                    Assert.Equal((state, n, start, Exchange(state, (uint)n, start)), (state, n, start, (uint)program.Call<int>("run", state, n)));
+                }
+
+                Assert.Equal((state, n, Multiply(state, n)), (state, n, program.Call<long>("multiply", state, (long)n)));
+            }
+        }
+
+        static uint Exchange(int state, uint n, uint word)
+        {
+            for (uint i = 0; state < 2; i++, state = 0)
+            {
+                if (state == 0 && i >= n)
+                {
+                    return 1;
+                }
+
+                if (word == i)
+                {
+                    word = i + 9;
+                }
+                else if (i > 3)
+                {
+                    return word * 3;
+                }
+            }
+
+            return 0;
+        }
+
+        static long Multiply(int state, long n)
+        {
+            long sum = 1;
+            for (long i = n; state < 2; i--, state = 0)
+            {
+                if (state == 0 && i <= 0)
+                {
+                    return sum;
+                }
+
+                sum = unchecked((sum * 1001) + i);
+                var product = (Int128)sum * (i + 1000);
+                if (product != (long)product && i != 2)
+                {
+                    return (long)product;
+                }
+            }
+
+            return 0;
+        }
+    }
+
     [Theory]
     // A loop with one entry
     [InlineData("long run(long n) { long s = 0; for (long i = 0; i < n; i++) { switch (i & 3) { case 0: s += work(i); break; case 1: s ^= i; } } return s; }")]
@@ -275,6 +380,65 @@ public class EntriesOfLoopsTests
         int blocks = function.Blocks.Count;
         Assert.Equal(0, Divide(function));
         Assert.Equal(blocks, function.Blocks.Count);
+    }
+
+    [Theory]
+    [InlineData("indirectbr ptr %p, [label %start, label %middle]", 0)]
+    [InlineData("br i1 %c, label %start, label %middle", 1)]
+    public void AJumpToAnAddressIsNotLedElsewhere(string end, int divided)
+    {
+        // (no address of `middle` is taken, so the jump does not go there: optimizations leave such lists behind)
+        var function = ModuleLoader.Load(Encoding.UTF8.GetBytes($$"""
+            target triple = "aarch64-unknown-linux-musl"
+            define i64 @run(i32 %at, ptr %p, i1 %c, i64 %n) {
+            entry:
+              switch i32 %at, label %other [ i32 1, label %start
+                                             i32 2, label %middle ]
+            other:
+              {{end}}
+            start:
+              %i = phi i64 [ %n, %entry ], [ %n, %other ], [ %less, %middle ]
+              %twice = mul i64 %i, 3
+              br label %middle
+            middle:
+              %x = phi i64 [ 7, %entry ], [ 9, %other ], [ %twice, %start ]
+              %less = sub i64 %x, 5
+              %more = icmp sgt i64 %less, 0
+              br i1 %more, label %start, label %end
+            end:
+              ret i64 %x
+            }
+            """), "jump.ll").Functions.Single();
+        Assert.Equal(divided, Divide(function));
+    }
+
+    [Fact]
+    public void ManyValuesThatManyWaysOutTakeCount()
+    {
+        // 40 values that each of 40 ways out of the loop takes may need 1,600 phis
+        string source = $$"""
+            long work(long);
+            long run(long n)
+            {
+                {{string.Concat(Enumerable.Range(0, 40).Select(static i => $"long v{i} = {i}; "))}}
+                switch (n & 3) { case 1: goto first; case 2: goto second; }
+                do
+                {
+                    n = work(n);
+                    first:
+                    {{string.Concat(Enumerable.Range(0, 40).Select(static i => $"v{i} = work(n + {i}); if (v{i} == {i * 3}) goto end{i}; "))}}
+                    second:
+                    n = work(n);
+                }
+                while (n > 0);
+                return n;
+                {{string.Concat(Enumerable.Range(0, 40).Select(static i => $"end{i}: return work({i}) + {string.Join(" * 3 + ", Enumerable.Range(0, 40).Select(static k => $"v{k}"))};\n"))}}
+            }
+            """;
+        var function = Load(source);
+        int size = function.Blocks.Sum(static block => block.Instructions.Count);
+        Assert.Equal(0, Divide(function, new MethodLimits { LocalReferences = (size * 2) + 600 }));
+        Assert.Equal(1, Divide(function, new MethodLimits { LocalReferences = (size * 2) + 6_000 }));
     }
 
     [Fact]
@@ -322,7 +486,7 @@ public class EntriesOfLoopsTests
             var random = new Random(seed);
             int count = random.Next(4, 14);
             _statements = [.. Enumerable.Range(0, count).Select(_ => Enumerable.Range(0, random.Next(0, 4))
-                .Select(_ => (random.Next(Variables), random.Next(Variables), random.Next(Variables), random.Next(5), random.Next(1, 99))).ToArray())];
+                .Select(_ => (random.Next(Variables), random.Next(Variables), random.Next(Variables), random.Next(6), random.Next(1, 99))).ToArray())];
 
             // (the first goes to several, as a `switch` does that goes on where a function has stopped)
             _ends = [.. Enumerable.Range(0, count).Select(i => (i == 0 ? 2 : random.Next(4), random.Next(Variables), random.Next(Variables),
@@ -331,7 +495,7 @@ public class EntriesOfLoopsTests
 
         public string Source()
         {
-            var text = new StringBuilder("__attribute__((noinline)) long work(long v) { return v * 7 ^ v >> 9; }\nlong run(long v0, long v1, int left)\n{\nlong v2 = 2, v3 = 3, v4 = 4, v5 = 5;\n");
+            var text = new StringBuilder("__attribute__((noinline)) long work(long v) { return v * 7 ^ v >> 9; }\nlong run(long v0, long v1, int left)\n{\nlong v2 = 2, v3 = 3, v4 = 4, v5 = 5, product;\n");
             for (int i = 0; i < _statements.Length; i++)
             {
                 text.Append($"b{i}: if (--left < 0) goto end;\n");
@@ -343,6 +507,7 @@ public class EntriesOfLoopsTests
                         1 => $"v{a} * {number} ^ v{b}",
                         2 => $"work(v{a})",
                         3 => $"v{a} - {number}",
+                        4 => $"__builtin_mul_overflow(v{a}, v{b}, &product) ? {number} : product",
                         _ => $"v{a} < v{b} ? v{a} : {number}",
                     }).Append(";\n");
                 }
@@ -373,6 +538,7 @@ public class EntriesOfLoopsTests
                         1 => (v[a] * number) ^ v[b],
                         2 => (v[a] * 7) ^ (v[a] >> 9),
                         3 => v[a] - number,
+                        4 => (Int128)v[a] * v[b] is var product && product == (long)product ? (long)product : number,
                         _ => v[a] < v[b] ? v[a] : number,
                     };
                 }

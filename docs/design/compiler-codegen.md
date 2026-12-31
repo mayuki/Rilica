@@ -802,10 +802,13 @@ depend on instruction contents, such as value liveness and block frequencies, st
   up to the header are copied. Jumps from outside lead to the copy, which continues at the header, and phis merge the
   values after the loop. The other passes for loops, which also need a single entry, then apply as well.
   At most 1,000 instructions are copied per loop. The function may grow to half of the JIT's limit for blocks and three
-  quarters of its limit for local references, counted as one per instruction. A loop stays unchanged if the copy would
-  contain an allocation, a landing pad, or a block whose address is taken. It also stays unchanged if only a `goto`
-  leads into its middle: with one entry, FLAC's bit reader (`FLAC__bitreader_read_rice_signed_block`) got one more jump
-  per iteration, and decoding took 1.03x the time on an Apple M4.
+  quarters of its limit for local references, counted as one per instruction and per phi that merging may need. A loop
+  stays unchanged if the copy would contain an allocation, a landing pad, or a block whose address is taken, or if an
+  `indirectbr` outside the loop lists a block that would be copied. It also stays unchanged if only a `goto` leads into
+  its middle: with one entry, FLAC's bit reader (`FLAC__bitreader_read_rice_signed_block`) got one more jump per
+  iteration, and decoding took 1.03x the time on an Apple M4.
+  A result with several values (`cmpxchg`, `llvm.*.with.overflow`) cannot be merged by a phi. LLVM may have moved the
+  `extractvalue` that takes one of them out of the loop; the pass moves it back to where the result is computed.
   `BZ2_decompress` runs 0.85x as many instructions on Arm64 (LLVM's code: 0.79x), and its machine code grows from 17 to
   25 KB. On an Apple M4, bzip2 decompresses in 0.88x the time and Brotli in 0.98x.
 - **Loop-latch duplication.** LLVM loops share one latch (step and compare) targeted by every `continue`. Native
