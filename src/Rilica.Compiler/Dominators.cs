@@ -174,49 +174,6 @@ internal sealed class Dominators
         }
     }
 
-    /// <summary>
-    /// The blocks of the innermost loop that a block is in. Where it is in none that is entered by one block alone, those are all on the
-    /// ways from the block back to it, and none if there is no such way.
-    /// </summary>
-    public IReadOnlySet<int> InnermostLoopOf(int block)
-    {
-        IReadOnlySet<int>? innermost = null;
-        foreach (var (_, _, blocks) in Loops())
-        {
-            if (blocks.Contains(block) && (innermost is null || blocks.Count < innermost.Count))
-            {
-                innermost = blocks;
-            }
-        }
-
-        if (innermost is null)
-        {
-            var onWays = Reached(block, from => Successors[from]);
-            onWays.IntersectWith(Reached(block, from => _predecessors[from]));
-            innermost = onWays;
-        }
-
-        return innermost;
-
-        static HashSet<int> Reached(int block, Func<int, IEnumerable<int>> next)
-        {
-            var reached = new HashSet<int>();
-            var left = new Stack<int>([block]);
-            while (left.TryPop(out int from))
-            {
-                foreach (int to in next(from))
-                {
-                    if (reached.Add(to))
-                    {
-                        left.Push(to);
-                    }
-                }
-            }
-
-            return reached;
-        }
-    }
-
     /// <summary>Whether some way leads from a block back to it.</summary>
     public bool IsInLoop(int block)
     {

@@ -1077,6 +1077,10 @@ internal sealed partial class FunctionCompiler
         }
     }
 
+    /// <summary>Whether the runtime has to look at the address of a volatile access. (A kernel has thousands of them, and all are aligned.)</summary>
+    private bool MayMissAlignment(Instruction access) =>
+        _module.Options.Host != HostKind.Rulidot && (_volatileAccesses ??= new VolatileAccesses(_program, _function)).MayMissAlignment(access);
+
     private void EmitLoad(LoadInst load)
     {
         if (_module.IsThreadPointer(load.Operands[0]))
@@ -1087,13 +1091,7 @@ internal sealed partial class FunctionCompiler
 
         // An atomic load is one the JIT must not move or merge: a volatile one
         EmitAccessAddress(load);
-        if (PlainAccesses.Contains(load))
-        {
-            EmitLoadFromAddress(load.Type, 1, isVolatile: false);
-            return;
-        }
-
-        EmitLoadFromAddress(load.Type, load.Align, load.IsVolatile || load.Ordering != AtomicOrdering.NotAtomic, VolatileAccesses.MayMissAlignment(_module, load));
+        EmitLoadFromAddress(load.Type, load.Align, load.IsVolatile || load.Ordering != AtomicOrdering.NotAtomic, MayMissAlignment(load));
     }
 
     /// <summary>Loads a value of a type from the host address on the stack, zero-extended to its CIL type.</summary>
@@ -1189,13 +1187,7 @@ internal sealed partial class FunctionCompiler
         // An integer whose width is no whole number of bytes is stored with zeros above it
         bool isPartial = value.Type is IntType { Bits: var bits } && bits % 8 != 0;
         EmitTyped(value, isPartial ? Extension.Zero : Extension.Any);
-        if (PlainAccesses.Contains(store))
-        {
-            EmitStoreToAddress(value.Type, 1, isVolatile: false);
-            return;
-        }
-
-        EmitStoreToAddress(value.Type, store.Align, store.IsVolatile || store.Ordering != AtomicOrdering.NotAtomic, VolatileAccesses.MayMissAlignment(_module, store));
+        EmitStoreToAddress(value.Type, store.Align, store.IsVolatile || store.Ordering != AtomicOrdering.NotAtomic, MayMissAlignment(store));
         if (store.Ordering == AtomicOrdering.SequentiallyConsistent)
         {
             EmitFence();

@@ -1,4 +1,4 @@
-using System.Reflection.Emit;
+using System.Runtime.InteropServices;
 using System.Text;
 using Rilica.Linker;
 using Rilica.Llvm;
@@ -70,8 +70,8 @@ public unsafe class VolatileAccessTests
     }
 
     /// <summary>
-    /// What needs no look at the address: a variable's, a structure's field, one that the program says is not aligned, and an atomic one, which has to
-    /// be aligned.
+    /// What needs no look at the address: a variable's, one that the program says is not aligned, an atomic one, which has to be aligned, and one
+    /// through a pointer that the function has another access through, which is not volatile and says how it is aligned.
     /// </summary>
     [Fact]
     public void AnAddressThatIsKnownIsNotLookedAt()
@@ -108,23 +108,19 @@ public unsafe class VolatileAccessTests
             store atomic volatile i32 10, ptr %p release, align 4
             ret i32 %v
             }
-            define i32 @field(ptr %s, i64 %i) {
-            %p = getelementptr inbounds { i64, i32 }, ptr %s, i64 %i, i32 1
-            %v = load volatile i32, ptr %p, align 4
-            store volatile i32 12, ptr %p, align 4
-            ret i32 %v
-            }
-            define i32 @fieldOfOne(i1 %c, ptr %s, ptr %t) {
-            %u = load ptr, ptr %t, align 8
-            %w = select i1 %c, ptr %s, ptr %u
-            %p = getelementptr inbounds i8, ptr %w, i64 4
-            %v = load volatile i32, ptr %p, align 4
-            ret i32 %v
-            }
             define i32 @plain(ptr %p) {
             %v = load i32, ptr %p, align 4
             store i32 11, ptr %p, align 4
             ret i32 %v
+            }
+            define i64 @field(ptr %s, i64 %i) {
+            %p = getelementptr inbounds { i64, i32 }, ptr %s, i64 %i, i32 1
+            %v = load volatile i32, ptr %p, align 4
+            %q = getelementptr inbounds i8, ptr %s, i64 24
+            %u = load i64, ptr %q, align 8
+            %w = zext i32 %v to i64
+            %r = add i64 %u, %w
+            ret i64 %r
             }
 
             define i32 @among(i64 %i) {
@@ -132,27 +128,36 @@ public unsafe class VolatileAccessTests
             %v = load volatile i32, ptr %p, align 4
             ret i32 %v
             }
-            define i32 @past(ptr %q) {
+            define i32 @past() {
             %p = getelementptr inbounds i8, ptr @numbers, i64 5
             %v = load volatile i32, ptr %p, align 4
             ret i32 %v
             }
-            define i32 @elementOf(ptr %s, i64 %i) {
-            %p = getelementptr inbounds i32, ptr %s, i64 %i
+            define i32 @second(ptr %s) {
+            %p = getelementptr inbounds i8, ptr %s, i64 4
             %v = load volatile i32, ptr %p, align 4
             ret i32 %v
+            }
+            define i32 @lessKnown(ptr %s) {
+            %p = getelementptr inbounds i8, ptr %s, i64 4
+            %v = load volatile i32, ptr %p, align 4
+            %q = getelementptr inbounds i8, ptr %s, i64 2
+            store i32 %v, ptr %q, align 4
+            %w = load i16, ptr %s, align 2
+            %z = zext i16 %w to i32
+            ret i32 %z
             }
             define i32 @ofBytes() {
             %v = load volatile i32, ptr @bytes, align 4
             ret i32 %v
             }
             """);
-        foreach (string function in (string[])["variable", "element", "local", "packed", "atomic", "field", "fieldOfOne", "plain"])
+        foreach (string function in (string[])["variable", "element", "local", "packed", "atomic", "plain", "field"])
         {
             Assert.Empty(HelpersOf(program, function));
         }
 
-        foreach (string function in (string[])["among", "past", "elementOf"])
+        foreach (string function in (string[])["among", "past", "second", "lessKnown"])
         {
             Assert.Equal(["LoadVolatile32"], HelpersOf(program, function));
         }
@@ -166,48 +171,29 @@ public unsafe class VolatileAccessTests
     }
 
     /// <summary>
-    /// In a loop that moves the pointer the JIT can neither leave a load out nor compute it once, so that a plain one is as good. It has to
-    /// stay a volatile one where the loop does not change the address, as one that waits for another thread, where the address is read twice,
-    /// and outside of loops, as the JIT may put the function into one.
+    /// A loop that waits for another thread ends, though the JIT can find that the address is the same each time, and a load whose value is
+    /// not used is there.
     /// </summary>
     [Fact]
-    public void ACopyThroughPointersThatMoveIsOfPlainAccesses()
+    public void ALoadTakesPlaceEachTime()
     {
         using var program = Build("""
-            define void @copy(ptr %to, ptr %from, i64 %n) {
-            entry:
-            br label %loop
-            loop:
-            %t = phi ptr [ %to, %entry ], [ %t2, %loop ]
-            %f = phi ptr [ %from, %entry ], [ %f2, %loop ]
-            %i = phi i64 [ 0, %entry ], [ %j, %loop ]
-            %v = load volatile i64, ptr %f, align 8
-            store volatile i64 %v, ptr %t, align 8
-            %t2 = getelementptr inbounds i8, ptr %t, i64 8
-            %f2 = getelementptr inbounds i8, ptr %f, i64 8
-            %j = add i64 %i, 8
-            %c = icmp ult i64 %j, %n
-            br i1 %c, label %loop, label %end
-            end:
-            ret void
+            define ptr @where(ptr %p, i64 %i) noinline {
+            ret ptr %p
             }
-            define i32 @wait(ptr %s, i64 %at) {
+            define i32 @wait(ptr %s) {
             entry:
             br label %loop
             loop:
-            %i = phi i32 [ 0, %entry ], [ %j, %loop ]
-            %p = getelementptr inbounds i8, ptr %s, i64 %at
+            %i = phi i64 [ 0, %entry ], [ %j, %loop ]
+            %q = phi ptr [ %s, %entry ], [ %q, %loop ]
+            %p = call ptr @where(ptr %q, i64 %i)
             %v = load volatile i32, ptr %p, align 4
-            %j = add i32 %i, 1
+            %j = add i64 %i, 1
             %c = icmp eq i32 %v, 0
             br i1 %c, label %loop, label %end
             end:
-            ret i32 %j
-            }
-            define void @tell(ptr %s, i64 %at) {
-            %p = getelementptr inbounds i8, ptr %s, i64 %at
-            store volatile i32 1, ptr %p, align 4
-            ret void
+            ret i32 %v
             }
             define void @touch(ptr %from, i64 %n) {
             entry:
@@ -222,69 +208,30 @@ public unsafe class VolatileAccessTests
             end:
             ret void
             }
-            define i32 @seldom(ptr %from, i64 %n) {
-            entry:
-            br label %loop
-            loop:
-            %i = phi i64 [ 0, %entry ], [ %j, %next ]
-            %sum = phi i32 [ 0, %entry ], [ %sum2, %next ]
-            %p = getelementptr inbounds i8, ptr %from, i64 %i
-            %v = load volatile i32, ptr %p, align 4
-            %odd = icmp ugt i64 %i, 16
-            br i1 %odd, label %add, label %next
-            add:
-            %more = add i32 %sum, %v
-            br label %next
-            next:
-            %sum2 = phi i32 [ %sum, %loop ], [ %more, %add ]
-            %j = add i64 %i, 8
-            %c = icmp ult i64 %j, %n
-            br i1 %c, label %loop, label %end
-            end:
-            ret i32 %sum2
-            }
-            define i64 @twice(ptr %from, i64 %n) {
-            entry:
-            br label %loop
-            loop:
-            %f = phi ptr [ %from, %entry ], [ %f2, %loop ]
-            %i = phi i64 [ 0, %entry ], [ %j, %loop ]
-            %sum = phi i64 [ 0, %entry ], [ %sum2, %loop ]
-            %v = load volatile i64, ptr %f, align 8
-            %w = load volatile i64, ptr %f, align 8
-            %d = sub i64 %v, %w
-            %sum2 = add i64 %sum, %d
-            %f2 = getelementptr inbounds i8, ptr %f, i64 8
-            %j = add i64 %i, 8
-            %c = icmp ult i64 %j, %n
-            br i1 %c, label %loop, label %end
-            end:
-            ret i64 %sum2
-            }
             """);
-        Assert.Empty(HelpersOf(program, "copy"));
-        Assert.DoesNotContain(OpCodes.Volatile, MethodCode.Of(program, "copy"));
         Assert.Equal(["LoadVolatile32"], HelpersOf(program, "wait"));
-        Assert.Equal(["StoreVolatile32"], HelpersOf(program, "tell"));
-        Assert.Equal(["LoadVolatile64", "LoadVolatile64"], HelpersOf(program, "twice"));
-
-        // A load takes place too where its value is not used, or only on one way
         Assert.Equal(["LoadVolatile32"], HelpersOf(program, "touch"));
-        Assert.Empty(HelpersOf(program, "seldom"));
-        var seldom = MethodCode.Of(program, "seldom");
-        Assert.InRange(Array.IndexOf(seldom, OpCodes.Ldind_I4), 0, Array.FindIndex(seldom, static op => op.FlowControl == FlowControl.Cond_Branch));
 
-        byte[] from = [.. Enumerable.Range(1, 40).Select(static i => (byte)i)], to = new byte[40];
-        fixed (byte* f = from, t = to)
+        byte* memory = (byte*)NativeMemory.AlignedAlloc(64, 64);
+        try
         {
-            program.Call("copy", (nint)t + 3, (nint)f + 1, 32L);
-            Assert.Equal([0, 0, 0, .. from[1..33], 0, 0, 0, 0, 0], to);
-            program.Call("tell", (nint)t, 35L);
-            Assert.Equal([0, 0, 0, .. from[1..33], 1, 0, 0, 0, 0], to);
-            Assert.Equal(1, program.Call("wait", (nint)f, 5L));
-            Assert.Equal(0L, program.Call("twice", (nint)f + 1, 32L));
-            program.Call("touch", (nint)f + 1, 32L);
-            Assert.Equal(BitConverter.ToInt32(from, 25), program.Call("seldom", (nint)f + 1, 32L));
+            new Span<byte>(memory, 64).Clear();
+            program.Call("touch", (nint)memory + 1, 32L);
+            foreach (int at in (int[])[8, 13])
+            {
+                nint flag = (nint)memory + at;
+                object? found = null;
+                var waiting = new Thread(() => found = program.Call("wait", flag)) { IsBackground = true };
+                waiting.Start();
+                Assert.False(waiting.Join(100));
+                Volatile.Write(ref memory[at], 1);
+                Assert.True(waiting.Join(TimeSpan.FromSeconds(60)));
+                Assert.Equal(1, found);
+            }
+        }
+        finally
+        {
+            NativeMemory.AlignedFree(memory);
         }
     }
 
