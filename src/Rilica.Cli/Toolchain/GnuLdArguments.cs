@@ -84,8 +84,8 @@ internal sealed class GnuLdArguments
         }
 
         // ---- what is used ----
-        Letter(static (arguments, value) => arguments.Output = value!, "o");
-        Value(static (arguments, value) => arguments.Output = value!, "output");
+        Letter(static (arguments, value) => arguments.Output = NameOfOutput(value!), "o");
+        Value(static (arguments, value) => arguments.Output = NameOfOutput(value!), "output");
         Value(static (arguments, value) => arguments.Sysroot = value, "sysroot");
         Letter(static (arguments, value) => arguments.LibraryDirectories.Add(value!), "L");
         Value(static (arguments, value) => arguments.LibraryDirectories.Add(value!), "library-path");
@@ -180,6 +180,9 @@ internal sealed class GnuLdArguments
         return options;
     }
 
+    private static string NameOfOutput(string value) =>
+        value.Length > 0 ? value : throw new ToolchainException("cannot open an output file without a name: No such file or directory");
+
     private static Action<GnuLdArguments, string?> Refuse(string? reason = null) => (arguments, _) =>
         throw new ToolchainException($"{arguments._written} is not supported{(reason is null ? "" : $": {reason}")}");
 
@@ -195,6 +198,11 @@ internal sealed class GnuLdArguments
         for (int i = 0; i < words.Count; i++)
         {
             string word = words[i];
+            if (word.Length == 0)
+            {
+                throw new ToolchainException("cannot open an input without a name: No such file or directory");
+            }
+
             if (word is not ['-', _, ..])
             {
                 result.Inputs.Add(new GnuLdInput(word, IsLibrary: false, result._wholeArchive));

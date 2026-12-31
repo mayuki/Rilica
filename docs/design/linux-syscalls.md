@@ -348,6 +348,16 @@ current thread, and `LinuxSyscallHost.Run` returning the exit code.
   unlinked temporary file, where seal operations fail with `EINVAL` (matching Linux on non-memory files, since nothing
   prevents external access). Newer flags such as `MFD_EXEC` are also rejected there, which programs handle for older
   kernels.
+- **Named memory (`shm_open`, `sem_open`).** musl implements both as files in `/dev/shm`. Windows and macOS have no such
+  directory, so under `FileSystemRoot` the host creates one in the temporary directory on first use: `rilica-shm` on
+  Windows, `rilica-shm-UID` on macOS (Arm64). A user's programs that have the same temporary directory share these
+  files. The files persist until they are unlinked, even across a reboot (Linux keeps them in memory), unless the system
+  cleans up the temporary directory (macOS may delete files that were not accessed for 3 days). On macOS, where users
+  may share `/tmp`, the directory is used only if it belongs to the user and nobody else has access; otherwise
+  `/dev/shm` does not exist. Programs unlink such files while they are mapped, as `sem_open` does with the temporary
+  name of every semaphore that it creates. This works on Windows because the host deletes files with POSIX semantics. On
+  Windows, the names follow [the rules for file names](#windows-paths-and-console): `/Two` and `/two` are the same, and
+  a name with `:` or `?` returns `EINVAL`.
 
 ### Files and paths
 
@@ -412,8 +422,9 @@ current thread, and `LinuxSyscallHost.Run` returning the exit code.
   offset on Linux, or `dup` on macOS; synthetic host descriptors always `dup`. Subpaths under a directory descriptor
   (`/proc/self/fd/5/name`) resolve through that directory's path, since another file—or that directory itself—may later
   occupy the number. `readlink` returns the open file's path as on Linux—including on macOS, which has no symlinks
-  there—and resolves `/dev/stdout` (which points to `/proc/self/fd/1` on Linux). Under a custom `RootDirectory`, only
-  what exists inside that directory is visible.
+  there—and resolves `/dev/stdout` (which points to `/proc/self/fd/1` on Linux). On macOS (Arm64), `/dev/shm` is the
+  host's own directory instead ([Memory](#memory)). Under a custom `RootDirectory`, only what exists inside that
+  directory is visible.
     - Symlinks to these paths (`FollowToDescriptor`) resolve to the program's descriptor on every symlink-following
       call: container images commonly symlink a server's `access.log` to `/dev/stdout`. Leaving resolution to the OS
       would hit the host process's descriptor, letting `truncate` corrupt a .NET file or JIT code memory. This adds one
@@ -508,13 +519,15 @@ current thread, and `LinuxSyscallHost.Run` returning the exit code.
   `/tmp` (expected by C libraries) maps to the temporary directory (`TMP`, snapshotted on first lookup), and `/dev`
   provides standard device entries; nothing else exists at `/` (`/etc/passwd` is not found). Case sensitivity follows
   the filesystem. None of these virtual paths exist under a custom `RootDirectory`.
-- **`/dev` on Windows** provides `null` (discarding writes) and `stdin`, `stdout`, and `stderr` (also as `fd/0`–`fd/2`).
-  Opening any of the three duplicates (`dup`) the existing descriptor, as on macOS: `access_log /dev/stdout` writes
-  after existing output, and open flags (`O_TRUNC`, `O_APPEND`, `O_NONBLOCK`) do not alter the existing descriptor.
-  (Linux opens the underlying file anew and overwrites from offset 0.) `stat` reports the same metadata as `fstat`, and
-  none of these entries can be created, renamed, or deleted. Other descriptors have no paths, since a descriptor may be
-  someone else's connection and must not be reachable by path. There is no `/dev/tty`, `/dev/urandom` (use `getrandom`),
-  or `/proc` (except `/proc/self/auxv`, see [Process information](#process-information)).
+- **`/dev` on Windows** provides `null` (discarding writes), `tty` ([the console](#the-windows-console), or `ENXIO` if
+  the process has none), `stdin`, `stdout`, and `stderr` (also as `fd/0`–`fd/2`), and `shm` for named memory
+  ([Memory](#memory)). Opening `stdin`, `stdout`, or `stderr` duplicates (`dup`) the existing descriptor, as on macOS:
+  `access_log /dev/stdout` writes after existing output, and open flags (`O_TRUNC`, `O_APPEND`, `O_NONBLOCK`) do not
+  alter the existing descriptor. (Linux opens the underlying file anew and overwrites from offset 0.) `stat` reports the
+  same metadata as `fstat`, and none of these entries can be created, renamed, or deleted. Other descriptors have no
+  paths, since a descriptor may be someone else's connection and must not be reachable by path. There is no
+  `/dev/urandom` (use `getrandom`) or `/proc` (except `/proc/self/auxv`, see [Process
+  information](#process-information)).
 - **Windows-style paths** (`C:\data`, `..\x`) come from users and library callers, but untrusted input can carry the
   same text (a server appending a request path after checking for `..`, or `tar` extracting archive names). To a Linux
   program, `C:` and `..\x` are ordinary names. Windows syntax is therefore parsed only when its origin is known;
@@ -559,6 +572,9 @@ current thread, and `LinuxSyscallHost.Run` returning the exit code.
 
   (`readlink` on a Windows-style path returns the Linux-style path as if it were a symlink, because `realpath` walks
   from `/` to `/` and would otherwise treat the entire string as a single component.)
+- **`HOME` on Windows** defaults to the value of `USERPROFILE`, because Windows does not set it and Linux programs look
+  for their settings there. This applies to standalone executables, self-starting libraries, and, by default, hosted
+  programs.
 - **Invalid Windows filenames** are rejected regardless of caller: alternate data streams (`file.txt:stream`),
   drive-relative paths (`C:file.txt`), drives outside the root, names containing `<>"|?*` or control characters, and
   names consisting only of dots and spaces.
@@ -572,9 +588,10 @@ current thread, and `LinuxSyscallHost.Run` returning the exit code.
   reserved names vary by Windows version: Windows 11 allows `con` and `con.txt` as ordinary files, though not `nul`.
   Exact `nul` from a user or C# caller maps to `/dev/null`.
 - **Windows console encoding.** Windows consoles use UTF-16 while byte streams default to a non-UTF-8 code page. The
-  host reads and writes console text directly (`ConsoleStream`) so UTF-8 works regardless of code page and lines end
-  with LF as on a terminal. Changing the console code page would be simpler, but it affects every program in the console
-  window and persists after exit or termination. [WASI](runtime-and-wasi.md#the-host-of-wasi-rilicawasi) does the same.
+  host reads and writes console text directly (`ConsoleStream`, and `ConsoleTerminal` for input) so UTF-8 works
+  regardless of code page and lines end with LF as on a terminal. Changing the console code page would be simpler, but
+  it affects every program in the console window and persists after exit or termination.
+  [WASI](runtime-and-wasi.md#the-host-of-wasi-rilicawasi) does the same.
 - **Windows console ANSI escape sequences** (`ESC [1m` and other Linux terminal sequences) print as raw characters until
   `ENABLE_VIRTUAL_TERMINAL_PROCESSING` is enabled—another shared console setting. A program that
   [starts by itself](compiler-packaging.md#a-program-that-starts-by-itself) enables it lazily (`ConsoleEscapes`) on the
@@ -622,15 +639,112 @@ current thread, and `LinuxSyscallHost.Run` returning the exit code.
   listings omit it. Underneath is an anonymous read-only file (`memfd_create` on Linux, or an immediately deleted
   temporary file elsewhere).
 - **Standard streams, clocks, random bytes, and sleep** default to the host process until overridden. A standard stream
-  appears as a terminal when the process's stream is a terminal (enabling line buffering in musl) and reports window
-  size (`TIOCGWINSZ`); no other terminal queries or settings are supported. Writing to a broken pipe returns `EPIPE`, or
-  terminates a program that [starts by itself](compiler-packaging.md#a-program-that-starts-by-itself). Standard input is
-  read directly as requested without .NET's `Console` buffering full lines and hiding unread bytes from `poll`.
-  `FIONREAD` on stdin returns `ENOTTY`. CPU time (`CLOCK_PROCESS_CPUTIME_ID` backing `clock`, thread CPU time,
+  appears as a terminal when the process's stream is a terminal (enabling line buffering in musl), and has that
+  [terminal's settings](#terminals). Writing to a broken pipe returns `EPIPE`, or terminates a program that [starts by
+  itself](compiler-packaging.md#a-program-that-starts-by-itself). Standard input is read directly as requested without
+  .NET's `Console` buffering full lines and hiding unread bytes from `poll`. `FIONREAD` on stdin returns `ENOTTY` unless
+  it is a terminal (on Intel macOS, always). CPU time (`CLOCK_PROCESS_CPUTIME_ID` backing `clock`, thread CPU time,
   `getrusage`, `times`) and `getrusage` memory/resource stats report OS process totals, including .NET and other code in
   the process. Windows reports only peak memory and page faults (using process totals for threads too) and nothing for
   children. On macOS, all thread CPU time is reported as user time. When a `TimeProvider` is set, CPU time comes from it
   and the remaining metrics are 0 for deterministic runs.
+
+### Terminals
+
+Editors, pagers, and shells change their terminal settings (`termios`) to receive each key as it is pressed. On Linux
+and Arm64 macOS, the host passes these requests (`ioctl`) to the operating system (`LinuxSyscallHost.Terminals.cs`,
+`HostKernel.Terminals.cs`). On Linux, `less`, nano, vim, and busybox's `vi` show the same screens as their native
+builds, including after a resize and after Ctrl+Z and `fg`. Windows consoles have only a few such settings, so the host
+provides the rest ([The Windows console](#the-windows-console)). On Intel macOS, a program can only tell whether a
+stream is a terminal.
+
+This list describes Linux and macOS:
+
+- **Which descriptors are terminals.** The process's standard streams, `/dev/tty`, and any terminal opened by path. On
+  Linux programs can also create pseudo-terminals (`openpty`, `posix_openpt`). On macOS, `openpty`, `unlockpt`, and
+  `ptsname` fail (`ENOTTY`), because musl's versions rely on Linux's `/dev/pts`. Streams supplied by a caller
+  (`StandardInput`, etc.) are never terminals.
+- **Settings belong to the terminal, not to the program.** As in a native program, they stay as the program left them
+  when it ends, and other programs using the same terminal see them. The host restores nothing. For [hosted
+  programs](#a-program-inside-of-an-application) and libraries, the terminal belongs to the application. A hosted
+  program can always open it as `/dev/tty`; for a library, the caller's `RootDirectory` decides.
+- **.NET must not touch the terminal.** The host bypasses `Console`, which changes the settings itself when it is first
+  used for input. From the first `PosixSignalRegistration` on, .NET also restores the settings that it found at that
+  point whenever the process continues after Ctrl+Z. The program would lose its own settings, or find them changed a
+  moment after it set them. A standalone executable therefore registers for `SIGCONT` before any other signal and
+  cancels .NET's action. In a library or a hosted program this is the application's concern.
+- **Direct `read` and `write`.** On a terminal, `stdin`, `stdout`, and `stderr` are usually one open file. Programs rely
+  on this and read keys from `stdout` or `stderr` when `stdin` is a pipe (`cat file | less`), so any of the three can be
+  read and written. A write waits while output is paused (Ctrl+S).
+- **`O_NONBLOCK` on a standard stream** applies to the program only. The host does not set it on the stream itself,
+  because other processes share the open file. Instead, it opens the terminal a second time for the program's
+  nonblocking calls. If it cannot (another user owns the terminal), it checks for input before a read, and writes may
+  wait.
+- **Background programs.** The OS sends `SIGTTIN` or `SIGTTOU` to a program that reads from or changes a terminal while
+  another job is in the foreground, and sends it again each time the call is restarted. .NET reports signals only after
+  the interrupted call has returned, and reports more than one for a call if another thread of the process took the
+  first. The host therefore:
+  - if the program blocks or ignores the signal, blocks it natively for the duration of the call, so the call succeeds
+    (or a read fails with `EIO`), as on Linux;
+  - if the program has a handler, installs .NET's handler without `SA_RESTART` for these two signals. The interrupted
+    thread raises the signal in the program itself, and .NET's reports of it are dropped.
+
+  A program that does none of these is stopped by the OS, as on Linux. One difference remains: if it has a handler for
+  `SIGCONT` without `SA_RESTART`, an interrupted `tcsetattr` succeeds after `fg` instead of returning `EINTR`. The
+  handler runs slightly later, so the next `read` returns `EINTR`.
+- **Requests that affect the whole process** (`TIOCSCTTY`, `TIOCNOTTY`, and `TIOCSPGRP`, used by `tcsetpgrp`) work in
+  standalone executables. In other programs they return `EPERM`, because the terminal and its foreground job are the
+  application's. For the same reason, a terminal that such a program opens never becomes the controlling terminal of the
+  process (`O_NOCTTY`): closing it would end the application with `SIGHUP`.
+- **macOS differences.** `struct termios` has a different layout and different bit values, and speeds are plain numbers.
+  `MacOSTerminals.cs` translates in both directions; macOS-only settings keep their values. `poll` cannot watch
+  `/dev/tty` on macOS (it reports `POLLNVAL`), so the host reopens the terminal by its device path (such as
+  `/dev/ttys003`). If a standard stream is `/dev/tty`, or the terminal cannot be reopened, the host checks it every 10
+  ms instead. As in native macOS programs, `FIONREAD` reports typed bytes only once there are `VMIN` of them (Linux
+  counts them at once), and a nonblocking write to paused output succeeds and is shown later (`EAGAIN` on Linux).
+- **Not supported:** simulating typed input (`TIOCSTI`, which many Linux distributions disable), virtual console
+  requests (`TIOCLINUX`, `TIOCCONS`), the interface that preceded POSIX (`TCGETA`), and `TIOCGPTPEER`. `TCGETS2` for
+  arbitrary speeds works on Linux only. `forkpty` cannot work because it needs [`fork`](#other-programs).
+
+### The Windows console
+
+The host makes a console behave like a Linux terminal (`ConsoleTerminal.cs`). It sets the console's own modes where they
+match a setting: Ctrl+C as a signal (`ISIG`), escape sequences for arrow and function keys, and line feeds that return
+to the first column (`ONLCR`). It does the rest itself, as the Linux kernel does between the keyboard and a program
+(`TerminalInput.cs`): lines, echo, editing keys, and the number of bytes or the time that a read waits for (`VMIN`,
+`VTIME`). `less`, nano, and vim show the same screens as native builds on Linux, including after a resize.
+
+- **Who edits a line.** With default settings, the console reads and edits the line itself (`ReadConsoleW`), because it
+  offers more than Linux does (cursor keys, history). Only Ctrl+C can interrupt such a read, and it does not show
+  whether a line is ready. If the program has a signal handler, uses `O_NONBLOCK`, or has changed how lines work or
+  which keys edit or end them (such as `VERASE` and `VEOF`), the host therefore edits the line, with the keys that the
+  settings name (by default those of Linux: Backspace, Ctrl+U, Ctrl+W, Ctrl+V, Ctrl+R). It also does so for a line that
+  is typed while the program waits in `poll`. By default, both ways end the input at Ctrl+D, as on Linux, and at Ctrl+Z
+  at the start of a line followed by Enter, as usual on Windows. In a line that the console edits, Ctrl+U, Ctrl+W,
+  Ctrl+V, and Ctrl+R do not have these functions; Ctrl+U and Ctrl+W type a character.
+- **When keys take effect.** The console keeps typed keys until the program reads or polls. Only then are they echoed
+  and edited, with the settings of that moment, whereas Linux does this as they are typed. For example, a Backspace that
+  was typed before a program switched to raw mode without `TCSAFLUSH` reaches that program as a character.
+- **Modes are restored at the end.** All programs in a console window share its modes. If another program changes them,
+  `tcgetattr` reports it, and modes that a program leaves changed also affect the shell and later programs. A standalone
+  executable therefore restores them when it ends, at the same times as for [escape
+  sequences](#windows-paths-and-console). After that, changes have no effect.
+- **`TERM`** is `xterm-256color` if it is not set and `stdout` is a console, because Windows never sets it and programs
+  would otherwise assume a terminal without cursor movement. (Hosted programs find only the variables that the
+  application gives them.)
+- **Window size.** Windows reports a resize only to a program that reads its input events. While a standalone executable
+  handles, blocks, or waits for `SIGWINCH`, the host compares the size every 100 ms. `TIOCSWINSZ` fails (`EINVAL`)
+  unless it sets the current size.
+- **No job control.** The program is always in the foreground: `tcgetpgrp` and `tcgetsid` return its own process ID, and
+  so do `getpgid` and `getsid` for itself. Ctrl+Z does not stop the program, and Ctrl+\\ does not send `SIGQUIT`
+  (Ctrl+Break does), so `VSUSP` and `VQUIT` are unset and have no effect.
+- **Limits.** Only Ctrl+C can be the interrupt key: with any other `VINTR`, no key interrupts. Ctrl+V before Ctrl+C does
+  not make it a character. Of the input and output flags, only `ICRNL`, `INLCR`, `IGNCR`, `OPOST`, and `ONLCR` have an
+  effect. `tcflow` succeeds but does not pause output, and no keys are set for that (`VSTOP`, `VSTART`). A line may be
+  longer than the 4,095 bytes that Linux allows. `openpty` is not available.
+- **Hosted programs and libraries** use the application's console if they have one of the process's standard streams
+  (hosted programs have `stdout` and `stderr` by default) or open `/dev/tty`. They change its modes in the same way, but
+  nothing restores these at their end.
 
 ### Threads
 
@@ -710,11 +824,12 @@ How the host supports musl's threads:
 
 - **Futexes** back musl's locks: `FUTEX_WAIT` returns when woken, on timeout, or immediately if the word differs from
   the expected value, without missing wakes between check and wait (`AtomicWaiters`, keyed by address and also used by
-  WebAssembly threads). `FUTEX_REQUEUE` (used by `pthread_cond_broadcast`) wakes threads instead so they recheck and
-  wait on the target address. In linear-memory programs, wakes affect no one, and an untimed wait throws an exception
-  rather than hanging forever. Rust's standard library locks wait via `FUTEX_WAIT_BITSET` with an absolute clock
-  deadline. The remaining duration is computed once at wait start, so wall-clock adjustments (`FUTEX_CLOCK_REALTIME`) do
-  not shift an in-progress wait as they would on Linux.
+  WebAssembly threads). A wake therefore does not reach a thread that waits on a second mapping of the same memory at
+  another address. `FUTEX_REQUEUE` (used by `pthread_cond_broadcast`) wakes threads instead so they recheck and wait on
+  the target address. In linear-memory programs, wakes affect no one, and an untimed wait throws an exception rather
+  than hanging forever. Rust's standard library locks wait via `FUTEX_WAIT_BITSET` with an absolute clock deadline. The
+  remaining duration is computed once at wait start, so wall-clock adjustments (`FUTEX_CLOCK_REALTIME`) do not shift an
+  in-progress wait as they would on Linux.
 - **Per-thread library storage (`RILICA_THREAD_AREA`)** uses native memory: 240 bytes, plus 1 KiB in libraries using
   `pthread_key_create`. Because .NET provides no thread-exit notification, a thread-static slot holds an object whose
   finalizer frees the memory once the thread exits and GC collects it; running 50,000 sequential threads keeps memory
@@ -895,7 +1010,8 @@ behavior: `kill` and Ctrl+C terminate it without running a handler.
 - **The Windows console** provides four equivalents: Ctrl+C (`SIGINT`), Ctrl+Break (`SIGQUIT`), closing the window
   (`SIGHUP`), and system shutdown (`SIGTERM`). After the last two, Windows terminates the process as soon as the
   notification returns, or after a few seconds. The host therefore does not return from it, leaving the program that
-  time to exit. Windows has no way for another process to send these signals, and does not report console resizes.
+  time to exit. Windows has no way for another process to send these signals. `SIGWINCH` comes from
+  [the host](#the-windows-console), which watches the window size.
 
 Differences from native behavior:
 
@@ -909,8 +1025,8 @@ Differences from native behavior:
   would have merged the two signals into one.
 - **`SIGCHLD` sent by another process** via `kill` is dropped once the program has started any children, because it
   reports nothing about them. `SA_NOCLDWAIT` has no effect; the program must reap its children.
-- **Windows console reads** that began before the program installed any handler (which another thread then did) are
-  not interrupted by Ctrl+C. Characters typed on a line before Ctrl+C remain in it.
+- **Characters typed before Ctrl+C** in a Windows console remain in the input if the program was not reading or polling
+  at that time ([when keys take effect](#the-windows-console)). Linux discards them.
 - **Signals in quick succession may coalesce.** Linux also coalesces `SIGCHLD`, so programs reap in a loop (`waitpid`
   with `WNOHANG`). State changes of a child that has since exited (stopped, continued) may go unreported.
 - **Signals within a millisecond of each other may be reordered**, because .NET reports each on a separate thread. A
@@ -920,18 +1036,30 @@ Differences from native behavior:
 
 ### Sockets, and what waits for them
 
-Sockets, pipes, counters (`eventfd`), `poll`, `select`, and `epoll` are supported on Linux, Windows, and macOS (Arm64)
-in both address models. On Linux they use native OS descriptors; on Windows and macOS the host emulates Linux semantics
-over OS primitives ([Where the system is not Linux](#where-the-system-is-not-linux)). A hosted program can also use
+Sockets, pipes, counters (`eventfd`), timers (`timerfd`), `poll`, `select`, and `epoll` are supported on Linux, Windows,
+and macOS (Arm64) in both address models, and file watching (`inotify`) on Linux. On Linux they use native OS
+descriptors; on Windows and macOS the host emulates Linux semantics over OS primitives
+([Where the system is not Linux](#where-the-system-is-not-linux)). A hosted program can also use
 [an in-process network](#a-network-inside-of-an-application).
 
 **On Linux** (x64 and Arm64), calls pass straight through. Unlike regular files (where one .NET object backs all
-duplicated descriptors), each socket, pipe, `eventfd`, or `epoll` descriptor maps directly to an OS descriptor—including
-after `dup`—and syscalls translate only the descriptor number. Programs therefore get exact kernel behavior for shared
-`O_NONBLOCK`, `epoll` lifetime when one duplicate closes, `EPOLLET` edge notifications, and half-closed connections.
-Reimplementing this over .NET's `Socket` would require recreating all of that and does not expose what `epoll` needs.
-AArch64 and x64 share almost all constants and structs for these calls, except `struct epoll_event` (12 bytes on x64,
-with `data` at offset 4) and a few `open` flag values.
+duplicated descriptors), each of these descriptors maps directly to an OS descriptor—including after `dup`—and syscalls
+translate only the descriptor number. Programs therefore get exact kernel behavior for shared `O_NONBLOCK`, `epoll`
+lifetime when one duplicate closes, `EPOLLET` edge notifications, and half-closed connections. Reimplementing this over
+.NET's `Socket` would require recreating all of that and does not expose what `epoll` needs. AArch64 and x64 share
+almost all constants and structs for these calls, except `struct epoll_event` (12 bytes on x64, with `data` at offset 4)
+and a few `open` flag values.
+
+**Timers (`timerfd`)** use the host's clocks. A program's monotonic clock starts at 0 with its host, so the host
+converts absolute times (`TFD_TIMER_ABSTIME`) on it to the OS's clock. Absolute times of `CLOCK_REALTIME` are passed
+unchanged, which keeps `TFD_TIMER_CANCEL_ON_SET` working on Linux. `CLOCK_REALTIME_ALARM` and `CLOCK_BOOTTIME_ALARM`
+return `EPERM`, as they do for unprivileged programs. `CLOCK_BOOTTIME` is the same as `CLOCK_MONOTONIC`, also for
+`clock_gettime`, so it does not count the time that the machine is suspended.
+
+**File watching (`inotify`)** is supported only on Linux. Elsewhere `inotify_init1` returns `ENOSYS`: neither Windows
+nor macOS reports opens, reads, and closes, and a program that expects these events would wait forever, while one
+without `inotify` can check the files periodically. Removing a directory inside a watched one also reports that it was
+opened and read, because the host looks into it first.
 
 Exceptions to direct passthrough:
 
@@ -1007,9 +1135,10 @@ without `/etc/resolv.conf` resolves any name the host can, including corporate n
   must pass port numbers.
 
 nginx (HTTP, HTTP/2, reverse proxy, `sendfile`), Valkey, curl, BusyBox's `sh`, `wget`, and `nc`, and the libuv test
-suite have been run on it. libuv tests that pass on Linux but fail here involve spawning processes, waiting on signals,
-directory watching (`inotify`), descriptor passing, or system/priority queries. Servers requiring `fork` must be
-configured single-process (e.g., nginx `master_process off`).
+suite have been run on it. Of the 413 libuv 1.51.0 tests that pass natively, 356 pass here (2026-12-31), including all
+that watch files. The others start processes with `fork`, pass descriptors to another process, or need CPU affinity,
+`setgid`, or the title and path of the native process. Servers requiring `fork` must be configured single-process (e.g.,
+nginx `master_process off`).
 
 ### Other programs
 
@@ -1068,8 +1197,8 @@ Differences from native behavior:
 - **`kill(0, ...)` and `kill(-1, ...)`** target only the program and its children, not other processes in the group or
   owned by the user.
 - **Caller-supplied streams** (`LinuxSyscallHost.StandardOutput`) cannot be inherited by child processes: children
-  receive `/dev/null` and `Log` is notified. `signalfd` descriptors—and on macOS, emulated `eventfd`, `epoll`, and
-  sockets—are closed in the child.
+  receive `/dev/null` and `Log` is notified. `signalfd` descriptors—and on macOS, emulated `eventfd`, `timerfd`,
+  `epoll`, and sockets—are closed in the child.
 - **In libraries**, `umask` and ignored signals are not propagated to children because both are process-wide OS
   settings.
 - **`SIGTERM`, `SIGPIPE`**, and protected signals ignored at startup: .NET replaces the first two before the program
@@ -1279,14 +1408,14 @@ verifies identical behavior.
 
 ### Where the system is not Linux
 
-Windows and macOS provide sockets but lack Linux's `epoll` and `eventfd`, and Windows pipes cannot be polled alongside
-sockets at all. The host therefore uses emulated .NET descriptor objects (`EmulatedDescriptors`) implementing Linux
-semantics. On Linux, programs configured with [an in-process network](#a-network-inside-of-an-application) use the same
-implementation.
+Windows and macOS provide sockets but lack Linux's `epoll`, `eventfd`, and `timerfd`, and Windows pipes cannot be polled
+alongside sockets at all. The host therefore uses emulated .NET descriptor objects (`EmulatedDescriptors`) implementing
+Linux semantics. On Linux, programs configured with [an in-process network](#a-network-inside-of-an-application) use the
+same implementation.
 
-- **`eventfd`, `socketpair` endpoints, and Windows pipes are pure .NET objects.** The OS knows nothing of them and no
-  other process can inherit them. macOS pipes use real OS pipes so [other programs](#other-programs) can inherit them,
-  retaining macOS's 512-byte atomic write guarantee (`PIPE_BUF`) rather than Linux's 4,096 bytes.
+- **`eventfd`, `timerfd`, `socketpair` endpoints, and Windows pipes are pure .NET objects.** The OS knows nothing of
+  them and no other process can inherit them. macOS pipes use real OS pipes so [other programs](#other-programs) can
+  inherit them, retaining macOS's 512-byte atomic write guarantee (`PIPE_BUF`) rather than Linux's 4,096 bytes.
 - **All other sockets use OS APIs directly** (Winsock or macOS libc) rather than .NET's `Socket`, which hides peer-close
   details, urgent bytes, and raw socket options. Underlying sockets are always non-blocking; blocking syscalls wait via
   `poll`, just like `epoll`. `SystemSockets` shares translation logic between both OSes, converting addresses, options,
@@ -1301,6 +1430,9 @@ implementation.
   `POLLHUP` for both half-close and full close, while macOS reports it for whichever half is queried. The host then
   probes each half or peeks the next byte to determine which combination of `POLLIN`, `POLLRDHUP`, `POLLHUP`, and
   `POLLERR` Linux would report.
+- **An emulated `timerfd` counts expirations from the clock when it is read** instead of once per expiration, so a short
+  interval costs nothing while nobody reads. It wakes waiting threads once, and is armed again by the next read, as
+  Linux does.
 
 The same C test programs run on all platforms and are compared against native Linux output. On Linux they run a second
 time through `EmulatedDescriptors` over Linux sockets configured to mimic `WSAPoll` and macOS `poll` behavior.
@@ -1310,6 +1442,10 @@ Differences from Linux:
 - **Idle connections scale linearly.** Each `poll` call scans every watched descriptor: 4 µs with 1 connection, 15 µs
   with 100, and 0.3 ms with 1,000 (measured on Linux with `EmulatedDescriptors`; native `epoll` takes 2.5 µs regardless
   of count).
+- **`EPOLLET` on `inotify` descriptors** (on Linux, with an in-process network) reports new events only after the
+  program has read the earlier ones.
+- **Setting the system clock** does not affect a `timerfd` that is already set: `CLOCK_REALTIME` timers keep their
+  remaining time, and `TFD_TIMER_CANCEL_ON_SET` has no effect.
 - **Path-based Unix sockets (`AF_UNIX`)** support neither abstract names nor `SO_PASSCRED`. Windows supports only
   `SOCK_STREAM` (macOS supports datagrams too), and paths exceeding `sun_path` after prepending `RootDirectory` fail
   with `ENAMETOOLONG`. `SOCK_SEQPACKET` works only with `socketpair`.
@@ -1321,13 +1457,12 @@ Differences from Linux:
   return `ENOPROTOOPT` so programs do not rely on them.
 - **`close` never blocks** waiting for pending sends, even with `SO_LINGER` timeout set: the OS flushes asynchronously.
 - **Windows `stdin` polling** (`WatchedInputStream`): `WSAPoll` cannot watch `stdin` and Windows provides no readiness
-  notification, so the host polls every 10 ms while a program waits. A console reports readable once Enter is pressed
-  (`PeekConsoleInputW`, since console reads deliver full lines); a pipe when bytes are queued, and `POLLHUP` when closed
-  and drained (`PeekNamedPipe`); a file always. While one program thread reads `stdin`, other threads see it as
-  unready so Windows does not stall them behind that read. If other code in the process reads the same pipe without the
-  host knowing, `poll` blocks indefinitely regardless of timeout along with all descriptor waits. A socket used as
-  `stdin` always reports ready (so reads may still block), as can a console read in rare cases (Ctrl+Enter after Enter,
-  or immediately after switching back from character mode to line mode). Zero-byte pipe messages are invisible until a
-  byte arrives.
+  notification, so the host polls every 10 ms while a program waits. A pipe reports readable when bytes are queued, and
+  `POLLHUP` when closed and drained (`PeekNamedPipe`); a file always. While one program thread reads `stdin`, other
+  threads see it as unready so Windows does not stall them behind that read. If other code in the process reads the same
+  pipe without the host knowing, `poll` blocks indefinitely regardless of timeout along with all descriptor waits. A
+  socket used as `stdin` always reports ready (so reads may still block). Zero-byte pipe messages are invisible until a
+  byte arrives. [Consoles](#the-windows-console) are polled at the same interval. They are readable once a line is
+  complete or, without `ICANON`, once `VMIN` bytes were typed (one byte if `VMIN` is 0 or `VTIME` is set).
 - **Windows before version 2004** (including Windows Server 2019) fails to report refused connections to `WSAPoll`, so
   waiting connects time out instead.

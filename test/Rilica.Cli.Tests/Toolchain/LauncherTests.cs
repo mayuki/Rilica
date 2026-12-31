@@ -83,7 +83,19 @@ public sealed class LauncherTests : IDisposable
         Starts("<./a.out.dll>", "mv a.out two && ./two");
         var result = Sh("./one");
         Assert.Equal((127, ""), (result.ExitCode, result.Output));
-        Assert.StartsWith("./one: a.out.dll of the link that made this launcher is not beside it: ", result.Error);
+        Assert.StartsWith("./one: the a.out.dll of the link that made this launcher is not beside it: ", result.Error);
+    }
+
+    /// <summary>A rule that installs a program copies one file, and has copied the assembly by hand the first time at most.</summary>
+    [Fact]
+    public void DoesNotStartTheAssemblyOfAnEarlierLinkOverWhichItWasInstalled()
+    {
+        Program("installed/app", "version 1");
+        Program("app", "version 2");
+        var result = Sh("cp app installed && installed/app");
+        Assert.Equal((127, ""), (result.ExitCode, result.Output));
+        Assert.StartsWith("installed/app: the app.dll of the link that made this launcher is not beside it: ", result.Error);
+        Starts("<installed/app.dll>", "cp app.dll installed && installed/app");
     }
 
     [Theory]
@@ -106,10 +118,11 @@ public sealed class LauncherTests : IDisposable
         Program("app");
         Directory.CreateDirectory(_commandLine.At("installed"));
         var result = Sh("cp app installed && installed/app");
-        Assert.Equal((127, "installed/app: app.dll of the link that made this launcher is not beside it: copy it and its .runtimeconfig.json together with this file\n"), (result.ExitCode, result.Error));
+        Assert.Equal((127, "installed/app: the app.dll of the link that made this launcher is not beside it: copy it and its .runtimeconfig.json together with this file\n"), (result.ExitCode, result.Error));
 
         // (a PATH with what the script needs, but for dotnet)
         Directory.CreateDirectory(_commandLine.At("without"));
+        Sh("ln -s \"$(command -v cksum)\" without/cksum").Succeeded();
         result = Sh($"PATH={_commandLine.At("without")}; ./app");
         Assert.Equal((127, "./app: dotnet is not on PATH and DOTNET_ROOT is not set\n"), (result.ExitCode, result.Error));
         Starts("<./app.dll>", $"PATH={_commandLine.At("without")}; DOTNET_ROOT={_commandLine.At("bin")}; export DOTNET_ROOT; ./app");

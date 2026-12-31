@@ -32,9 +32,9 @@ Full support matrix and limitations: [docs/support-status.md](docs/support-statu
 
 - **Arm64 Linux with musl (`aarch64-unknown-linux-musl`).** Links against bitcode musl (`eng/musl/build.sh`) and runs on
   `Rilica.LinuxSyscalls` across Linux, Windows, and macOS. Supports files, directories, `malloc` (backed by .NET
-  `NativeMemory`), `<math.h>`, `<complex.h>`, `atexit`, sockets, pipes, `poll`, `epoll`, `eventfd`, `setjmp`/`longjmp`,
-  threads (`pthread_create` / C11 threads with `--address-model host`), signals (`signalfd`, `setitimer`, and in
-  standalone executables also those from other processes, such as Ctrl+C and `SIGTERM`), and
+  `NativeMemory`), `<math.h>`, `<complex.h>`, `atexit`, sockets, pipes, `poll`, `epoll`, `eventfd`, `timerfd`,
+  `setjmp`/`longjmp`, threads (`pthread_create` / C11 threads with `--address-model host`), signals (`signalfd`,
+  `setitimer`, and in standalone executables also those from other processes, such as Ctrl+C and `SIGTERM`), and
   `posix_spawn`/`system`/`popen` (non-Windows); `fork` is not planned. Runs real programs including nginx, Lua, and
   busybox.
 - **C, C++, and Rust.** C compiles broadly. C++ works on Arm64 Linux with LLVM's `libc++` and `libc++abi` built as

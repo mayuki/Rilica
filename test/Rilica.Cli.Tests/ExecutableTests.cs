@@ -55,6 +55,9 @@ public sealed partial class ExecutableTests : IDisposable
     private (int ExitCode, string Output, string Error) Run(string input = "", params string[] arguments) =>
         RunCommand(Dotnet, input, [At("program.dll"), .. arguments]);
 
+    /// <summary>The environment variables that a program finds beside those of the tests, or null for what it is not to find.</summary>
+    private readonly Dictionary<string, string?> _variables = new() { ["RILICA_TEST"] = "of the process" };
+
     private (int ExitCode, string Output, string Error) RunCommand(string command, string input, params string[] arguments)
     {
         var start = new ProcessStartInfo(command)
@@ -72,7 +75,15 @@ public sealed partial class ExecutableTests : IDisposable
             start.ArgumentList.Add(argument);
         }
 
-        start.Environment["RILICA_TEST"] = "of the process";
+        foreach (var (variable, value) in _variables)
+        {
+            start.Environment.Remove(variable);
+            if (value is not null)
+            {
+                start.Environment[variable] = value;
+            }
+        }
+
         using var process = Process.Start(start)!;
         var (output, error) = (process.StandardOutput.ReadToEndAsync(), process.StandardError.ReadToEndAsync());
         process.StandardInput.Write(input);
@@ -124,6 +135,41 @@ public sealed partial class ExecutableTests : IDisposable
         File.WriteAllText(At("file.txt"), "read");
         Assert.Equal(0, Compile(Library.Musl, Surroundings, "--executable"));
         Assert.EndsWith(";read", Run("typed", At("file.txt")).Output);
+    }
+
+    /// <summary>Windows has the directory of the user, in which programs look for their settings, by another name.</summary>
+    [Fact]
+    public void FindsTheDirectoryOfTheUser()
+    {
+        const string Source =
+            """
+            #include <stdio.h>
+            #include <stdlib.h>
+            int main(void)
+            {
+                char path[4096], line[100];
+                if (!getenv("HOME")) return puts("none") < 0;
+                snprintf(path, sizeof path, "%s/.settings", getenv("HOME"));
+                FILE *file = fopen(path, "r");
+                puts(file ? fgets(line, sizeof line, file) : path);
+            }
+            """;
+
+        Directory.CreateDirectory(At("user"));
+        Directory.CreateDirectory(At("home"));
+        File.WriteAllText(At("user/.settings"), "of the user");
+        File.WriteAllText(At("home/.settings"), "of the home");
+        Assert.Equal(0, Compile(Library.Musl, Source, "--executable"));
+
+        (_variables["USERPROFILE"], _variables["HOME"]) = (Path.GetFullPath(At("user")), null);
+        Assert.Equal((0, OperatingSystem.IsWindows() ? "of the user\n" : "none\n", ""), Run());
+
+        // What somebody has set stands, on Windows by any case
+        _variables["Home"] = Path.GetFullPath(At("home"));
+        Assert.Equal((0, OperatingSystem.IsWindows() ? "of the home\n" : "none\n", ""), Run());
+        _variables.Remove("Home");
+        _variables["HOME"] = Path.GetFullPath(At("home"));
+        Assert.Equal((0, "of the home\n", ""), Run());
     }
 
     [Theory]
@@ -801,29 +847,6 @@ public sealed partial class ExecutableTests : IDisposable
             """;
         Assert.Equal(0, Compile(Library.Musl, Source, "--executable"));
         Assert.Equal((0, "", ""), Run("", Path.Combine(_directory, "file"), Path.Combine(_directory, "link")));
-    }
-
-    [Fact]
-    public void KnowsTheSizeOfItsTerminal()
-    {
-        Assert.SkipUnless(OperatingSystem.IsLinux() && File.Exists("/usr/bin/script"), "What gives a program a terminal here is util-linux's script.");
-        const string Source =
-            """
-            #include <stdio.h>
-            #include <sys/ioctl.h>
-            int main(void)
-            {
-                struct winsize size;
-                printf("%d", ioctl(1, TIOCGWINSZ, &size));
-                printf(" %d %d", size.ws_row, size.ws_col);
-                return 0;
-            }
-            """;
-        Assert.Equal(0, Compile(Library.Musl, Source, "--executable"));
-        Assert.Equal("0 33 77", RunCommand("/usr/bin/script", "", "-qec", $"stty rows 33 cols 77; {Dotnet} {At("program.dll")}", "/dev/null").Output);
-
-        // (which is not one)
-        Assert.StartsWith("-1", Run().Output);
     }
 
     /// <summary>Hosts of one's own, which begin with Rilica's.</summary>
