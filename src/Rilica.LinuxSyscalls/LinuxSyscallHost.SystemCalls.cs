@@ -173,6 +173,18 @@ public sealed partial class LinuxSyscallHost
                 return MakeSignalDescriptor(a, b, c, d);
             case 19: // eventfd2
                 return MakeCounter(a, b);
+            case 85: // timerfd_create
+                return MakeTimer(a, b);
+            case 86: // timerfd_settime
+                return SetTimerDescriptor(a, b, c, d);
+            case 87: // timerfd_gettime
+                return GetTimerDescriptor(a, b);
+            case 26 when SystemDescriptors.HasFileWatchers: // inotify_init1
+                return MakeFileWatcher(a);
+            case 27: // inotify_add_watch
+                return WatchFile(a, b, c);
+            case 28: // inotify_rm_watch
+                return NoLongerWatchFile(a, b);
             case 20: // epoll_create1
                 return MakeEpoll(a);
             case 21: // epoll_ctl

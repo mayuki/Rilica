@@ -23,8 +23,6 @@ warning: it always fails, since nothing is loaded at run time
     dlfcn.h dlopen
 
 warning: it always fails, since the host does not make descriptors for these events
-    sys/timerfd.h timerfd_create
-    sys/inotify.h inotify_init inotify_init1
     sys/fanotify.h fanotify_init
 
 warning: it always fails, since the host does not have the system call

@@ -188,9 +188,9 @@ Of 39 static libraries from Alpine 3.22, 26 compile completely. The others are s
 
 ## System calls
 
-`Rilica.LinuxSyscalls` implements 159 of the 317 system calls that Linux 6.8 has for AArch64
+`Rilica.LinuxSyscalls` implements 165 of the 317 system calls that Linux 6.8 has for AArch64
 ([The host of Linux system calls](design/linux-syscalls.md#the-host-of-linux-system-calls-rilicalinuxsyscalls)). The
-other 158 return `ENOSYS`; each one was called to check.
+other 152 return `ENOSYS`; each one was called to check.
 
 ### Answered
 
@@ -200,7 +200,8 @@ other 158 return `ENOSYS`; each one was called to check.
 | Paths | `newfstatat`, `fstat`, `faccessat`, `mkdirat`, `unlinkat`, `renameat`, `renameat2`, `linkat`, `symlinkat`, `readlinkat`, `mknodat`, `getdents64`, `getcwd`, `chdir`, `fchdir`, `statfs`, `fstatfs`, `fchmod`, `fchmodat`, `fchmodat2`, `fchown`, `fchownat`, `umask`, `utimensat` | `mknodat` creates pipes (`mkfifo`) and empty files; devices and sockets return `EPERM`. Files whose names are [not valid UTF-8](design/compiler-packaging.md#a-program-that-starts-by-itself) cannot be opened |
 | Extended attributes | `getxattr` and the 11 others | Always `ENOTSUP`, as on a file system without them |
 | Memory | `mmap`, `munmap`, `mprotect`, `madvise`, `msync`, `brk`, `mremap`, `shmget`, `shmat`, `shmctl`, `shmdt` | `MAP_FIXED` is refused (`ENOTSUP`), and so is every `mremap` (`ENOMEM`); C libraries copy instead. `mprotect` only affects mapped files and shared pages |
-| Waiting | `epoll_create1`, `epoll_ctl`, `epoll_pwait`, `ppoll`, `pselect6`, `eventfd2`, `signalfd4`, `futex`, `nanosleep`, `clock_nanosleep` | |
+| Waiting | `epoll_create1`, `epoll_ctl`, `epoll_pwait`, `ppoll`, `pselect6`, `eventfd2`, `signalfd4`, `timerfd_create`, `timerfd_settime`, `timerfd_gettime`, `futex`, `nanosleep`, `clock_nanosleep` | Outside Linux, a `timerfd` does not notice that the clock is set |
+| Watching files | `inotify_init1`, `inotify_add_watch`, `inotify_rm_watch` | Only on Linux |
 | Pipes and sockets | `pipe2`, `socket`, `socketpair`, `bind`, `listen`, `accept`, `accept4`, `connect`, `getsockname`, `getpeername`, `sendto`, `recvfrom`, `sendmsg`, `recvmsg`, `recvmmsg`, `setsockopt`, `getsockopt`, `shutdown` | Descriptors cannot be sent through a socket (`SCM_RIGHTS`). Unknown options are refused |
 | Signals | `rt_sigaction`, `rt_sigprocmask`, `rt_sigpending`, `rt_sigsuspend`, `rt_sigtimedwait`, `rt_sigqueueinfo`, `sigaltstack`, `kill`, `tkill`, `tgkill`, `setitimer`, `getitimer` | [Signals that the program sends itself](design/linux-syscalls.md#signals) and, in standalone executables, [signals from other processes](design/linux-syscalls.md#signals-of-other-processes), which depend on the [OS](#by-system). The only timer is `ITIMER_REAL` |
 | Processes | `execve`, `execveat`, `wait4`, `waitid`, `getpid`, `getppid`, `getpgid`, `getsid`, `exit`, `exit_group`; `posix_spawn` through a call number of the host's own | [Not on Windows](design/linux-syscalls.md#other-programs). `execveat` only with `AT_EMPTY_PATH` |
@@ -212,7 +213,7 @@ other 158 return `ENOSYS`; each one was called to check.
 ### Not there
 
 All of these return `ENOSYS`. The last column says whether the compiler warns about the C library's function; without a
-warning, the failure only shows when the program runs. The table names those of the 158 calls that programs may use, and
+warning, the failure only shows when the program runs. The table names those of the 152 calls that programs may use, and
 one of each family.
 
 | Group | Calls | Compiler warning |
@@ -221,7 +222,7 @@ one of each family.
 | **Files** | `splice`, `tee`, `vmsplice`, `name_to_handle_at`, `open_by_handle_at` | Yes |
 | | `openat2`, `close_range` | musl has no functions for them |
 | | `statx`, `faccessat2`, `sendmmsg` | Not needed: musl falls back to other calls |
-| **Events** | `inotify_init1`, `inotify_add_watch`, `inotify_rm_watch`, `fanotify_init`, `fanotify_mark`, `timerfd_create`, `timerfd_settime`, `timerfd_gettime` | Yes |
+| **Events** | `fanotify_init`, `fanotify_mark` | Yes |
 | | `epoll_pwait2`, `io_uring_*`, `io_*`, `pidfd_*` | musl has no functions for them |
 | **Timers and clocks** | `timer_create` and related calls, `clock_settime`, `settimeofday`, `adjtimex`, `clock_adjtime` | Yes |
 | **Users and sessions** | `setuid`, `setgid`, `setreuid`, `setregid`, `setresuid`, `setresgid`, `setfsuid`, `setfsgid`, `setgroups`, `setsid`, `setpgid` | Yes |
@@ -235,8 +236,8 @@ one of each family.
 | **The system** | `mount`, `umount2`, `chroot`, `unshare`, `setns`, `ptrace`, `personality`, `sethostname`, `setdomainname`, `reboot`, `swapon`, `swapoff`, `quotactl`, `acct`, `vhangup`, `syslog` (`klogctl`) | Yes |
 | | `pivot_root`, `seccomp`, `bpf`, `perf_event_open`, `init_module`, `landlock_*`, `userfaultfd`, `add_key`, `mbind` and the other NUMA calls | musl has no functions for them |
 
-- Where a family starts with one call (`inotify_init`, `mq_open`), only that call triggers the warning, because programs
-  cannot reach the others without it.
+- Where a family starts with one call (`fanotify_init`, `mq_open`), only that call triggers the warning, because
+  programs cannot reach the others without it.
 - Programs make calls for which musl has no function by number (`syscall`). Nothing detects these before the program
   runs.
 - `eng/musl/unsupported.txt` lists the functions that trigger a warning. It includes `sem_open`, which works within one
@@ -254,6 +255,7 @@ one of each family.
 | Named semaphores and shared memory (`sem_open`, `shm_open`) | Yes; semaphores only within the process | No: `ENOENT` | No | No |
 | Shared memory segments with a key (`shmget`) | The system's | Within the process | Within the process | Within the process |
 | Sockets, `epoll` | The system's | [Through `poll`](design/linux-syscalls.md#where-the-system-is-not-linux) | Through `poll` | Through `WSAPoll` |
+| Watching files (`inotify`) | The system's | No: `ENOSYS`, for which there is no warning | The same | The same |
 | Network interfaces, `AF_NETLINK`, `AF_PACKET`, `cmsg` | Yes, except in a program with a `ProgramNetwork` | No | No | No |
 | [In-process network](design/linux-syscalls.md#a-network-inside-of-an-application) | TCP; UDP uses the system's network | The same | The same, but only for connections inside the process | The same |
 | File modes and owners | Yes | Yes | Yes | Only whether a file is writable |
@@ -340,19 +342,17 @@ Two surveys show what programs need:
 | Terminal settings | 128 (15%) | None tried: editors, interactive shells, `less` |
 | `dlopen` | 120 (14%) | PostgreSQL's PL/pgSQL, Valkey's Lua (works when linked in), CPython's extension modules |
 | `setrlimit` (descriptors and core files are supported) | 77 (9%) | CPython's tests |
-| `inotify` | 33 (4%) | libuv's tests |
 | `mlock` | 28 (3%) | None |
 | `sched_setaffinity` | 19 (2%) | libuv's tests |
-| `timerfd` | 15 (2%) | None |
 | `timer_create` | 13 (1%) | None |
 | `splice`, `tee` | 12 (1%) | None |
 | `sched_setscheduler`, `sched_setparam`, which musl itself refuses | 12 (1%) | None |
 | `fetestexcept` and similar; `fesetround` | 3; 0 | None |
 
-- **Nothing missing:** 459 of the 876 projects (52%) refer to none of these. The number was 394 before `statfs`,
-  `mkfifo`, `getpriority`, `fchdir`, `sysinfo`, and related calls were added, and 412 before C++ exceptions, which 98
-  projects (11%) use.
-- **One thing missing:** 31 projects need only `dlopen`, 21 only terminal settings, and 20 only some of the small system
+- **Nothing missing:** 464 of the 876 projects (53%) refer to none of these. The number was 394 before `statfs`,
+  `mkfifo`, `getpriority`, `fchdir`, `sysinfo`, and related calls were added, 412 before C++ exceptions, which 98
+  projects (11%) use, and 459 before `inotify` (33 projects) and `timerfd` (15).
+- **One thing missing:** 36 projects need only `dlopen`, 23 only terminal settings, and 22 only some of the small system
   calls (from `setrlimit` on, and those for system administration).
 - **Signal handlers:** 384 of the 876 projects (44%) install them. They are supported, so the table does not list them.
 - **C++:** Alpine's `community` uses more C++ than `main`: 1,523 of 4,425 projects with machine code (34%) depend on
@@ -372,7 +372,7 @@ Nothing here is decided. The order follows the counts above and the estimated ef
    is enough for PostgreSQL's and Valkey's modules. Separately compiled modules are a larger question: their functions,
    their memory, and the symbols that they share with the program.
 4. **Small things**: `is.fpclass` on vectors, which plain C reaches; `sem_open` and `shm_open` on Windows and macOS.
-5. **On demand**: `inotify` and `timerfd`, starting other programs on Windows, and the rest of `arm_neon.h`.
+5. **On demand**: starting other programs on Windows, and the rest of `arm_neon.h`.
 
 ## How this was found
 

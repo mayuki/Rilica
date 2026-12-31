@@ -96,6 +96,9 @@ internal static class DescriptorPrograms
 
         """;
 
+    /// <summary>The program that has files watched, which only Linux does.</summary>
+    public const string FileWatcher = "inotify";
+
     /// <summary>The programs, by a name for each.</summary>
     public static IReadOnlyDictionary<string, string> Sources { get; } = new Dictionary<string, string>
     {
@@ -465,6 +468,141 @@ internal static class DescriptorPrograms
                 int d = dup(e);
                 CHECK(eventfd_read(d, &got) == 0 && got == UINT64_MAX - 1 && close(e) == 0 && eventfd_write(d, 1) == 0 && polled(d, POLLIN, 0) == POLLIN);
                 FAILS(eventfd(0, 0x100), EINVAL);
+                return 0;
+            }
+            """,
+        ["timerfd"] =
+            """
+            #include <sys/timerfd.h>
+            static struct itimerspec none, is;
+            static struct itimerspec in(int first, int interval) { return (struct itimerspec){ { 0, interval * 1000000 }, { 0, first * 1000000 } }; }
+            static long long nanoseconds(struct timespec time) { return time.tv_sec * 1000000000LL + time.tv_nsec; }
+            static struct timespec after(int clock, int time)
+            {
+                struct timespec now;
+                clock_gettime(clock, &now);
+                long long then = nanoseconds(now) + time * 1000000LL;
+                return (struct timespec){ then / 1000000000, then % 1000000000 };
+            }
+
+            int main(void)
+            {
+                uint64_t count = 0;
+                int t = timerfd_create(CLOCK_MONOTONIC, TFD_NONBLOCK | TFD_CLOEXEC);
+                CHECK(t >= 0 && fcntl(t, F_GETFD) == FD_CLOEXEC && fcntl(t, F_GETFL) == (O_RDWR | O_NONBLOCK) && polled(t, POLLIN | POLLOUT, 0) == 0);
+                CHECK(timerfd_gettime(t, &is) == 0 && !memcmp(&is, &none, sizeof is));
+                FAILS(read(t, &count, 8), EAGAIN);
+
+                /* Once, and not before its time */
+                struct itimerspec once = in(50, 0), often = in(1, 2);
+                long long before = milliseconds();
+                CHECK(timerfd_settime(t, 0, &once, &is) == 0 && !memcmp(&is, &none, sizeof is));
+                CHECK(timerfd_gettime(t, &is) == 0 && nanoseconds(is.it_value) <= 50000000 && nanoseconds(is.it_interval) == 0);
+                CHECK(polled(t, POLLIN, 10000) == POLLIN && milliseconds() - before >= 50);
+                FAILS(read(t, &count, 4), EINVAL);
+                CHECK(read(t, &count, 8) == 8 && count == 1 && polled(t, POLLIN, 0) == 0);
+                CHECK(timerfd_gettime(t, &is) == 0 && !memcmp(&is, &none, sizeof is));
+
+                /* Again and again, counted until somebody reads */
+                CHECK(timerfd_settime(t, 0, &often, NULL) == 0 && usleep(30000) == 0 && read(t, &count, 8) == 8 && count >= 15);
+                CHECK(polled(t, POLLIN, 10000) == POLLIN && timerfd_gettime(t, &is) == 0);
+                CHECK(nanoseconds(is.it_interval) == 2000000 && nanoseconds(is.it_value) > 0 && nanoseconds(is.it_value) <= 2000000);
+                CHECK(timerfd_settime(t, 0, &none, &is) == 0 && nanoseconds(is.it_interval) == 2000000 && polled(t, POLLIN, 0) == 0);
+                FAILS(read(t, &count, 8), EAGAIN);
+
+                /* By the clock of the day, for one who waits in read */
+                int day = timerfd_create(CLOCK_REALTIME, 0);
+                struct itimerspec then = { { 0, 0 }, after(CLOCK_REALTIME, 30) };
+                CHECK(timerfd_settime(day, TFD_TIMER_ABSTIME | TFD_TIMER_CANCEL_ON_SET, &then, NULL) == 0 && read(day, &count, 8) == 8 && count == 1);
+                CHECK(nanoseconds(after(CLOCK_REALTIME, 1)) >= nanoseconds(then.it_value));
+                CHECK(timerfd_settime(day, 0, &once, NULL) == 0 && read(day, &count, 8) == 8 && count == 1);
+
+                /* A time that is over, from which on it would have gone off */
+                then = in(0, 10);
+                then.it_value = after(CLOCK_MONOTONIC, -60);
+                CHECK(timerfd_settime(t, TFD_TIMER_ABSTIME, &then, NULL) == 0 && polled(t, POLLIN, 10000) == POLLIN && read(t, &count, 8) == 8 && count >= 7);
+
+                /* One that nobody lives to see */
+                then = (struct itimerspec){ { 0, 0 }, { INT64_MAX, 0 } };
+                CHECK(timerfd_settime(t, 0, &then, NULL) == 0 && timerfd_gettime(t, &is) == 0 && is.it_value.tv_sec > 1000000000 && polled(t, POLLIN, 0) == 0);
+
+                /* An epoll tells of it anew when it was read from and goes off again. By another descriptor it is the same one */
+                struct epoll_event event = { .events = EPOLLIN | EPOLLET }, got[2];
+                int e = epoll_create1(0), d = dup(t);
+                often = in(5, 5);
+                CHECK(epoll_ctl(e, EPOLL_CTL_ADD, t, &event) == 0 && epoll_wait(e, got, 2, 0) == 0 && timerfd_settime(d, 0, &often, NULL) == 0);
+                CHECK(epoll_wait(e, got, 2, 10000) == 1 && got[0].events == EPOLLIN && epoll_wait(e, got, 2, 40) == 0);
+                CHECK(read(d, &count, 8) == 8 && count >= 8 && epoll_wait(e, got, 2, 10000) == 1);
+                CHECK(close(t) == 0 && polled(d, POLLIN, 10000) == POLLIN && close(e) == 0);
+
+                FAILS(write(d, &count, 8), EINVAL);
+                FAILS(timerfd_create(CLOCK_PROCESS_CPUTIME_ID, 0), EINVAL);
+                FAILS(timerfd_create(CLOCK_MONOTONIC, 1), EINVAL);
+                FAILS(timerfd_settime(d, 8, &once, NULL), EINVAL);
+                FAILS(timerfd_settime(e, 0, &once, NULL), EBADF);
+                FAILS(timerfd_gettime(eventfd(0, 0), &is), EINVAL);
+                once.it_value.tv_nsec = 1000000000;
+                FAILS(timerfd_settime(d, 0, &once, NULL), EINVAL);
+                once.it_value = (struct timespec){ -1, 0 };
+                FAILS(timerfd_settime(d, 0, &once, NULL), EINVAL);
+                return 0;
+            }
+            """,
+        [FileWatcher] =
+            """
+            #include <sys/inotify.h>
+            /* What has come, each as what was done and the name that it is about */
+            static char *come(int watcher)
+            {
+                static char bytes[4096], text[4096];
+                char *to = text;
+                uint32_t cookie = 0;
+                *to = 0;
+                for (long n = read(watcher, bytes, sizeof bytes), at = 0; at < n;) {
+                    struct inotify_event *event = (struct inotify_event *)(bytes + at);
+                    to += sprintf(to, "%x:%s ", event->mask, event->len ? event->name : "");
+                    if ((event->mask & IN_MOVED_TO) && event->cookie != cookie) to += sprintf(to, "(of another) ");
+                    cookie = event->cookie;
+                    at += sizeof *event + event->len;
+                }
+                return text;
+            }
+
+            int main(void)
+            {
+                char small[4];
+                int count = 0, w = inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
+                CHECK(w >= 0 && fcntl(w, F_GETFD) == FD_CLOEXEC && fcntl(w, F_GETFL) == O_NONBLOCK && polled(w, POLLIN, 0) == 0);
+                CHECK(mkdir("watched", 0700) == 0);
+                int d = inotify_add_watch(w, "watched", IN_CREATE | IN_CLOSE_WRITE | IN_DELETE | IN_MOVE);
+                CHECK(d > 0 && inotify_add_watch(w, "watched/", IN_CREATE | IN_CLOSE_WRITE | IN_DELETE | IN_MOVE) == d);
+                FAILS(read(w, small, 4), EAGAIN);
+
+                int f = open("watched/one", O_WRONLY | O_CREAT, 0600);
+                CHECK(f >= 0 && write(f, "text", 4) == 4 && close(f) == 0 && polled(w, POLLIN, 10000) == POLLIN && ioctl(w, FIONREAD, &count) == 0 && count >= 32);
+                FAILS(read(w, small, 4), EINVAL);
+                CHECK(rename("watched/one", "watched/two") == 0 && unlink("watched/two") == 0);
+                CHECK(!strcmp(come(w), "100:one 8:one 40:one 80:two 200:two "));
+
+                /* A file, which an epoll waits for, and one that it is no more */
+                struct epoll_event event = { .events = EPOLLIN | EPOLLET }, got[2];
+                int e = epoll_create1(0), file = open("file", O_RDWR | O_CREAT, 0600), m = inotify_add_watch(w, "file", IN_MODIFY);
+                CHECK(m > 0 && m != d && epoll_ctl(e, EPOLL_CTL_ADD, w, &event) == 0 && epoll_wait(e, got, 2, 0) == 0);
+                CHECK(write(file, "text", 4) == 4 && epoll_wait(e, got, 2, 10000) == 1 && got[0].events == EPOLLIN && !strcmp(come(w), "2: "));
+                CHECK(ftruncate(file, 1) == 0 && epoll_wait(e, got, 2, 10000) == 1 && !strcmp(come(w), "2: "));
+                CHECK(inotify_rm_watch(w, m) == 0 && write(file, "text", 4) == 4 && !strcmp(come(w), "8000: "));
+                FAILS(inotify_rm_watch(w, m), EINVAL);
+                CHECK(rmdir("watched") == 0 && !strcmp(come(w), "8000: "));
+
+                /* A link itself, where that is asked for */
+                CHECK(symlink("nowhere", "link") == 0 && inotify_add_watch(w, "link", IN_ATTRIB | IN_DONT_FOLLOW) > 0);
+                FAILS(inotify_add_watch(w, "link", IN_ATTRIB), ENOENT);
+                FAILS(inotify_add_watch(w, "file", IN_ATTRIB | IN_ONLYDIR), ENOTDIR);
+                FAILS(inotify_add_watch(w, "file", 0), EINVAL);
+                FAILS(inotify_add_watch(e, "file", IN_ATTRIB), EINVAL);
+                FAILS(inotify_add_watch(-1, "file", IN_ATTRIB), EBADF);
+                FAILS(inotify_init1(1), EINVAL);
+                FAILS(write(w, "text", 4), EBADF);
                 return 0;
             }
             """,
