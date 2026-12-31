@@ -3,7 +3,10 @@
 # which that one names for this system. The second has the CLI compiled by Native AOT, libLLVM, Rilica's assemblies that
 # go into what the CLI writes, and musl's sysroot. Nothing is published.
 #
-#   eng/package/pack.sh [option of dotnet pack...]        --version-suffix ci.7
+#   eng/package/pack.sh [--tag TAG] [option of dotnet pack...]        --version-suffix ci.7
+#
+# --tag makes the version that a tag of git names: v0.1.0, or v0.1.0-preview.1. Its number has to be the VersionPrefix of
+# Directory.Build.props, so that a tag on another commit than the intended one is not published.
 #
 # RILICA_CLANG names the clang that compiles musl, which must not be newer than Rilica's libLLVM.
 #
@@ -13,6 +16,21 @@ set -eu
 
 root="$(cd "$(dirname "$0")/../.." && pwd)"
 packages="$root/artifacts/packages"
+
+if [ "${1:-}" = --tag ]; then
+    tag="${2:?--tag needs a tag}"
+    shift 2
+    number="$(dotnet msbuild "$root/src/Rilica.Cli/Rilica.Cli.csproj" -getProperty:VersionPrefix)"
+    case "$tag" in
+        "v$number") ;;
+        "v$number-"?*) set -- --version-suffix "${tag#"v$number-"}" "$@" ;;
+        *)
+            echo "The tag $tag is not of the version $number (VersionPrefix in Directory.Build.props): v$number or v$number-SUFFIX is expected" >&2
+            exit 1
+            ;;
+    esac
+fi
+
 mkdir -p "$packages"
 rm -f "$packages"/Rilica.*.nupkg
 cd "$root"
