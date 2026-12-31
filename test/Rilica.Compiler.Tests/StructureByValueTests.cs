@@ -53,7 +53,7 @@ public sealed class StructureByValueTests
     private static string TypesOf(IEnumerable<(string Name, string Fields, int Size, int Align)> structures) => string.Join(
         ", ",
         structures.Select(static s => $$"""
-            "{{s.Name}}": { "kind": "struct", "tag": "{{s.Name}}", "size": {{s.Size}}, "align": {{s.Align}}, "fields": [{ "name": "bytes", "offset": 0, "type": "u8[{{s.Size}}]" }] }
+            "{{s.Name}}": { "kind": "struct", "tag": "{{s.Name}}", "size": {{s.Size}}, "align": {{s.Align}}, "fields": [{ "name": "bytes", "offset": 0, "type": "{{(s.Name is "p1" or "p2" or "p2f" ? $"void*[{s.Size / 8}]" : $"u8[{s.Size}]")}}" }] }
             """));
 
     /// <summary>All bytes of a structure have their way to C and back, among other arguments, and with none of what is beside it.</summary>
@@ -279,6 +279,37 @@ public sealed class StructureByValueTests
     [InlineData("struct s { long a[3]; }; struct s f(int a, int b) { struct s s = { a }; return s; }", 24, "s", "i32", "it has 1 parameter in lib.types.json, and 2 in the program")]
     public void ADifferenceStopsTheCompilation(string source, int size, string returns, string type, string message) =>
         Assert.StartsWith($"the header and the compiled code disagree about 'f':\n  {message}\n  note: ", ErrorOf(source, Items(size, returns, type)));
+
+    /// <summary>The address of a copy is as much a pointer as a structure of one pointer is from clang 21 on: the fields tell them apart.</summary>
+    [Theory]
+    [InlineData("i64", false)]
+    [InlineData("i32[2]", false)]
+    [InlineData("number", false)]
+    [InlineData("i64*", true)]
+    [InlineData("void*[1]", true)]
+    [InlineData("pointer", true)]
+    public void TheAddressOfACopyIsNoStructureOfNumbers(string field, bool isOfPointers)
+    {
+        const string Source = "struct s { long a[3]; }; int f(struct s a) { return a.a[2]; }";
+        string items =
+            $$"""
+            "functions": { "f": { "returns": "i32", "parameters": [{ "name": "a", "type": "s", "c": "struct s" }] } },
+            "types": {
+              "s": { "kind": "struct", "size": 8, "align": 8, "fields": [{ "name": "a", "offset": 0, "type": "{{field}}" }] },
+              "number": { "kind": "union", "size": 8, "align": 8, "fields": [{ "name": "a", "offset": 0, "type": "void*" }, { "name": "b", "offset": 0, "type": "u64" }] },
+              "pointer": { "kind": "union", "size": 8, "align": 8, "fields": [{ "name": "a", "offset": 0, "type": "void*" }, { "name": "b", "offset": 0, "type": "s*" }] } }
+            """;
+        if (isOfPointers)
+        {
+            // (which nothing in the IR tells from such a structure)
+            using var program = Build([Source], items);
+            return;
+        }
+
+        Assert.StartsWith(
+            "the header and the compiled code disagree about 'f':\n  parameter 1 'a' is 'struct s' (8 bytes) in lib.types.json, and ptr in the program\n  note: ",
+            ErrorOf(Source, items));
+    }
 
     /// <summary>What is passed as no structure of a description is known to be is no difference: the function keeps the types of the program.</summary>
     [Theory]
