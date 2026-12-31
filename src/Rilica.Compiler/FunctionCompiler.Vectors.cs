@@ -556,8 +556,11 @@ internal sealed partial class FunctionCompiler
         return CilTypes.Vector(width, lane);
     }
 
-    /// <summary>Pushes a scalar as an element of a vector is passed: a truth value as all ones or all zeros.</summary>
-    private void EmitLaneScalar(Value scalar, Lane lane)
+    /// <summary>
+    /// Pushes a scalar as an element of a vector is passed: a truth value as all ones or all zeros. A small one is cut to its bits, unless those above
+    /// them are of no matter.
+    /// </summary>
+    private void EmitLaneScalar(Value scalar, Lane lane, bool isCut = true)
     {
         if (scalar.Type is IntType { Bits: 1 })
         {
@@ -573,11 +576,11 @@ internal sealed partial class FunctionCompiler
             EmitValue(scalar);
         }
 
-        if (lane == Lane.U8)
+        if (lane == Lane.U8 && isCut)
         {
             _il.Emit(ILOpCode.Conv_u1);
         }
-        else if (lane == Lane.U16)
+        else if (lane == Lane.U16 && isCut)
         {
             _il.Emit(ILOpCode.Conv_u2);
         }
@@ -782,15 +785,21 @@ internal sealed partial class FunctionCompiler
 
     /// <summary>
     /// Shifts each element of the first vector on the stack by the count that is the same element of the second. The
-    /// runtime has the instructions that some processors have for that, and does without on others.
+    /// runtime has the instructions that some processors have for that, and does without on others. A shift to the left may be <paramref name="isByOne"/> count
+    /// that all elements of the second hold.
     /// </summary>
-    private void EmitShiftOfEach(CilType type, Opcode shift)
+    private void EmitShiftOfEach(CilType type, Opcode shift, bool isByOne = false)
     {
         var vector = VSig(CilTypes.WidthOf(type), s_t0);
         _il.EmitToken(
             ILOpCode.Call,
             _module.VectorOps(
-                shift switch { Opcode.Shl => "VectorShiftLeft", Opcode.LShr => "VectorShiftRight", _ => "VectorShiftRightArithmetic" },
+                shift switch
+                {
+                    Opcode.Shl => isByOne ? "VectorShiftLeftByOne" : "VectorShiftLeft",
+                    Opcode.LShr => "VectorShiftRight",
+                    _ => "VectorShiftRightArithmetic",
+                },
                 vector,
                 [vector, vector],
                 Elem(CilTypes.LaneOf(type))),
@@ -805,16 +814,19 @@ internal sealed partial class FunctionCompiler
         int width = CilTypes.WidthOf(type);
         var count = instruction.Operands[1];
         ulong? constant = SplatConstant(count);
-        if (constant is null && !IsSplat(count))
+
+        // By one count all elements are shifted by an instruction of 128 bits, whose count is in a register for vectors as well. In larger vectors those with a count
+        // for each element take it from there, too. (To the right 128 bits are shifted by what ShiftsByOneCount made of the instruction.)
+        bool isByOne = IsSplat(count) && width == 128 && instruction.Op == Opcode.Shl;
+        if (constant is null && (!IsSplat(count) || isByOne || lane == Lane.U32 || (lane == Lane.U64 && instruction.Op != Opcode.AShr)))
         {
-            // Every element by a count of its own
             EmitVector(instruction.Operands[0], type);
             EmitVector(count, type);
-            EmitShiftOfEach(type, instruction.Op);
+            EmitShiftOfEach(type, instruction.Op, isByOne);
             return;
         }
 
-        // Every element by the same count, which the instructions that shift a vector take as a scalar
+        // Every element by the same count as a number
         bool signed = instruction.Op == Opcode.AShr;
         EmitVector(instruction.Operands[0], type);
         EmitSigned(type, signed);
@@ -1443,7 +1455,7 @@ internal sealed partial class FunctionCompiler
         Value vector = insert.Operands[0], element = insert.Operands[1], index = insert.Operands[2];
         bool isFirst = vector is ConstantUndef && index is ConstantInt { IsZero: true };
         if (element is LoadInst { IsVolatile: false, Ordering: AtomicOrdering.NotAtomic } load && _inlined[load.Id] &&
-            WholeBytesOf((VectorType)insert.Type) is var size and not 0 && (isFirst ? size >= 4 : width == 128 && index is ConstantInt))
+            WholeBytesOf((VectorType)insert.Type) is var size and not 0 && (isFirst ? size >= 4 || width == 128 : width == 128 && index is ConstantInt))
         {
             if (isFirst)
             {
@@ -1465,7 +1477,7 @@ internal sealed partial class FunctionCompiler
         if (isFirst)
         {
             // The first element of a vector that has no other yet
-            EmitLaneScalar(element, lane);
+            EmitLaneScalar(element, lane, isCut: width > 128);
             EmitScalarVector(width, lane);
             return;
         }
@@ -2083,6 +2095,12 @@ internal sealed partial class FunctionCompiler
     /// </summary>
     private void EmitScalarLoad(int size, int width, bool isVolatile)
     {
+        if (size < 4 && width == 128 && !isVolatile)
+        {
+            _il.EmitToken(ILOpCode.Call, _module.Ops(size == 1 ? "VectorLoadFirst8" : "VectorLoadFirst16", VSig(128, SigType.UInt32), SigType.NativeInt), 1, 1);
+            return;
+        }
+
         EmitAccessPrefixes(1, size, isVolatile);
         var lane = size switch { 4 => Lane.F32, 8 => Lane.F64, _ => Lane.U32 };
         _il.Emit(size switch { 4 => ILOpCode.Ldind_r4, 8 => ILOpCode.Ldind_r8, _ => LoadOf(size) });
@@ -2124,12 +2142,28 @@ internal sealed partial class FunctionCompiler
     }
 
     /// <summary>
-    /// Makes the scalar on the stack the first element of a vector, of which the others are not defined. They are zeros where
-    /// that is the same instruction: a processor of Arm64 puts an element into a register that it has to wait for, and
-    /// moves a scalar to one of which nothing is left.
+    /// Makes the scalar on the stack the first element of a vector, of which the others are not defined. An integer must not go there by
+    /// <c>CreateScalarUnsafe</c>: the JIT for Arm64 sets that one element (<c>ins</c>), which waits for what the register had before, and so in a loop for the round
+    /// before. One of 64 bits goes as the bits of a <c>double</c> (<c>fmov</c>), and a smaller one to all elements (<c>dup</c>).
     /// </summary>
-    private void EmitScalarVector(int width, Lane lane) =>
-        EmitFromScalar(width, lane is Lane.U32 or Lane.U64 ? "CreateScalar" : "CreateScalarUnsafe", lane, [s_t0]);
+    private void EmitScalarVector(int width, Lane lane)
+    {
+        if (CilTypes.IsFloat(lane) || width > 128)
+        {
+            EmitFromScalar(width, "CreateScalarUnsafe", lane, [s_t0]);
+        }
+        else if (lane == Lane.U64)
+        {
+            EmitReinterpret(CilType.I8, CilType.R8);
+            EmitScalarVector(width, Lane.F64);
+            EmitAs(width, Lane.F64, false, lane, false);
+        }
+        else
+        {
+            KeepFromStoreBefore(CilType.I4);
+            _il.EmitToken(ILOpCode.Call, _module.VectorOps("VectorOfFirst", VSig(128, s_t0), [SigType.Int32], Elem(lane)), 1, 1);
+        }
+    }
 
     /// <summary>The element that a scalar of so many bytes is moved to a vector as: of 32 bits, or of 64.</summary>
     private static Lane IntegerLaneOf(int size) => size == 8 ? Lane.U64 : Lane.U32;

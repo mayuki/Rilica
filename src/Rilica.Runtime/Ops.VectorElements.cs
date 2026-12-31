@@ -243,6 +243,61 @@ public static unsafe partial class Ops
         return VectorShiftRight(value ^ signs, counts) ^ signs;
     }
 
+    // ---- All elements by one count, which each element of the second vector holds, and which is less than an element has bits. It stays in a register for
+    // vectors, where the instructions take it from ----
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static Vector128<T> VectorShiftLeftByOne<T>(Vector128<T> value, Vector128<T> counts) where T : unmanaged, IBinaryInteger<T> =>
+        AdvSimd.IsSupported ? ShiftWithAdvSimd(value, counts)
+        : Avx2.IsSupported && sizeof(T) >= 4 ? VectorShiftLeft(value, counts)
+        : Sse41.IsSupported && sizeof(T) == 2 ? Sse2.ShiftLeftLogical(value.AsUInt16(), CountOf(counts).AsUInt16()).As<ushort, T>()
+        : Sse41.IsSupported && sizeof(T) == 4 ? Sse2.ShiftLeftLogical(value.AsUInt32(), CountOf(counts).AsUInt32()).As<uint, T>()
+        : Sse41.IsSupported && sizeof(T) == 8 ? Sse2.ShiftLeftLogical(value.AsUInt64(), counts.AsUInt64()).As<ulong, T>()
+        : value << FirstCount(counts);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static Vector128<T> VectorShiftRightByOne<T>(Vector128<T> value, Vector128<T> counts, Vector128<T> negated) where T : unmanaged, IBinaryInteger<T> =>
+        AdvSimd.IsSupported ? ShiftWithAdvSimd(value, negated)
+        : Avx2.IsSupported && sizeof(T) >= 4 ? VectorShiftRight(value, counts)
+        : Sse41.IsSupported && sizeof(T) == 2 ? Sse2.ShiftRightLogical(value.AsUInt16(), CountOf(counts).AsUInt16()).As<ushort, T>()
+        : Sse41.IsSupported && sizeof(T) == 4 ? Sse2.ShiftRightLogical(value.AsUInt32(), CountOf(counts).AsUInt32()).As<uint, T>()
+        : Sse41.IsSupported && sizeof(T) == 8 ? Sse2.ShiftRightLogical(value.AsUInt64(), counts.AsUInt64()).As<ulong, T>()
+        : value >>> FirstCount(counts);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static Vector128<T> VectorShiftRightArithmeticByOne<T>(Vector128<T> value, Vector128<T> counts, Vector128<T> negated) where T : unmanaged, IBinaryInteger<T>
+    {
+        if (AdvSimd.IsSupported)
+        {
+            return sizeof(T) switch
+            {
+                1 => AdvSimd.ShiftArithmetic(value.AsSByte(), negated.AsSByte()).As<sbyte, T>(),
+                2 => AdvSimd.ShiftArithmetic(value.AsInt16(), negated.AsInt16()).As<short, T>(),
+                4 => AdvSimd.ShiftArithmetic(value.AsInt32(), negated.AsInt32()).As<int, T>(),
+                _ => AdvSimd.ShiftArithmetic(value.AsInt64(), negated.AsInt64()).As<long, T>(),
+            };
+        }
+
+        return Avx2.IsSupported && sizeof(T) == 4 ? VectorShiftRightArithmetic(value, counts)
+            : Sse41.IsSupported && sizeof(T) == 2 ? Sse2.ShiftRightArithmetic(value.AsInt16(), CountOf(counts).AsInt16()).As<short, T>()
+            : Sse41.IsSupported && sizeof(T) == 4 ? Sse2.ShiftRightArithmetic(value.AsInt32(), CountOf(counts).AsInt32()).As<int, T>()
+            : sizeof(T) switch
+            {
+                1 => (value.AsSByte() >> FirstCount(counts)).As<sbyte, T>(),
+                2 => (value.AsInt16() >> FirstCount(counts)).As<short, T>(),
+                4 => (value.AsInt32() >> FirstCount(counts)).As<int, T>(),
+                _ => (value.AsInt64() >> FirstCount(counts)).As<long, T>(),
+            };
+    }
+
+    // (what x64 shifts all elements by is the lower half of a vector)
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static Vector128<long> CountOf<T>(Vector128<T> counts) where T : unmanaged =>
+        sizeof(T) == 2 ? Sse41.ConvertToVector128Int64(counts.AsUInt16()) : Sse41.ConvertToVector128Int64(counts.AsUInt32());
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static int FirstCount<T>(Vector128<T> counts) where T : unmanaged => (int)VectorFirst(counts.AsUInt32()) & ((8 * sizeof(T)) - 1);
+
     // ---- What there is no instruction for ----
 
     /// <summary>To the left by a count, or to the right by a negative one, of no more than all the bits.</summary>

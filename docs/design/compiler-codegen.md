@@ -326,8 +326,11 @@ settings request them.
   (`Ops.VectorStoreHalves`); x64 combines the halves first.
 - **Single-element memory transfers** bypass general-purpose registers (`pinsrw`, lane `ld1` and `st1`) when unshared,
   and stay in place if immediately followed by a store. Broadcast scalars are not pre-splatted into a vector.
-- **Scalar into lane 0** (4- or 8-byte loads, `insertelement` into undef) uses `CreateScalar` to zero upper lanes. The
-  upper lanes are meaningless, but Arm64 lane insertion otherwise waits on the register's previous value.
+- **Scalar into lane 0** (loads, `insertelement` into undef). The other lanes are meaningless, but `CreateScalarUnsafe`
+  of an integer is a lane insertion on Arm64 (`ins`), which waits for the register's previous value: in a loop, for the
+  previous iteration. Integers of 64 bits therefore go through a `double` (`fmov`), as do loads of 4 and 8 bytes
+  (`ldr`), and smaller integers go to all lanes (`dup`, `ld1r`; `Ops.VectorOfFirst`, `VectorLoadFirst8`,
+  `VectorLoadFirst16`). On x64, all of these are the same instructions as `CreateScalarUnsafe`.
 - **Extracting lane 0 as an integer** uses `Ops.VectorFirst`, calling `Sse2.ConvertToInt32` explicitly rather than
   `ToScalar` or `GetElement`. The .NET 10.0 x64 JIT miscompiles `Vector128.CreateScalarUnsafe(x).AsInt64().ToScalar()`
   on a register-resident `double` to `mov rax, xmm0` (moving the wrong register); because small vectors are read as
@@ -400,6 +403,12 @@ settings request them.
   vectors shift by each lane's count in turn and combine, while 16-bit vectors multiply by powers of two from a `pshufb`
   byte table. Shifts by the lane width or more yield 0 or the sign bit (LLVM yields poison; .NET operators take counts
   modulo width).
+- **Shifts of all lanes by one variable count** keep the count in a vector register. .NET's operators take it as an
+  `int`, which costs a move to a general-purpose register and back for each shift. Arm64 shifts right by a negative
+  count (`ushl`, `sshl`). `ShiftsByOneCount` negates the count where it is computed, because the JIT does not hoist a
+  single instruction such as a negation out of a loop. x64 takes the count from the lower half of a register (`psrlw`),
+  or with AVX2 per lane for 32 and 64 bits. Together with the item on lane 0, this cut the time of dav1d (AV1) on an
+  Apple M4 by 32% for 8-bit and 26% for 10-bit video.
 - **Fused multiply-add** (`llvm.fma`, including `vfmaq_f32` from `arm_neon.h`) is one instruction on Arm64 and x64 with
   FMA. Native AOT compiles for non-FMA x64 by default (unless `IlcInstructionSet` is set) and treats `Fma.IsSupported`
   as a compile-time constant, causing .NET's method to spill lanes to memory and call the C library per lane. The

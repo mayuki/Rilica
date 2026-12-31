@@ -82,6 +82,8 @@ internal sealed partial class FusedOperations : FunctionRewriting
             s_methods[saturated + "rshrn"] = new("VectorShiftRightRoundedAndNarrowSaturated", isSigned, isSigned);
         }
 
+        s_methods[ShiftsByOneCount.Logical] = new("VectorShiftRightByOne", IsGeneric: true);
+        s_methods[ShiftsByOneCount.Arithmetic] = new("VectorShiftRightArithmeticByOne", IsGeneric: true);
         s_methods[Neon + "sqshrun"] = new("VectorShiftRightAndNarrowToUnsigned", IsSigned: true);
         s_methods[Neon + "sqrshrun"] = new("VectorShiftRightRoundedAndNarrowToUnsigned", IsSigned: true);
         s_methods[Neon + "shrn"] = new("VectorShiftRightNarrowed");

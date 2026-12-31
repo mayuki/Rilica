@@ -36,10 +36,22 @@ public class VectorElementTests
                     var shifted = by < bits ? v >>> by : T.Zero;
                     return isNegative ? shifted | ~(by < bits ? T.AllBitsSet >>> by : T.Zero) : shifted;
                 });
+            CheckByOneCount(value.GetLower().GetLower(), random);
             Check1(value, "bits", Ops.VectorPopCount, Ops.VectorPopCount, Ops.VectorPopCount, T.PopCount);
             Check1(value, "leading", Ops.VectorLeadingZeroCount, Ops.VectorLeadingZeroCount, Ops.VectorLeadingZeroCount, T.LeadingZeroCount);
             Check1(value, "trailing", Ops.VectorTrailingZeroCount, Ops.VectorTrailingZeroCount, Ops.VectorTrailingZeroCount, T.TrailingZeroCount);
         }
+    }
+
+    /// <summary>Shifts by a count that is less than the bits, which each element of a vector holds.</summary>
+    private static void CheckByOneCount<T>(Vector128<T> value, Random random) where T : unmanaged, IBinaryInteger<T>
+    {
+        int bits = 8 * Marshal.SizeOf<T>(), by = random.Next(bits);
+        var (counts, negated) = (Vector128.Create(T.CreateTruncating(by)), Vector128.Create(T.CreateTruncating(-by)));
+        string given = $"{value} by {by}";
+        Assert.True(value << by == Ops.VectorShiftLeftByOne(value, counts), given);
+        Assert.True(value >>> by == Ops.VectorShiftRightByOne(value, counts, negated), given);
+        Assert.True(Ops.VectorShiftRightArithmetic(value, counts) == Ops.VectorShiftRightArithmeticByOne(value, counts, negated), given);
     }
 
     /// <summary>Elements of any value, with few bits, and the ends; as counts, most of them of no more than the bits.</summary>
