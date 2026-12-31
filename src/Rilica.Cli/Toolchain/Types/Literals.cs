@@ -21,6 +21,15 @@ internal static class Literals
         }
     }
 
+    /// <summary>The number of an integer literal, with a sign or without; null for any other expression.</summary>
+    public static Int128? IntegerOf(AstNode expression) => expression switch
+    {
+        { Kind: "ParenExpr" or "UnaryOperator" or "ImplicitCastExpr", Operator: null or "+" or "-", Inner: [var inner, ..] } =>
+            expression.Operator == "-" ? -IntegerOf(inner) : IntegerOf(inner),
+        { Kind: "IntegerLiteral", Value: { } value } => Int128.TryParse(value, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var number) ? number : null,
+        _ => null,
+    };
+
     /// <summary>The text of a string literal; null for any other expression, for one of wide characters, and for bytes that are no UTF-8.</summary>
     public static string? TextOf(AstNode expression)
     {

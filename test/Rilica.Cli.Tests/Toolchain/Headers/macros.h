@@ -31,6 +31,8 @@ enum { SAME = 1, OTHER = 3 };
 #define COLOR_WIDE WIDE
 #define SAME SAME
 #define TRUNCATED ((int)1.9)
+#define HIGHEST_BIT (1 << 31)
+#define HIGHEST_BIT_OF_LONG ((uLong)1 << 63)
 
 /* Text and floating-point numbers, as they are written */
 #define VERSION "1.3.1"
@@ -60,6 +62,11 @@ enum { SAME = 1, OTHER = 3 };
 #define LONG_DOUBLE 1.5L
 #define INFINITE 1e999
 #define ZERO_DIVIDED (1 / 0)
+#define SHIFTED_OUT (1 << 64)
+#define SHIFTED_OUT_INSIDE (1 + (1L << (32 + 0) << +64))
+#define SHIFTED_BACK (1 >> -1)
+#define BITS 32
+#define SHIFTED_BY_MACRO (1u << BITS)
 #define SEVERAL 1, 2, 3
 #define SEVERAL_TOO SEVERAL
 #define _Reserved 1

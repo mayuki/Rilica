@@ -150,9 +150,12 @@ typedef __typeof__((Z_OK)) rilica_probe_type_0;
   the values of all later macros are missing in the answer. The reader then leaves out the last macro that has one, and
   asks again.
 - **clang has a limit of one minute and 512 MB of output** for the values, because it was never meant to read many of
-  these texts as expressions. If it fails, a warning says so, and the headers have types but no macros.
+  these texts as expressions. If it fails, a warning says so, and the headers have types but no macros. Nothing limits
+  the memory that clang itself uses in this minute.
 - **A macro with an error in one of its lines has no value,** even if clang gives one: it repairs `( 1` to 1. For a
   string or a floating-point number, an error in the line of the value alone is normal.
+- **`#define ALL (1 << 64)` is not a constant.** C does not define a shift by all bits of a number or more, but clang
+  gives it a value without a diagnostic.
 - **An integer has the type that it has in C:** `int`, `unsigned`, `long`, or `unsigned long`. Smaller types become
   `int`, as in every expression of C. A value that was cast to an enumeration gets the smallest of these types that can
   hold it.

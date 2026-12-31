@@ -983,6 +983,11 @@ internal sealed partial class HeaderReader
         }
 
         BasicType? number = type.Kind == "BuiltinType" && _numbers.TryGetValue(type.Type ?? "", out var found) ? found : null;
+        if (ShiftsTooFar(value, number))
+        {
+            return null;
+        }
+
         return (macro.Number, number) switch
         {
             ({ } of, BasicType.Bool or BasicType.I8 or BasicType.U8 or BasicType.I16 or BasicType.U16 or BasicType.I32) => (int)of,
@@ -995,6 +1000,35 @@ internal sealed partial class HeaderReader
             (null, _) => Literals.TextOf(value),
             _ => null,
         };
+    }
+
+    /// <summary>
+    /// Whether a number is shifted by as many bits as it has, or by more (<c>1 &lt;&lt; 64</c>). C does not say what that is, and clang gives it a
+    /// value without a word.
+    /// </summary>
+    /// <param name="type">What the expression has as its type.</param>
+    private bool ShiftsTooFar(AstNode expression, BasicType? type)
+    {
+        var pending = new Stack<AstNode>([expression]);
+        while (pending.TryPop(out var node))
+        {
+            if (node is { Kind: "BinaryOperator", Operator: "<<" or ">>", Inner: [_, var count] } && Literals.IntegerOf(count) is { } bits)
+            {
+                // (inside of the expression, the name of a type can be any)
+                bool isNarrow = (node == expression ? type : _numbers.GetValueOrDefault(node.Type ?? "")) is BasicType.I32 or BasicType.U32;
+                if (bits < 0 || bits >= (isNarrow ? 32 : 64))
+                {
+                    return true;
+                }
+            }
+
+            foreach (var inner in node.Inner)
+            {
+                pending.Push(inner);
+            }
+        }
+
+        return false;
     }
 
     /// <summary>
