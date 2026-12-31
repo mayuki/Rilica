@@ -5,7 +5,7 @@ using Microsoft.Win32.SafeHandles;
 namespace Rilica.LinuxSyscalls;
 
 /// <summary>
-/// The sockets, the pipes, the counters and the epolls of a program on Linux, which are the system's as they are. Each
+/// The sockets, the pipes, the counters, the epolls and the terminals of a program on Linux, which are the system's as they are. Each
 /// descriptor of the program's has one of the system's of its own, also where several are of one thing (<c>dup</c>):
 /// what the system knows by descriptors, as an epoll does what it watches, is so the program's.
 /// </summary>
@@ -14,6 +14,8 @@ internal sealed class KernelDescriptors : HostDescriptors
 {
     public override long CreateCounter(uint value, int flags, out HostDescriptor? counter) =>
         Take(HostKernel.CreateCounter(value, flags, out var handle), handle, SystemKind.Counter, out counter);
+
+    public override HostDescriptor TakeTerminal(SafeFileHandle terminal) => new KernelDescriptor(terminal, SystemKind.Terminal);
 
     public override long CreatePipe(bool nonBlocking, out HostDescriptor? read, out HostDescriptor? write) =>
         TakePair(HostKernel.CreatePipe(nonBlocking, out var one, out var other), one, other, SystemKind.Pipe, out read, out write);
