@@ -28,17 +28,42 @@ internal static partial class ClangLocator
     /// </summary>
     /// <param name="given">The value of <see cref="Variable"/>, or null.</param>
     /// <param name="searchPath">The value of <c>PATH</c>.</param>
+    /// <param name="givenBy">What <paramref name="given"/> is the value of, for a message.</param>
     /// <exception cref="ToolchainException">The one that is asked for is not there.</exception>
-    public static IEnumerable<string> Candidates(string? given, string? searchPath)
+    public static IEnumerable<string> Candidates(string? given, string? searchPath, string givenBy = Variable)
     {
         if (!string.IsNullOrEmpty(given))
         {
-            return [FindProgram(given, searchPath) ?? throw new ToolchainException($"{Variable} names {given}, which is no program")];
+            return [FindProgram(given, searchPath) ?? throw new ToolchainException($"{givenBy} names {given}, which is no program")];
         }
 
         return Enumerable.Range(OldestVersion, ModuleLoader.LlvmMajorVersion - OldestVersion + 1).Reverse().Select(static version => $"clang-{version}").Prepend("clang")
             .Select(name => FindProgram(name, searchPath)).OfType<string>();
     }
+
+    /// <summary>Finds a compiler that can be used, with its version.</summary>
+    /// <param name="compilers">The compilers to look at.</param>
+    /// <exception cref="ToolchainException">There is none.</exception>
+    public static (string Path, string Version) Find(IEnumerable<string> compilers)
+    {
+        var unusable = new List<string>();
+        foreach (string clang in compilers)
+        {
+            string? version = VersionOf(clang);
+            if (IsUsable(version))
+            {
+                return (clang, version!);
+            }
+
+            unusable.Add(NameOfUnusable(clang, version));
+        }
+
+        throw NotFound(unusable);
+    }
+
+    /// <summary>What a message calls a compiler that cannot be used.</summary>
+    /// <param name="version">Its version, or null for what is no clang.</param>
+    public static string NameOfUnusable(string clang, string? version) => version is null ? $"{clang}, which is no clang" : $"{clang} of version {version}";
 
     /// <summary>Why nothing was found, with what was found and cannot be used.</summary>
     public static ToolchainException NotFound(IReadOnlyCollection<string> unusable) => new(
@@ -78,20 +103,24 @@ internal static partial class ClangLocator
     public static string? FindTool(string name, string clang, string? version, string? searchPath)
     {
         string beside = Path.Combine(Path.GetDirectoryName(FileSystem.RealPathOf(clang))!, name);
-        return ((string?[])[IsProgram(beside) ? beside : null, FindProgram($"{name}-{MajorOf(version)}", searchPath), FindProgram(name, searchPath)])
+        return ((string?[])[ProgramAt(beside), FindProgram($"{name}-{MajorOf(version)}", searchPath), FindProgram(name, searchPath)])
             .OfType<string>().FirstOrDefault(program => MajorOf(VersionOf(program, VersionOfToolPattern)) >= MajorOf(version));
     }
 
     /// <summary>The path of a program that is named as a shell takes it: by its path, or by a name that is looked for.</summary>
     public static string? FindProgram(string name, string? searchPath)
     {
-        if (name.Contains('/'))
+        if (name.Contains(Path.DirectorySeparatorChar) || name.Contains(Path.AltDirectorySeparatorChar))
         {
-            return IsProgram(name) ? Path.GetFullPath(name) : null;
+            return ProgramAt(Path.GetFullPath(name));
         }
 
-        return searchPath?.Split(Path.PathSeparator).Select(directory => Path.GetFullPath(Path.Combine(directory, name))).FirstOrDefault(IsProgram);
+        return searchPath?.Split(Path.PathSeparator).Select(directory => ProgramAt(Path.GetFullPath(Path.Combine(directory, name)))).OfType<string>().FirstOrDefault();
     }
+
+    /// <summary>The path of the program that a path names, or null. On Windows the name need not have its <c>.exe</c>.</summary>
+    private static string? ProgramAt(string path) =>
+        OperatingSystem.IsWindows() && IsProgram($"{path}.exe") ? $"{path}.exe" : IsProgram(path) ? path : null;
 
     private static bool IsProgram(string path) => File.Exists(path) &&
         (OperatingSystem.IsWindows() || (File.GetUnixFileMode(path) & (UnixFileMode.UserExecute | UnixFileMode.GroupExecute | UnixFileMode.OtherExecute)) != 0);

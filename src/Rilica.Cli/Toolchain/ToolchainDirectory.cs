@@ -101,7 +101,7 @@ internal sealed record ToolchainDirectory(string Path, string Clang, string Sysr
             string? version = ClangLocator.VersionOf(clang);
             if (!ClangLocator.IsUsable(version))
             {
-                unusable.Add(version is null ? $"{clang}, which is no clang" : $"{clang} of version {version}");
+                unusable.Add(ClangLocator.NameOfUnusable(clang, version));
                 continue;
             }
 

@@ -140,6 +140,38 @@ public sealed class CommandLine : IDisposable
         }
     }
 
+    /// <summary>Calls a library as a program of C# does that has nothing but its file, and returns the text that the statements return.</summary>
+    /// <param name="statements">The statements, for which the namespace of the library is imported.</param>
+    public string Use(string assembly, string statements)
+    {
+        byte[] library = File.ReadAllBytes(At(assembly));
+        byte[] user = CSharp.CompileLibrary(
+            "User",
+            $$"""
+            using System;
+            using System.Runtime.InteropServices;
+            using {{Path.GetFileNameWithoutExtension(assembly)}};
+            public static class User
+            {
+                public static unsafe string Run()
+                {
+                    {{statements}}
+                }
+            }
+            """,
+            library);
+        var context = new AssemblyLoadContext("user", isCollectible: true);
+        try
+        {
+            context.LoadFromStream(new MemoryStream(library));
+            return (string)context.LoadFromStream(new MemoryStream(user)).GetType("User")!.GetMethod("Run")!.Invoke(null, null)!;
+        }
+        finally
+        {
+            context.Unload();
+        }
+    }
+
     /// <summary>
     /// Runs <c>rilica ld.lld</c> in this process. The words are those of a line that clang wrote, in which <c>&lt;sysroot></c> and
     /// <c>&lt;dir></c> stand for the directories.

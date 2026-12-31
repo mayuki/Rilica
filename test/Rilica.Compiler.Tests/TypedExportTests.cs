@@ -200,7 +200,7 @@ public sealed class TypedExportTests
               "both": { "kind": "union", "size": 8, "align": 8, "fields": [] },
               "nothing": { "kind": "struct", "size": 0, "align": 1, "fields": [] },
               "unknown": { "kind": "opaque" },
-              "small": { "kind": "enum", "type": "i8", "members": { "MINUS": -1 } }
+              "small": { "kind": "enum", "type": "i8", "members": { "MINUS": -1, "value__": 5 } }
             }
             """);
         Assert.Equal(
@@ -208,6 +208,9 @@ public sealed class TypedExportTests
             Use(
                 program,
                 "packed* three = stackalloc packed[3]; return $\"{sizeof(packed)} {sizeof(aligned)} {sizeof(both)} {sizeof(nothing)} {sizeof(unknown)} {sizeof(small)} {(byte*)(three + 3) - (byte*)three}\";"));
+
+        // (C# has no word for the name of the value itself, which every enumeration has)
+        Assert.Equal(["MINUS", "value___"], program.Type("small").GetEnumNames().Order(StringComparer.Ordinal));
     }
 
     // ---- What does not fit ----
