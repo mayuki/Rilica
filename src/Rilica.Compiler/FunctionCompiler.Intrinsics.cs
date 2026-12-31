@@ -515,10 +515,12 @@ internal sealed partial class FunctionCompiler
                 return;
 
             case IntegersOfTwoWords.Joined:
-                EmitValue(arguments[1]);
-                EmitValue(arguments[0]);
-                Ops("Create128", CilType.I128, CilType.I8, CilType.I8);
+                EmitJoinedWords(arguments[0], arguments[1]);
                 break;
+
+            case IntegersOfTwoWords.Apart:
+                EmitWordsApart(call);
+                return;
 
             case "modf":
                 EmitParts(call);
@@ -1151,6 +1153,55 @@ internal sealed partial class FunctionCompiler
         _il.EmitToken(
             ILOpCode.Call, _module.Writer.GetMemberReference(_module.MathType, "BigMul", Signature.Method(word, [word, word, SigType.ByRef(word)])), 3, 1);
         _il.StoreLocal(slots[1]);
+    }
+
+    /// <summary>
+    /// An integer of two words. They are written into it as into memory, which the JIT takes for its two fields: no method has to be inlined for it, as
+    /// the JIT does not in a function with many locals. (What reads the flags is computed on its own here, also for a caller that the JIT inlines this
+    /// function into and that stores the words.)
+    /// </summary>
+    private void EmitJoinedWords(Value low, Value high)
+    {
+        int whole = RentScratch(CilType.I128);
+        for (int i = 0; i < 2; i++)
+        {
+            EmitWordAddress(whole, i);
+            EmitValue(i == 0 ? low : high);
+            KeepFromStoreBefore(CilType.I8);
+            _il.Emit(ILOpCode.Stind_i8);
+        }
+
+        _il.LoadLocal(whole);
+        ReturnScratch(CilType.I128, whole);
+    }
+
+    /// <summary>The two words of an integer, each into its local.</summary>
+    private void EmitWordsApart(CallInst call)
+    {
+        int whole = RentScratch(CilType.I128);
+        EmitValue(call.Operands[0]);
+        _il.StoreLocal(whole);
+
+        int[] slots = SlotsOf(call);
+        for (int i = 0; i < 2; i++)
+        {
+            EmitWordAddress(whole, i);
+            _il.Emit(ILOpCode.Ldind_i8);
+            _il.StoreLocal(slots[i]);
+        }
+
+        ReturnScratch(CilType.I128, whole);
+    }
+
+    private void EmitWordAddress(int whole, int index)
+    {
+        _il.LoadLocalAddress(whole);
+        _il.Emit(ILOpCode.Conv_u);
+        if (index > 0)
+        {
+            _il.LoadConstant(8);
+            _il.Emit(ILOpCode.Add);
+        }
     }
 
     /// <summary>

@@ -21,8 +21,11 @@ namespace Rilica.Compiler;
 /// </remarks>
 internal sealed class IntegersOfTwoWords
 {
-    /// <summary>The product of two words as two, a pair with the lower one first; and an integer of its lower and its higher word.</summary>
-    internal const string UnsignedProduct = "rilica.words.product.unsigned", SignedProduct = "rilica.words.product.signed", Joined = "rilica.words.joined";
+    /// <summary>
+    /// The product of two words as two, a pair with the lower one first; an integer of its lower and its higher word; and the two words of an integer.
+    /// </summary>
+    internal const string UnsignedProduct = "rilica.words.product.unsigned", SignedProduct = "rilica.words.product.signed", Joined = "rilica.words.joined",
+        Apart = "rilica.words.apart";
 
     private static readonly IntType s_whole = FunctionLowering.IntegerOf(128), s_byte = FunctionLowering.IntegerOf(8);
 
@@ -519,7 +522,7 @@ internal sealed class IntegersOfTwoWords
             return [Word(0), WithUpper(Word(0))];
         }
 
-        var pair = Intrinsic(code, instruction, isSigned ? SignedProduct : UnsignedProduct, s_pair, [first[0], second[0]]);
+        var pair = Intrinsic(code, instruction, isSigned ? SignedProduct : UnsignedProduct, Pair, [first[0], second[0]]);
         Value low = Part(0), high = Part(1);
         return [low, isSigned ? high : WithUpper(high)];
 
@@ -532,7 +535,7 @@ internal sealed class IntegersOfTwoWords
             Do(code, instruction, Opcode.Mul, first[1], second[0]));
     }
 
-    private static readonly StructType s_pair = PairOf(WordArithmetic.Type);
+    internal static readonly StructType Pair = PairOf(WordArithmetic.Type);
 
     private static StructType PairOf(IntType word) => new()
     {
