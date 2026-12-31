@@ -1383,8 +1383,11 @@ in the usage guide has the API and an example. There are two types, both derived
 - **`/` as a mount.** The host adds the parts of `/dev` and `/proc` that a C library needs (`MountDevices`). An
   application that mounts its own `/dev` or `/proc` gets only what it provides there, except that paths of the program's
   descriptors (`/dev/fd/N`, `/proc/self/fd/N`) keep working.
-- **Between mounts,** also between two mounts of the same file system, `rename` and `link` fail with `EXDEV`. Renaming or
-  removing a mount point fails with `EBUSY`.
+- **Links of descriptors.** `readlink` on `/proc/self/fd/N` returns the program's path. For a file in memory it is the
+  path that the file was opened with, followed by ` (deleted)` if the path no longer leads to this file. This is also
+  the result after a `rename`, where Linux returns the new path.
+- **Between mounts,** also between two mounts of the same file system, `rename` and `link` fail with `EXDEV`. Renaming
+  or removing a mount point fails with `EBUSY`.
 - **Read-only directories.** The OS does not know that a mounted directory is read-only, so the host checks before each
   change and returns `EROFS`. This check is not a security boundary: another process can replace a directory with a link
   between the check and the call.
@@ -1392,15 +1395,16 @@ in the usage guide has the API and an example. There are two types, both derived
 #### Files in memory
 
 - **Contents** are arrays of 128 KiB, and only the first can be smaller. An array that was never written to is not
-  allocated. Real `memfd` files were rejected: making, writing, and reopening one takes 3.2 µs instead of 0.06 µs for 4
-  KiB, and Windows and macOS would need temporary files.
+  allocated. A file is limited to 4 TiB (`EFBIG`). Real `memfd` files were rejected: making, writing, and reopening one
+  takes 3.2 µs instead of 0.06 µs for 4 KiB, and Windows and macOS would need temporary files.
 - **Metadata** has modes, owners, link counts, and times, with `relatime` as the rule for access times. The host checks
-  permissions against the program's user. It does not check supplementary groups.
+  permissions against the program's user. It does not check supplementary groups or the sticky bit. Set-user-ID and
+  set-group-ID bits have no effect, and a write does not clear them.
 - **Locks** (`fcntl`, `flock`) are kept per file (`FileLocks`) and work between all programs that use the file system.
 - **`mmap` with `MAP_PRIVATE`** copies the contents. Later writes to the file do not appear in the mapping; POSIX leaves
   this open. `MADV_DONTNEED` on such a mapping fails with `EINVAL`, because the host cannot restore the file's content.
-- **`mmap` with `MAP_SHARED`** needs pages of the OS. The first such call moves the contents to an unnamed file of the OS
-  (`memfd` on Linux, a temporary file elsewhere). All later reads and writes use that file. On Windows, a mapped file
+- **`mmap` with `MAP_SHARED`** needs pages of the OS. The first such call moves the contents to an unnamed file of the
+  OS (`memfd` on Linux, a temporary file elsewhere). All later reads and writes use that file. On Windows, a mapped file
   cannot be shortened (`EBUSY`).
 - **Child processes** receive an open file in memory as a descriptor of that same unnamed file. On macOS, all
   descriptors of the file then share one offset.

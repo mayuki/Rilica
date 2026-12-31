@@ -58,7 +58,7 @@ public abstract class ProgramFileSystem
             throw new ArgumentException("A file that is written behind its end is not to be read.", nameof(access));
         }
 
-        string[] names = Find(path, isThere: mode is FileMode.Open or FileMode.Truncate);
+        string[] names = Find(path, isThere: mode is FileMode.Open or FileMode.Truncate, followsLast: mode != FileMode.CreateNew);
         Check(OpenStream(names, mode, access, ModeOfFile, out var stream), path);
         return stream!;
     }
@@ -74,9 +74,15 @@ public abstract class ProgramFileSystem
 
     /// <summary>All that is in a file.</summary>
     /// <inheritdoc cref="OpenRead" path="/exception"/>
+    /// <exception cref="IOException">There is more in the file than an array can have.</exception>
     public byte[] ReadAllBytes(string path)
     {
         using var file = OpenRead(path);
+        if (file.Length > Array.MaxLength)
+        {
+            throw new IOException($"'{path}' has more in it than an array can have.");
+        }
+
         byte[] bytes = new byte[file.Length];
         int count = file.ReadAtLeast(bytes, bytes.Length, throwOnEndOfStream: false);
         return count == bytes.Length ? bytes : bytes[..count];
