@@ -544,10 +544,22 @@ pointer. Each frame is a single method local of a size-only value type (`Frame48
   alignment only when an argument needs it.
 - **Split functions** ([A function as several methods](compiler-codegen.md#a-function-as-several-methods)) allocate the
   frame in the entry method and pass its address to each helper method.
-- **Dynamic-size locals** allocate downward from a `localloc` region. `llvm.stacksave` records the current offset and
+- **Dynamic-size locals** allocate downward from a region. `llvm.stacksave` records the current offset and
   `llvm.stackrestore` rewinds to it, so a VLA in a loop reuses the same bytes on every iteration instead of exhausting
-  the stack with repeated `localloc` calls. When a region fills up, a new region at least twice as large is allocated;
-  restoring to an earlier region implicitly reclaims any newer ones.
+  the stack. When a region fills up, a new region at least twice as large is allocated; restoring to an earlier region
+  implicitly reclaims any newer ones.
+  - If a function's dynamic-size locals consist only of 16- and 32-bit numbers, the first region is a 512-byte struct
+    local. Larger ones come from memory kept per thread (`Rilica.Runtime.VariableStack`) and are given back on return.
+    An exception or `longjmp` skips that, so each region is tagged with the address of its function's frame. The stack
+    grows downward: a later request reclaims the regions tagged with a lower address than its own, or with the same
+    address by an earlier call, because those functions have ended. Such functions are never inlined, because two
+    functions in one frame could not be told apart this way.
+  - Otherwise regions come from `localloc`. Bytes (`alloca`, `char` arrays) and elements of 8 bytes or more may hold
+    pointers, which must stay on the thread's stack for programs whose garbage collector scans it.
+  - **Why numbers avoid `localloc`.** With it, the JIT also places the frame pointer above the locals on Arm64
+    (`lvaAssignVirtualFrameOffsetsToLocals` in `lclvars.cpp`), where a single instruction reaches 256 bytes instead of
+    16 KiB or more, so spilled values farther away take two instructions each. Avoiding it reduces the Arm64
+    instructions of Opus (150 VLAs) to 0.973x (speech) and 0.991x (music).
 - **Inlining.** Inlining merges the callee's frame into the caller's for the caller's entire execution — and multiplies
   it on recursion. Functions with frames over 1 KiB (`InliningOptions.Frame`) are not inlined, and callers whose
   combined frame would exceed that limit are left to the JIT.
@@ -585,7 +597,7 @@ by `ret` (`FunctionCompiler.TailCalls.cs`), releasing any linear-memory stack fr
   jumps directly when the callee's stack arguments fit within the caller's (always true for `musttail`, whose parameter
   types match), and otherwise falls back to a slower runtime post-return call helper. **Native AOT falls back to an
   ordinary call** in those cases, overflowing the stack on long chains:
-  - in a method using `localloc` (a host-addressed function with a dynamic-size local);
+  - in a method using `localloc` (a host-addressed function with a dynamic-size local that may hold pointers);
   - on Windows x64, for calls passing a vector of 128 bits or wider (the calling convention passes a pointer to a copy
     in the caller's frame; measured at 14 ns per call on the JIT versus 0.5 ns otherwise);
   - for a WebAssembly `return_call` whose callee requires more stack space than the caller.

@@ -21,12 +21,19 @@ namespace Rilica.Compiler;
 /// is then in a local of its own, as it is where the function is several methods, which the frame is common to.
 /// </para>
 /// <para>
-/// Variables whose size is known only when the function runs take their memory from a region that <c>localloc</c>
-/// gave, from its end downwards: <c>llvm.stacksave</c> is how far that has gone, and <c>llvm.stackrestore</c> goes
-/// back there, so an array in a loop has the same bytes in every round. Where the region has not enough left there is
-/// a new one, twice as large at least, and the old one is left: going back to a place in that then means that nothing
-/// in the new one is in use any more, since it was begun after that place was noted. The method's return gives all of
-/// it back, and so does an exception that passes it.
+/// Variables whose size is known only when the function runs take their memory from a region, from its end downwards:
+/// <c>llvm.stacksave</c> is how far that has gone, and <c>llvm.stackrestore</c> goes back there, so an array in a loop
+/// has the same bytes in every round. Where the region has not enough left there is a new one, twice as large at least,
+/// and the old one is left: going back to a place in that then means that nothing in the new one is in use any more,
+/// since it was begun after that place was noted.
+/// </para>
+/// <para>
+/// Regions are memory that <c>localloc</c> gives, which the method's return gives back, and an exception that passes it.
+/// But a method that has <c>localloc</c> anywhere pays for it everywhere: the JIT checks at each return that nothing ran
+/// over its end, and on Arm64 it puts the frame pointer above the locals then, where one instruction reaches only
+/// 256 bytes and any access to what is farther takes two. So a function whose variables hold no pointers has a local of
+/// the method for its first region, and further ones from the thread (<c>VariableStack</c>), which it gives back before it
+/// returns. (Pointers have to be on the stack: a garbage collector that the program brings along looks for them there.)
 /// </para>
 /// </remarks>
 internal sealed partial class FunctionCompiler
@@ -38,6 +45,16 @@ internal sealed partial class FunctionCompiler
     // begins and ends, and where the lowest of the variables in it is. -1 until the function needs them
     private int _frameVariable = -1;
     private int _regionLowLocal = -1, _regionHighLocal = -1, _regionTopLocal = -1;
+
+    /// <summary>
+    /// The bytes of the first region where it is a local of the method. They are there in each call of the function, however
+    /// large its variables are, so they are not many.
+    /// </summary>
+    private const int FirstRegion = 512;
+
+    // Whether that is so, and the local
+    private bool _hasOwnRegion;
+    private int _regionVariable = -1;
 
     /// <summary>What the frame is aligned to at least, which the variables in it need not ask for.</summary>
     private int LeastFrameAlign => _module.UsesHostAddresses ? LocalAlign : 16;
@@ -135,13 +152,71 @@ internal sealed partial class FunctionCompiler
 
         if (_regionTopLocal >= 0)
         {
-            // No region yet: it ends where it begins
+            // (without one of its own there is no region yet: it ends where it begins)
             foreach (int local in (ReadOnlySpan<int>)[_regionLowLocal, _regionHighLocal, _regionTopLocal])
             {
-                prologue.LoadConstant(0L);
+                if (!_hasOwnRegion)
+                {
+                    prologue.LoadConstant(0L);
+                }
+                else
+                {
+                    EmitFirstRegion(prologue);
+                    if (local != _regionLowLocal)
+                    {
+                        prologue.LoadConstant((long)FirstRegion);
+                        prologue.Emit(ILOpCode.Add);
+                    }
+                }
+
                 prologue.StoreLocal(local);
             }
         }
+    }
+
+    /// <summary>
+    /// Whether a variable may hold a pointer. One of numbers of 16 and 32 bits does not. Bytes are what <c>alloca</c> gives, whatever
+    /// the program does with them, and anything of 8 bytes or more is what a union with a pointer can be for LLVM.
+    /// </summary>
+    private static bool MayHoldPointer(IRType type) => type switch
+    {
+        ArrayType array => MayHoldPointer(array.Element),
+        StructType structure => Array.Exists(structure.Elements, MayHoldPointer),
+        _ => type is not (IntType { Bits: 16 or 32 } or FloatType { Bits: 16 or 32 }),
+    };
+
+    /// <summary>
+    /// Pushes where the first region begins that is a local of the method. The thread knows the function's further ones by this
+    /// address, since it is in the frame of the method.
+    /// </summary>
+    private void EmitFirstRegion(ILBuilder il)
+    {
+        if (_regionVariable < 0)
+        {
+            _regionVariable = NewLocal(CilType.Frame);
+        }
+
+        il.LoadLocalAddress(_regionVariable);
+        il.Emit(ILOpCode.Conv_u);
+        il.Emit(ILOpCode.Conv_u8);
+    }
+
+    /// <summary>Before a return: gives back the regions that are not the method's own.</summary>
+    private void EmitRegionRelease()
+    {
+        if (!_hasOwnRegion)
+        {
+            return;
+        }
+
+        UseRegion();
+        var isOwn = _il.DefineLabel();
+        _il.LoadLocal(_regionLowLocal);
+        EmitFirstRegion(_il);
+        _il.Branch(ILOpCode.Beq, isOwn);
+        EmitFirstRegion(_il);
+        _il.EmitToken(ILOpCode.Call, _module.VariableStack("GiveBack", SigType.Void, SigType.Int64), 1, 0);
+        _il.MarkLabel(isOwn);
     }
 
     private void UseRegion()
@@ -187,10 +262,21 @@ internal sealed partial class FunctionCompiler
         _il.Emit(ILOpCode.Shl);
         Ops("UnsignedMax64", CilType.I8, CilType.I8, CilType.I8);
         _il.StoreLocal(region);
-        _il.LoadLocal(region);
-        _il.Emit(ILOpCode.Conv_u);
-        _il.Emit(ILOpCode.Localloc);
-        _il.Emit(ILOpCode.Conv_u8);
+        if (_hasOwnRegion)
+        {
+            EmitFirstRegion(_il);
+            _il.LoadLocal(_regionLowLocal);
+            _il.LoadLocal(region);
+            _il.EmitToken(ILOpCode.Call, _module.VariableStack("Take", SigType.Int64, SigType.Int64, SigType.Int64, SigType.Int64), 3, 1);
+        }
+        else
+        {
+            _il.LoadLocal(region);
+            _il.Emit(ILOpCode.Conv_u);
+            _il.Emit(ILOpCode.Localloc);
+            _il.Emit(ILOpCode.Conv_u8);
+        }
+
         _il.StoreLocal(_regionLowLocal);
         _il.LoadLocal(_regionLowLocal);
         _il.LoadLocal(region);

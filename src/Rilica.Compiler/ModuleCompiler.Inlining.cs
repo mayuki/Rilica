@@ -51,12 +51,12 @@ internal sealed partial class ModuleCompiler
         }
     }
 
-    /// <summary>Notes that the function being compiled is inlined nowhere: a jump goes back to its own method.</summary>
+    /// <summary>Notes that the function being compiled is inlined nowhere: its code is only right in a method of its own.</summary>
     public void NoteNeverInlined()
     {
         if (_compiling is not null)
         {
-            _compiling.IsNever = true;
+            _compiling.NeedsOwnMethod = true;
         }
     }
 
@@ -301,7 +301,7 @@ internal sealed partial class ModuleCompiler
     {
         // (code with fewer locals is shorter, by half at the most: the first four are named in one byte, the next in two)
         int locals = method.LocalCount;
-        return Options.Inlining.Enabled && !_compiling!.IsNever && method.Body is { } body &&
+        return Options.Inlining.Enabled && _compiling is { IsNever: false, NeedsOwnMethod: false } && method.Body is { } body &&
             locals > InliningPlan.MostOfAnInlinee && locals - notShared <= InliningPlan.MostOfAnInlinee && body.Code.Length / 2 <= MostInlined;
     }
 

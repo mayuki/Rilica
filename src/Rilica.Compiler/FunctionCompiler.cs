@@ -258,12 +258,20 @@ internal sealed partial class FunctionCompiler
         var types = new SigType[_locals.Count];
         for (int i = 0; i < types.Length; i++)
         {
-            types[i] = i == _frameVariable ? SigType.ValueType(_module.FrameType(FrameVariableSize)) : _module.Sig(_locals[i]);
+            types[i] = i == _frameVariable ? SigType.ValueType(_module.FrameType(FrameVariableSize))
+                : i == _regionVariable ? SigType.ValueType(_module.FrameType(FirstRegion))
+                : _module.Sig(_locals[i]);
         }
 
         if (_frameVariable >= 0)
         {
             _module.NoteFrame(FrameVariableSize);
+        }
+
+        if (_hasOwnRegion)
+        {
+            // The address of its region tells its memory from that of others, and has to be below the frames of what calls it
+            _module.NoteNeverInlined();
         }
 
         foreach (var made in IsSplit ? _parts.Select(part => (part.Method ?? method, part.Il)) : [(method, _il)])
@@ -464,6 +472,7 @@ internal sealed partial class FunctionCompiler
         // stack pointer by an amount that the return cannot compute: the entry's value is kept. (On the thread's stack
         // the former is an address that is rounded, and nothing is given back)
         _needsEntryStack = (_frameAlign > 16 || _entersMachineStack) && !_module.UsesHostAddresses;
+        bool mayHoldPointers = false;
         foreach (var block in _function.Blocks)
         {
             foreach (var instruction in block.Instructions)
@@ -471,6 +480,8 @@ internal sealed partial class FunctionCompiler
                 if (instruction is AllocaInst alloca && !_frameOffsets.ContainsKey(alloca))
                 {
                     _needsEntryStack = true;
+                    mayHoldPointers |= MayHoldPointer(alloca.AllocatedType);
+                    _hasOwnRegion = _module.UsesHostAddresses && !mayHoldPointers;
                 }
                 else if (instruction is CallInst { IntrinsicName: { } name } && name.StartsWith("llvm.stackrestore", StringComparison.Ordinal))
                 {
@@ -739,7 +750,13 @@ internal sealed partial class FunctionCompiler
     /// <summary>Gives the frame back before a return. The value returned, if any, is on the stack and stays there.</summary>
     private void EmitFrameRelease()
     {
-        if (!HasFrame || _module.UsesHostAddresses)
+        if (_module.UsesHostAddresses)
+        {
+            EmitRegionRelease();
+            return;
+        }
+
+        if (!HasFrame)
         {
             return;
         }

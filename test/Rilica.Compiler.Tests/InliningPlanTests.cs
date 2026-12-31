@@ -259,14 +259,20 @@ public class InliningPlanTests
     {
         var small = Add("small", codeSize: 50);
         var never = Add("never", codeSize: 50, never: true);
+        var own = Add("own", codeSize: 50);
+        own.NeedsOwnMethod = true;
         var caller = Add("caller", codeSize: 5000);
         Call(caller, small, 2);
         Call(caller, never);
+        Call(caller, own);
 
         var summary = Decide(options => options.Enabled = false);
 
         Assert.Equal(InliningDecision.Jit, small.Decision);
         Assert.Equal(InliningDecision.Jit, never.Decision);
+
+        // (not a matter of speed)
+        Assert.Equal(InliningDecision.Never, own.Decision);
         Assert.Equal(default, summary);
     }
 }

@@ -540,6 +540,7 @@ both combine.)
 | Function | Attribute | Rationale |
 |---|---|---|
 | Marked `noinline` or `cold` in IR, or [must make a tail call](compiler-memory-and-calls.md#calls-that-must-be-tail-calls) | `NoInlining` | Prevents the JIT from inlining the smallest ones and spending its inlining budget on them |
+| Correct only as a method of its own: calls `setjmp`, or tells its [dynamic-size locals](compiler-memory-and-calls.md#the-stack) apart by its frame | `NoInlining`, even with `--no-inlining` | Not an optimization |
 | Up to 100 bytes of CIL, staying under 300 bytes including inlined callees | `AggressiveInlining` | Inlined at every call site |
 | Up to 1,000 bytes with one call site, not address-taken or called by the host, staying under 3,000 bytes | `AggressiveInlining` | No second copy is created |
 | Any other | *(none)* | Left to the JIT |
@@ -935,8 +936,8 @@ disables splitting):
   0.94–1.03x regardless of splitting).
 
 Dynamic stack frames (VLAs, `alloca`) split normally in linear-memory programs, where parts can update the program's
-stack pointer. In host-addressed mode, `localloc` memory belongs to the allocating method and disappears on return, so
-every allocating block and every block dominating it stays in the root method. QuickJS's interpreter loop
+stack pointer. In host-addressed mode, the memory of dynamic-size locals belongs to the allocating method and ends with
+it, so every allocating block and every block dominating it stays in the root method. QuickJS's interpreter loop
 (`JS_CallInternal`, which `alloca`s its stack at entry) requires this: without splitting, a call-heavy script runs 26x
 native instructions on Arm64, dropping to 1.7x with splitting and
 [what is done for an interpreter's loop](#from-one-instruction-of-an-interpreter-to-the-next).
