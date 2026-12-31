@@ -5,7 +5,7 @@ using Microsoft.Win32.SafeHandles;
 
 namespace Rilica.LinuxSyscalls;
 
-// What needs no system, a counter, a pipe, and the two sockets of a socketpair; and a pipe of the system's.
+// What needs no system, a counter, a pipe, and the two sockets of a socketpair; and a pipe and a terminal of the system's.
 internal sealed unsafe partial class EmulatedDescriptors
 {
     /// <summary>
@@ -379,16 +379,39 @@ internal sealed unsafe partial class EmulatedDescriptors
         public override long Read(ReadOnlySpan<HostKernel.Buffer> buffers) => HasUsed(HostKernel.PollInput, HostKernel.ReadFile(handle, buffers));
 
         public override long Write(ReadOnlySpan<HostKernel.Buffer> buffers) => HasUsed(HostKernel.PollOutput, HostKernel.WriteFile(handle, buffers, append: false));
+    }
 
-        private long HasUsed(short what, long result)
+    // ---- Terminals ----
+
+    public override HostDescriptor TakeTerminal(SafeFileHandle terminal) => new Terminal(this, HostKernel.OpenToWaitFor(terminal));
+
+    /// <summary>A terminal, which is the system's and which others use too.</summary>
+    private sealed class Terminal(EmulatedDescriptors owner, SafeFileHandle handle) : OpenFile(owner, SystemKind.Terminal)
+    {
+        private readonly bool _isOnlyLookedAt = HostKernel.IsNotWaitedFor((int)handle.DangerousGetHandle());
+
+        public override SafeHandle SystemHandle => handle;
+        public override int SystemNumber => _isOnlyLookedAt ? -1 : (int)handle.DangerousGetHandle();
+        public override bool TellsWhenAsked => _isOnlyLookedAt;
+        public override bool IsUsedHereAlone => false;
+
+        public override short Look() => LookAtTerminal(handle);
+
+        protected override void Release() => handle.Dispose();
+
+        public override long GetFlags()
         {
-            lock (Lock)
-            {
-                HasUsed(what);
-            }
-
-            return result;
+            long result = HostKernel.GetFileFlags(handle, out _, out bool nonBlocking);
+            return result < 0 ? result : (HostKernel.GetAccess(handle) switch { FileAccess.Read => 0, FileAccess.Write => 1, _ => 2 }) | (nonBlocking ? NonBlocking : 0);
         }
+
+        public override long SetNonBlocking(bool nonBlocking) => HostKernel.SetFileFlags(handle, append: false, nonBlocking);
+
+        public override long GetStatus(out HostKernel.FileStatus status) => HostKernel.GetStatus(handle, out status);
+
+        public override long Read(ReadOnlySpan<HostKernel.Buffer> buffers) => HasUsed(HostKernel.PollInput, HostKernel.ReadFile(handle, buffers));
+
+        public override long Write(ReadOnlySpan<HostKernel.Buffer> buffers) => HasUsed(HostKernel.PollOutput, HostKernel.WriteFile(handle, buffers, append: false));
     }
 
     // ---- socketpair ----
