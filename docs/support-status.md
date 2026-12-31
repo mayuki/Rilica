@@ -75,8 +75,8 @@ count, computed `goto`, `asm goto`, `musttail`, and the calling conventions that
 
 ### Intrinsics
 
-Of 734 combinations of a target-independent intrinsic and a type, 511 compile. The others are errors that name the
-intrinsic:
+Of 734 combinations of a target-independent intrinsic and a type, 516 compile (counted again on 2026-12-31). The others
+are errors that name the intrinsic:
 
 | Group | Intrinsics | Where they come from |
 |---|---|---|
