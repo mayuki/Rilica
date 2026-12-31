@@ -36,9 +36,14 @@ public unsafe class VolatileAccessTests
         [ModuleLoader.Load(Encoding.UTF8.GetBytes(Header + code), "volatile.ll")],
         new CompiledProgram.Options { Link = options => (options.ExportAllFunctions, options.AddressModel) = (true, model) });
 
-    /// <summary>How many volatile loads and stores of a function the JIT is told are not aligned: it has no instruction for them that minds.</summary>
-    private static int Anywhere(CompiledProgram program, string function, params OpCode[] accesses) =>
-        accesses.Sum(access => MethodCode.Of(program, function).CountOf(OpCodes.Unaligned, OpCodes.Volatile, access));
+    /// <summary>
+    /// How many volatile loads and stores of a function the JIT is told may be at any address (<c>unaligned. 1 volatile.</c>): it has no instruction for them that minds.
+    /// </summary>
+    private static int Anywhere(CompiledProgram program, string function, params OpCode[] accesses)
+    {
+        byte[] code = program.Type("F0").GetMethod(function)!.GetMethodBody()!.GetILAsByteArray()!;
+        return accesses.Sum(access => code.AsSpan().Count<byte>([0xFE, 0x12, 1, 0xFE, 0x13, (byte)access.Value]));
+    }
 
     private static OpCode LoadOf(int size) => size switch { 2 => OpCodes.Ldind_U2, 4 => OpCodes.Ldind_I4, _ => OpCodes.Ldind_I8 };
 
@@ -65,12 +70,14 @@ public unsafe class VolatileAccessTests
     }
 
     [Theory]
-    [InlineData("i16", 2)]
-    [InlineData("i32", 4)]
-    [InlineData("i64", 8)]
-    public void AnAddressThatIsNotAlignedIsReadAndWritten(string type, int size)
+    [InlineData("i16", 2, 2)]
+    [InlineData("i32", 4, 4)]
+    [InlineData("i64", 8, 8)]
+    [InlineData("i32", 4, 1)] // a field of a packed structure
+    [InlineData("i64", 8, 2)]
+    public void AnAddressThatIsNotAlignedIsReadAndWritten(string type, int size, int align)
     {
-        using var program = Build(LoadAndStore(type, size));
+        using var program = Build(LoadAndStore(type, align));
         Assert.Equal(1, Anywhere(program, "load", LoadOf(size)));
         Assert.Equal(1, Anywhere(program, "store", StoreOf(size)));
         Assert.Equal(1, Anywhere(program, "store", LoadOf(size)));

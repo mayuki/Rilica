@@ -55,8 +55,9 @@ but tier-0 code has `ldapr` or `stlr`.
 
 On an Apple M4, the two instructions take no longer than the one: with the prefix on every volatile access, Lua ran in
 1.00 of its previous time, and Mbed TLS in 1.01. Other Arm64 processors have not been measured. Checking the address at
-run time and choosing between the two was slower: LZO decompresses in 0.84 of that time. Atomic accesses, which must be
-aligned, and programs for Rulidot's host, where all volatile accesses are, keep `ldapr` and `stlr`.
+run time and choosing between the two was slower: LZO decompresses in 0.84 of that time. Integers and pointers keep
+`ldapr` and `stlr` in atomic accesses, which must be aligned, and in programs for Rulidot's host, where all volatile
+accesses are.
 
 The JIT drops a volatile load whose value is not used if the method has just accessed memory through the same pointer
 (`*p = 5; *p;`). This matters only for memory that does something when it is read, such as the registers of a device.
