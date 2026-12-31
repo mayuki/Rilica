@@ -65,8 +65,8 @@ The projects are in `src` and `test` under the repository root.
 - Keep the docs up to date so the developer can follow the progress
 - .NET CLI tools must not be installed globally
 - Commit messages follow the conventional commit format
-- Dependencies must be licensed under MIT, Apache 2.0, BSD, ISC, MPL or be in the
-  public domain
+- Dependencies must be licensed under MIT, Apache 2.0, BSD, ISC, MPL, Boost
+  (`BSL-1.0`) or Unicode (`Unicode-DFS-2016`), or be in the public domain
   - Exceptions may be granted for proprietary licenses such as the Windows SDK,
     or for LGPL packages that come in as a direct or transitive dependency of a
     development tool. Ask the user whenever one of those is needed
