@@ -3,6 +3,7 @@ using Microsoft.Extensions.Logging;
 using Rilica.AArch64;
 using Rilica.Cli;
 using Rilica.Cli.Toolchain;
+using Rilica.Cli.Toolchain.Types;
 using Rilica.Compiler;
 using Rilica.Compiler.Rulidot;
 using Rilica.Compiler.Types;
@@ -25,6 +26,7 @@ switch (args)
         return MakeCommand.Run(rest);
 }
 
+var (own, flagsOfClang) = args is [TypesCommand.Name, ..] ? TypesCommand.Split(args) : (args, []);
 var root = new RootCommand("Rilica: LLVM IR to CIL");
 
 // (those of above, for the list of the commands alone)
@@ -101,7 +103,7 @@ var unsupportedCalls = new Option<string?>("--unsupported-calls") { Description 
 var machineCode = new Option<string?>("--machine-code") { Description = "What is done with objects of AArch64's machine code, which assembly is made into (clang -c of a .S file), for a program of Linux on AArch64. lift (default): they are linked like any other object, and the functions of them that the program calls are translated, as is the assembly between the functions of a C file; skip: they are left out, and the functions in them are missing to the program. (Assembly in a function is translated in either case.)" };
 var missingMachineCode = new Option<string?>("--machine-code-missing") { Description = "What machine code is that is not translated yet, of objects and of assembly in C. error (default): the program is not compiled, and the error names all of it; trap: the program ends if it comes to it" };
 var machineCpu = new Option<string?>("--machine-cpu") { Description = "With --executable or --main: instructions for ciphers that a program of Linux on AArch64 is to find, or not to find, whatever the processor has that it runs on: +aes (AES and the products of GCM), +sha2 (SHA-1 and SHA-256), +crypto for both, and the same with -, several with commas (--machine-cpu=-aes,+sha2). The default is those that this processor has something like. Of any other program it is the setting Rilica.MachineCpu of the process (runtimeconfig.json)" };
-var types = new Option<string?>("--types") { Description = "A type description, a JSON file with what the library's C headers declare: the exported functions that it has get the types of C, and its structures, enumerations and constants are in the assembly. A description that does not fit the program is an error. With --address-model host" };
+var types = new Option<string?>("--types") { Description = "A type description, which `rilica types` makes of the library's C headers: the exported functions that it has get the types of C, and its structures, enumerations and constants are in the assembly. A description that does not fit the program is an error. With --address-model host" };
 var untyped = new Option<string[]>("--untyped") { Description = "With --types: an exported function or variable that keeps the types it has without a description" };
 var debug = new Option<string?>("--debug") { Description = "Write which line of the source each method's code is from, so that a stack trace names the C file and line (the program is compiled with clang -g). portable: a Portable PDB beside the assembly; embedded: inside the assembly's file; none (default)" };
 var debugInlined = new Option<string?>("--debug-inlined") { Description = "The line that code of a function the C compiler inlined is said to be from. caller (default): the line of the call, in the function the code is in; callee: the line the code was written at" };
@@ -390,6 +392,7 @@ compile.SetAction(result =>
     {
         if (result.GetValue(types) is { } typesPath)
         {
+            request.Types = new LibraryTypes { File = typesPath, Directory = Directory.GetCurrentDirectory(), Ways = new("", "--untyped NAME", "--namespace NAME") };
             options.Types = TypeDescription.Read(File.ReadAllBytes(typesPath), Path.GetFileName(typesPath));
         }
 
@@ -464,6 +467,7 @@ compile.SetAction(result =>
 root.Add(compile);
 
 root.Add(LibraryCommand.Create());
+root.Add(TypesCommand.Create(flagsOfClang));
 root.Add(SysrootCommand.Create());
 
 // ---- modules ----
@@ -551,4 +555,4 @@ section.SetAction(result =>
 });
 root.Add(section);
 
-return root.Parse(args).Invoke();
+return root.Parse(own).Invoke();

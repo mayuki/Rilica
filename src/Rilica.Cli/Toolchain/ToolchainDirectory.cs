@@ -101,7 +101,7 @@ internal sealed record ToolchainDirectory(string Path, string Clang, string Sysr
             string? version = ClangLocator.VersionOf(clang);
             if (!ClangLocator.IsUsable(version))
             {
-                unusable.Add(version is null ? $"{clang}, which is no clang" : $"{clang} of version {version}");
+                unusable.Add(ClangLocator.NameOfUnusable(clang, version));
                 continue;
             }
 
@@ -150,6 +150,7 @@ internal sealed record ToolchainDirectory(string Path, string Clang, string Sysr
     {
         string options = $"{CcCommand.ClangOption}{Quote(clang)} {CcCommand.SysrootOption}{Quote(sysroot)} {CcCommand.LinkerOption}{Quote(System.IO.Path.Combine(directory, LinkerFile))}";
         string compiler = Script($"{CcCommand.Name} {options}"), cxxCompiler = Script($"{CcCommand.CxxName} {options}");
+        string linker = $"{GnuLdCommand.Name} {CcCommand.ClangOption}{Quote(clang)}"; // (which reads the headers of a library)
         return
         [
             ($"bin/{CompilerName}", compiler),
@@ -157,8 +158,8 @@ internal sealed record ToolchainDirectory(string Path, string Clang, string Sysr
             ($"bin/{CxxCompilerName}", cxxCompiler),
             ($"bin/{Toolchain.Sysroot.Target}-c++", cxxCompiler),
             ($"bin/{StripName}", Script(StripCommand.Name)),
-            (LinkerTool, Script($"{GnuLdCommand.Name} --sysroot={Quote(sysroot)}")),
-            (LinkerFile, Script(GnuLdCommand.Name)),
+            (LinkerTool, Script($"{linker} --sysroot={Quote(sysroot)}")),
+            (LinkerFile, Script(linker)),
             ("shims/gcc", compiler),
             ("shims/cc", compiler),
             ("shims/g++", cxxCompiler),

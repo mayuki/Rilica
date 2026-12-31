@@ -1,0 +1,214 @@
+{
+  "schema": 1,
+  "target": "aarch64-unknown-linux-musl",
+  "abi": { "pointer": 8, "long": 8, "charIsSigned": false },
+  "functions": {
+    "use": {
+      "returns": "void",
+      "parameters": [
+        { "name": "handle", "type": "Handle_struct*", "c": "Handle" },
+        { "name": "pair", "type": "Pair_union*" },
+        { "name": "here", "type": "only_here*", "c": "struct only_here *" },
+        { "name": "nowhere", "type": "void*" }
+      ]
+    },
+    "use_too": {
+      "returns": "void",
+      "parameters": [
+        { "name": "a", "type": "same*", "c": "struct same *" },
+        { "name": "b", "type": "same_struct*", "c": "same *" },
+        { "name": "c", "type": "tagged_t*", "c": "constant_tagged *" },
+        { "name": "d", "type": "Direction_enum*", "c": "Direction" },
+        { "name": "e", "type": "u8_struct*", "c": "struct u8 *" }
+      ]
+    }
+  },
+  "variables": {},
+  "types": {
+    "tagged_t": {
+      "kind": "struct",
+      "tag": "tagged",
+      "typedef": "tagged_t",
+      "size": 4,
+      "align": 4,
+      "fields": [
+        { "name": "a", "offset": 0, "type": "i32" }
+      ]
+    },
+    "owner": {
+      "kind": "struct",
+      "tag": "owner",
+      "size": 64,
+      "align": 8,
+      "fields": [
+        { "name": "item", "offset": 0, "type": "owner_item[2][3]" },
+        { "name": "more", "offset": 24, "type": "owner_more*" },
+        { "name": "again", "offset": 32, "type": "owner_more*" },
+        { "name": "u", "offset": 40, "type": "owner_u_union" },
+        { "name": "state", "offset": 44, "type": "owner_state" },
+        { "name": "nested", "offset": 48, "type": "owner_nested" },
+        { "name": "callback", "offset": 56, "type": "func*" }
+      ]
+    },
+    "owner_item": {
+      "kind": "struct",
+      "size": 4,
+      "align": 4,
+      "fields": [
+        { "name": "a", "offset": 0, "type": "i32" }
+      ]
+    },
+    "owner_more": {
+      "kind": "struct",
+      "size": 4,
+      "align": 4,
+      "fields": [
+        { "name": "z", "offset": 0, "type": "i32" }
+      ]
+    },
+    "owner_u_union": {
+      "kind": "union",
+      "size": 4,
+      "align": 4,
+      "fields": [
+        { "name": "i", "offset": 0, "type": "i32" },
+        { "name": "inner", "offset": 0, "type": "owner_u_union_inner" }
+      ]
+    },
+    "owner_u_union_inner": {
+      "kind": "struct",
+      "size": 1,
+      "align": 1,
+      "fields": [
+        { "name": "c", "offset": 0, "type": "u8" }
+      ]
+    },
+    "owner_state": {
+      "kind": "enum",
+      "type": "u32",
+      "members": {
+        "ON": 0,
+        "OFF": 1
+      }
+    },
+    "owner_nested": {
+      "kind": "struct",
+      "size": 8,
+      "align": 8,
+      "fields": [
+        { "name": "level", "offset": 0, "type": "owner_nested_level" }
+      ]
+    },
+    "owner_nested_level": {
+      "kind": "struct",
+      "size": 8,
+      "align": 8,
+      "fields": [
+        { "name": "deep", "offset": 0, "type": "i64" }
+      ]
+    },
+    "Handle_struct": {
+      "kind": "struct",
+      "size": 4,
+      "align": 4,
+      "fields": [
+        { "name": "x", "offset": 0, "type": "i32" }
+      ]
+    },
+    "Pair_union": {
+      "kind": "union",
+      "size": 4,
+      "align": 4,
+      "fields": [
+        { "name": "x", "offset": 0, "type": "i32" },
+        { "name": "y", "offset": 0, "type": "f32" }
+      ]
+    },
+    "Direction_enum": {
+      "kind": "enum",
+      "type": "u32",
+      "members": {
+        "UP": 0,
+        "DOWN": 1
+      }
+    },
+    "First": {
+      "kind": "struct",
+      "typedef": "First",
+      "size": 4,
+      "align": 4,
+      "fields": [
+        { "name": "first", "offset": 0, "type": "i32" }
+      ]
+    },
+    "Both": {
+      "kind": "struct",
+      "typedef": "Both",
+      "size": 4,
+      "align": 4,
+      "fields": [
+        { "name": "both", "offset": 0, "type": "i32" }
+      ]
+    },
+    "holder": {
+      "kind": "struct",
+      "tag": "holder",
+      "size": 8,
+      "align": 8,
+      "fields": [
+        { "name": "handle", "offset": 0, "type": "Handle_struct*" }
+      ]
+    },
+    "same": {
+      "kind": "struct",
+      "tag": "same",
+      "size": 4,
+      "align": 4,
+      "fields": [
+        { "name": "a", "offset": 0, "type": "i32" }
+      ]
+    },
+    "same_struct": {
+      "kind": "struct",
+      "tag": "different",
+      "typedef": "same",
+      "size": 4,
+      "align": 4,
+      "fields": [
+        { "name": "b", "offset": 0, "type": "i32" }
+      ]
+    },
+    "owner_u": {
+      "kind": "enum",
+      "typedef": "owner_u",
+      "type": "u32",
+      "members": {
+        "NONE": 0
+      }
+    },
+    "u8_struct": {
+      "kind": "struct",
+      "tag": "u8",
+      "size": 4,
+      "align": 4,
+      "fields": [
+        { "name": "a", "offset": 0, "type": "i32" }
+      ]
+    },
+    "func_union": {
+      "kind": "union",
+      "tag": "func",
+      "size": 4,
+      "align": 4,
+      "fields": [
+        { "name": "a", "offset": 0, "type": "i32" }
+      ]
+    },
+    "only_here": {
+      "kind": "opaque",
+      "tag": "only_here"
+    }
+  },
+  "constants": {},
+  "skipped": {}
+}

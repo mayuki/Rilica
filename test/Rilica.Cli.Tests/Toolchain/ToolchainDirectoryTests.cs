@@ -42,8 +42,8 @@ public sealed class ToolchainDirectoryTests : IDisposable
         Assert.Equal(Run($"bin/{Prefix}clang").Replace("<cc>", "<c++>"), Run($"bin/{Prefix}clang++"));
         Assert.All([$"bin/{Prefix}c++", "shims/g++", "shims/c++"], tool => Assert.Equal(Run($"bin/{Prefix}clang++"), Run(tool)));
         Assert.All([$"bin/{Prefix}strip", "shims/strip"], tool => Assert.Equal("<strip><-c><a b>", Run(tool)));
-        Assert.Equal("<ld.lld><-c><a b>", Run("libexec/ld.lld"));
-        Assert.Equal($"<ld.lld><--sysroot={_sysroot.Directory}><-c><a b>", Run($"bin/{Prefix}ld"));
+        Assert.Equal($"<ld.lld><--rilica-clang={clang}><-c><a b>", Run("libexec/ld.lld"));
+        Assert.Equal($"<ld.lld><--rilica-clang={clang}><--sysroot={_sysroot.Directory}><-c><a b>", Run($"bin/{Prefix}ld"));
         Assert.Equal(Path.Combine(toolchain.Path, $"bin/{Prefix}ld"), ToolchainDirectory.LinkerToolOf(toolchain.Linker));
     }
 

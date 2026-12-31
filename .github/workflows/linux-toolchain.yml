@@ -93,6 +93,65 @@ jobs:
           path: results
           retention-days: 14
 
+  # What clang says of a header is not a format that it promises to keep: each version that Rilica is used with has to
+  # give the same description of the headers of the tests
+  headers:
+    name: Headers
+    needs: changes
+    if: ${{ needs.changes.outputs.tests == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      RILICA_CLANG: clang-18
+      RILICA_TESTS_REQUIRE_TOOLCHAIN: '1'
+      VERSIONS: '18 19 20 21 22'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: 10.0.x
+
+      # (the system has the first of them, and LLVM's own archive the others)
+      - name: Install clang
+        run: |
+          key=/etc/apt/keyrings/llvm.asc
+          sudo curl --fail --silent --show-error --location --retry 3 --output "$key" https://apt.llvm.org/llvm-snapshot.gpg.key
+          gpg --show-keys --with-colons "$key" | grep -q '^fpr:::::::::6084F3CF814B57C1CF12EFD515CF4D18AF4F7421:'
+          for version in ${VERSIONS#18}; do
+            echo "deb [signed-by=$key] https://apt.llvm.org/noble/ llvm-toolchain-noble-$version main"
+          done | sudo tee /etc/apt/sources.list.d/llvm.list
+          sudo apt-get update -qq
+          sudo apt-get install -qq -y --no-install-recommends libz3-4 $(printf 'clang-%s ' $VERSIONS)
+
+      - name: Build musl
+        run: eng/musl/build.sh
+
+      - name: Build
+        run: dotnet build test/Rilica.Cli.Tests -c Release
+
+      - name: Test
+        timeout-minutes: 10
+        run: |
+          mkdir results
+          for version in $VERSIONS; do
+            echo "::group::clang $version"
+            RILICA_CLANG="clang-$version" dotnet exec test/Rilica.Cli.Tests/bin/Release/net10.0/linux-x64/Rilica.Cli.Tests.dll \
+              -class Rilica.Cli.Tests.Toolchain.HeaderReaderTests -class Rilica.Cli.Tests.Toolchain.TypesCommandTests \
+              -noColor -result-trx "results/clang-$version.trx"
+            grep -qE '<Counters total="[1-9]' "results/clang-$version.trx"
+            echo "::endgroup::"
+          done
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: headers-${{ github.run_attempt }}
+          path: results
+          retention-days: 14
+
   # The tool as one installs it from NuGet. On an older system than the tests: Native AOT writes a program for systems as
   # old as the one that it is made on, and libLLVM is content with glibc 2.38
   package:

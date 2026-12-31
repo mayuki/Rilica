@@ -83,13 +83,14 @@ internal static class GnuLdCommand
         }
 
         using LinkOutput output = arguments.IsShared
-            ? new LibraryOutput(arguments.Output, arguments.AssemblyName) { CopyTo = settings?.CopyTo }
+            ? new LibraryOutput(arguments.Output, arguments.AssemblyName) { CopyTo = settings?.CopyTo, Types = arguments.TypesOfLibrary() }
             : new ProgramOutput(arguments.Output) { CopyTo = settings?.CopyTo };
         output.Check(arguments.Inputs.Where(static input => !input.IsLibrary).Select(static input => input.Name), logger);
         output.Remove();
         try
         {
-            var inputs = GnuLdInputs.Read(arguments, Sysroot.Find(arguments.Sysroot, logger));
+            var sysroot = Sysroot.Find(arguments.Sysroot, logger);
+            var inputs = GnuLdInputs.Read(arguments, sysroot);
             var request = new LinkRequest { UseArchiveIndexes = true, LinkedPasses = arguments.LinkTimeOptimization ? ModuleLoader.DefaultPasses : null };
             request.Inputs.AddRange(inputs.Sources);
             var options = new CompilerOptions
@@ -100,7 +101,7 @@ internal static class GnuLdCommand
             };
             if (output is LibraryOutput library)
             {
-                LinkLibrary(arguments, inputs, request, options, library, logger);
+                LinkLibrary(arguments, inputs, sysroot, request, options, library, logger);
             }
             else
             {
@@ -136,9 +137,9 @@ internal static class GnuLdCommand
 
     private static void Take(TargetSettings settings, GnuLdArguments arguments, ILogger logger)
     {
-        if (!arguments.IsShared && (settings.AssemblyName is not null || settings.Exports.Count > 0))
+        if (!arguments.IsShared && settings.ItemsOfLibrary is { Count: > 0 } items)
         {
-            throw new ToolchainException($"{settings.File}: assemblyName and exports are for libraries, and {arguments.Output} is linked as a program (without -shared)");
+            throw new ToolchainException($"{settings.File}: {string.Join(" and ", items)} {(items.Count == 1 ? "is" : "are")} for libraries, and {arguments.Output} is linked as a program (without -shared)");
         }
 
         logger.LogInformation(
@@ -161,7 +162,8 @@ internal static class GnuLdCommand
         Compile(inputs, request, modules, options, new ExecutableRequest(host: null, addressModel: null), output, logger);
     }
 
-    private static void LinkLibrary(GnuLdArguments arguments, GnuLdInputs inputs, LinkRequest request, CompilerOptions options, LibraryOutput output, ILogger logger)
+    private static void LinkLibrary(
+        GnuLdArguments arguments, GnuLdInputs inputs, Sysroot sysroot, LinkRequest request, CompilerOptions options, LibraryOutput output, ILogger logger)
     {
         if (inputs is { HasCLibrary: true, HasStartFile: false })
         {
@@ -170,6 +172,18 @@ internal static class GnuLdCommand
 
         request.Exports.AddRange(LibraryExports.Of(arguments, inputs, logger));
         LibraryRequest.Complete(request, options, isStarted: inputs.HasStartFile);
+        if (output.Types is { } types)
+        {
+            var description = types.Read(arguments.Clang, CcCommand.ClangOption.TrimEnd('='), sysroot.Directory, logger);
+            LibraryRequest.GiveTypes(request, options, types, description, arguments.Untyped);
+            output.Description = types.Headers.Count > 0 ? description : null;
+
+            // Said only to whom asks: scripts that configure a build take a linker that says anything for one that failed
+            if (types.ProblemOfNamespace(description, options.Namespace!) is { } problem)
+            {
+                logger.LogInformation("{Problem}", problem);
+            }
+        }
 
         // (the file of symbols beside a program of the same name is the program's)
         options.SymbolsFileName = Path.GetFileName(output.Symbols);
@@ -178,7 +192,7 @@ internal static class GnuLdCommand
             options.DebugInformation = DebugInformation.Embedded;
         }
 
-        CompileLine.Tell(request, options, LibraryRequest.OptionsOf(options), output.Assembly, logger);
+        CompileLine.Tell(request, options, LibraryRequest.OptionsOf(options, output.PathOfTypes), output.Assembly, logger);
         Compile(inputs, request, request.Load(logger), options, executable: null, output, logger);
     }
 
@@ -189,6 +203,10 @@ internal static class GnuLdCommand
         try
         {
             CompileCommand.Compile(request, modules, options, executable, output.Assembly, logger);
+        }
+        catch (CompileException e) when (e.TypesError != TypesError.None && request.AdviceFor(e) is { } advice)
+        {
+            throw new ToolchainException($"{e.Message}\n  note: {advice}");
         }
         catch (Exception e) when (e is LinkException { IsOfUndefinedSymbols: true } or CompileException { UndefinedFunctions.Count: > 0, Problems.Count: 0 })
         {
@@ -242,6 +260,12 @@ internal static class GnuLdCommand
                                        Of a library, make NAME, or each name in FILE, public and no other function
           --rilica-assembly-name=NAME  The name of a library's assembly, and of the .dll beside it
           --rilica-namespace=NAME      The namespace of the assembly's types
+          --rilica-header=FILE         Give a library's public functions the types that they have in the header FILE, and write
+                                       them to NAME.types.json beside the .dll
+          --rilica-header-flag=FLAG    An option for the clang that reads the headers (-DNAME, -IDIR)
+          --rilica-types=FILE          In place of headers, a type description (`rilica types`)
+          --rilica-untyped=NAME        Leave the function NAME the types of the program
+          --rilica-clang=PATH          The clang that reads the headers
           --rilica-lto                 As --lto of `rilica compile`
           --rilica-debug[=KIND]        As --debug of `rilica compile`: embedded (default), portable or none
 

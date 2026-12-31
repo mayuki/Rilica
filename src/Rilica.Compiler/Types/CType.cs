@@ -46,9 +46,10 @@ public abstract record CType
         public override string ToString() => $"{Element}*";
     }
 
+    /// <param name="Count">The number of elements, or 0 for a variable whose declaration does not say it (<c>extern const char version[];</c>).</param>
     public sealed record Array(CType Element, int Count) : CType
     {
-        public override string ToString() => $"{Element}[{Count}]";
+        public override string ToString() => Count == 0 ? $"{Element}[]" : $"{Element}[{Count}]";
     }
 
     /// <summary>The names that are no names of described types.</summary>
@@ -88,13 +89,14 @@ public abstract record CType
             }
 
             int close = rest.IndexOf(']');
-            if (rest[0] != '[' || close < 0 || !int.TryParse(rest[1..close], System.Globalization.NumberStyles.None, null, out int count))
+            int count = 0;
+            if (rest[0] != '[' || close < 0 || (close > 1 && !int.TryParse(rest[1..close], System.Globalization.NumberStyles.None, null, out count)))
             {
                 problem = $"'{text}' is no type";
                 return false;
             }
 
-            if (count == 0)
+            if (count == 0 && close > 1)
             {
                 // (the runtime does not load a type with an array of no elements)
                 problem = $"'{text}' is an array without elements: leave it out";

@@ -12,4 +12,8 @@
     <ProjectReference Include="..\Rilica.TestSupport\Rilica.TestSupport.csproj" />
   </ItemGroup>
 
+  <ItemGroup>
+    <None Include="Toolchain/Headers/**" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
 </Project>

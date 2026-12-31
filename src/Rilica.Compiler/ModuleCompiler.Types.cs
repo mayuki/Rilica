@@ -2,6 +2,7 @@ using System.Reflection;
 using System.Reflection.Metadata;
 using System.Security.Cryptography;
 using System.Text;
+using Microsoft.Extensions.Logging;
 using Rilica.Compiler.Emit;
 using Rilica.Compiler.Types;
 using Rilica.IR;
@@ -124,8 +125,8 @@ internal sealed partial class ModuleCompiler
                 types.Constants.Select(static constant => Literal(constant.Key, SigOfConstant(constant.Value.Value), constant.Value.Value)));
         }
 
-        // What the types are of, for whoever compares two assemblies: only facts, and nothing of where the headers were
-        Writer.AddAssemblyMetadata(_systemRuntime, "Rilica.Types", $"sha256:{Convert.ToHexStringLower(SHA256.HashData(types.ToJson()))}");
+        // What the types are of, for whoever compares two assemblies: only facts, and nothing of where the headers were or how they were read
+        Writer.AddAssemblyMetadata(_systemRuntime, "Rilica.Types", $"sha256:{Convert.ToHexStringLower(SHA256.HashData((types with { Source = null }).ToJson()))}");
     }
 
     private static SigType SigOfConstant(object value) => value switch
@@ -143,17 +144,18 @@ internal sealed partial class ModuleCompiler
     {
         if (type is DescribedEnum enumeration)
         {
+            const string NameOfValue = "value__";
             var defined = Writer.DefineType(
                 _namespace, name, TypeAttributes.Public | TypeAttributes.Sealed, Writer.GetTypeReference(_systemRuntime, "System", "Enum"));
             defined.Fields.Add(new FieldDef
             {
-                Name = "value__",
+                Name = NameOfValue,
                 Attributes = FieldAttributes.Public | FieldAttributes.SpecialName | FieldAttributes.RTSpecialName,
                 Signature = Signature.Field(Sig(enumeration.Type)),
             });
             foreach (var (member, value) in enumeration.Members)
             {
-                defined.Fields.Add(Literal(member, SigType.ValueType(defined.Handle), ValueOf(enumeration.Type, value)));
+                defined.Fields.Add(Literal(member == NameOfValue ? NameOfValue + "_" : member, SigType.ValueType(defined.Handle), ValueOf(enumeration.Type, value)));
             }
 
             return defined;
@@ -280,7 +282,7 @@ internal sealed partial class ModuleCompiler
 
         if (Options.Untyped.FirstOrDefault(name => !types.Functions.ContainsKey(name) && !types.Variables.ContainsKey(name) && !types.Skipped.ContainsKey(name)) is { } unknown)
         {
-            throw new CompileException($"--untyped: {types.Name} has no function or variable '{unknown}'");
+            throw new CompileException($"{types.Name} has no function or variable '{unknown}', which is to have no types of it");
         }
 
         var exports = Program.FunctionExports.Where(export => !IsStart(export)).DistinctBy(static export => export.Name).ToList();
@@ -288,7 +290,10 @@ internal sealed partial class ModuleCompiler
         {
             string none = exports.Count == 1 ? $"the exported function '{exports[0].Name}' is not declared" : $"none of the {exports.Count} exported functions is declared";
             throw new CompileException(
-                $"{none} in {types.Name}\n  note: the header may be another library's, or its declarations may need options of the C compiler (-D)");
+                $"{none} in {types.Name}\n  note: the header may be another library's, or its declarations may need options of the C compiler (-D)")
+            {
+                TypesError = TypesError.NothingDeclared,
+            };
         }
 
         var disagreements = new List<string>();
@@ -325,8 +330,24 @@ internal sealed partial class ModuleCompiler
                 text.Append($"\nand about {disagreements.Count - Told} more");
             }
 
-            throw new CompileException(
-                text.Append("\n  note: the header may have been read with other options than the program was compiled with (-D, -I). What --untyped names keeps the types that the program has").ToString());
+            throw new CompileException(text.Append("\n  note: the header may have been read with other options than the program was compiled with (-D, -I)").ToString())
+            {
+                TypesError = TypesError.Disagreement,
+            };
+        }
+
+        if (_logger.IsEnabled(LogLevel.Information))
+        {
+            var without = exports.Where(export => !_typedExports.ContainsKey(export.Name))
+                .Select(export => (export.Name, Reason:
+                    Options.Untyped.Contains(export.Name) ? "as was asked for" :
+                    types.Skipped.TryGetValue(export.Name, out string? reason) ? reason :
+                    types.Functions.ContainsKey(export.Name) ? "it takes or returns a structure itself" :
+                    "it is not declared there"))
+                .GroupBy(static export => export.Reason, static export => export.Name).ToList();
+            _logger.LogInformation(
+                "{Typed} of the {All} exported functions have the types of {Description}{Without}", _typedExports.Count, exports.Count, types.Name,
+                string.Concat(without.Select(static group => $"; {string.Join(", ", group)}: {group.Key}")));
         }
     }
 
@@ -339,7 +360,7 @@ internal sealed partial class ModuleCompiler
     /// <summary>Whether a variable of the program has as many bytes as one of its type, which is all that the program says of it.</summary>
     private bool HasSizeOf(AddressExport export, CType type)
     {
-        // (the header need not say how large it is: extern struct hidden instance;)
+        // (the header need not say how large it is: extern struct hidden instance; extern const char version[];)
         long size = Options.Types!.SizeOf(type);
         return export.Size is not { } compiled || size == 0 || compiled == size ||
 
