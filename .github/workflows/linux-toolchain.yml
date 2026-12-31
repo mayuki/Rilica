@@ -1,5 +1,6 @@
 # The tests of what builds C programs with Rilica on Linux (docs/Guidelines.md, "Tests on GitHub's machines"): the
 # commands of src/Rilica.Cli/Toolchain, with a clang and a musl that have to be there. All other tests run on Windows.
+# It makes the NuGet packages of the tool too, and publishes nothing.
 name: Linux toolchain
 
 on:
@@ -53,7 +54,9 @@ jobs:
           dotnet-version: 10.0.x
 
       - name: Install what libLLVM needs
-        run: sudo apt-get update -qq && sudo apt-get install -qq -y libz3-4
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -qq -y libz3-4
+          ldconfig -p | grep -E 'libxml2|libedit|libz3|libffi'; dpkg -S $(ldconfig -p | grep -oE '/.*(libxml2|libedit).so[.0-9]*') || true
 
       - name: Build musl
         run: eng/musl/build.sh
@@ -81,4 +84,41 @@ jobs:
         with:
           name: toolchain-${{ github.run_attempt }}
           path: results
+          retention-days: 14
+
+  # The tool as one installs it from NuGet. On an older system than the tests: Native AOT writes a program for systems as
+  # old as the one that it is made on, and libLLVM is content with glibc 2.38
+  package:
+    name: Package
+    needs: changes
+    if: ${{ needs.changes.outputs.tests == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      # (the oldest clang that Rilica is used with)
+      RILICA_CLANG: clang-18
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Install what libLLVM needs
+        run: sudo apt-get update -qq && sudo apt-get install -qq -y libz3-4
+
+      - name: Pack
+        run: eng/package/pack.sh --version-suffix "ci.$GITHUB_RUN_NUMBER"
+
+      - name: Install and use it
+        run: eng/package/check.sh | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: packages-${{ github.run_attempt }}
+          path: artifacts/packages
+          compression-level: 0
+          if-no-files-found: error
           retention-days: 14

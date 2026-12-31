@@ -24,6 +24,7 @@ The projects are in `src` and `test` under the repository root.
 		- libcxx: the script that builds LLVM's libc++ as bitcode into the musl sysroot
 		- musl: the musl source archive, the script that builds it as bitcode for AArch64 Linux, the files that replace
     its assembly, and the list of unsupported functions that its headers warn about
+		- package: the scripts that make the NuGet packages of the `rilica` tool (`pack.sh`) and try them (`check.sh`)
 		- rust: the linker wrapper script for rustc, which calls `rilica compile`
 		- wasi: the script that fetches wasi-sdk's sysroot
 		- kernel: the script that builds a kernel
@@ -182,7 +183,9 @@ change that could affect a C library.
 
 `.github/workflows/windows-tests.yml` runs all tests on Windows, in three configurations: Debug and Release on .NET 11,
 and Release on .NET 10. `.github/workflows/linux-toolchain.yml` runs the tests of `src/Rilica.Cli/Toolchain`
-(`test/Rilica.Cli.Tests/Toolchain`) on Linux; the other tests do not run on Linux there.
+(`test/Rilica.Cli.Tests/Toolchain`) on Linux; the other tests do not run on Linux there. It also makes the NuGet packages
+of the tool, installs them, compiles a library and a program with the installed tool, and keeps the packages as an
+artifact of the run.
 
 - **When:** for every pull request and for `main` after a merge, unless only documentation changed.
 - **What:** the pull request merged into `main`, not its newest commit alone. A pull request that conflicts with `main`

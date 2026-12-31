@@ -354,6 +354,13 @@ Publish `rilica` itself with Native AOT:
 dotnet publish src/Rilica.Cli -c Release -r linux-x64 -p:PublishAot=true
 ```
 
+Package it as a [.NET tool](docs/usage.md#installing-rilica-as-a-net-tool) for x64 Linux, with the musl sysroot inside:
+
+```sh
+eng/package/pack.sh
+dotnet tool install Rilica --version 0.1.0 --source artifacts/packages --tool-path bin
+```
+
 ## License
 
 MIT License ([LICENSE](LICENSE)). Third-party notices: [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).

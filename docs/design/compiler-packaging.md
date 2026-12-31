@@ -249,6 +249,30 @@ with the assembly name patched in — but on macOS it must be re-signed, on Wind
 or window) and resources, each OS needs its own binary, and implementing it would duplicate what the SDK already does.
 All other publishing modes require the SDK anyway.
 
+## `rilica` as a .NET tool
+
+`eng/package/pack.sh` makes [a tool with one package per system](https://learn.microsoft.com/dotnet/core/tools/rid-specific-tools):
+`Rilica`, which only names the others, and `Rilica.linux-x64` (62 MB), which contains:
+
+| Files | Size in the package | Why |
+|---|---|---|
+| `rilica` | 6 MB | The CLI, compiled by Native AOT: linking a small program takes 0.1 s instead of 1 s, and a build links often |
+| `libLLVM.so`, `libLLVMSharp.so` | 54 MB | Read the bitcode |
+| `Rilica.Runtime.dll`, `Rilica.LinuxSyscalls.dll`, `Rilica.Wasi.dll` | 0.3 MB | Merged into the assemblies that `rilica` writes |
+| `sysroot/aarch64-linux-musl` | 1.4 MB | The musl sysroot with an [index](../usage.md#archive-indexes) of `libc.a` |
+| `THIRD-PARTY-NOTICES.md`, `licenses` | | |
+
+- **One sysroot for every clang:** the user's clang only reads the headers. The bitcode of `libc.a` is read by `rilica`,
+  whose LLVM must be at least as new as the clang that compiled it.
+- **Built on Ubuntu 24.04:** a Native AOT binary runs on the Linux version it was built on
+  [and newer ones](https://learn.microsoft.com/dotnet/core/deploying/native-aot/#publish-native-aot-using-the-cli).
+  `libLLVM.so` from NuGet needs glibc 2.38, so the build system must not be much newer than that. `eng/package/check.sh`
+  checks it.
+- **No package for other systems:** there is none that runs on any system either, since it would contain libLLVM for each of
+  them. On other systems, build `rilica` from the repository.
+- **Ordinary builds are unaffected:** the project sets the properties of the package only with `-p:RilicaTool=true`, which
+  the script passes.
+
 ## A program that an application runs
 
 Normally, a .NET application launches a CLI tool such as `ffmpeg` as a child process, communicates over pipes, and reads
