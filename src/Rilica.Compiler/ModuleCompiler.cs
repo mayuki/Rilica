@@ -806,6 +806,7 @@ internal sealed partial class ModuleCompiler
                     var flow = new FunctionControlFlow(target.Function);
                     SteppedProducts.Run(this, flow);
                     LateNumbersLast.Run(flow);
+                    DigitsWithoutJumps.Run(this, flow);
                     ChoicesWithoutJumps.Run(this, flow);
                     if (UsesHostAddresses)
                     {
