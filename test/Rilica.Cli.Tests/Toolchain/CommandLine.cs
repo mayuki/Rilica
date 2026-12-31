@@ -1,5 +1,7 @@
 using System.ComponentModel;
 using System.Diagnostics;
+using System.Reflection;
+using System.Runtime.Loader;
 using System.Text;
 using Rilica.Cli.Toolchain;
 using Rilica.TestSupport;
@@ -120,6 +122,46 @@ public sealed class CommandLine : IDisposable
         // (clang 18 takes the headers of a GCC for the same processor before the sysroot's, if it finds one)
         Run(Clang.Path!, [], [$"--target={Clang.TripleAArch64}", $"--sysroot={MuslSysroot.Path}", $"--gcc-toolchain={MuslSysroot.Path}", "-flto=full", "-O2", "-c", input, "-o", name, .. options]).Succeeded();
         return name;
+    }
+
+    /// <summary>The names of the functions that an assembly shows.</summary>
+    public string[] ExportsOf(string assembly, string? @namespace = null)
+    {
+        var context = new AssemblyLoadContext("library", isCollectible: true);
+        try
+        {
+            var type = context.LoadFromStream(new MemoryStream(File.ReadAllBytes(At(assembly))))
+                .GetType($"{@namespace ?? Path.GetFileNameWithoutExtension(assembly)}.Exports", throwOnError: true)!;
+            return [.. type.GetMethods(BindingFlags.Public | BindingFlags.Static | BindingFlags.DeclaredOnly).Select(static method => method.Name).Order(StringComparer.Ordinal)];
+        }
+        finally
+        {
+            context.Unload();
+        }
+    }
+
+    /// <summary>
+    /// Runs <c>rilica ld.lld</c> in this process. The words are those of a line that clang wrote, in which <c>&lt;sysroot></c> and
+    /// <c>&lt;dir></c> stand for the directories.
+    /// </summary>
+    public (int ExitCode, string Output, string Error) Link(string line)
+    {
+        Assert.SkipWhen(MuslSysroot.Path is null, NoSysroot);
+        var (output, error) = (new StringWriter(), new StringWriter());
+        string[] arguments = [.. line.Split(' ').Select(word => word.Replace("<sysroot>", MuslSysroot.Path).Replace("<dir>", Directory))];
+        return (GnuLdCommand.Run(arguments, output, error), output.ToString(), error.ToString());
+    }
+
+    /// <summary>Links what can be linked, without a word.</summary>
+    public void Links(string line) => Assert.Equal((0, "", ""), Link(line));
+
+    /// <summary>The error of a link that fails.</summary>
+    public string ErrorOfLink(string line)
+    {
+        var (exitCode, output, error) = Link(line);
+        Assert.Equal((1, ""), (exitCode, output));
+        Assert.StartsWith("rilica ld.lld: error: ", error);
+        return error["rilica ld.lld: error: ".Length..].TrimEnd();
     }
 
     /// <summary>Makes an archive of files of the directory.</summary>

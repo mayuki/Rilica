@@ -56,8 +56,8 @@ internal static class CompileCommand
 
         // A Portable PDB of its own is beside the assembly, under the name by which the assembly names it
         using var symbols = options.DebugInformation == DebugInformation.Portable ? new MemoryStream() : null;
-        string symbolsPath = Path.ChangeExtension(output, ".pdb");
-        options.SymbolsFileName ??= Path.GetFileName(symbolsPath);
+        options.SymbolsFileName ??= Path.GetFileName(Path.ChangeExtension(output, ".pdb"));
+        string symbolsPath = Path.Combine(Path.GetDirectoryName(output) ?? "", options.SymbolsFileName);
         Compiler.Compiler.Compile(program, options, stream, symbols, logger);
         File.WriteAllBytes(output, stream.ToArray());
         logger.LogInformation("Wrote {Output} ({Bytes} bytes)", output, stream.Length);

@@ -34,6 +34,16 @@ internal sealed class GnuLdArguments
     public bool IsShared { get; private set; }
     public string? Namespace { get; private set; }
     public string? AssemblyName { get; private set; }
+
+    /// <summary>The functions that a library makes public, and files of their names. Where there is one, no other is.</summary>
+    public List<string> Exports { get; } = [];
+    public List<string> ExportFiles { get; } = [];
+
+    /// <summary>The scripts that say which functions of a library are not public.</summary>
+    public List<string> VersionScripts { get; } = [];
+
+    /// <summary>The names of the archives whose functions a library does not make public, or <c>ALL</c>.</summary>
+    public List<string> ExcludedLibraries { get; } = [];
     public bool LinkTimeOptimization { get; private set; }
     public DebugInformation Debug { get; private set; }
 
@@ -101,7 +111,25 @@ internal sealed class GnuLdArguments
         Flag(static (arguments, _) => arguments.Version = (true, arguments.Version.IsAll), "v", "V");
         Flag(static (arguments, _) => arguments.Version = (true, true), "version");
         Flag(static (arguments, _) => arguments.AsksForHelp = true, "help");
-        Value(static (arguments, value) => arguments.AssemblyName = value, "rilica-assembly-name");
+        Value(
+            static (arguments, value) =>
+            {
+                arguments.VersionScripts.Add(value!);
+                arguments._ofLibraries.Add(arguments._written);
+            },
+            "version-script");
+        Value(
+            static (arguments, value) =>
+            {
+                arguments.ExcludedLibraries.AddRange(value!.Split([',', ':'], StringSplitOptions.RemoveEmptyEntries));
+                arguments._ofLibraries.Add(arguments._written);
+            },
+            "exclude-libs");
+        Value(static (arguments, value) => arguments.AssemblyName = value!.Length > 0 && value.AsSpan().IndexOfAny('/', '\\') < 0
+            ? value
+            : throw new ToolchainException($"--rilica-assembly-name takes a name, not '{value}'"), "rilica-assembly-name");
+        Value(static (arguments, value) => arguments.Exports.Add(value!), "rilica-export");
+        Value(static (arguments, value) => arguments.ExportFiles.Add(value!), "rilica-export-file");
         Value(static (arguments, value) => arguments.Namespace = AssemblyNames.ReadNamespace(value!)
             ?? throw new ToolchainException($"--rilica-namespace takes names of C# with dots between them, not '{value}'"), "rilica-namespace");
         Flag(static (arguments, _) => arguments.LinkTimeOptimization = true, "rilica-lto");
@@ -125,7 +153,7 @@ internal sealed class GnuLdArguments
             "no-export-dynamic", "fatal-warnings", "no-fatal-warnings", "warn-common", "relax", "no-relax", "M", "print-map", "cref");
         Value(
             null,
-            "dynamic-linker", "hash-style", "plugin", "plugin-opt", "rpath", "rpath-link", "soname", "exclude-libs", "icf", "Map", "version-script", "mllvm");
+            "dynamic-linker", "hash-style", "plugin", "plugin-opt", "rpath", "rpath-link", "soname", "icf", "Map", "mllvm");
         Optional(null, "build-id", "color-diagnostics", "threads");
         Letter(null, "O", "h");
         Letter(
@@ -189,6 +217,9 @@ internal sealed class GnuLdArguments
     /// <summary>The argument that is being read, for messages.</summary>
     private string _written = "";
 
+    /// <summary>The arguments that say which functions are public, of which a program has none.</summary>
+    private readonly List<string> _ofLibraries = [];
+
     /// <summary>Reads a command line.</summary>
     /// <exception cref="ToolchainException">It has something that is not known, or that cannot be done.</exception>
     public static GnuLdArguments Parse(IEnumerable<string> commandLine)
@@ -227,6 +258,11 @@ internal sealed class GnuLdArguments
             {
                 result.WithoutEffect.Add(result._written);
             }
+        }
+
+        if (!result.IsShared)
+        {
+            result.WithoutEffect.AddRange(result._ofLibraries);
         }
 
         return result;

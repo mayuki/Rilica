@@ -58,6 +58,23 @@ public sealed class GnuLdInputsTests : IDisposable
     }
 
     [Fact]
+    public void HasTheStartFileOfALibraryForThoseOfTheCompiler()
+    {
+        Make("a.o");
+        Make("sysroot/lib/crt1-reactor.o");
+        MakeArchive("libown.a");
+        string[] arguments = ["-shared", "crti.o", "crtbeginS.o", _commandLine.At("a.o"), "--whole-archive", _commandLine.At("libown.a"), "-lm", "--no-whole-archive", "-lgcc", "-lc", "crtendS.o", "crtn.o"];
+
+        var inputs = Read(arguments);
+        Assert.Equal((true, true), (inputs.HasStartFile, inputs.HasCLibrary));
+        Assert.Equal(["sysroot/lib/crt1-reactor.o", "a.o", "*libown.a", "*sysroot/lib/libm.a", "sysroot/lib/libc.a"], NamesOf(arguments));
+        Assert.Equal(["a.o", "libown.a"], inputs.Own.Select(static source => Path.GetFileName(source.Path)));
+
+        Assert.False(Read("-shared", _commandLine.At("a.o")).HasStartFile);
+        Assert.Equal("crt1.o starts a program, and -shared makes a library", ErrorOf("-shared", "crt1.o"));
+    }
+
+    [Fact]
     public void AddsNothingThatTheCommandLineHasNot()
     {
         Make("a.o");

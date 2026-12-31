@@ -88,7 +88,7 @@ internal static class LibraryCommand
             var sources = arguments.Inputs.Select(path => NamedInput.Read(path, arguments.WholeArchive)).ToList();
             if (arguments.IsList)
             {
-                foreach (var candidate in CandidatesOf(sources).Names.OrderBy(static candidate => candidate.Name, StringComparer.Ordinal))
+                foreach (var candidate in ExportCandidates.Of(sources).Names.OrderBy(static candidate => candidate.Name, StringComparer.Ordinal))
                 {
                     output.WriteLine(arguments.IsVerbose ? $"{candidate.Name}\t{candidate.Origin}{(candidate.IsAlias ? "\talias" : "")}" : candidate.Name);
                 }
@@ -98,7 +98,7 @@ internal static class LibraryCommand
 
             if (!arguments.NamesExports)
             {
-                error.WriteLine($"rilica: error: {MessageForNoExports(CandidatesOf(sources))}");
+                error.WriteLine($"rilica: error: {MessageForNoExports(ExportCandidates.Of(sources))}");
                 return 2;
             }
 
@@ -128,9 +128,6 @@ internal static class LibraryCommand
             !CompileCommand.TryParseDebug(arguments.Debug, out _) ? CompileCommand.DebugValues :
             null;
     }
-
-    private static ExportCandidates CandidatesOf(List<InputSource> sources) =>
-        ExportCandidates.Of(sources, new AssemblyOptions(Compiler.Compiler.IsCompiled, HasModuleLevel: true));
 
     private static string MessageForNoExports(ExportCandidates candidates)
     {
@@ -185,7 +182,7 @@ internal static class LibraryCommand
         if (arguments.ExportPatterns.Length > 0)
         {
             // (nothing but a pattern needs all members to be read)
-            string[] candidates = [.. CandidatesOf(sources).Names.Select(static candidate => candidate.Name).Order(StringComparer.Ordinal)];
+            string[] candidates = [.. ExportCandidates.Of(sources).Names.Select(static candidate => candidate.Name).Order(StringComparer.Ordinal)];
             foreach (string pattern in arguments.ExportPatterns)
             {
                 var glob = new Glob(pattern);

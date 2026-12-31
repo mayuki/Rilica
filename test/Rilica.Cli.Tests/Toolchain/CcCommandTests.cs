@@ -49,6 +49,17 @@ public sealed class CcCommandTests : IDisposable
     }
 
     [Fact]
+    public void MakesALibrary()
+    {
+        File.WriteAllText(_commandLine.At("words.c"), "#include <string.h>\nstatic int own(void) { return 1; } int words_length(const char *text) { return strlen(text) + own(); } int words_other(void) { return 2; }");
+        _commandLine.Rilica("cc", "-shared", "-fPIC", "-O2", "-Wl,-soname,libwords.so.1", "words.c", "-o", "libwords.so.1.0").Succeeded();
+        Assert.Equal(["words_length", "words_other"], _commandLine.ExportsOf("libwords.dll"));
+
+        _commandLine.Rilica("cc", "-shared", "-flto=thin", "-Wl,--rilica-export=words_length,--rilica-assembly-name=Words", "words.c", "-o", "words.so").Succeeded();
+        Assert.Equal(["words_length"], _commandLine.ExportsOf("Words.dll"));
+    }
+
+    [Fact]
     public void MakesOfEverySourceWhatABuildAsksFor()
     {
         string compiler = Compiler();

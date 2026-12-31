@@ -119,7 +119,7 @@ jobs:
       - name: Install and use it
         run: eng/package/check.sh "$RUNNER_TEMP/tool" | tee -a "$GITHUB_STEP_SUMMARY"
 
-      - name: Build a C project with it
+      - name: Build C projects with it
         run: RILICA="$RUNNER_TEMP/tool/bin/rilica" eng/toolchain/check.sh | tee -a "$GITHUB_STEP_SUMMARY"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

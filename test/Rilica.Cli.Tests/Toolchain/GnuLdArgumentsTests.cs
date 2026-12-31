@@ -66,6 +66,8 @@ public sealed class GnuLdArgumentsTests : IDisposable
         Assert.Contains("-znow", arguments.WithoutEffect);
         Assert.Contains("-dynamic-linker /lib/ld.so", arguments.WithoutEffect);
         Assert.Contains("-Map=app.map", arguments.WithoutEffect);
+        Assert.Contains("--version-script=x.map", arguments.WithoutEffect);
+        Assert.Empty(Parse("--version-script=x.map", "--exclude-libs", "ALL", "-shared").WithoutEffect);
     }
 
     [Theory]
@@ -102,6 +104,18 @@ public sealed class GnuLdArgumentsTests : IDisposable
         Assert.Equal((DebugInformation.Embedded, "My.App", "App"), (arguments.Debug, arguments.Namespace, arguments.AssemblyName));
         Assert.Equal(DebugInformation.Portable, Parse("--rilica-debug=portable").Debug);
         Assert.Equal(DebugInformation.None, Parse().Debug);
+    }
+
+    [Fact]
+    public void ReadsWhatIsPublicOfALibrary()
+    {
+        var arguments = Parse("-shared", "--rilica-export=a", "--rilica-export", "b", "--rilica-export-file=names", "--version-script", "x.map", "--version-script=y.map", "--exclude-libs=liba.a,libb.a:libc.a");
+
+        Assert.True(arguments.IsShared);
+        Assert.Equal(["a", "b"], arguments.Exports);
+        Assert.Equal(["names"], arguments.ExportFiles);
+        Assert.Equal(["x.map", "y.map"], arguments.VersionScripts);
+        Assert.Equal(["liba.a", "libb.a", "libc.a"], arguments.ExcludedLibraries);
     }
 
     [Fact]

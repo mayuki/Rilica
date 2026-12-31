@@ -24,7 +24,8 @@ hello.dll, hello.runtimeconfig.json, and hello (a script that starts the assembl
 - **The linker must be named `ld.lld`.** With any other name, clang adds `-plugin LLVMgold.so`.
 - **`rilica ld.lld` is not `rilica ld`.** `rilica ld` reads the command line of `wasm-ld`, which kernel builds use. The
   same option can mean something else there: `--export-dynamic` exports every function, and `-r` writes an object.
-- **The result is that of `rilica compile --executable`**, byte for byte, for the same inputs.
+- **The result is that of `rilica compile`** with `--executable`, or with the options that `rilica library` sets, byte
+  for byte, for the same inputs.
 
 ## The compiler
 
@@ -67,8 +68,8 @@ creates one with scripts that call `rilica` with the clang and the sysroot that 
   given as `CC`, because Autoconf prefers the host's `gcc` to a prefixed `cc` or `clang`.
 - **The directory name contains a hash of everything it depends on**: the scripts, the version of `rilica`, clang's
   path, size, and date, and the sysroot's description. A different clang gets a different directory, and an existing
-  directory never changes, so old build trees keep working. The exception is a link to a tool that was installed later:
-  `rilica env` and `rilica make` add it.
+  directory never changes, so old build trees keep working as long as that `rilica` exists. The exception is a link to a
+  tool that was installed later: `rilica env` and `rilica make` add it.
 - **It is created under a temporary name and then renamed**, because `make -j` may start several first compilers at
   once.
 - **The scripts contain no logic**, except `uname`, which replaces one word. Everything else is in C#, where it can be
@@ -92,9 +93,9 @@ command, like `rilica cc`: `make` keeps the file descriptors and `MAKEFLAGS` of 
 
 | Group | Examples | Handling |
 |---|---|---|
-| Used | `-o`, `-L`, `-l`, `--sysroot`, `--whole-archive`, `--push-state` | Changes the link |
+| Used | `-o`, `-L`, `-l`, `--sysroot`, `--whole-archive`, `--push-state`, `-shared`, `--version-script`, `--exclude-libs` | Changes the link |
 | Without effect | `-z relro`, `--build-id`, `-dynamic-linker`, `-rpath`, `--gc-sections`, `-s`, `-Map`, `-E` | Describes only the ELF file. Ignored, and listed with `RILICA_VERBOSE=1` |
-| Refused | `-shared`, `-r`, `-T`, `--defsym`, `--wrap`, `-u`, `-e`, `--unresolved-symbols` | An error: ignoring it would make another program than the one requested |
+| Refused | `-r`, `-T`, `--defsym`, `--wrap`, `-u`, `-e`, `--unresolved-symbols` | An error: ignoring it would make another program than the one requested |
 
 An argument in none of the groups is an error (`unknown argument '--foo'`, lld's wording). `configure` scripts try
 options to learn what a linker supports, so accepting everything would give them wrong answers. `--version` and `--help`
@@ -110,6 +111,7 @@ clang names start files for ELF and libraries of its own runtime. `GnuLdInputs` 
 | On the command line | Linked |
 |---|---|
 | `crt1.o`, `Scrt1.o`, `rcrt1.o`, `gcrt1.o` | The sysroot's `crt1.o`, before all other inputs |
+| `crti.o` with `-shared` | The sysroot's `crt1-reactor.o`, before all other inputs. It starts the C library on the first call from C# |
 | `crti.o`, `crtn.o`, and `crtbegin*.o` and `crtend*.o` with or without `clang_rt.` in front | Nothing: they frame constructors and unwind tables in ELF files |
 | `-lgcc`, `-lgcc_s`, `-lgcc_eh`, `-lcompiler_rt`, `-lclang_rt.*`, `libclang_rt.*.a` | Nothing: the compiler generates these operations itself |
 | `-latomic`, `-lunwind`, `-lssp`, `-lssp_nonshared` | The archive if there is one, otherwise nothing |
@@ -117,8 +119,8 @@ clang names start files for ELF and libraries of its own runtime. `GnuLdInputs` 
 | `-lNAME` | `libNAME.a` from the `-L` directories in order, then from the sysroot |
 
 - **Nothing is added that the command line lacks.** clang implements `-nostartfiles` and `-nolibc` by leaving files out.
-  Without a start file the link fails, unless the program defines `_start_c` itself. If a symbol is undefined and `-lc`
-  is missing, the error says so.
+  Without a start file the link fails, unless a program defines `_start_c` itself, or a library does not use the C
+  library. If a symbol is undefined and `-lc` is missing, the error says so.
 - **A program's own `crt1.o`, `crti.o`, or `crtn.o` is linked as an ordinary object.** clang passes a bare name when the
   sysroot lacks the file, so these names mean the toolchain's files only if the path does not exist or is in the
   sysroot.
@@ -129,6 +131,29 @@ needs. `NamedInput` makes that an error for a file on the command line: a shared
 `libc.so`), an object for another processor, or a .NET assembly that an earlier link made. Without this check, the build
 would report hundreds of undefined symbols instead of the cause.
 
+## Public functions of a library
+
+With `-shared`, the functions on `Exports` should be those that the ELF file would have in its dynamic symbol table.
+`LibraryExports` determines them before the link:
+
+1. `ExportCandidates`, which `rilica library --list` also uses, reads the functions and aliases that the objects on the
+   command line define, without `static`, hidden, and machine-code functions and names that C# cannot write. A function is
+   hidden if any of these objects declares it so. Of the archives, it reads only those inside `--whole-archive` that
+   `--exclude-libs` does not name.
+2. `VersionScript` removes the names that are `local` in the version script.
+
+`--rilica-export` and `--rilica-export-file` replace both steps.
+
+- **Before the link:** `--lto` merges the objects with the C library into one module, where the origin of a function is
+  lost. The inputs are therefore read twice, which takes 0.4 s of the 3.2 s for SQLite.
+- **A version script only hides functions.** `global:` does not make a hidden function public, a name that the script
+  does not mention stays public, and a name without a function is no error. This is how lld behaves. Many scripts end
+  with `local: *`, which hides all others.
+- **Order of matches in a version script, also as in lld:** exact names, then patterns, then `*`. Of several patterns,
+  the one in the last version wins.
+- **A library without public functions is no error.** The `configure` scripts of libtool link one that defines only a
+  variable to test how shared libraries are made.
+
 ## Files that a link writes
 
 For `-o app`, `ProgramOutput` writes the assembly `app.dll`, its runtime configuration, and a script named `app`
@@ -136,9 +161,10 @@ For `-o app`, `ProgramOutput` writes the assembly `app.dll`, its runtime configu
 for, and may run it.
 
 - **Old files are deleted before the link**, and a failed link leaves none of them. Otherwise a new script could
-  start an old assembly.
+  start an old assembly. A `.pdb` is only deleted if it belongs to the assembly, which contains its ID.
 - **An `app.dll` that is not an assembly named `app` made by Rilica is an error.** The build does not know that this
-  file is written, so another rule may have made it. `ProgramOutput` recognizes Rilica's assemblies by their types.
+  file is written, so another rule may have made it. `LinkOutput` recognizes Rilica's assemblies by their types, also
+  for the `.dll` of a library.
 - **`-o /dev/null` links completely and discards the result**, because `configure` scripts use it to test whether a link
   works.
 
@@ -154,8 +180,21 @@ linked as. If it is a symbolic link, it looks beside the target too.
   assembly and starts no other.
 - **No absolute path:** with one, a copied build directory would start the assembly of the original directory.
 
-It is meant for running programs during a build. To distribute a program, use `eng/executable/Executable.csproj`
+The script is meant for running programs during a build. To distribute a program, use `eng/executable/Executable.csproj`
 ([how executables are published](compiler-packaging.md#files-that-the-system-starts)).
+
+### The files of a library
+
+For `-shared -o libfoo.so.1.2`, `LibraryOutput` writes the assembly under that name and copies it to `libfoo.dll`
+([usage](../usage.md#shared-libraries)). The name of the assembly is the file name up to `.so`.
+
+- **Two files instead of a link:** a Makefile copies or renames the file that it asked for, and creates links to it
+  (`libfoo.so.1` → `libfoo.so.1.2`), without knowing about the other one.
+- **A failed link keeps the `.dll` of another version.** `libfoo.dll` is only deleted together with the `.so` file that
+  it is a copy of, so `libfoo.so.2` keeps its copy if the link of `libfoo.so.1` fails.
+- **The `.dll` of a program is not overwritten.** The `configure` script of zlib links `ztest.so` and then `ztest` in
+  one directory, and takes any output of the linker as a failure. The conflict is therefore neither an error nor a
+  warning: the program has the `.dll`, in either order, and `RILICA_VERBOSE=1` shows it.
 
 ## `rilica` as a .NET tool
 

@@ -1,6 +1,10 @@
 #!/bin/sh
-# Builds a C project with its own Makefile by `rilica make`, as somebody would who has it lying there, and runs what comes
-# out: Lua, whose Makefile names gcc as its compiler, makes an archive with the host's ar, and links two programs with it.
+# Builds C projects with their own Makefiles, as somebody would who has them lying there, and runs what comes out:
+#
+# - Lua by `rilica make`: its Makefile names gcc as its compiler, makes an archive with the host's ar, and links two programs
+#   with it.
+# - zlib by `rilica env ./configure`, which tries whether there can be shared libraries: its shared library with its version
+#   script, called from C#, and its static one with the programs that test it.
 #
 #   eng/toolchain/check.sh
 #
@@ -61,3 +65,55 @@ echo 'print(string.format("%s %d", ..., select("#", ...)))' > script.lua
 expect 0 "" src/luac -o script.luac script.lua
 expect 0 "a 1" src/lua script.luac a
 echo "rilica make builds Lua 5.4.8, which runs: $seconds s"
+
+fetch zlib-1.3.1 9a93b2b7dfdac77ceba5a558a580e74667dd6fede4585b91eefb60f03b72df23 https://github.com/madler/zlib/releases/download/v1.3.1/zlib-1.3.1.tar.gz
+cd "$work/zlib-1.3.1"
+start="$(date +%s)"
+{ "$rilica" env ./configure && "$rilica" env make -j4 libz.so.1.3.1 static; } > "$work/zlib.log" 2>&1 || {
+    cat "$work/zlib.log" >&2
+    fail "zlib was not built"
+}
+seconds="$(($(date +%s) - start))"
+cmp libz.so.1.3.1 libz.dll || fail "libz.so.1.3.1 and libz.dll are not the same"
+./example > example.log || fail "zlib's example gave $?: $(cat example.log)"
+
+# (the programs that are linked with the shared library cannot be made: the build has to say why)
+if "$rilica" env make -j4 > all.log 2>&1 || ! grep -q 'libz.so.1.3.1 is a .NET assembly and cannot be linked into a C program' all.log; then
+    fail "make of all of zlib gave: $(cat all.log)"
+fi
+
+mkdir caller
+cat > caller/caller.csproj << 'END'
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <RollForward>LatestMajor</RollForward>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="../libz.dll" />
+  </ItemGroup>
+</Project>
+END
+cat > caller/Program.cs << 'END'
+using System.Reflection;
+using static libz.Exports;
+
+unsafe
+{
+    byte[] text = [.. Enumerable.Range(0, 100_000).Select(static i => (byte)(i * i >> 8))], packed = new byte[200_000], unpacked = new byte[text.Length];
+    long packedLength = packed.Length, unpackedLength = unpacked.Length;
+    fixed (byte* a = text, b = packed, c = unpacked)
+    {
+        int first = compress2(b, &packedLength, a, text.Length, 9), second = uncompress(c, &unpackedLength, b, packedLength);
+        Console.WriteLine($"{first} {second} {packedLength < text.Length} {text.AsSpan().SequenceEqual(unpacked)}");
+    }
+
+    Console.WriteLine(typeof(libz.Exports).GetMethods(BindingFlags.Public | BindingFlags.Static | BindingFlags.DeclaredOnly).Length);
+}
+END
+expect 0 "0 0 True True
+88" dotnet run --project caller
+echo "zlib 1.3.1 is configured and built, and C# calls its 88 functions: $seconds s"
