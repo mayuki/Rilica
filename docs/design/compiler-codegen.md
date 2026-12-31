@@ -28,6 +28,15 @@ Previously, a loop carrying a loaded byte (such as the two in zlib's match searc
 Because a boolean (`i1`) is 0 or 1, sign-extending it (`sext i1`, used by branchless selects) is just negation: two
 fewer instructions on Arm64 than shifting up and down plus widening.
 
+**Signed 8- and 16-bit numbers in loops.** A table of `short` values that lead to other entries (the chains of
+libdeflate's match finder, LAME's Huffman trees) is a narrow phi in IR, sign-extended to 64 bits wherever it is used.
+The JIT needs two instructions for that (`sxth`, `sxtw`), and they sit between one load and the next that depends on
+it. With host addresses, `NumbersHeldWide` gives such phis 64 bits: loads extend as they load (`ldrsh`), other incoming
+values are extended where they are computed, equality and signed comparisons compare the wide values, and remaining
+users truncate, which costs nothing. Phis that feed each other are widened together, and only if this removes more
+extensions than it adds, by estimated block frequency. On an Apple M4 libdeflate at level 9 takes 0.91 of its previous
+time, at level 6 0.97, and LAME's decoder 0.98.
+
 **Non-power-of-two integer loads and stores.** clang loads adjacent bit fields at once—for example, a 12-byte DNS
 header as `i96`. Such integers must be loaded and stored using only their exact bytes, because trailing bytes may belong
 to another object or an unmapped page. A 5-to-7-byte integer uses overlapping first and last 4-byte accesses
