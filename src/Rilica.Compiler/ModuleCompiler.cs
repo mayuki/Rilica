@@ -382,6 +382,13 @@ internal sealed partial class ModuleCompiler
         return Writer.GetMemberReference(Writer.GetTypeReference(_runtime, "Rilica.Runtime", "MachineStack"), name, Signature.Method(returns, parameters));
     }
 
+    /// <summary>The token of a method of <c>Rilica.Runtime.VariableStack</c>, for a call of it.</summary>
+    public int VariableStack(string name, SigType returns, params SigType[] parameters)
+    {
+        NoteHelperCall();
+        return Writer.GetMemberReference(Writer.GetTypeReference(_runtime, "Rilica.Runtime", "VariableStack"), name, Signature.Method(returns, parameters));
+    }
+
     /// <summary>The token of a method of <c>Rilica.Runtime.MachineCpu</c>, for a call of it.</summary>
     public int MachineCpu(string name, SigType returns, params SigType[] parameters)
     {
