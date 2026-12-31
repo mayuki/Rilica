@@ -108,10 +108,11 @@ and produced no net gain: well-predicted selects cost more than unpredictable on
 its condition is an `fcmp` of the same or a narrower type, whose operands are then widened. Scalars are in vector
 registers anyway, so `x > y ? a : b` takes two instructions on Arm64 (`fcmgt` and `bsl`), as many as in native code
 (`fcmp` and `fcsel`). If one of the values is +0.0, the mask alone gives the result (`and` or `bic`), as it does for
-every vector `select` with zeros. On an Apple M4, Vorbis encodes in 0.88 of its previous time and LAME in 0.95. With an
-integer condition, the mask would have to be moved into a vector register, so the `select` remains a branch, except in
-loops if one value is the other negated (`bit ? -x : x`, as decoders apply sign bits): the condition is shifted to the
-sign bit, moved, and combined by `xor`.
+every vector `select` with zeros. On an Apple M4, Vorbis encodes in 0.88 of its previous time and LAME in 0.95. With any
+other condition, the `select` remains a branch: the mask of a wider comparison has another width, and that of an integer
+comparison would have to be moved into a vector register. The exception is a `select` in a loop between a value and its
+negation (`bit ? -x : x`, as decoders apply sign bits): the condition is shifted to the sign bit, moved, and combined by
+`xor`.
 
 **Unsigned saturating subtraction** (`llvm.usub.sat`, generated from `a > b ? a - b : 0`) for widths under 64 bits
 computes the 64-bit difference masked by its inverted sign (`d & ~(d >> 63)`); for 64 bits, it masks with a comparison
