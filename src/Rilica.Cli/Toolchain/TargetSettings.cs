@@ -68,7 +68,7 @@ internal sealed class TargetSettings
 
     private static string? NearestTo(string directory)
     {
-        for (string? at = directory; at is not null; at = Path.GetDirectoryName(at))
+        for (string? at = Path.GetFullPath(directory); at is not null; at = Path.GetDirectoryName(at))
         {
             if (Path.Combine(at, FileName) is var file && System.IO.File.Exists(file))
             {

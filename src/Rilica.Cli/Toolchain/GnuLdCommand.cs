@@ -219,6 +219,9 @@ internal static class GnuLdCommand
           --rilica-lto                 As --lto of `rilica compile`
           --rilica-debug[=KIND]        As --debug of `rilica compile`: embedded (default), portable or none
 
+        The file rilica.json in the working directory or above it, or the one that RILICA_SETTINGS names, can say the same
+        for single outputs.
+
         Options that only concern ELF files have no effect. An option that would make another program is an error.
 
         rilica ld.lld: supported targets: elf64-littleaarch64

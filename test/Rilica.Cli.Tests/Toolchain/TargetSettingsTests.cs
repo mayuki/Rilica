@@ -11,7 +11,8 @@ public sealed class TargetSettingsTests : IDisposable
 
     public void Dispose() => _commandLine.Dispose();
 
-    private string At(string name) => _commandLine.At(name);
+    /// <summary>The path of a file as the messages have it.</summary>
+    private string At(string name) => Path.GetFullPath(_commandLine.At(name));
 
     private void Write(string path, string text)
     {
