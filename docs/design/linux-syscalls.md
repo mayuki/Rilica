@@ -523,15 +523,22 @@ current thread, and `LinuxSyscallHost.Run` returning the exit code.
   `/tmp` (expected by C libraries) maps to the temporary directory (`TMP`, snapshotted on first lookup), and `/dev`
   provides standard device entries; nothing else exists at `/` (`/etc/passwd` is not found). Case sensitivity follows
   the filesystem. None of these virtual paths exist under a custom `RootDirectory`.
-- **`/dev` on Windows** provides `null` (discarding writes), `tty` ([the console](#the-windows-console), or `ENXIO` if
-  the process has none), `stdin`, `stdout`, and `stderr` (also as `fd/0`–`fd/2`), and `shm` for named memory
-  ([Memory](#memory)). Opening `stdin`, `stdout`, or `stderr` duplicates (`dup`) the existing descriptor, as on macOS:
-  `access_log /dev/stdout` writes after existing output, and open flags (`O_TRUNC`, `O_APPEND`, `O_NONBLOCK`) do not
-  alter the existing descriptor. (Linux opens the underlying file anew and overwrites from offset 0.) `stat` reports the
-  same metadata as `fstat`, and none of these entries can be created, renamed, or deleted. Other descriptors have no
-  paths, since a descriptor may be someone else's connection and must not be reachable by path. There is no
-  `/dev/urandom` (use `getrandom`) or `/proc` (except `/proc/self/auxv`, see [Process
-  information](#process-information)).
+- **`/dev` on Windows** provides `null` (discarding writes), `zero`, `full`, `random`, `urandom`, `tty`
+  ([the console](#the-windows-console), or `ENXIO` if the process has none), `stdin`, `stdout`, and `stderr` (also as
+  `fd/0`–`fd/2`), and `shm` for named memory ([Memory](#memory)). Opening `stdin`, `stdout`, or `stderr` duplicates
+  (`dup`) the existing descriptor, as on macOS: `access_log /dev/stdout` writes after existing output, and open flags
+  (`O_TRUNC`, `O_APPEND`, `O_NONBLOCK`) do not alter the existing descriptor. (Linux opens the underlying file anew and
+  overwrites from offset 0.) `stat` reports the same metadata as `fstat`, and none of these entries can be created,
+  renamed, or deleted. Other descriptors have no paths, since a descriptor may be someone else's connection and must not
+  be reachable by path. There is no `/proc` (except `/proc/self/auxv`, see [Process information](#process-information)).
+- **`/dev/zero`, `full`, `random`, and `urandom` on Windows.** Windows has no counterpart of these devices, so the host
+  implements them (`DeviceFile`). Some programs need `/dev/urandom` even though the host has `getrandom`: Mbed TLS 3.6
+  calls `getrandom` only with glibc and reads `/dev/urandom` with musl. Both random devices use the source of
+  `getrandom` (`LinuxSyscallHost.Random`), never block, and discard what is written to them. On Linux and macOS,
+  `Random` has no effect on them, because they are the system's own. The devices answer as on Linux: `stat` reports a
+  character device with Linux's device number (some libraries check this before they trust `/dev/urandom`), the position
+  is always 0, and `mmap` of `/dev/zero` returns anonymous pages. One difference is that `epoll` refuses `/dev/random`
+  (`EPERM`).
 - **Windows-style paths** (`C:\data`, `..\x`) come from users and library callers, but untrusted input can carry the
   same text (a server appending a request path after checking for `..`, or `tar` extracting archive names). To a Linux
   program, `C:` and `..\x` are ordinary names. Windows syntax is therefore parsed only when its origin is known;

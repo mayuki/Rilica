@@ -526,10 +526,13 @@ public sealed partial class LinuxSyscallHost
     /// </summary>
     private bool IsOfTheProgramAlone(string hostPath) => HasDrives && WindowsPaths.IsOfTheProgramAlone(hostPath);
 
-    /// <summary>Whether a host's path is that of <c>/dev/null</c> or of a descriptor of the program's (<c>/dev/stdout</c>), which Linux has as files.</summary>
+    /// <summary>
+    /// Whether a host's path is that of a descriptor of the program's (<c>/dev/stdout</c>), which Linux has as a file, or on Windows of a device
+    /// (<see cref="WindowsPaths.DeviceAt"/>).
+    /// </summary>
     private bool IsDevice(string hostPath) => HasDrives ? WindowsPaths.IsDevice(hostPath) : hostPath.StartsWith(OwnDevice, StringComparison.Ordinal);
 
-    /// <summary>The descriptor that such a device is, or null for <c>/dev/null</c>.</summary>
+    /// <summary>The descriptor that such a path is that of, or null for a device.</summary>
     private int? DescriptorAt(string hostPath) =>
         HasDrives ? WindowsPaths.DescriptorAt(hostPath) : int.Parse(hostPath.AsSpan(OwnDevice.Length));
 
@@ -936,15 +939,21 @@ public sealed partial class LinuxSyscallHost
                 return OpenAnother(number, read, write, flags, out opened);
             }
 
-            if (HasDrives && WindowsPaths.IsTerminal(hostPath))
+            // (none is made or emptied)
+            var access = read && write ? FileAccess.ReadWrite : write ? FileAccess.Write : FileAccess.Read;
+            var device = WindowsPaths.DeviceAt(hostPath)!;
+            if (device == Device.Terminal)
             {
                 return OpenConsole((int)(flags & OpenAccessMode), (flags & OpenNonBlocking) != 0, out opened);
             }
 
-            // (it is neither made nor emptied)
-            file = new(
-                hostPath, FileMode.Open, read && write ? FileAccess.ReadWrite : write ? FileAccess.Write : FileAccess.Read,
-                Appends: false, IsNonBlocking: false, FollowsLink: true, Permissions: 0, IsCompleted: false);
+            if (device != Device.Null)
+            {
+                opened = new DeviceFile(this, device, access, flags);
+                return 0;
+            }
+
+            file = new(hostPath, FileMode.Open, access, Appends: false, IsNonBlocking: false, FollowsLink: true, Permissions: 0, IsCompleted: false);
             return 0;
         }
 
@@ -1940,7 +1949,7 @@ public sealed partial class LinuxSyscallHost
 
         if (IsDevice(hostPath))
         {
-            return DescriptorAt(hostPath) is not { } number ? HasDrives && WindowsPaths.IsTerminal(hostPath) ? StatDevice(buffer, "/dev/tty", 5, 0) : StatNull(buffer)
+            return DescriptorAt(hostPath) is not { } number ? StatDevice(buffer, WindowsPaths.DeviceAt(hostPath)!)
                 : Find(number) is null ? Error(LinuxErrno.NoEntry)
                 : StatDescriptor(number, buffer);
         }
@@ -1978,14 +1987,9 @@ public sealed partial class LinuxSyscallHost
         return 0;
     }
 
-    /// <summary>What <c>/dev/null</c> is on Linux: a device that anybody may read and write.</summary>
-    private long StatNull(long buffer) => StatDevice(buffer, "/dev/null", 1, 3);
-
-    private long StatDevice(long buffer, string path, uint major, uint minor)
+    private long StatDevice(long buffer, Device device)
     {
-        var status = StatusOf(FileNumber(path), ModeCharacterDevice | 0x1b6, 0, DateTime.UnixEpoch, DateTime.UnixEpoch);
-        (status.SpecialMajor, status.SpecialMinor) = (major, minor);
-        WriteStat(buffer, in status);
+        WriteStat(buffer, StatusOf(device));
         return 0;
     }
 
@@ -2008,7 +2012,7 @@ public sealed partial class LinuxSyscallHost
                 return 0;
 
             case SystemFile { HostPath: var path } when HasDrives && WindowsPaths.IsNull(path):
-                return StatNull(buffer);
+                return StatDevice(buffer, Device.Null);
 
             // By the file and not by its name, which the program may have taken from it since
             case FileDescriptor file:
