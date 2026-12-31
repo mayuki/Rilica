@@ -70,6 +70,188 @@ rilica compile app.bc "$MUSL/lib/crt1.o" "$MUSL/lib/libc++.a" "$MUSL/lib/libc++a
     --executable -o app.dll
 ```
 
+## Building existing C projects
+
+`rilica cc` is a C compiler for builds on Linux. It runs clang for `aarch64-unknown-linux-musl` with the musl sysroot,
+and links with [`rilica ld.lld`](#rilica-ldlld):
+
+```sh
+rilica cc -O2 -c main.c util.c
+rilica cc main.o util.o -o app
+./app arg1 arg2
+```
+
+`-o app` writes three files, which belong together:
+
+| File | Content |
+|---|---|
+| `app.dll` | The program. `dotnet app.dll` runs it on any system. |
+| `app.runtimeconfig.json` | What `dotnet` needs to start it. |
+| `app` | A shell script that starts `app.dll`, so that a build can run what it has linked. |
+
+- **`-o app.dll` and `-o app.exe`** write no script, only the assembly and `app.runtimeconfig.json`.
+- **`-Wl,--rilica-debug=portable`** adds `app.pdb`.
+
+### Makefiles and `configure`
+
+`rilica make` runs `make` with `rilica cc` as its compiler. All arguments go to `make`:
+
+```sh
+rilica make -j4
+```
+
+It passes `CC` on the command line of `make`, which overrides a `CC = gcc` in the Makefile. An environment variable
+would not.
+
+`rilica env` runs any command with this compiler in `CC` and `PATH`, such as a `configure` script made by Autoconf:
+
+```sh
+rilica env ./configure --host=aarch64-unknown-linux-musl
+rilica env make -j4
+```
+
+- **Test programs run:** `configure` starts the programs that it compiles, and uses their results. If you also pass
+  `--build=x86_64-pc-linux-gnu`, it cross-compiles and guesses these results instead.
+- **Use `rilica env make` afterwards.** The Makefile already names the compiler, possibly with options that `configure`
+  added and `rilica make` would replace. Plain `make` does not find tools such as `aarch64-unknown-linux-musl-ar`.
+- **For a whole shell session,** run `eval "$(rilica env)"`. Without a command, `rilica env` prints the variables.
+- **Installed programs need two more files.** `make install` copies `app`, but not `app.dll` and
+  `app.runtimeconfig.json`. Copy them to the same directory yourself, or collect the assemblies with
+  [`copyTo`](#settings-for-an-output-rilicajson).
+
+With `rilica env --shims`, the names `gcc`, `cc`, and `uname` in `PATH` are Rilica's too. Use it if a build:
+
+- needs the options in `CC = gcc -std=gnu99`, which `rilica make` replaces together with the name, or calls `gcc`
+  itself: `rilica env --shims make -j4`.
+- chooses sources or options by `uname -m`, which is `aarch64` then. If the project has an option for this, such as
+  `make ARCH=aarch64`, you do not need `--shims`.
+
+Tools that a build compiles for the host then need the host's compiler by its path: `HOSTCC=/usr/bin/gcc`.
+
+Both commands set these variables:
+
+| Variable | Value |
+|---|---|
+| `CC` | The path of the compiler |
+| `PATH` | Starts with the directory of the compiler, and with `--shims` with that of `gcc`, `cc`, and `uname` |
+| `PKG_CONFIG_LIBDIR` | The sysroot's `lib/pkgconfig`, so that `pkg-config` does not find the host's libraries. Not changed if set, and neither is `PKG_CONFIG_PATH` |
+| `RILICA_TOOLCHAIN` | The toolchain directory |
+
+The compiler is a script in a [toolchain directory](design/toolchain.md#the-directory-of-a-toolchain), which `rilica`
+creates:
+
+- **Location:** `~/.local/share/rilica/toolchains/`, or `$RILICA_HOME/toolchains/`. `XDG_DATA_HOME` replaces
+  `~/.local/share`. If the path contains spaces or quotes, `CC` is only the compiler's name, with a warning, because
+  Makefiles do not quote it. Such a build works only through `rilica make` and `rilica env`.
+- **It stays when clang is updated**, so a configured build keeps its compiler. After an update of `rilica` that
+  removes the old version, as `dotnet tool update` does, configure the build again.
+- **LLVM's `ar`, `ranlib`, and `nm`** are also in it if they are installed and not older than clang (package `llvm` on
+  Ubuntu and Debian). The host's `ar` works too.
+
+### Shared libraries
+
+With `-shared`, `rilica cc` makes a .NET class library, so the Makefile of a C library also builds it for C#. For zlib
+1.3.1:
+
+```sh
+rilica env ./configure
+rilica env make libz.so.1.3.1
+```
+
+This writes the same assembly twice: `libz.so.1.3.1`, which the Makefile expects, and `libz.dll`, which a C# project can
+reference. The `.dll` needs no other files of Rilica. C# calls its functions as `libz.Exports.compress2(...)`
+([Calling libraries from C#](#calling-libraries-from-c)).
+
+- **Public functions** are those that a shared library would export: all that are not `static`, hidden
+  (`-fvisibility=hidden`), or `local` in the version script (`--version-script`). Functions of an archive (`.a`) are
+  public only if it is linked with `--whole-archive`. Functions in assembly files (`.S`) and names that C# cannot write
+  are left out. To choose them yourself, use [`--rilica-export`](#rilica-ldlld).
+- **Programs cannot link against it.** They need the static library (`libz.a`), so build only the library, as above, or
+  configure the project without shared libraries. For projects that use libtool:
+  - For the library, build only its directory (`rilica env make -C lib`). The `.dll` is in `lib/.libs`.
+  - For the programs, use `rilica env ./configure --host=aarch64-unknown-linux-musl --disable-shared`.
+- **All functions that it uses must be linked into it**, except those of the C library, which is included. An undefined
+  function is an error, so a plugin cannot call functions of the program that loads it.
+- **`make install` does not copy the `.dll`.** Copy it yourself, or with
+  [`copyTo`](#settings-for-an-output-rilicajson).
+- **A program and a library with the same name** (`foo` and `foo.so`) both need `foo.dll`. The program gets it, and the
+  library is only in `foo.so`. `-Wl,--rilica-assembly-name=NAME` gives the library another name.
+
+### Settings for an output (`rilica.json`)
+
+A build needs no settings. To give one output another name, fewer public functions, or a copy outside the build
+directory without changing the Makefile, write a `rilica.json` in the project's directory:
+
+```json
+{
+  "defaults": { "lto": true },
+  "targets": {
+    "libz.so.1.3.1": {
+      "assemblyName": "ZLib",
+      "exports": ["compress2", "compressBound", "uncompress"],
+      "copyTo": "dist/ZLib.dll"
+    },
+    "src/app": { "copyTo": "dist/app.dll" }
+  }
+}
+```
+
+The names in `targets` are the paths of the outputs (the files after `-o`, not the `.dll`), relative to `rilica.json`.
+If `make -C src` links with `-o app`, the name is `src/app`. With libtool, it is `lib/.libs/libexpat.so.1.10.2`. A name
+that matches no output has no effect. `RILICA_VERBOSE=1` shows whether an output has settings.
+
+| Item | Effect |
+|---|---|
+| `copyTo` | After the link, copy the assembly to this path (relative to `rilica.json`, ending in `.dll`) |
+| `assemblyName` | As `--rilica-assembly-name` of [`rilica ld.lld`](#rilica-ldlld). Only for libraries |
+| `exports` | As `--rilica-export`, a list. Only for libraries |
+| `namespace` | As `--rilica-namespace` |
+| `lto` | `true` or `false`. As `--rilica-lto` |
+| `debug` | `"embedded"` (or `true`), `"portable"`, or `"none"` (or `false`). As `--rilica-debug`. Also needs `-g` in `CFLAGS` |
+
+- **`copyTo`** creates the directory. An existing file is overwritten. For a program, `.runtimeconfig.json` is copied
+  too, so that `dotnet dist/app.dll` works, and with portable debug information the `.pdb`. For a library, the file name
+  must be that of the assembly (`ZLib.dll` for `ZLib`).
+- **`defaults`** applies to all outputs, including the test programs of `configure`. It can contain `namespace`, `lto`,
+  and `debug`.
+- **Precedence:** options on the command line (`-Wl,--rilica-...`), then `targets`, then `defaults`.
+- **Which file:** the nearest `rilica.json` in the directory where the linker runs or in one above it, or the file that
+  `RILICA_SETTINGS` names. `RILICA_SETTINGS` should be an absolute path, because `make -C` changes the directory.
+- **Only links by `rilica cc` and `rilica ld.lld` read it**, not `rilica compile`, `rilica ld`, or `rilica library`.
+- **Changes need a new link.** `make` does not know this file, so delete the output first.
+- **Comments and trailing commas are allowed.** An unknown item is an error.
+
+### How options are handled
+
+All options go to clang unchanged, except these:
+
+| Option | Effect |
+|---|---|
+| `-flto=thin`, `-flto=auto`, `-flto=jobserver` | Compiled as `-flto=full`, with a note |
+| `-fno-lto`, `-ffat-lto-objects` | Ignored with a warning: objects compiled from C are always LLVM bitcode |
+| `--target=...`, `-mbig-endian`, `-EB` | An error, except `--target` for AArch64 Linux with musl |
+| `-fuse-ld=...`, `--ld-path=...` | Ignored |
+| `--sysroot=DIR` | Used instead of [the default sysroot](#where-the-sysroot-is-found). Ignored if `DIR` is empty |
+| `-print-prog-name=ld` | Prints the path of Rilica's linker |
+
+- **Host directories are kept out.** clang sees neither its configuration files nor variables such as `CPATH`,
+  `C_INCLUDE_PATH`, and `LIBRARY_PATH`. Name directories for the target with `-I` and `-L`.
+- **Objects compiled from C are not ELF files.** GNU `nm`, `objdump`, and `strip` cannot read them. Use LLVM's tools.
+- **Not supported:** C++, programs that link against a `.so`, and hosts other than Linux.
+
+### Environment variables
+
+| Variable | Effect |
+|---|---|
+| `RILICA_CLANG` | The clang to use, as a name or a path. Default: `clang`, then `clang-22` to `clang-18` |
+| `RILICA_MUSL_SYSROOT` | The [sysroot](#where-the-sysroot-is-found) |
+| `RILICA_HOME` | Where compilers for builds are created |
+| `RILICA_MAKE` | The `make` that `rilica make` runs |
+| `RILICA_SETTINGS` | The file to use instead of [`rilica.json`](#settings-for-an-output-rilicajson) |
+| `RILICA_VERBOSE=1` | Print the commands that run, ignored linker arguments, and progress logs |
+| `RILICA_LOG=FILE` | Append all of this, notes, and warnings to a file instead, also without `RILICA_VERBOSE`. Errors go to the file and to standard error. Useful if a `configure` script takes such a message for a failure |
+| `DOTNET_ROOT` | The .NET directory for the scripts that start programs, if `dotnet` is not on `PATH` |
+
 ## Standalone executables (`--executable`)
 
 Link a program with `main`, `crt1.o`, and `libc.a`:
@@ -465,6 +647,9 @@ static unsafe long Compress(ReadOnlySpan<byte> input, Span<byte> output)
   `rilica compile --public-type Rilica.LinuxSyscalls.LinuxSyscallHost` (and any exception types you want to catch, e.g.
   `Rilica.Runtime.TrapException`).
 
+If the library has a Makefile that builds a shared library, the Makefile can also build the `.dll`
+([Shared libraries](#shared-libraries)).
+
 [samples/ZlibFromCSharp](../samples/ZlibFromCSharp) is a complete example: zlib 1.3.1 behind safe `Span` APIs.
 
 ### Callbacks and function pointers
@@ -664,17 +849,54 @@ code. Name at least one function, or use `--list`.
 - **Listed functions:** `--list` omits functions that are `static`, hidden (`-fvisibility=hidden`), inline, or machine
   code, and names that C# cannot write (`foo.bar`). `--export` accepts hidden functions, and machine code that the
   library's C code declares and uses. For a variable, it makes a method that returns the variable's address.
-- **Functions defined twice:** as in other linkers, the first archive that defines a function supplies it. If it is hidden
-  there, `--list` omits it.
+- **Functions defined twice:** as in other linkers, the first archive that defines a function supplies it. If it is
+  hidden there, `--list` omits it.
 - **Namespace:** the default is the file name without `.dll` (`My.Lib.dll` → `My.Lib`). If that is not a valid
   C# namespace, each character that a C# name cannot contain, including `.`, becomes `_`, and a name that starts with a
   digit gets a `_` in front (`lua5.4.dll` → `lua5_4`, `7z.dll` → `_7z`).
 - **The command that `-v` prints** makes the same assembly, unless it contains `--whole-archive`: `rilica compile` links
   these archives before all other files, which can select another definition of a weak function.
 
+### `rilica ld.lld`
+
+`rilica ld.lld` is the linker of [`rilica cc`](#building-existing-c-projects). It takes the command line of GNU ld and
+lld for AArch64 Linux, and writes a .NET assembly together with a shell script that starts it, or with `-shared` a class
+library. clang can also use it directly:
+
+```sh
+printf '#!/bin/sh\nexec rilica ld.lld "$@"\n' > ld.lld && chmod +x ld.lld    # the file must have this name
+clang --target=aarch64-unknown-linux-musl --sysroot="$(rilica sysroot)" -flto=full --ld-path="$PWD/ld.lld" hello.c -o hello
+./hello                                                                     # runs `dotnet hello.dll`
+```
+
+| Option | Summary |
+|---|---|
+| `-Wl,--rilica-namespace=NAME` | Namespace of the generated types. |
+| `-Wl,--rilica-lto` | As `--lto` of `rilica compile`. |
+| `-Wl,--rilica-debug[=embedded\|portable\|none]` | As `--debug` of `rilica compile`. Without a value: `embedded`. |
+
+With `-shared` only. They are an error for a program, so do not pass them to `configure` in `LDFLAGS`:
+
+| Option | Summary |
+|---|---|
+| `-Wl,--rilica-export=FUNCTION` | Make only the named functions public (repeatable). They may be hidden or in an archive, as with `--export` of [`rilica library`](#rilica-library). A version script has no effect then. |
+| `-Wl,--rilica-export-file=FILE` | The same with names from a file, one per line. `#` begins a comment. |
+| `-Wl,--rilica-assembly-name=NAME` | Name of the assembly and of the `.dll`. Default: the file name up to `.so` (`libz.so.1.3.1` → `libz`). |
+
+- **For builds that you cannot change,** [`rilica.json`](#settings-for-an-output-rilicajson) sets these options for
+  single outputs, and can also copy the assembly.
+- **Not supported:** a `.so` as an input, linker scripts, and `-r`.
+- **An undefined function is an error** even if only unused functions call it. `--gc-sections` does not change that.
+- **`argv[0]` is the path of the `.dll`**, so a program that chooses its command by the name of a link (like BusyBox)
+  does not work.
+- **Diagnostics:** see [Environment variables](#environment-variables). The equivalent `rilica compile` command is
+  among what `RILICA_VERBOSE=1` prints (with the same exception as for [`rilica library`](#rilica-library)).
+
+See [Building C projects](design/toolchain.md) for how arguments, start files, and libraries are handled.
+
 ### Where the sysroot is found
 
-`rilica library` and `rilica sysroot` use the first of these:
+The commands that use a sysroot take the first of these:
 
 1. `--sysroot DIR`
 2. The environment variable `RILICA_MUSL_SYSROOT`
@@ -687,7 +909,7 @@ prints, on standard error, which musl and clang the sysroot was built from.
 If a GCC for AArch64 Linux is installed (`gcc-aarch64-linux-gnu`), some versions of clang, such as 18, take its headers
 before those of the sysroot. `--gcc-toolchain="$(rilica sysroot)"` prevents that.
 
-Both commands reject a sysroot in two cases:
+These commands reject a sysroot in two cases:
 
 - Its interface version differs from that of `rilica`: run the `eng/musl/build.sh` of the same version of Rilica.
 - Its clang is newer than Rilica's LLVM: set `RILICA_CLANG` to an older clang and run the script again.
@@ -698,10 +920,10 @@ When building many programs against the same library, run `rilica index path/to/
 `eng/musl/build.sh --index` runs this step after creating `libc.a`. Set `RILICA` to the path of the CLI executable
 if it is outside your `PATH`. The ordinary sysroot build still works without the CLI.
 
-Keep the generated `lib.a.rilica-index` next to the archive. Use the same `rilica compile` or `rilica library`
-command as before. The compiler reads the archive bytes, checks the index against them, and parses only selected bitcode
-members. Use `-v` to see the member count. Compilation never creates or refreshes indexes. Regenerate them when you
-replace an archive or change tool versions.
+Keep the generated `lib.a.rilica-index` next to the archive. Use the same commands as before. The compiler reads the
+archive bytes, checks the index against them, and parses only selected bitcode members. Use `-v` to see the member
+count. Compilation never creates or refreshes indexes. Regenerate them when you replace an archive or change tool
+versions.
 
 Treat the index as a build input with the same trust requirements as the archive. Checksums detect stale or
 damaged files but do not authenticate their origin. Use `--no-archive-index` to ignore adjacent indexes.
@@ -712,6 +934,8 @@ Indexing supports regular archives containing only AArch64 Linux bitcode. Thin a
 
 ### Other subcommands
 
+- `rilica cc`, `rilica make`, `rilica env` — A C compiler for existing builds, and commands that run a build with it
+  (see [Building existing C projects](#building-existing-c-projects)).
 - `rilica sysroot` — Print [the directory of the sysroot](#where-the-sysroot-is-found).
 - `rilica index <archive>` — Write an [archive index](#archive-indexes) next to an AArch64 Linux bitcode archive.
 - `rilica inspect <inputs...>` — Summarize IR instruction and feature counts in bitcode/archives.

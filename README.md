@@ -93,7 +93,23 @@ For repeated links, run `eng/musl/build.sh --index` with `rilica` on your path, 
 
 ### 2. Compile a standalone executable
 
-Compile C to LLVM bitcode for `aarch64-unknown-linux-musl`, link with `crt1.o` and `libc.a`, and pass `--executable`:
+On Linux, `rilica cc` compiles and links like any C compiler. It takes clang's options:
+
+```sh
+rilica cc -O2 hello.c -o hello
+./hello world                                   # or: dotnet hello.dll world
+```
+
+`rilica make` and `rilica env` build existing projects with it, such as Lua in its source directory:
+
+```sh
+rilica make -j4
+src/lua -e 'print("Hello from " .. _VERSION)'
+```
+
+See [Building existing C projects](docs/usage.md#building-existing-c-projects) for Makefiles and `configure` scripts. To
+run the steps yourself, on any system, compile C to LLVM bitcode for `aarch64-unknown-linux-musl`, link with `crt1.o`
+and `libc.a`, and pass `--executable`:
 
 ```sh
 MUSL=artifacts/musl-sysroot/aarch64
@@ -198,6 +214,14 @@ pointers are host addresses, memory errors in the compiled program can still aff
 ([docs/design/linux-syscalls.md](docs/design/linux-syscalls.md#a-program-inside-of-an-application)).
 
 ### 4. Call a C library from C#
+
+If a library's Makefile builds a shared library, `rilica env` makes it write a .NET assembly instead (on Linux; see
+[Shared libraries](docs/usage.md#shared-libraries)). For zlib 1.3.1, this creates `libz.dll`:
+
+```sh
+rilica env ./configure
+rilica env make libz.so.1.3.1
+```
 
 `rilica library` turns a static library into one DLL with the functions you name:
 
@@ -357,7 +381,7 @@ Rulidot's `wasm64` Linux kernel (`rilica ld`, `rilica compile --host rulidot`, `
 | `Rilica.Runtime` | Linear memory, function table, soft-float/vector/cipher helpers, and runtime support |
 | `Rilica.Wasm` | Reads WebAssembly objects (kernel assembly and non-bitcode archive members) into the IR model |
 | `Rilica.Wasi` | WASI preview 1 host for `wasm32-wasip1` programs linked with `wasi-libc` |
-| `Rilica.Cli` | The `rilica` CLI (`compile`, `library`, `sysroot`, `index`, `inspect`, `ld`, `nm`, `map`, `section`, `modules`) |
+| `Rilica.Cli` | The `rilica` CLI (`cc`, `make`, `env`, `compile`, `library`, `sysroot`, `index`, `inspect`, `ld`, `ld.lld`, `nm`, `map`, `section`, `modules`) |
 
 ## Building
 

@@ -21,6 +21,9 @@ internal static class AssemblyNames
         return IsName(name) ? name : "_" + name;
     }
 
+    /// <summary>Whether a text can be the name of an assembly, which is also that of its file.</summary>
+    public static bool IsNameOfFile(string text) => text.Length > 0 && text.AsSpan().IndexOfAny('/', '\\') < 0;
+
     /// <summary>The namespace that a text is in the source of a program of C#, or null if it is none.</summary>
     public static string? ReadNamespace(string text) => WithoutFormatting(text) is var name && name.Split('.').All(IsName) ? name : null;
 

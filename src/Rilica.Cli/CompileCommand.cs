@@ -22,36 +22,14 @@ internal static class CompileCommand
         return value is null or "none" or "portable" or "embedded";
     }
 
+    /// <summary>Links and compiles, and tells the user what is wrong if it cannot be done.</summary>
     /// <param name="executable">What makes the program one that starts by itself, or null.</param>
     /// <param name="hosted">What makes the program one that an application runs, or null.</param>
     public static int Run(LinkRequest request, CompilerOptions options, ExecutableRequest? executable, string output, ILogger logger, HostedRequest? hosted = null)
     {
         try
         {
-            var inputs = request.Load(logger);
-            executable?.Complete(InputFiles.TargetOf(inputs), request, options);
-            hosted?.Complete(InputFiles.TargetOf(inputs), request, options);
-            var program = request.Link(inputs, logger);
-            using var stream = new MemoryStream();
-
-            // A Portable PDB of its own is beside the assembly, under the name by which the assembly names it
-            using var symbols = options.DebugInformation == DebugInformation.Portable ? new MemoryStream() : null;
-            string symbolsPath = Path.ChangeExtension(output, ".pdb");
-            options.SymbolsFileName ??= Path.GetFileName(symbolsPath);
-            Compiler.Compiler.Compile(program, options, stream, symbols, logger);
-            File.WriteAllBytes(output, stream.ToArray());
-            logger.LogInformation("Wrote {Output} ({Bytes} bytes)", output, stream.Length);
-            if (symbols is not null)
-            {
-                File.WriteAllBytes(symbolsPath, symbols.ToArray());
-                logger.LogInformation("Wrote {Output} ({Bytes} bytes)", symbolsPath, symbols.Length);
-            }
-
-            if (executable is not null)
-            {
-                logger.LogInformation("Wrote {Output}: `dotnet {Program}` runs the program", executable.WriteRuntimeConfiguration(output), output);
-            }
-
+            Compile(request, request.Load(logger), options, executable, output, logger, hosted);
             return 0;
         }
         catch (Exception e) when (e is LinkException or CompileException or ScriptException or Llvm.ModuleLoadException or Wasm.WasmObjectException)
@@ -63,6 +41,35 @@ internal static class CompileCommand
             }
 
             return 1;
+        }
+    }
+
+    /// <summary>Links the inputs, which <see cref="LinkRequest.Load"/> has read, compiles the program and writes the assembly.</summary>
+    /// <inheritdoc cref="Run"/>
+    public static void Compile(
+        LinkRequest request, List<LoadedInput> inputs, CompilerOptions options, ExecutableRequest? executable, string output, ILogger logger, HostedRequest? hosted = null)
+    {
+        executable?.Complete(InputFiles.TargetOf(inputs), request, options);
+        hosted?.Complete(InputFiles.TargetOf(inputs), request, options);
+        var program = request.Link(inputs, logger);
+        using var stream = new MemoryStream();
+
+        // A Portable PDB of its own is beside the assembly, under the name by which the assembly names it
+        using var symbols = options.DebugInformation == DebugInformation.Portable ? new MemoryStream() : null;
+        options.SymbolsFileName ??= Path.GetFileName(Path.ChangeExtension(output, ".pdb"));
+        string symbolsPath = Path.Combine(Path.GetDirectoryName(output) ?? "", options.SymbolsFileName);
+        Compiler.Compiler.Compile(program, options, stream, symbols, logger);
+        File.WriteAllBytes(output, stream.ToArray());
+        logger.LogInformation("Wrote {Output} ({Bytes} bytes)", output, stream.Length);
+        if (symbols is not null)
+        {
+            File.WriteAllBytes(symbolsPath, symbols.ToArray());
+            logger.LogInformation("Wrote {Output} ({Bytes} bytes)", symbolsPath, symbols.Length);
+        }
+
+        if (executable is not null)
+        {
+            logger.LogInformation("Wrote {Output}: `dotnet {Program}` runs the program", executable.WriteRuntimeConfiguration(output), output);
         }
     }
 }

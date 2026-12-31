@@ -1,7 +1,7 @@
 #!/bin/sh
 # Installs the tool from the packages that eng/package/pack.sh made, and uses it as somebody would who has no repository:
-# a library of C called from C#, and a program of C. That the packages can be made does not say that the tool finds
-# libLLVM, the sysroot and Rilica's assemblies where it is installed.
+# a library of C called from C#, and a program of C, linked by hand and by `rilica cc`. That the packages can be made does
+# not say that the tool finds libLLVM, the sysroot and Rilica's assemblies where it is installed.
 #
 #   eng/package/check.sh [DIRECTORY]
 #
@@ -109,9 +109,15 @@ END
 output="$(dotnet run --project caller)"
 [ "$output" = abab ] || fail "the library gave: $output"
 
-"$rilica" compile program.o "$sysroot/lib/crt1.o" "$sysroot/lib/libc.a" --executable -o program.dll
+"$rilica" compile program.o "$sysroot/lib/crt1.o" "$sysroot/lib/libc.a" --executable -o compiled.dll
 code=0
-output="$(dotnet program.dll it)" || code=$?
+output="$(dotnet compiled.dll it)" || code=$?
 [ "$output" = "it has 2 arguments" ] && [ "$code" = 7 ] || fail "the program gave $code: $output"
+
+# As a build has it: the tool becomes clang, which starts the tool again as its linker
+RILICA_CLANG="$clang" RILICA_HOME="$work/home" "$rilica" cc -O2 program.c -o program
+code=0
+output="$(./program it)" || code=$?
+[ "$output" = "it has 2 arguments" ] && [ "$code" = 7 ] || fail "the program that rilica cc made gave $code: $output"
 
 echo "Rilica $version works: $(($(wc -c < "$package") / 1000000)) MB, for glibc $needed"
