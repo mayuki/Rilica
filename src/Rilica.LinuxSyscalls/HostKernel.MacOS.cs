@@ -82,7 +82,34 @@ internal static unsafe partial class HostKernel
         [LibraryImport("libc", StringMarshalling = StringMarshalling.Utf8, SetLastError = true)]
         private static partial int pthread_chdir_np(string path);
 
-        public static int Open(string path, int flags, int permissions) => open(path, flags, 0, 0, 0, 0, 0, 0, permissions);
+        /// <remarks>
+        /// Where <c>open</c> waits for the other end of a pipe that has a name, a signal ends the wait although somebody may have come meanwhile, who has the
+        /// pipe open then without anybody at this end (<c>fifo_open</c> in XNU; Linux looks again). It answers <c>EINTR</c> even with <c>SA_RESTART</c>, and
+        /// whoever calls it again waits for another. .NET's own signals, by which it stops threads for its garbage collector, are no reason for that: they
+        /// wait until the call is done, for which the collector need not. What ends a wait for the program still comes (<see cref="TryInterrupt"/>).
+        /// </remarks>
+        public static int Open(string path, int flags, int permissions)
+        {
+            const int NonBlocking = 4, AccessMode = 3, ReadAndWrite = 2, Block = 1, Set = 3;
+            if ((flags & NonBlocking) != 0 || (flags & AccessMode) == ReadAndWrite)
+            {
+                return open(path, flags, 0, 0, 0, 0, 0, 0, permissions);
+            }
+
+            uint before, blocked = ~SignalsThatInterrupt;
+            _ = pthread_sigmask(Block, &blocked, &before);
+            try
+            {
+                return open(path, flags, 0, 0, 0, 0, 0, 0, permissions);
+            }
+            finally
+            {
+                _ = pthread_sigmask(Set, &before, null);
+            }
+        }
+
+        // Those from SIGILL (4) to SIGSYS (12) but for SIGKILL: they are of faults, and SIGEMT (7) is what the host itself interrupts by
+        private const uint SignalsThatInterrupt = 0b1110_1111_1000;
 
         // The kinds of a lock, by Linux's numbers: F_RDLCK, F_WRLCK and F_UNLCK
         private static ReadOnlySpan<short> Types => [1, 3, 2];
