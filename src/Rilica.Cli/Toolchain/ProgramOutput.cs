@@ -42,7 +42,7 @@ internal sealed class ProgramOutput(string requested) : LinkOutput(requested)
             if (KindOf(Assembly) != Earlier.Other)
             {
                 File.Delete(RuntimeConfiguration);
-                File.Delete(Symbols);
+                RemoveSymbolsOf(Assembly);
             }
 
             File.Delete(Assembly);

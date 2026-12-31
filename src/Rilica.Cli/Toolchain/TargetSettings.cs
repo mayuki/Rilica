@@ -60,7 +60,9 @@ internal sealed class TargetSettings
                 stream, new JsonDocumentOptions { CommentHandling = JsonCommentHandling.Skip, AllowTrailingCommas = true, AllowDuplicateProperties = false });
             return Read(document.RootElement, file, FileSystem.PathWithoutLinks(Path.GetFullPath(output, directory)));
         }
-        catch (Exception e) when (e is JsonException or FormatException or InvalidOperationException) // (the last: text that ends in half a character)
+        catch (Exception e) when (e is JsonException or FormatException or
+            InvalidOperationException or // (text that ends in half a character)
+            ArgumentException) // (a path with a zero in it)
         {
             throw new ToolchainException($"{file}: {e.Message}");
         }
@@ -82,7 +84,8 @@ internal sealed class TargetSettings
     private static TargetSettings Read(JsonElement root, string file, string output)
     {
         var (defaults, target) = (new TargetSettings { File = file }, (TargetSettings?)null);
-        string? name = null;
+        var names = new Dictionary<string, string>(StringComparer.Ordinal);
+        var copies = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (var part in ItemsOf(root, ""))
         {
             switch (part.Name)
@@ -95,12 +98,18 @@ internal sealed class TargetSettings
                     {
                         var settings = new TargetSettings { File = file, IsTarget = true };
                         settings.ReadItems(item.Value, $"targets: {item.Name}: ", ofAll: false);
-                        if (FileSystem.PathWithoutLinks(Path.GetFullPath(item.Name, Path.GetDirectoryName(file)!)) == output)
+                        string path = FileSystem.PathWithoutLinks(Path.GetFullPath(item.Name, Path.GetDirectoryName(file)!));
+                        if (!names.TryAdd(path, item.Name))
                         {
-                            (target, name) = target is null
-                                ? (settings, item.Name)
-                                : throw new FormatException($"targets: {name} and {item.Name} are the same file");
+                            throw new FormatException($"targets: {names[path]} and {item.Name} are the same file");
                         }
+
+                        if (settings.CopyTo is { } copy && !copies.TryAdd(FileSystem.PathWithoutLinks(copy), item.Name))
+                        {
+                            throw new FormatException($"targets: {copies[FileSystem.PathWithoutLinks(copy)]} and {item.Name} have the same copyTo");
+                        }
+
+                        target = path == output ? settings : target;
                     }
 
                     break;

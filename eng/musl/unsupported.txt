@@ -14,6 +14,7 @@
 
 warning: it cannot work, since the process is that of .NET and cannot be copied; posix_spawn, system and popen start another program
     unistd.h fork vfork _Fork daemon
+    pty.h forkpty
 
 warning: [one thread] it always fails, since one thread runs this program; one whose pointers are addresses of the host starts threads (--address-model host)
     pthread.h pthread_create
@@ -23,8 +24,6 @@ warning: it always fails, since nothing is loaded at run time
     dlfcn.h dlopen
 
 warning: it always fails, since the host does not make descriptors for these events
-    sys/timerfd.h timerfd_create
-    sys/inotify.h inotify_init inotify_init1
     sys/fanotify.h fanotify_init
 
 warning: it always fails, since the host does not have the system call
@@ -74,5 +73,5 @@ warning: it always fails, since there is no other process to share it with
     sys/msg.h msgget
     mqueue.h mq_open
 
-warning: nothing that another process does with the semaphore ends a wait, and it always fails where there is no directory /dev/shm (Windows, macOS)
+warning: nothing that another process does with the semaphore ends a wait, and it always fails where no file can be mapped (macOS on x64, Windows with --address-model isolated)
     semaphore.h sem_open
