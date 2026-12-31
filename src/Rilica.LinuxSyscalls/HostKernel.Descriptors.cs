@@ -107,14 +107,14 @@ internal static unsafe partial class HostKernel
         return Take(fcntl(descriptor, DuplicateCloseOnExecute, 0), out made);
     }
 
-    /// <summary>Which way it can be used (<c>O_ACCMODE</c>), and whether it waits (<c>O_NONBLOCK</c>).</summary>
+    /// <summary>Which way it can be used (<c>O_ACCMODE</c>), whether it waits (<c>O_NONBLOCK</c>), and whether it was opened to be added to (<c>O_APPEND</c>).</summary>
     public static long GetFlags(SafeFileHandle descriptor)
     {
-        const int GetStatusFlags = 3, AccessMode = 3;
+        const int GetStatusFlags = 3, AccessMode = 3, Append = 0x400;
 
         // (the numbers of other flags are not the same on every processor, and are none that these have)
         long flags = Answer(fcntl(descriptor, GetStatusFlags, 0));
-        return flags < 0 ? flags : flags & (AccessMode | NonBlocking);
+        return flags < 0 ? flags : flags & (AccessMode | NonBlocking | Append);
     }
 
     /// <summary>Has all descriptors of what this one is of wait, or not.</summary>
@@ -160,12 +160,12 @@ internal static unsafe partial class HostKernel
         return answer;
     }
 
-    /// <summary>How many bytes there are to read in a pipe: 0, or an error.</summary>
+    /// <summary>How many bytes there are to read in a pipe or from a terminal: 0, or an error.</summary>
     public static long CountOf(SafeFileHandle pipe, out int count)
     {
         const uint OnLinux = 0x541b, OnMacOS = 0x4004667f;
         int found = 0;
-        long answer = Answer(s_isMacOS ? ioctl((int)pipe.DangerousGetHandle(), OnMacOS, 0, 0, 0, 0, 0, 0, &found) : ioctl(pipe, OnLinux, &found));
+        long answer = Answer(s_isMacOS ? ioctl(pipe, OnMacOS, 0, 0, 0, 0, 0, 0, &found) : ioctl(pipe, OnLinux, &found));
         count = found;
         return answer;
     }
@@ -400,6 +400,10 @@ internal static unsafe partial class HostKernel
 
     [LibraryImport("libc", SetLastError = true)]
     private static partial int ioctl(SafeFileHandle descriptor, nuint request, void* argument);
+
+    // (what a function takes without naming it is on the stack on Apple's Arm64, behind the registers for what it names)
+    [LibraryImport("libc", SetLastError = true)]
+    private static partial int ioctl(SafeFileHandle descriptor, nuint request, nint x2, nint x3, nint x4, nint x5, nint x6, nint x7, void* argument);
 
     [LibraryImport("libc", SetLastError = true)]
     private static partial int eventfd(uint value, int flags);
