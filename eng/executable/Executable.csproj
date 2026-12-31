@@ -63,6 +63,7 @@
       <_ProgramDirectory>$([System.IO.Path]::GetDirectoryName('$(_ProgramAssembly)'))</_ProgramDirectory>
       <_Carried>$([System.Text.RegularExpressions.Regex]::Match($([System.IO.File]::ReadAllText('$(_ProgramAssembly)')), '&lt;resource name="Rilica\.LinuxSyscalls\.dll\.br" action="remove"/>(&lt;resource name="[^"]+" action="remove"/>)*'))</_Carried>
       <_Carried>$([System.Text.RegularExpressions.Regex]::Replace($(_Carried), '&lt;resource name="|" action="remove"/>', ';'))</_Carried>
+      <_Carried>$(_Carried.Replace('&amp;amp;', '&amp;'))</_Carried>
     </PropertyGroup>
     <ItemGroup>
       <_CarriedFile Include="$([MSBuild]::Unescape($(_Carried)))" />

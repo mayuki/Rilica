@@ -302,7 +302,7 @@ that `dotnet program.dll` also runs as a process.
 - **The host assembly is embedded, not merged.** The application, and every program it runs, must share the types of
   `Rilica.LinuxSyscalls`. If two programs each contained them as public types, C# could not tell them apart (CS0433). So
   the assembly references the host, and carries it and the `Rilica.Runtime` it needs as Brotli-compressed resources
-  (`ModuleCompiler.Carrying.cs`). Assemblies that `--import` binds are carried in the same way if `--reference` names
+  (`ModuleCompiler.Carrying.cs`). Assemblies that `--import` binds are carried in the same way, so `--reference` must name
   them.
 - **Finding it.** `Main` calls `CarriedAssemblies.Provide` (`Rilica.Runtime`), which handles
   `AssemblyLoadContext.Resolving`, before the runtime compiles the method that calls the host. The event is raised only

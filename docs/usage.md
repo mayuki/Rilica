@@ -485,15 +485,14 @@ dotnet Tools.App.dll arg1 arg2
   copies of `Rilica.LinuxSyscalls.dll` and `Rilica.Runtime.dll` ([how it works and what it
   costs](design/compiler-packaging.md#one-assembly-for-both-uses)). If these two DLLs are beside it, they are used
   instead. They must not be older than the copies, or the program can end with a `MissingMethodException`.
-- **Assemblies of `--import`** are also included if `--reference` names their files. Otherwise, place them beside the
-  assembly.
+- **Assemblies of `--import`** are also included, so `--reference` must name their files, as with `--executable` alone.
 - **To run it in an application**, reference it and `Rilica.LinuxSyscalls.dll` (with `Rilica.Runtime.dll` beside it), as
   without `--executable`. An application does not use the compressed copies.
 - **Native AOT and trimming:** an application that uses the class can be published in this way; the compressed copies
   are left out.
 - **To publish the program itself**, see [Publishing with the .NET SDK](#publishing-with-the-net-sdk). Native AOT,
   trimming, and ReadyToRun need more files beside the assembly: the two DLLs, which `--hosted` writes there, and the
-  assemblies of `--import`, which you must copy there. Compile the program with `--reference` for each of the latter.
+  assemblies of `--import`, which you must copy there.
 - `--main` cannot be combined with `--hosted`.
 
 ### Generated class API

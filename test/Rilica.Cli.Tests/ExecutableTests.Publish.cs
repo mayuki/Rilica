@@ -282,6 +282,7 @@ public sealed partial class ExecutableTests
     [Theory]
     [InlineData(AheadOfTime)]
     [InlineData(SingleFile, "-p:PublishTrimmed=true", "-p:PublishReadyToRun=true")]
+    [InlineData("-p:PublishReadyToRun=true", "--self-contained=false", "--use-current-runtime")]
     public void IsPublishedWithTheHostBesideIt(params string[] options)
     {
         File.WriteAllText(At("a file.txt"), "read");
@@ -292,8 +293,9 @@ public sealed partial class ExecutableTests
         Assert.Equal((7, "told"), (exitCode, error));
         Assert.EndsWith(";a file.txt;ない;of the process;typed;read;none", output);
 
-        // (which has no use for the compressed one)
+        // (which has no use for the compressed one: a program that is not trimmed would start with that too, but it is not compiled ahead)
         Assert.Equal(-1, File.ReadAllBytes(program).AsSpan().IndexOf("Rilica.LinuxSyscalls.dll.br"u8));
+        Assert.Equal(File.Exists(At("out/program.dll")), File.Exists(At("out/Rilica.LinuxSyscalls.dll")));
     }
 
     [Fact]
