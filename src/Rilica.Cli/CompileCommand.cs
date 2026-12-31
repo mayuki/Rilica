@@ -29,10 +29,16 @@ internal static class CompileCommand
     {
         try
         {
+            // (said before the work, which takes a while)
+            if (Path.GetDirectoryName(output) is { Length: > 0 } directory && !Directory.Exists(directory))
+            {
+                throw new DirectoryNotFoundException($"cannot write {output}: there is no directory {directory}");
+            }
+
             Compile(request, request.Load(logger), options, executable, output, logger, hosted);
             return 0;
         }
-        catch (Exception e) when (e is LinkException or CompileException or ScriptException or Llvm.ModuleLoadException or Wasm.WasmObjectException)
+        catch (Exception e) when (e is LinkException or CompileException or ScriptException or Llvm.ModuleLoadException or Wasm.WasmObjectException or IOException or UnauthorizedAccessException)
         {
             Console.Error.WriteLine($"rilica: error: {e.Message}");
             if (request.AdviceFor(e) is { } advice)
