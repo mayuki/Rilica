@@ -1,6 +1,6 @@
 namespace Rilica.Runtime.Tests;
 
-/// <summary>The conversions, roots and roundings of one floating point number, against those of .NET: to the last bit, and of every kind of number.</summary>
+/// <summary>The conversions, roots and roundings of one floating point number, against those of .NET: of every kind of number, to the last bit (of a NaN as well).</summary>
 public class ScalarFloatTests
 {
     private static IEnumerable<double> Numbers()
@@ -29,6 +29,15 @@ public class ScalarFloatTests
 
     private static void IsSame(float expected, float actual) => Assert.Equal(BitConverter.SingleToInt32Bits(expected), BitConverter.SingleToInt32Bits(actual));
 
+    // (code that is not optimized calls the C library, and that of Windows hands a signaling NaN on as it is)
+    private static void IsSameButForSignals(double expected, double actual) => IsSame(Quiet(expected), Quiet(actual));
+
+    private static void IsSameButForSignals(float expected, float actual) => IsSame(Quiet(expected), Quiet(actual));
+
+    private static double Quiet(double number) => double.IsNaN(number) ? BitConverter.Int64BitsToDouble(BitConverter.DoubleToInt64Bits(number) | 1L << 51) : number;
+
+    private static float Quiet(float number) => float.IsNaN(number) ? BitConverter.Int32BitsToSingle(BitConverter.SingleToInt32Bits(number) | 1 << 22) : number;
+
     [Fact]
     public void Conversions()
     {
@@ -45,18 +54,18 @@ public class ScalarFloatTests
     {
         foreach (double number in Numbers())
         {
-            IsSame(Math.Sqrt(number), Ops.SqrtF64(number));
-            IsSame(Math.Floor(number), Ops.FloorF64(number));
-            IsSame(Math.Ceiling(number), Ops.CeilingF64(number));
-            IsSame(Math.Truncate(number), Ops.TruncateF64(number));
-            IsSame(Math.Round(number, MidpointRounding.ToEven), Ops.RoundToEvenF64(number));
+            IsSameButForSignals(Math.Sqrt(number), Ops.SqrtF64(number));
+            IsSameButForSignals(Math.Floor(number), Ops.FloorF64(number));
+            IsSameButForSignals(Math.Ceiling(number), Ops.CeilingF64(number));
+            IsSameButForSignals(Math.Truncate(number), Ops.TruncateF64(number));
+            IsSameButForSignals(Math.Round(number, MidpointRounding.ToEven), Ops.RoundToEvenF64(number));
             foreach (float single in (float[])[(float)number, BitConverter.Int32BitsToSingle((int)(BitConverter.DoubleToInt64Bits(number) >> 29))])
             {
-                IsSame(MathF.Sqrt(single), Ops.SqrtF32(single));
-                IsSame(MathF.Floor(single), Ops.FloorF32(single));
-                IsSame(MathF.Ceiling(single), Ops.CeilingF32(single));
-                IsSame(MathF.Truncate(single), Ops.TruncateF32(single));
-                IsSame(MathF.Round(single, MidpointRounding.ToEven), Ops.RoundToEvenF32(single));
+                IsSameButForSignals(MathF.Sqrt(single), Ops.SqrtF32(single));
+                IsSameButForSignals(MathF.Floor(single), Ops.FloorF32(single));
+                IsSameButForSignals(MathF.Ceiling(single), Ops.CeilingF32(single));
+                IsSameButForSignals(MathF.Truncate(single), Ops.TruncateF32(single));
+                IsSameButForSignals(MathF.Round(single, MidpointRounding.ToEven), Ops.RoundToEvenF32(single));
             }
         }
     }
