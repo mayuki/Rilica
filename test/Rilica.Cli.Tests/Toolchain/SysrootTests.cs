@@ -7,7 +7,8 @@ namespace Rilica.Cli.Tests.Toolchain;
 /// <summary>Which sysroot the tool takes, and which it refuses.</summary>
 public sealed class SysrootTests : IDisposable
 {
-    private const string Description = """{ "format": 1, "target": "aarch64-unknown-linux-musl", "interface": 1, "libc": "musl 1.2.6", "clang": "18.1.3", "sources": "0123" }""";
+    private static readonly string Description =
+        $$"""{ "format": 1, "target": "aarch64-unknown-linux-musl", "interface": {{Sysroot.Interface}}, "libc": "musl 1.2.6", "clang": "18.1.3", "sources": "0123" }""";
 
     private readonly CommandLine _commandLine = new();
     private readonly StringWriter _messages = new();
@@ -15,7 +16,9 @@ public sealed class SysrootTests : IDisposable
     public void Dispose() => _commandLine.Dispose();
 
     /// <summary>Makes what looks like a sysroot, and returns its directory.</summary>
-    private string Make(string name, string? description = Description)
+    private string Make(string name) => Make(name, Description);
+
+    private string Make(string name, string? description)
     {
         string directory = _commandLine.At(name);
         Directory.CreateDirectory(Path.Combine(directory, "lib"));
@@ -73,7 +76,7 @@ public sealed class SysrootTests : IDisposable
     [Theory]
     [InlineData("\"format\": 1", "\"format\": 2", "of a form that this rilica does not know")]
     [InlineData("aarch64-", "riscv64-", "is for riscv64-unknown-linux-musl")]
-    [InlineData("\"interface\": 1", "\"interface\": 1000", "has version 1000 of the interface")]
+    [InlineData("\"interface\": ", "\"interface\": 1000", "has version 1000")]
     [InlineData("18.1.3", "99.0.0", "was compiled by clang 99.0.0")]
     [InlineData("18.1.3", "", "does not say which clang")]
     [InlineData("\"format\"", "format", "cannot be read")]

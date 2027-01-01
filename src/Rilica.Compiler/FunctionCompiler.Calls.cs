@@ -56,12 +56,25 @@ internal sealed partial class FunctionCompiler
                 EmitCallByRegisters(call);
                 break;
 
-            case Function { IsMemoryComparison: true }:
-                EmitAddress(call.Operands[0]);
-                EmitAddress(call.Operands[1]);
-                EmitValue(call.Operands[2], Extension.Zero);
-                EmitConvert(CilTypes.Of(call.Operands[2].Type), CilType.I8, signed: false);
-                _il.EmitToken(ILOpCode.Call, _module.MemoryCompareToken, 3, 1);
+            case Function { IsMemoryFunction: true } function:
+                // (the third is always how many bytes there are, in the program's own size of addresses)
+                for (int i = 0; i < call.Operands.Length; i++)
+                {
+                    if (call.Operands[i].Type is PointerType)
+                    {
+                        EmitAddress(call.Operands[i]);
+                    }
+                    else
+                    {
+                        EmitValue(call.Operands[i], Extension.Zero);
+                        if (i == 2)
+                        {
+                            EmitConvert(CilTypes.Of(call.Operands[i].Type), CilType.I8, signed: false);
+                        }
+                    }
+                }
+
+                _il.EmitToken(ILOpCode.Call, _module.MemoryFunctionToken(function.Name!), call.Operands.Length, 1);
                 StoreResult(call);
                 break;
 

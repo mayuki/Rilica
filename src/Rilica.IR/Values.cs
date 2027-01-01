@@ -417,11 +417,18 @@ public sealed class Function : GlobalValue
     /// </summary>
     public bool IsMemoryComparison => Name == "rilica.memory.compare";
 
+    /// <summary>
+    /// True for that and the runtime's other functions of memory and strings, by which a C library defines its own (<c>eng/musl/src/string</c>). They take addresses and numbers
+    /// and give a number: how far the first or the last of a byte is from an address in so many bytes, or -1; how long a string is, or how far the first of a byte is where there
+    /// is one in it; how two strings compare in so many bytes at most; and how long a string is that is copied to the first address.
+    /// </summary>
+    public bool IsMemoryFunction => IsMemoryComparison || Name is "rilica.memory.find" or "rilica.memory.find.last" or "rilica.string.length" or "rilica.string.find" or "rilica.string.compare" or "rilica.string.copy";
+
     /// <summary>True for a function that code which was machine code asks something of the compiler by (<see cref="MachineCodeFunctions"/>).</summary>
     public bool IsForMachineCode => Name is not null && Name.StartsWith(MachineCodeFunctions.Prefix, StringComparison.Ordinal);
 
     /// <summary>True for a name the compiler gives a meaning to, which no linker resolves.</summary>
-    public bool IsBuiltin => IsIntrinsic || IsRegisterAccessor || IsMethodAddress || IsCallByRegisters || IsMemoryComparison || IsForMachineCode;
+    public bool IsBuiltin => IsIntrinsic || IsRegisterAccessor || IsMethodAddress || IsCallByRegisters || IsMemoryFunction || IsForMachineCode;
 
     public string? GetAttribute(string name) => Attributes.GetValueOrDefault(name);
 
