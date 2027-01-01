@@ -550,7 +550,8 @@ internal sealed partial class FunctionCompiler
         }
     }
 
-    private static bool IsStatic(AllocaInst alloca) => alloca.Operands[0] is ConstantInt && alloca.Parent.Index == 0;
+    /// <summary>Whether a variable has its place in the function's frame, and not one of its own each time that the code comes to it.</summary>
+    internal static bool IsStatic(AllocaInst alloca) => alloca.Operands[0] is ConstantInt && alloca.Parent.Index == 0;
 
     /// <summary>True for a call that runs code of another function, which may use the stack.</summary>
     internal static bool IsRealCall(CallInst call) => call.Callee is not InlineAsm && call.IntrinsicName is null;
