@@ -39,7 +39,7 @@ int exitCode = await Tools.App.RunAsync(new ProgramOptions
 });
 ```
 
-The class has the name of the assembly, or the one that `--hosted` names.
+The class has the name of the assembly in PascalCase (`MyTool` for `my-tool.dll`), or the one that `--hosted` names.
 [In-process hosted programs](https://github.com/mayuki/Rilica/blob/main/docs/usage.md#in-process-hosted-programs---hosted)
 describes the options: streams, cancellation, file systems, and networks.
 

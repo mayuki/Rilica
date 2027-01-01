@@ -61,17 +61,20 @@ rustup toolchain install 1.98.0 --component rust-src
 rilica cargo +1.98.0 run --release
 ```
 
+For a program `my-tool`, this makes `target/aarch64-unknown-linux-musl/release/MyTool.dll`.
+
 ## Run a program inside a .NET application
 
-The DLL of a program also contains a class with the name of the DLL, which runs the program in your process. Add a
-reference to `hello.dll` and the package [Rilica.LinuxSyscalls](https://www.nuget.org/packages/Rilica.LinuxSyscalls):
+The DLL of a program also contains a class with the name of the DLL in PascalCase (`MyTool` for `my-tool.dll`), which
+runs the program in your process. Add a reference to `hello.dll` and the package
+[Rilica.LinuxSyscalls](https://www.nuget.org/packages/Rilica.LinuxSyscalls):
 
 ```sh
 dotnet add package Rilica.LinuxSyscalls --prerelease
 ```
 
 ```csharp
-int exitCode = await hello.RunAsync(["world"]);
+int exitCode = await Hello.RunAsync(["world"]);
 ```
 
 ## Call a C library from C#

@@ -241,14 +241,17 @@ internal abstract class LinkOutput : IDisposable
     }
 
     /// <summary>What a file is that is there.</summary>
-    /// <remarks>An assembly of Rilica's is known by its types: an attribute would be one more thing in all of them.</remarks>
+    /// <remarks>
+    /// An assembly of Rilica's is known by its types: an attribute would be one more thing in all of them. Its name is that of this link, or that of
+    /// the file, which it has where the last link was told no other.
+    /// </remarks>
     protected Earlier KindOf(string path)
     {
         try
         {
             using var image = new PEReader(File.OpenRead(path));
             if (image.HasMetadata && image.GetMetadataReader() is { IsAssembly: true } metadata &&
-                metadata.GetString(metadata.GetAssemblyDefinition().Name) == Name &&
+                metadata.GetString(metadata.GetAssemblyDefinition().Name) is var name && (name == Name || name == Path.GetFileNameWithoutExtension(path)) &&
                 metadata.TypeDefinitions.Select(handle => metadata.GetString(metadata.GetTypeDefinition(handle).Name)).ToHashSet(StringComparer.Ordinal)
                     .IsSupersetOf(["State", "Imports", "Exports", "DataImage", "DataRelocations"]))
             {

@@ -460,11 +460,16 @@ rilica cargo +1.98.0 test
 All arguments go to Cargo. Neither the crate nor `.cargo/config.toml` needs a change. `+1.98.0` selects the version of
 Rust, as it does for Cargo with rustup; `export RUSTUP_TOOLCHAIN=1.98.0` does the same for a whole shell session.
 
-- **Output:** `target/aarch64-unknown-linux-musl/release/NAME` is a shell script that starts
-  `deps/NAME-<hash>.dll` beside it. This assembly runs on every OS like any other `--executable` assembly. Programs that
-  `rilica cargo install` installs do not start, because Cargo copies only the script.
-- **In a .NET application:** the assembly also contains
-  [a class that runs the program](#executables-in-an-application), named after the file and its hash.
+- **Output:** for a program `my-tool`, `target/aarch64-unknown-linux-musl/release` contains the assembly `MyTool.dll`,
+  `MyTool.runtimeconfig.json`, and the shell script `my-tool`, which starts the assembly. The assembly runs on every OS
+  like any other `--executable` assembly.
+- **The script needs the other two files beside it.** `rilica cargo install` copies only the script. With
+  `build.build-dir` in Cargo's configuration, the two files are in that directory, so `rilica cargo run` fails.
+- **In a .NET application:** reference `MyTool.dll` and call `await MyTool.RunAsync(["--version"])`
+  ([details](#executables-in-an-application)).
+- **`MyTool.dll` is the program that Cargo linked last.** If you switch back to settings that Cargo has built before,
+  such as features, it does not link again, and only the script changes. `touch src/main.rs` before the build makes it
+  link.
 - **Crates with C and C++** work without further settings if their build scripts use the crates `cc` or `cmake`. C for
   the build scripts themselves is compiled by the host's compiler.
 - **Flags for rustc** in `RUSTFLAGS` or in `.cargo/config.toml` stay in effect. As always in Cargo, `RUSTFLAGS` replaces
@@ -560,15 +565,21 @@ rilica compile app.bc "$MUSL/lib/crt1.o" "$MUSL/lib/libc.a" --executable -o Tool
 dotnet Tools.App.dll arg1 arg2
 ```
 
-- **The class has the name of the assembly:** `Tools.App` for `Tools.App.dll`, and `app` (without a namespace) for
-  `app.dll`. If C# does not allow the name, each character that it does not allow becomes `_`, and so does each dot
-  (`lua5.4` → `lua5_4`, `Tools.App-2` → `Tools_App_2`). `--namespace Tools` puts the class of `app.dll` in a namespace
-  (`Tools.app`), and `--hosted Tools.App` sets its whole name.
-- **Names to avoid:** C# writes the class of `true.dll` as `@true`, because `true` is a keyword. The class of
-  `System.dll` or `Console.dll` hides .NET's `System` or `Console` in the application. Choose another name with
-  `--hosted`.
+- **The class has the name of the assembly in PascalCase:** `Tools.App` for `Tools.App.dll`, and, without a namespace,
+  `App` for `app.dll` and `MyTool` for `my-tool.dll`. Dots separate namespaces if C# allows the name with them.
+  Otherwise, they separate words, as all other characters do that are neither letters nor digits (`Tools.App-2` →
+  `ToolsApp2`). A `_` separates two numbers (`lua5.4` → `Lua5_4`) and precedes a digit at the start (`7z` → `_7z`).
+  `--namespace Tools` puts the class of `app.dll` in a namespace (`Tools.App`), and `--hosted Tools.App` sets its whole
+  name.
+- **Names to avoid:**
+  - The class of `file.dll` or `console.dll` hides .NET's `File` or `Console` in the application, and the application's
+    own `Program` hides the class of `program.dll`. Choose another name with `--hosted`, or a namespace.
+  - An assembly with the name of one of .NET's, such as `system.dll` or `netstandard.dll`, may not start, because .NET
+    can load its own instead.
+  - The application's assembly needs another name than the program's: in a project `MyTool` that references
+    `MyTool.dll`, set another `AssemblyName`. Otherwise, it compiles, but ends with a `TypeLoadException`.
 - **In a build**, the name is the one that the program was linked as, also if the Makefile renames the file afterwards.
-  `-Wl,--rilica-namespace=Tools` sets the namespace.
+  With `rilica cargo`, it is the name of the program in Cargo. `-Wl,--rilica-namespace=Tools` sets the namespace.
 - **To run it in an application**, reference it and the package `Rilica.LinuxSyscalls`, as for
   [`--hosted`](#in-process-hosted-programs---hosted). The DLLs of the package are the same for all programs. Without
   NuGet, take those of any program that the same version of Rilica has compiled with `--hosted`.

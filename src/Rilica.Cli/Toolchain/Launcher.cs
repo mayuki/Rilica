@@ -26,15 +26,21 @@ internal static partial class Launcher
     /// may then be of an earlier link, and one under the old name of a later one, so the script knows its own by what
     /// <c>cksum</c> says of it.
     /// </para>
-    /// <para>Cargo links in the directory <c>deps</c>, and has the script alone under the program's own name above it.</para>
+    /// <para>
+    /// Cargo links in the directory <c>deps</c>, and has the script alone under the program's own name above it. The copy of the assembly there
+    /// (<see cref="CargoProgram"/>) is of the last link, and Cargo may go back to an earlier one without another.
+    /// </para>
     /// </remarks>
     /// <param name="name">The name of the assembly's file without <c>.dll</c>.</param>
+    /// <param name="other">The name of its copy that is for others, or null if there is none.</param>
     /// <param name="checksum">What <see cref="ChecksumOf"/> says of the assembly.</param>
     /// <param name="marks">What <see cref="MarksIn"/> finds in the assembly.</param>
-    public static string TextFor(string name, string checksum, IEnumerable<string> marks) =>
-        $$"""
+    public static string TextFor(string name, string? other, string checksum, IEnumerable<string> marks)
+    {
+        return $$"""
         {{Beginning}}starts the .NET assembly beside this file
-        n='{{name.Replace("'", @"'\''", StringComparison.Ordinal)}}'
+        n={{Quote(name)}}
+        o={{Quote(other ?? name)}}
         c='{{checksum}}'
         its() {
             [ -f "$p" ] && [ "$(cksum < "$p")" = "$c" ]
@@ -42,13 +48,13 @@ internal static partial class Launcher
         beside() {
             d=${1%/*}/
             [ "$d" != "$1/" ] || d=
-            for p in "$1.dll" "$d$n.dll" "${d}deps/$n.dll"; do
+            for p in "$1.dll" "$d$o.dll" "$d$n.dll" "${d}deps/$n.dll"; do
                 ! its || return 0
             done
             return 1
         }
         if ! beside "$0" && ! { [ -L "$0" ] && beside "$(readlink -f -- "$0")"; }; then
-            echo "$0: the $n.dll of the link that made this launcher is not beside it: copy it and its .runtimeconfig.json together with this file" >&2
+            echo "$0: the $o.dll of the link that made this launcher is not beside it: copy it and its .runtimeconfig.json together with this file" >&2
             exit 127
         fi
         d=dotnet
@@ -57,6 +63,9 @@ internal static partial class Launcher
         exec "$d" "$p" "$@"
 
         """ + string.Concat(marks.Select(static mark => $"# {mark}\n"));
+
+        static string Quote(string text) => $"'{text.Replace("'", @"'\''", StringComparison.Ordinal)}'";
+    }
 
     /// <summary>What CMake looks for in the file of a program, not by starting it: the size of a type, or the order of bytes.</summary>
     /// <remarks>It has a string of the form <c>INFO:size[0008]</c> compiled for that, and takes the size for unknown without it.</remarks>
@@ -114,9 +123,10 @@ internal static partial class Launcher
     /// <summary>Writes the script for a program.</summary>
     /// <param name="path">The script.</param>
     /// <param name="assembly">The assembly, which is there.</param>
-    public static void Write(string path, string assembly)
+    /// <param name="other">The name of its copy that is for others, or null if there is none.</param>
+    public static void Write(string path, string assembly, string? other = null)
     {
         byte[] data = File.ReadAllBytes(assembly);
-        FileSystem.WriteScript(path, TextFor(Path.GetFileNameWithoutExtension(assembly), ChecksumOf(data), MarksIn(data)));
+        FileSystem.WriteScript(path, TextFor(Path.GetFileNameWithoutExtension(assembly), other, ChecksumOf(data), MarksIn(data)));
     }
 }

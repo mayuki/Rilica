@@ -17,11 +17,12 @@ public sealed class LauncherTests : IDisposable
     public void Dispose() => _commandLine.Dispose();
 
     /// <summary>Makes a program: the script and a file in the place of its assembly.</summary>
-    private void Program(string name, string content = "MZ")
+    /// <param name="other">The name of the copy for others, or null.</param>
+    private void Program(string name, string content = "MZ", string? other = null)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(_commandLine.At(name))!);
         File.WriteAllText(_commandLine.At(name + ".dll"), content);
-        Launcher.Write(_commandLine.At(name), _commandLine.At(name + ".dll"));
+        Launcher.Write(_commandLine.At(name), _commandLine.At(name + ".dll"), other);
     }
 
     private CommandLine.Result Sh(string command) =>
@@ -77,6 +78,22 @@ public sealed class LauncherTests : IDisposable
         Starts("<deps/app-0123.dll>", "cd release && sh app");
         File.WriteAllText(_commandLine.At("release/app.dll"), "of another link");
         Starts("<release/deps/app-0123.dll>", "release/app");
+    }
+
+    /// <summary>The copy of the last link, which may be another than that of the script.</summary>
+    [Fact]
+    public void FindsTheCopyOfTheAssemblyForOthers()
+    {
+        Program("release/deps/my_app-0123", other: "MyApp");
+        File.WriteAllText(_commandLine.At("release/MyApp.dll"), "MZ");
+        Starts("<release/MyApp.dll>", "ln release/deps/my_app-0123 release/my-app && release/my-app");
+        Starts("<release/deps/my_app-0123.dll>", "release/deps/my_app-0123");
+        File.WriteAllText(_commandLine.At("release/MyApp.dll"), "of another link");
+        Starts("<release/deps/my_app-0123.dll>", "release/my-app");
+
+        Starts("<./MyApp.dll>", "mkdir installed && cd installed && cp ../release/my-app . && printf MZ > MyApp.dll && ./my-app");
+        var result = Sh("cd installed && rm MyApp.dll && ./my-app");
+        Assert.Equal((127, "./my-app: the MyApp.dll of the link that made this launcher is not beside it: copy it and its .runtimeconfig.json together with this file\n"), (result.ExitCode, result.Error));
     }
 
     [Fact]
