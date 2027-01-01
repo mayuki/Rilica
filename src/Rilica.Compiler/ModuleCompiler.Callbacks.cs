@@ -50,6 +50,11 @@ internal sealed partial class ModuleCompiler
         }
 
         var calls = CallsThroughPointers();
+        if (DefineCallbackTypes(slots, [.. calls.Where(static call => !call.Type.IsVarArg).Select(static call => call.Signature)]))
+        {
+            _callbackSlots = slots;
+        }
+
         DefineCallbacks(slots, calls);
         DefineExportPointers(calls);
     }

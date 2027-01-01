@@ -68,6 +68,12 @@ internal sealed partial class HeaderReader
     /// <summary>The types that only an expression names, by the numbers of the newest run.</summary>
     private readonly Dictionary<ulong, FoundType> _typesByExpression = [];
 
+    /// <summary>The types of functions that the description gets, in the order in which something has led to them.</summary>
+    private readonly OrderedDictionary<string, DescribedFunctionType> _functionTypes = new(StringComparer.Ordinal);
+
+    /// <summary>The names in <see cref="_functionTypes"/> of those that a typedef names.</summary>
+    private readonly Dictionary<string, string> _functionTypesByTypedef = new(StringComparer.Ordinal);
+
     /// <summary>The integers of the target.</summary>
     private readonly Dictionary<string, BasicType> _numbers = new(StringComparer.Ordinal)
     {
@@ -98,12 +104,16 @@ internal sealed partial class HeaderReader
         public DescribedType DescriptionOrOpaque => Description ?? new DescribedOpaque { Tag = Tag, Typedef = Typedef };
     }
 
-    /// <summary>Where a type is that has no name: an expression that has it as its type.</summary>
+    /// <summary>Where a type is that has no name.</summary>
     /// <param name="Name">The name that it gets by its place.</param>
-    private readonly record struct Place(string Name, string Expression, string[] NamesInExpression)
+    /// <param name="Expression">
+    /// An expression that has it as its type, by which it is found again in other runs of clang, or null. A type of functions needs none:
+    /// all that is to be known of it is in the run that leads to it.
+    /// </param>
+    private readonly record struct Place(string Name, string? Expression = null, params string[] NamesInExpression)
     {
         /// <summary>The place of what a pointer points to, or of an element.</summary>
-        public Place Element => this with { Expression = $"({Expression})[0]" };
+        public Place Element => Expression is null ? this : this with { Expression = $"({Expression})[0]" };
     }
 
     private HeaderReader(HeaderRequest request, ILogger logger)
@@ -193,6 +203,7 @@ internal sealed partial class HeaderReader
             if (run == 1)
             {
                 abi = ReadTarget(answers);
+                FindOwnTypesOfFunctions();
                 for (int i = 0; i < functions.Count; i++)
                 {
                     if (Describe(functions[i], answers.TypeOf($"function_{i}"), out string problem) is { } function)
@@ -207,7 +218,7 @@ internal sealed partial class HeaderReader
 
                 for (int i = 0; i < variables.Count; i++)
                 {
-                    if (TryDescribeWithArrays(answers.TypeOf($"variable_{i}"), null, isVariable: true, out var type, out string problem))
+                    if (TryDescribeWithArrays(answers.TypeOf($"variable_{i}"), new Place(variables[i].Name), isVariable: true, out var type, out string problem))
                     {
                         describedVariables[variables[i].Symbol] = type;
                     }
@@ -272,7 +283,7 @@ internal sealed partial class HeaderReader
             Source = SourceOf(),
             Functions = describedFunctions,
             Variables = describedVariables,
-            Types = InOrder(_types.OrderBy(static type => type.Order), static type => type.Name, static type => type.DescriptionOrOpaque),
+            Types = TypesInOrder(static type => type.DescriptionOrOpaque),
             Constants = constants,
             Skipped = skipped,
         };
@@ -296,6 +307,18 @@ internal sealed partial class HeaderReader
         }
 
         return entries;
+    }
+
+    /// <summary>The types for the description: those with a layout as they are declared, and after them those of functions.</summary>
+    private OrderedDictionary<string, DescribedType> TypesInOrder(Func<FoundType, DescribedType> describe)
+    {
+        var types = InOrder(_types.OrderBy(static type => type.Order), static type => type.Name, describe);
+        foreach (var (name, type) in _functionTypes)
+        {
+            types.Add(name, type);
+        }
+
+        return types;
     }
 
     private async Task<Probe.Answers> Ask(Probe probe)
@@ -514,6 +537,29 @@ internal sealed partial class HeaderReader
         }
     }
 
+    /// <summary>
+    /// Takes the types of functions that the library's headers name. A program can need any of them too: libcurl has callbacks that only the
+    /// variable arguments of a function take.
+    /// </summary>
+    private void FindOwnTypesOfFunctions()
+    {
+        // (all of them have their names before one leads to another type, whose name by its place can be that of a typedef further down)
+        var found = new List<(string Name, AstNode Function, string Typedef)>();
+        foreach (var node in _declarations.Nodes)
+        {
+            if (node is { Kind: "TypedefDecl", IsImplicit: false, Name: { } name } && !Probe.IsQuestion(name) && IsOwn(node) && node.InnerTypes.LastOrDefault() is { } type &&
+                ClangTypes.FunctionOf(type) is var (function, typedef) && !_functionTypesByTypedef.ContainsKey(typedef ?? name))
+            {
+                found.Add((AddFunctionType(typedef ?? name, null), function, typedef ?? name));
+            }
+        }
+
+        foreach (var (name, function, typedef) in found)
+        {
+            DescribeFunctionType(name, function, typedef);
+        }
+    }
+
     /// <summary>The enumerators of enumerations that have no name, which are constants and nothing else.</summary>
     private List<string> FindEnumeratorsWithoutType() =>
     [
@@ -575,9 +621,63 @@ internal sealed partial class HeaderReader
                     TakeName($"{typedef}_{keyword}", keyword), $"(*({typedef} *)0){string.Concat(Enumerable.Repeat("[0]", named.Depth))}", [typedef], declared.Order, declared.Definition));
         }
 
-        return place is { } at
-            ? _typesByExpression[id] = Add(new FoundType(TakeName(at.Name, keyword), at.Expression, at.NamesInExpression, declared.Order, declared.Definition))
+        return place is { Name: var name, Expression: { } expression, NamesInExpression: var names }
+            ? _typesByExpression[id] = Add(new FoundType(TakeName(name, keyword), expression, names, declared.Order, declared.Definition))
             : null;
+    }
+
+    /// <summary>Finds a type of functions, and describes it if it is a new one.</summary>
+    /// <param name="typedef">The name of the type itself or of a pointer to it, or null if it has none.</param>
+    /// <param name="place">Where it is, for the name of one without a typedef.</param>
+    /// <returns>The name of the type.</returns>
+    private string FindFunctionType(AstNode function, string? typedef, string? place)
+    {
+        if (typedef is not null && _functionTypesByTypedef.TryGetValue(typedef, out string? found))
+        {
+            return found;
+        }
+
+        string name = AddFunctionType(typedef, place);
+        DescribeFunctionType(name, function, typedef);
+        return name;
+    }
+
+    /// <summary>Gives a new type of functions its name, and its place before those that it leads to.</summary>
+    private string AddFunctionType(string? typedef, string? place)
+    {
+        string name = TakeName(typedef ?? place!, "function");
+        if (typedef is not null)
+        {
+            _functionTypesByTypedef[typedef] = name;
+        }
+
+        _functionTypes[name] = new DescribedFunctionType(null, []);
+        return name;
+    }
+
+    private void DescribeFunctionType(string name, AstNode function, string? typedef) =>
+        _functionTypes[name] = (TryDescribeFunctionType(function, name, out string problem) ?? new DescribedFunctionType(null, []) { Problem = problem }) with { Typedef = typedef };
+
+    private DescribedFunctionType? TryDescribeFunctionType(AstNode function, string name, out string problem)
+    {
+        if (!IsPrototype(function, out problem) || !TryDescribeResult(function, name, out var returns, out problem))
+        {
+            return null;
+        }
+
+        var parameters = new List<CType>();
+        foreach (var type in function.InnerTypes.Skip(1))
+        {
+            if (!TryDescribeParameter(type, $"{name}_arg{parameters.Count + 1}", out var parameter, out problem))
+            {
+                problem = $"parameter {parameters.Count + 1} is {problem}";
+                return null;
+            }
+
+            parameters.Add(parameter);
+        }
+
+        return new DescribedFunctionType(returns, parameters, function.IsVariadic);
     }
 
     private FoundType Add(FoundType type)
@@ -614,41 +714,28 @@ internal sealed partial class HeaderReader
     private DescribedFunction? Describe(Linked function, AstNode? type, out string problem)
     {
         problem = "clang does not describe it";
-        if (type is null || ClangTypes.Strip(type) is not { } prototype)
+        if (type is null || ClangTypes.Strip(type) is not { } prototype || !IsPrototype(prototype, out problem) || !TryDescribeResult(prototype, function.Name, out var returns, out problem))
         {
-            return null;
-        }
-
-        if (prototype.Kind != "FunctionProtoType")
-        {
-            problem = "it has no prototype";
             return null;
         }
 
         var types = prototype.InnerTypes.ToList();
-        if ((!TryDescribe(types[0], null, out var returns, out problem) && !IsVoid(types[0], out returns)) || !IsPassed(types[0], isParameter: false, ref problem))
-        {
-            problem = $"the result is {problem}";
-            return null;
-        }
-
         var parameters = new List<DescribedParameter>();
         var names = new HashSet<string>(function.Parameters.Select(static parameter => parameter.Name).OfType<string>(), StringComparer.Ordinal);
         for (int i = 1; i < types.Count; i++)
         {
             var (given, written) = i <= function.Parameters.Count ? function.Parameters[i - 1] : (null, types[i].Type);
-            if (!IsVariableArguments(types[i], out var parameter) &&
-                (!TryDescribe(types[i], null, out parameter, out problem) || !IsPassed(types[i], isParameter: true, ref problem)))
-            {
-                problem = $"parameter {i}{(given is null ? "" : $" '{given}'")} is {problem}";
-                return null;
-            }
-
             // (two declarations can give one name to two parameters)
             string name = given is not null && !parameters.Exists(other => other.Name == given) ? given : $"arg{i}";
             while (name != given && !names.Add(name))
             {
                 name += "_";
+            }
+
+            if (!TryDescribeParameter(types[i], $"{function.Name}_{name}", out var parameter, out problem))
+            {
+                problem = $"parameter {i}{(given is null ? "" : $" '{given}'")} is {problem}";
+                return null;
             }
 
             // (of a type without a name clang writes where it is, with the path)
@@ -657,6 +744,32 @@ internal sealed partial class HeaderReader
         }
 
         return new DescribedFunction(returns, parameters, prototype.IsVariadic);
+    }
+
+    private static bool IsPrototype(AstNode function, out string problem)
+    {
+        problem = "it has no prototype";
+        return function.Kind == "FunctionProtoType";
+    }
+
+    /// <param name="function">The prototype that has the result.</param>
+    /// <param name="name">The name of the function or of the type.</param>
+    private bool TryDescribeResult(AstNode function, string name, out CType described, out string problem)
+    {
+        var type = function.InnerTypes.First();
+        if ((TryDescribe(type, new Place($"{name}_result"), out described, out problem) || IsVoid(type, out described)) && IsPassed(type, isParameter: false, ref problem))
+        {
+            return true;
+        }
+
+        problem = $"the result is {problem}";
+        return false;
+    }
+
+    private bool TryDescribeParameter(AstNode type, string place, out CType described, out string problem)
+    {
+        problem = "";
+        return IsVariableArguments(type, out described) || (TryDescribe(type, new Place(place), out described, out problem) && IsPassed(type, isParameter: true, ref problem));
     }
 
     /// <summary>
@@ -754,15 +867,18 @@ internal sealed partial class HeaderReader
                 described = new CType.Basic(number);
                 return true;
             case "PointerType":
-                described = new CType.Pointer(DescribePointedTo(stripped.InnerTypes.LastOrDefault(), place?.Element));
+                described = new CType.Pointer(
+                    ClangTypes.FunctionOf(type) is var (function, typedef)
+                        ? new CType.Named(FindFunctionType(function, typedef, place?.Name))
+                        : DescribePointedTo(stripped.InnerTypes.LastOrDefault(), place?.Element));
                 return true;
             case "DecayedType" or "AdjustedType":
                 // (the header has an array or a function, and C a pointer to its first element or to the function)
-                var original = stripped.InnerTypes.FirstOrDefault() is { } first ? ClangTypes.Strip(first) : null;
+                var original = stripped.InnerTypes.FirstOrDefault();
                 described = new CType.Pointer(
-                    original?.Kind is "ConstantArrayType" or "IncompleteArrayType" or "VariableArrayType"
-                        ? DescribePointedTo(original.InnerTypes.LastOrDefault(), place?.Element)
-                        : DescribePointedTo(original, place?.Element));
+                    original is null ? s_void :
+                    ClangTypes.FunctionOf(original) is var (taken, name) ? new CType.Named(FindFunctionType(taken, name, place?.Name)) :
+                    DescribePointedTo(ClangTypes.Strip(original)?.InnerTypes.LastOrDefault(), place?.Element));
                 return true;
             case "EnumType" or "RecordType":
                 bool isEnumeration = stripped.Kind == "EnumType";
@@ -806,7 +922,6 @@ internal sealed partial class HeaderReader
 
         return stripped.Kind switch
         {
-            "FunctionProtoType" or "FunctionNoProtoType" => new CType.Basic(BasicType.Func),
             "RecordType" when stripped.Declaration is { Name: VariableArguments } => s_void,
             "RecordType" or "EnumType" => Find(stripped, place) is { } found ? new CType.Named(found.Name) : s_void,
             "ConstantArrayType" => TryDescribeWithArrays(type, place, isVariable: false, out var array, out _) ? array : s_void,
@@ -872,6 +987,11 @@ internal sealed partial class HeaderReader
 
         if (definition.Kind == "EnumDecl")
         {
+            if (size > sizeof(long))
+            {
+                return null;
+            }
+
             var members = new OrderedDictionary<string, Int128>(StringComparer.Ordinal);
             int member = 0;
             foreach (string name in NamesOfEnumerators(definition))
@@ -1057,7 +1177,8 @@ internal sealed partial class HeaderReader
     /// </summary>
     private TypeDescription WithoutFieldsThatDoNotFit(TypeDescription description)
     {
-        return description with { Types = InOrder(_types.OrderBy(static type => type.Order), static type => type.Name, WithoutThose) };
+        var tooLarge = FindTooLarge();
+        return description with { Types = TypesInOrder(WithoutThose) };
 
         DescribedType WithoutThose(FoundType type)
         {
@@ -1079,20 +1200,29 @@ internal sealed partial class HeaderReader
 
         string? ProblemOf(DescribedField field) => description.SizeOf(field.Type) switch
         {
-            0 => "empty",
+            0 => ProblemOfSize(field.Type, tooLarge) ?? "empty",
             var size when size > TypeDescription.LargestField - field.Offset => "too large for a field of .NET",
             _ => null,
         };
     }
 
-    /// <summary>
-    /// Leaves out the functions and variables that have a value of a structure whose size no type of .NET can have. The description has it
-    /// as one without a definition, to which there can be pointers.
-    /// </summary>
+    /// <summary>The types whose size no type of .NET can have, and what they are. The description has them as ones without a definition, to which there can be pointers.</summary>
+    private Dictionary<string, string> FindTooLarge() =>
+        _types.Where(static type => type is { Definition: not null, Description: null }).ToDictionary(
+            static type => type.Name, static type => type.Definition!.Kind == "EnumDecl" ? "an enumeration of more than 64 bits" : "a structure that is too large", StringComparer.Ordinal);
+
+    /// <summary>What a type is if there is no value of it because of its size, or null.</summary>
+    private static string? ProblemOfSize(CType type, Dictionary<string, string> tooLarge) => type switch
+    {
+        CType.Array { Element: var element } => ProblemOfSize(element, tooLarge),
+        CType.Named { Name: var name } => tooLarge.GetValueOrDefault(name),
+        _ => null,
+    };
+
+    /// <summary>Leaves out the functions and variables that have a value of a type that is too large, and what is known of such types of functions.</summary>
     private TypeDescription WithoutValuesThatAreTooLarge(TypeDescription description)
     {
-        const string Problem = "a structure that is too large";
-        var tooLarge = _types.Where(static type => type is { Definition: not null, Description: null }).Select(static type => type.Name).ToHashSet(StringComparer.Ordinal);
+        var tooLarge = FindTooLarge();
         if (tooLarge.Count == 0)
         {
             return description;
@@ -1102,14 +1232,14 @@ internal sealed partial class HeaderReader
         var skipped = new OrderedDictionary<string, string>(description.Skipped, StringComparer.Ordinal);
         foreach (var (name, function) in description.Functions)
         {
-            int parameter = function.Parameters.Select(static parameter => parameter.Type).ToList().FindIndex(IsTooLarge);
-            if (IsTooLarge(function.Returns))
+            int parameter = function.Parameters.ToList().FindIndex(parameter => ProblemOf(parameter.Type) is not null);
+            if (ProblemOf(function.Returns) is { } problem)
             {
-                skipped.Add(name, $"the result is {Problem}");
+                skipped.Add(name, $"the result is {problem}");
             }
             else if (parameter >= 0)
             {
-                skipped.Add(name, $"parameter {parameter + 1} '{function.Parameters[parameter].Name}' is {Problem}");
+                skipped.Add(name, $"parameter {parameter + 1} '{function.Parameters[parameter].Name}' is {ProblemOf(function.Parameters[parameter].Type)}");
             }
             else
             {
@@ -1121,15 +1251,20 @@ internal sealed partial class HeaderReader
         {
             Functions = functions,
             Skipped = skipped,
-            Variables = InOrder(description.Variables.Where(variable => !IsTooLarge(variable.Value)), static variable => variable.Key, static variable => variable.Value),
+            Types = InOrder(description.Types, static type => type.Key, type => type.Value is DescribedFunctionType function ? WithoutThose(function) : type.Value),
+            Variables = InOrder(description.Variables.Where(variable => ProblemOf(variable.Value) is null), static variable => variable.Key, static variable => variable.Value),
         };
 
-        bool IsTooLarge(CType type) => type switch
+        DescribedFunctionType WithoutThose(DescribedFunctionType function)
         {
-            CType.Array { Element: var element } => IsTooLarge(element),
-            CType.Named { Name: var name } => tooLarge.Contains(name),
-            _ => false,
-        };
+            int parameter = function.Parameters.ToList().FindIndex(parameter => ProblemOf(parameter) is not null);
+            return
+                function.Returns is { } returns && ProblemOf(returns) is { } problem ? new DescribedFunctionType(null, []) { Typedef = function.Typedef, Problem = $"the result is {problem}" } :
+                parameter >= 0 ? new DescribedFunctionType(null, []) { Typedef = function.Typedef, Problem = $"parameter {parameter + 1} is {ProblemOf(function.Parameters[parameter])}" } :
+                function;
+        }
+
+        string? ProblemOf(CType type) => ProblemOfSize(type, tooLarge);
     }
 
     private void Tell(TypeDescription description)

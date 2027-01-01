@@ -11,15 +11,9 @@
     <ToolPackageRuntimeIdentifiers>linux-x64;win-x64</ToolPackageRuntimeIdentifiers>
     <RuntimeIdentifiers>$(ToolPackageRuntimeIdentifiers)</RuntimeIdentifiers>
     <Description>Compiles LLVM IR to .NET assemblies: programs and libraries of C and other languages of LLVM, built by clang, run on .NET without native code.</Description>
-    <Authors>Mayuki Sawatari</Authors>
-    <Copyright>Copyright (c) 2026 Mayuki Sawatari</Copyright>
     <PackageTags>llvm;llvm-ir;cil;msil;compiler;clang;c;musl;arm64;linux</PackageTags>
     <!-- (THIRD-PARTY-NOTICES.md. The package that names the others has only the README in it) -->
-    <PackageLicenseExpression>MIT</PackageLicenseExpression>
     <PackageLicenseExpression Condition="'$(RuntimeIdentifier)' != ''">MIT AND BSD-2-Clause AND BSD-3-Clause AND ISC AND BSL-1.0 AND Unicode-DFS-2016 AND Apache-2.0 WITH LLVM-exception</PackageLicenseExpression>
-    <PackageReadmeFile>README.md</PackageReadmeFile>
-    <PackageProjectUrl>https://github.com/mayuki/Rilica</PackageProjectUrl>
-    <RepositoryUrl>https://github.com/mayuki/Rilica</RepositoryUrl>
     <CopyOutputSymbolsToPublishDirectory>false</CopyOutputSymbolsToPublishDirectory>
     <!-- (nor what a debugger reads of the projects that the tool is compiled from) -->
     <AllowedReferenceRelatedFileExtensions>none</AllowedReferenceRelatedFileExtensions>

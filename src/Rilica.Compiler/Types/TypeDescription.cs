@@ -27,7 +27,7 @@ public sealed partial record TypeDescription
     /// <summary>The types of the variables by the names of their symbols.</summary>
     public IReadOnlyDictionary<string, CType> Variables { get; init; } = new Dictionary<string, CType>();
 
-    /// <summary>The structures, unions, and enumerations by their names, which are also those they have in C#.</summary>
+    /// <summary>The structures, unions, enumerations, and types of functions by their names, which are also those they have in C#.</summary>
     public IReadOnlyDictionary<string, DescribedType> Types { get; init; } = new Dictionary<string, DescribedType>();
 
     public IReadOnlyDictionary<string, DescribedConstant> Constants { get; init; } = new Dictionary<string, DescribedConstant>();
@@ -86,6 +86,19 @@ public sealed record DescribedEnum(BasicType Type, IReadOnlyDictionary<string, I
 
 /// <summary>A type that the headers name and do not define.</summary>
 public sealed record DescribedOpaque : DescribedType;
+
+/// <summary>
+/// A type of functions, of which there are only pointers. Its name is that of a typedef of the type itself or of a pointer to it: C has both
+/// (<c>typedef int compare(void)</c>, <c>typedef int (*compare)(void)</c>), and one never has the name of the other.
+/// </summary>
+/// <param name="Returns">The result, or null where the type cannot be described.</param>
+/// <param name="Parameters">The types of the parameters, which have no names here.</param>
+/// <param name="IsVariadic">Whether it takes further arguments, which <paramref name="Parameters"/> does not have.</param>
+public sealed record DescribedFunctionType(CType? Returns, IReadOnlyList<CType> Parameters, bool IsVariadic = false) : DescribedType
+{
+    /// <summary>Why the type cannot be described, or null. There are pointers to it all the same.</summary>
+    public string? Problem { get; init; }
+}
 
 /// <summary>A constant.</summary>
 /// <param name="Value">An <see cref="int"/>, <see cref="uint"/>, <see cref="long"/>, <see cref="ulong"/>, <see cref="double"/> or <see cref="string"/>.</param>

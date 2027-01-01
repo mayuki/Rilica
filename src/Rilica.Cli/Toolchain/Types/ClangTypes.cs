@@ -154,6 +154,40 @@ internal static class ClangTypes
 
     public static AstNode? Strip(AstNode type) => Strip(type, out _);
 
+    /// <summary>The function that a type is or points to, or null. Its name is that of the last typedef on the way to it, if there is one.</summary>
+    public static (AstNode Function, string? Typedef)? FunctionOf(AstNode type)
+    {
+        string? typedef = null;
+        for (bool isPointer = false; ;)
+        {
+            switch (type)
+            {
+                case { Kind: "FunctionProtoType" or "FunctionNoProtoType" }:
+                    return (type, typedef);
+                case { Kind: "PointerType" } when !isPointer:
+                    isPointer = true;
+                    break;
+                case { Kind: "TypedefType", Declaration.Name: { Length: > 0 } name }:
+                    typedef = name;
+                    break;
+                default:
+                    if (IsTypeItself(type.Kind))
+                    {
+                        return null;
+                    }
+
+                    break;
+            }
+
+            if (type.InnerTypes.LastOrDefault() is not { } inner)
+            {
+                return null;
+            }
+
+            type = inner;
+        }
+    }
+
     private static bool IsTypeItself(string kind) => kind is
         "BuiltinType" or "PointerType" or "RecordType" or "EnumType" or "ConstantArrayType" or "IncompleteArrayType" or "VariableArrayType" or
         "FunctionProtoType" or "FunctionNoProtoType" or "VectorType" or "ExtVectorType" or "ComplexType" or "BitIntType" or "BlockPointerType" or

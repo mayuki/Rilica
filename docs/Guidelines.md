@@ -24,9 +24,9 @@ The projects are in `src` and `test` under the repository root.
 		- libcxx: the script that builds LLVM's libc++ as bitcode into the musl sysroot
 		- musl: the musl source archive, the script that builds it as bitcode for AArch64 Linux, the files that replace
     its assembly, and the list of unsupported functions that its headers warn about
-		- package: the scripts that make the NuGet packages of the `rilica` tool (`pack.sh`), try them (`check.sh`),
-    publish them (`push.sh`), and collect the license texts in musl (`notices.sh`), and the README of their pages on
-    nuget.org
+		- package: the scripts that make the NuGet packages of the `rilica` tool, `Rilica.Runtime`, and `Rilica.LinuxSyscalls`
+    (`pack.sh`), try them (`check.sh`), publish them (`push.sh`), and collect the license texts in musl (`notices.sh`),
+    and the READMEs of their pages on nuget.org
 		- rust: the linker wrapper script for rustc, which calls `rilica compile`
 		- toolchain: the script that builds real C projects with `rilica make` and `rilica env` (`check.sh`)
 		- wasi: the script that fetches wasi-sdk's sysroot
@@ -192,9 +192,10 @@ change that could affect a C library.
 `.github/workflows/windows-tests.yml` runs all tests on Windows, in three configurations: Debug and Release on .NET 11,
 and Release on .NET 10. `.github/workflows/linux-toolchain.yml` runs the tests of `src/Rilica.Cli/Toolchain`
 (`test/Rilica.Cli.Tests/Toolchain`) on Linux, and those that read C headers with each version of clang from 18 to 22;
-the other tests do not run on Linux there. It also calls `package.yml`, which makes the NuGet packages of the tool,
-installs them, compiles a library and programs with the installed tool, and keeps the packages as an artifact of the
-run. The Linux package is also tried with each version of clang.
+the other tests do not run on Linux there. It also calls `package.yml`, which makes the NuGet packages, installs the
+tool, compiles a library and programs with it, runs one of these in an application that refers to the package
+`Rilica.LinuxSyscalls`, and keeps the packages as an artifact of the run. The Linux package is also tried with each
+version of clang.
 
 - **When:** for every pull request and for `main` after a merge, unless only documentation changed.
 - **What:** the pull request merged into `main`, not its newest commit alone. A pull request that conflicts with `main`
@@ -223,8 +224,11 @@ run. The Linux package is also tried with each version of clang.
 
 ### Publishing the tool
 
-`.github/workflows/publish.yml` publishes the NuGet packages of the tool to nuget.org when a version tag is pushed. It
-makes and tries them with the same `package.yml` as a pull request.
+`.github/workflows/publish.yml` publishes the NuGet packages to nuget.org when a version tag is pushed. It makes and
+tries them with the same `package.yml` as a pull request. All have the same version:
+
+- The tool: `Rilica`, which one installs, and `Rilica.linux-x64` and `Rilica.win-x64`, which it refers to
+- Libraries for applications that run compiled programs: `Rilica.LinuxSyscalls`, and `Rilica.Runtime`, which it needs
 
 **Setup, needed once, in this order.** The workflow has no stored API key: nuget.org gives it one for an hour
 ([Trusted Publishing](https://learn.microsoft.com/nuget/nuget-org/trusted-publishing)). It gives one to each run that
@@ -248,9 +252,10 @@ publish, and GitHub creates an environment without rules when a run names one th
 - **A new musl or libc++ can bring other licenses.** Nothing checks that. Compare `NOTICES.musl` in the packed sysroot
   and the license files with `PackageLicenseExpression` in `src/Rilica.Cli/Rilica.Cli.csproj` and with
   `THIRD-PARTY-NOTICES.md`.
-- **A published version is final.** nuget.org can hide it, but not delete or replace it. That includes its page, which is
-  `eng/package/README.md`. Before the tag, check the install command in it: `--prerelease` is needed while there are only
-  prereleases, and has to go before the first release, because it also installs prereleases that are newer.
+- **A published version is final.** nuget.org can hide it, but not delete or replace it. That includes the pages, which
+  are `eng/package/README.md` and `eng/package/libraries/README.md`. Before the tag, check the install commands in
+  them: `--prerelease` is needed while there are only prereleases, and has to go before the first release, because it
+  also installs prereleases that are newer.
 - **After a failure,** run the failed job alone again, within the 14 days that the run keeps its packages.
   `eng/package/push.sh` skips packages that are already published, and stops if they were made from another commit: use
   a new version then. It publishes `Rilica` last, when the packages it refers to can be downloaded, because it cannot be

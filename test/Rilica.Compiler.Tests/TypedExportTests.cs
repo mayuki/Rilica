@@ -42,7 +42,7 @@ public sealed class TypedExportTests
           "zlibVersion": { "returns": "u8*", "parameters": [] },
           "flip": { "returns": "shape_kind", "parameters": [{ "name": "kind", "type": "shape_kind" }] },
           "scale": { "returns": "f64", "parameters": [{ "name": "value", "type": "f32" }, { "name": "by", "type": "f64" }] },
-          "apply": { "returns": "i32", "parameters": [{ "name": "function", "type": "func*" }, { "name": "data", "type": "void*" }] },
+          "apply": { "returns": "i32", "parameters": [{ "name": "function", "type": "void*" }, { "name": "data", "type": "void*" }] },
           "notThere": { "returns": "i32", "parameters": [] }
         },
         "types": {
@@ -141,6 +141,30 @@ public sealed class TypedExportTests
                     $"{Exports.isTrue(Any(2))} {Exports.number(Any(2))} {Exports.number(false)}";
                 """,
                 Any));
+    }
+
+    /// <summary>C passes an enumeration of <c>_Bool</c> as a <c>_Bool</c>, and C# has enumerations of integers only.</summary>
+    [Fact]
+    public void AnEnumerationCanBeOfBool()
+    {
+        using var program = Build(
+            """
+            enum truth : _Bool { NO, YES };
+            enum truth not(enum truth value) { return !value; }
+            int number(enum truth value) { return value; }
+            """,
+            """
+            "functions": {
+              "not": { "returns": "truth", "parameters": [{ "name": "value", "type": "truth" }] },
+              "number": { "returns": "i32", "parameters": [{ "name": "value", "type": "truth" }] }
+            },
+            "types": { "truth": { "kind": "enum", "type": "u8", "members": { "NO": 0, "YES": 1 } } }
+            """);
+        Assert.Equal(
+            "YES NO NO 0 1 1",
+            Use(
+                program,
+                "return $\"{Exports.not(truth.NO)} {Exports.not(truth.YES)} {Exports.not((truth)2)} {Exports.number(truth.NO)} {Exports.number(truth.YES)} {Exports.number((truth)2)}\";"));
     }
 
     [Fact]

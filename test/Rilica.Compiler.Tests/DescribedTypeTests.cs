@@ -68,7 +68,7 @@ public sealed class DescribedTypeTests
         "types": {
           "arrays": { "kind": "struct", "size": 224, "align": 8, "fields": [
             { "name": "message", "offset": 0, "type": "u8[5]" }, { "name": "m", "offset": 8, "type": "i32[4][3]" }, { "name": "plains", "offset": 56, "type": "plain[2]" },
-            { "name": "reserved", "offset": 104, "type": "void*[6]" }, { "name": "functions", "offset": 152, "type": "func*[2]" }, { "name": "kinds", "offset": 168, "type": "kind[3]" },
+            { "name": "reserved", "offset": 104, "type": "void*[6]" }, { "name": "functions", "offset": 152, "type": "void*[2]" }, { "name": "kinds", "offset": 168, "type": "kind[3]" },
             { "name": "flags", "offset": 180, "type": "bool[4]" }, { "name": "packeds", "offset": 184, "type": "packed[3]" }, { "name": "row", "offset": 216, "type": "i32[4]*" }] },
           "plain": { "kind": "struct", "size": 24, "align": 8, "fields": [
             { "name": "a", "offset": 0, "type": "u8" }, { "name": "b", "offset": 8, "type": "i64" }, { "name": "c", "offset": 16, "type": "i16" }] },
@@ -213,7 +213,7 @@ public sealed class DescribedTypeTests
             """,
             """
             "functions": { "f": { "returns": "i32", "parameters": [] } },
-            "variables": { "verbose": "i32", "names": "u8*[3]", "pairs": "pair[2][2]", "one": "pair", "hidden": "unknown", "function": "func*", "other": "i64", "version": "u8[]" },
+            "variables": { "verbose": "i32", "names": "u8*[3]", "pairs": "pair[2][2]", "one": "pair", "hidden": "unknown", "function": "void*", "other": "i64", "version": "u8[]" },
             "types": {
               "pair": { "kind": "struct", "size": 8, "align": 4, "fields": [{ "name": "a", "offset": 0, "type": "i32" }, { "name": "b", "offset": 4, "type": "i32" }] },
               "unknown": { "kind": "opaque" }

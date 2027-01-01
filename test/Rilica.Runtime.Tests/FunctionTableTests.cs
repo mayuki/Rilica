@@ -54,6 +54,100 @@ public unsafe class FunctionTableTests
         Assert.Equal((1003, 6), (table.GetFunction(3), table.GetType(3)));
     }
 
+    /// <summary>A method that is given a pointer wherever one is needed has one entry, whoever asks, and no one frees it.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ASharedCallbackHasOnePointer(bool isBeforeData)
+    {
+        nint data = isBeforeData ? Ops.CreateImage(0, 0, 0, 0, DataSize, alignment: 64, before: 16 * 12) : 0;
+        using var table = isBeforeData ? new FunctionTable(data, functions: 3, callbacks: 9) : new FunctionTable(functions: 3, callbacks: 9);
+        long own = table.CreateCallback(1001, type: 5), shared = table.ShareCallback(1001, type: 5), other = table.ShareCallback(1001, type: 6);
+        Assert.Equal(3, new[] { own, shared, other }.Distinct().Count());
+        Assert.Equal((shared, other), (table.ShareCallback(1001, type: 5), table.ShareCallback(1001, type: 6)));
+
+        // Null is null. What others have is refused, and one that is one's own is not, though it is of the same method
+        Assert.Equal(0, table.ShareCallback(0, type: 5));
+        Assert.Contains("shared", Assert.Throws<ArgumentException>("pointer", () => table.RemoveCallback(shared)).Message);
+        table.RemoveCallback(own);
+        Assert.Equal(shared, table.ShareCallback(1001, type: 5));
+
+        // Several threads get the same pointers, each time as many as there are methods
+        long[][] all = [.. Enumerable.Range(0, 8).AsParallel().WithDegreeOfParallelism(8).Select(_ => Enumerable.Range(0, 7).Select(i => table.ShareCallback(2000 + i, type: 5)).ToArray())];
+        Assert.All(all, pointers => Assert.Equal(all[0], pointers));
+        Assert.Equal(7, all[0].Distinct().Count());
+        Assert.Throws<InvalidOperationException>(() => table.ShareCallback(3000, type: 5));
+        Assert.Equal(all[0][0], table.ShareCallback(2000, type: 5));
+    }
+
+    /// <summary>Of methods that two threads share for the first time at once, each gets its own pointer, and none that of the other.</summary>
+    [Fact]
+    public void AMethodNeverGetsThePointerOfAnother()
+    {
+        // (few places, in which two methods often lead to the same one, and a table for each try, since a method is new only once)
+        const int Tries = 50_000;
+        int arrived = 0, wrong = 0;
+        var tables = new FunctionTable[Tries];
+        for (int i = 0; i < Tries; i++)
+        {
+            tables[i] = new FunctionTable(functions: 1, callbacks: 3);
+            tables[i].ShareCallback(1, type: 5);
+        }
+
+        var threads = Enumerable.Range(0, 2).Select(thread => new Thread(() =>
+        {
+            for (int i = 0; i < Tries; i++)
+            {
+                nint method = 2 + (2 * i) + thread;
+                Interlocked.Increment(ref arrived);
+                for (var wait = default(SpinWait); Volatile.Read(ref arrived) < 2 * (i + 1); wait.SpinOnce(sleep1Threshold: -1))
+                {
+                }
+
+                if (tables[i].GetFunction((int)tables[i].ShareCallback(method, type: 5)) != method)
+                {
+                    Interlocked.Increment(ref wrong);
+                }
+            }
+        })).ToList();
+        threads.ForEach(static thread => thread.Start());
+        threads.ForEach(static thread => thread.Join());
+        Array.ForEach(tables, static table => table.Dispose());
+        Assert.Equal(0, wrong);
+    }
+
+    /// <summary>What is given as a pointer to a function is one of the table's, or a small number, for which a library can have a meaning.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void APointerThatIsNoneIsRefused(bool isBeforeData)
+    {
+        nint data = isBeforeData ? Ops.CreateImage(0, 0, 0, 0, DataSize, alignment: 64, before: 16 * 4) : 0;
+        using var table = isBeforeData ? new FunctionTable(data, functions: 2, callbacks: 2) : new FunctionTable(functions: 2, callbacks: 2);
+        long callback = table.CreateCallback(1001, type: 5), method = (nint)(delegate*<int>)&One;
+        foreach (long pointer in (long[])[callback, 0, 1, -1, 4095, -4095])
+        {
+            Assert.Equal(pointer, table.CheckPointer(pointer));
+        }
+
+        foreach (long pointer in (long[])[method, 4096, -4096, long.MaxValue, long.MinValue, .. isBeforeData ? (long[])[callback + 1, data, table.Address - (16 * 4)] : []])
+        {
+            Assert.Contains("new(&Method)", Assert.Throws<ArgumentException>("pointer", () => table.CheckPointer(pointer)).Message);
+        }
+
+        // (one that was freed is no function until another callback has it, which only addresses tell from a small number)
+        table.RemoveCallback(callback);
+        if (isBeforeData)
+        {
+            Assert.Throws<ArgumentException>("pointer", () => table.CheckPointer(callback));
+        }
+
+        Assert.Equal(table.CreateCallback(1002, type: 5), table.CheckPointer(callback + (isBeforeData ? -16 : 1)));
+        Assert.Equal(table.CreateCallback(1003, type: 5), table.CheckPointer(callback));
+
+        static int One() => 1;
+    }
+
     [Fact]
     public void ACallThatCannotBeMadeSaysWhy()
     {

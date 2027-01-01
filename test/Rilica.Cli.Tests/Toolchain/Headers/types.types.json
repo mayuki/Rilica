@@ -29,6 +29,12 @@
         { "name": "b", "type": "wide_ones", "c": "wide_ones" },
         { "name": "c", "type": "tiny*", "c": "tiny *" }
       ]
+    },
+    "is": {
+      "returns": "truth",
+      "parameters": [
+        { "name": "value", "type": "truth", "c": "enum truth" }
+      ]
     }
   },
   "variables": {},
@@ -99,7 +105,7 @@
         { "name": "matrix", "offset": 16, "type": "i32[4][3]" },
         { "name": "reserved", "offset": 64, "type": "void*[6]" },
         { "name": "members", "offset": 112, "type": "members[2]" },
-        { "name": "handlers", "offset": 160, "type": "func*[2]" }
+        { "name": "handlers", "offset": 160, "type": "arrays_handlers*[2]" }
       ]
     },
     "open": {
@@ -300,6 +306,20 @@
       "members": {
         "TINY": 200
       }
+    },
+    "truth": {
+      "kind": "enum",
+      "tag": "truth",
+      "type": "u8",
+      "members": {
+        "NO": 0,
+        "YES": 1
+      }
+    },
+    "arrays_handlers": {
+      "kind": "function",
+      "returns": "void",
+      "parameters": ["i32"]
     }
   },
   "constants": {

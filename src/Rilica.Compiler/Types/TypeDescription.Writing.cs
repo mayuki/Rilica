@@ -78,6 +78,22 @@ public sealed partial record TypeDescription
                     text.Item("type", Quoted(new CType.Basic(enumeration.Type)));
                     text.Entries("members", enumeration.Members, (member, value) => text.Item(member, value.ToString(CultureInfo.InvariantCulture)));
                     break;
+                case DescribedFunctionType function:
+                    WriteNames("function", function);
+                    if (function.Returns is null)
+                    {
+                        text.Item("problem", Quoted(function.Problem ?? ""));
+                        break;
+                    }
+
+                    text.Item("returns", Quoted(function.Returns));
+                    text.Item("parameters", List([.. function.Parameters.Select(static parameter => parameter.ToString())]));
+                    if (function.IsVariadic)
+                    {
+                        text.Item("variadic", Truth(true));
+                    }
+
+                    break;
                 case DescribedOpaque opaque:
                     WriteNames("opaque", opaque);
                     break;

@@ -13,7 +13,7 @@
   stored in state and growth requests are refused.
 - `FunctionTable`: 16-byte entries storing a method address and its type ID. After the program's functions, trailing
   slots hold exported functions whose pointers only the caller takes, plus host callbacks (`AddCallback`,
-  `RemoveCallback`) allocated under a lock.
+  `ShareCallback`, `RemoveCallback`) allocated under a lock.
 - `Ops`: small, inlined helpers called by generated code. Their names and signatures form the ABI between the compiler
   and compiled assemblies: methods may be added, never changed. Copies or fills exceeding the guarded region (4 GiB)
   trap: shorter out-of-bounds operations hit the guard, whereas longer ones could reach host memory. `CreateImage`,

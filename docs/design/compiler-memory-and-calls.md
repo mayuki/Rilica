@@ -59,6 +59,12 @@ processors have not been measured. Checking the address at run time and choosing
 decompresses in 0.84 of that time. Integers and pointers keep `ldapr` and `stlr` in atomic accesses, which must be
 aligned, and in programs for Rulidot's host, where all volatile accesses are.
 
+**Volatile accesses of other sizes.** Numbers that are not 1, 2, 4, or 8 bytes wide, such as `__int128` and `long
+double`, are loaded and stored by helpers that access one part after the other, so such an access is not atomic. A read
+barrier follows the load and a write barrier precedes the store, which gives them the order of a `volatile.` access.
+Without the read barrier, the JIT, which inlines the helper, can move the load out of a loop that waits for the value to
+change.
+
 **Volatile loads whose value is not used.** The JIT drops such a load if the method has already accessed memory through
 the same pointer, also at a nearby offset (`device->control = 1; device->status;`). This matters only for memory that
 does something when it is read, such as the registers of a device.
@@ -392,8 +398,10 @@ cancellation, and scheduling.
 
 ## Callbacks
 
-C libraries accept caller function pointers such as `qsort`'s comparator or `sqlite3_exec`'s row callback. Managed
-methods are converted through the assembly's generated `Callbacks` class:
+C libraries accept caller function pointers such as `qsort`'s comparator or `sqlite3_exec`'s row callback. With the
+library's headers, each of these types is [a structure that C# makes of a method](typed-exports.md#types-of-functions)
+(`new(&Compare)`). Without them, and for callbacks that have to be freed, managed methods are converted through the
+assembly's generated `Callbacks` class:
 
 ```csharp
 static unsafe int Compare(void* a, void* b) => (*(int*)a).CompareTo(*(int*)b);
@@ -436,9 +444,11 @@ another (via a C function-pointer cast) traps at the call site, just like a prog
   }
   ```
 
-- **Sub-32-bit integer parameters.** Values narrower than 32 bits arrive as `int` with unspecified upper bits. The AArch64
-  calling convention leaves sign/zero extension of `char` and `short` to the callee, so managed callbacks must cast
-  explicitly (`(sbyte)value`, `(ushort)value`). (On WebAssembly, the caller extends.) `_Bool` uses the lowest bit.
+- **Sub-32-bit integer parameters.** Values narrower than 32 bits arrive as `int` with unspecified upper bits. The
+  AArch64 calling convention leaves sign/zero extension of `char` and `short` to the callee, so managed callbacks must
+  cast explicitly (`(sbyte)value`, `(ushort)value`). (On WebAssembly, the caller extends.) A `_Bool` is always 0 or 1,
+  because the compiler converts it in calls through pointers. The methods of typed callbacks take the small types
+  themselves.
 - **Exceptions.** Managed exceptions unwind cleanly through intervening C functions back to the caller without crashing
   the process, because those C functions are regular .NET methods. However, no cleanup runs along the way — not even C++
   destructors — leaving resources unreleased as after `longjmp` (held mutexes, allocated memory, or unfinalized SQLite
@@ -467,6 +477,8 @@ generated `FunctionPointers` class exposes a method for each exported function t
 ```csharp
 Sqlite.Exports.sqlite3_bind_text(statement, 1, text, length, Sqlite.FunctionPointers.sqlite3_free());
 ```
+
+With the types of the headers, the argument is `new(Sqlite.FunctionPointers.sqlite3_free())`.
 
 - **Pointer identity.** Returns the same pointer that C code obtains when taking the function's address (pointer
   equality holds), dispatching directly to the internal function rather than the export wrapper.

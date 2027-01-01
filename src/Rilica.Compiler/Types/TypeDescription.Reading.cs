@@ -168,6 +168,10 @@ public sealed partial record TypeDescription
             IReadOnlyDictionary<string, string>? omitted = null;
             CType? type = null;
             IReadOnlyDictionary<string, Int128>? members = null;
+            CType? returns = null;
+            List<CType>? parameters = null;
+            bool? isVariadic = null;
+            string? problem = null;
             foreach (var item in Items())
             {
                 switch (item.Name)
@@ -199,12 +203,24 @@ public sealed partial record TypeDescription
                     case "members":
                         members = item.Of.Entries(static member => member.Integer(long.MinValue, ulong.MaxValue));
                         break;
+                    case "returns":
+                        returns = item.Of.ReadType();
+                        break;
+                    case "parameters":
+                        parameters = item.Of.Elements(static parameter => parameter.ReadType());
+                        break;
+                    case "variadic":
+                        isVariadic = item.Of.Truth();
+                        break;
+                    case "problem":
+                        problem = item.Of.Text();
+                        break;
                     default:
                         throw Unknown(item.Name);
                 }
             }
 
-            bool isRecord = kind is "struct" or "union", isEnum = kind is "enum";
+            bool isRecord = kind is "struct" or "union", isEnum = kind is "enum", isFunction = kind is "function", isKnown = isFunction && problem is null;
             string? unexpected =
                 !isRecord && size is not null ? "size" :
                 !isRecord && align is not null ? "align" :
@@ -212,11 +228,16 @@ public sealed partial record TypeDescription
                 !isRecord && omitted is not null ? "omitted" :
                 !isEnum && type is not null ? "type" :
                 !isEnum && members is not null ? "members" :
+                !isKnown && returns is not null ? "returns" :
+                !isKnown && parameters is not null ? "parameters" :
+                !isKnown && isVariadic is not null ? "variadic" :
+                !isFunction && problem is not null ? "problem" :
+                isFunction && tag is not null ? "tag" :
                 null;
             return kind switch
             {
                 null => throw Missing("kind"),
-                "struct" or "union" or "enum" or "opaque" when unexpected is not null => throw Unknown(unexpected),
+                "struct" or "union" or "enum" or "opaque" or "function" when unexpected is not null => throw Unknown(unexpected),
                 "struct" or "union" => new DescribedRecord(
                     kind == "union",
                     size ?? throw Missing("size"),
@@ -227,7 +248,10 @@ public sealed partial record TypeDescription
                     type is CType.Basic { Type: var basic } ? basic : throw (type is null ? Missing("type") : new FormatException($"{Where}type: an enumeration is of an integer, not of {type}")),
                     members ?? throw Missing("members")) { Tag = tag, Typedef = typedef },
                 "opaque" => new DescribedOpaque { Tag = tag, Typedef = typedef },
-                _ => throw new FormatException($"{Where}kind has to be struct, union, enum or opaque, not '{kind}'"),
+                "function" when problem is not null => new DescribedFunctionType(null, []) { Typedef = typedef, Problem = problem },
+                "function" => new DescribedFunctionType(
+                    returns ?? throw Missing("returns"), parameters ?? throw Missing("parameters"), isVariadic ?? false) { Typedef = typedef },
+                _ => throw new FormatException($"{Where}kind has to be struct, union, enum, opaque or function, not '{kind}'"),
             };
         }
 

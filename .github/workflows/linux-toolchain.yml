@@ -144,7 +144,7 @@ jobs:
           for version in $VERSIONS; do
             echo "::group::clang $version"
             for tests in Cli.Tests.Toolchain.HeaderReaderTests Cli.Tests.Toolchain.TypesCommandTests \
-              Compiler.Tests.StructureByValueTests Llvm.Tests.RecordLayoutTests; do
+              Compiler.Tests.StructureByValueTests Compiler.Tests.TypedCallbackTests Llvm.Tests.RecordLayoutTests; do
               project="Rilica.${tests%%.*}.Tests"
               result="results/clang-$version-${tests##*.}.trx"
               RILICA_CLANG="clang-$version" dotnet exec "test/$project/bin/Release/net10.0/linux-x64/$project.dll" \
@@ -153,8 +153,9 @@ jobs:
             done
             result="results/clang-$version-LibraryTypesTests.trx"
             RILICA_CLANG="clang-$version" dotnet exec test/Rilica.Cli.Tests/bin/Release/net10.0/linux-x64/Rilica.Cli.Tests.dll \
-              -method Rilica.Cli.Tests.Toolchain.LibraryTypesTests.AreThoseOfStructuresByValue -noColor -result-trx "$result"
-            grep -qE '<Counters total="[1-9]' "$result"
+              -method Rilica.Cli.Tests.Toolchain.LibraryTypesTests.AreThoseOfStructuresByValue \
+              -method Rilica.Cli.Tests.Toolchain.LibraryTypesTests.AreThoseOfCallbacks -noColor -result-trx "$result"
+            grep -q '<Counters total="2"' "$result"
             echo "::endgroup::"
           done
 
