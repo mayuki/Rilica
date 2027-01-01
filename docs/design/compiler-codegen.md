@@ -55,11 +55,11 @@ to an address with 64 bits only if it is in range. The load already leaves zeros
 the JIT does not know this after a jump, or if the number is used again later. x64 then needs another instruction
 (`mov ecx, ecx`), and sometimes another register. In host-addressed mode, `WidenedWhereMade` therefore widens such
 numbers directly after the instruction that makes them, and other uses truncate, which costs nothing. It applies only to
-loads and to masks with a nonnegative constant. The JIT does not know that sums and shifts leave zeros too, and adds a
-`mov w, w` on Arm64, where addresses accept a 32-bit index anyway: with those included, Zstandard's
-`ZSTD_encodeSequences` executed 2.8% more instructions. The extensions must also run at least half as often as the
-number is made, by estimated block frequency. Interpreters load operands that they widen only for rare types, and
-without this rule QuickJS's loops took 1.17 times as long on x64.
+loads and to masks with a nonnegative constant, and not to numbers that a phi takes, which would need a copy. The JIT
+does not know that sums and shifts leave zeros too, and adds a `mov w, w` on Arm64, where addresses accept a 32-bit
+index anyway: with those included, Zstandard's `ZSTD_encodeSequences` executed 2.8% more instructions. The extensions
+must also run at least half as often as the number is made, by estimated block frequency. Interpreters load operands
+that they widen only for rare types, and without this rule QuickJS's loops took 1.17 times as long on x64.
 
 **Shift counts.** Decoders keep several fields in one table entry, with a code's bit length in the lowest byte, and
 consume the bits with `bits >>= (uint8_t)entry`. Processors use only the lower 5 or 6 bits of a count, and in IR a shift
@@ -557,16 +557,18 @@ are zero-filled, so `-5` becomes `65531` in an `int32_t`, matching hardware.)
 Programs shift and narrow it instead (`vshrn_n_u16(equal, 4)`), which gives a 64-bit integer with 4 bits per byte;
 Zstandard's match finder and many memory searches do so. x64 collects one bit per byte with one instruction (`pmovmskb`)
 but needs several for the 4-bit form. `BitsOfFoundBytes` therefore lets each CPU keep its own form (`Ops.FoundBytes`: 4
-bits on Arm64, 1 bit elsewhere). This works only if the program does nothing with the integer but rotate it by whole
-bytes, keep one bit per byte, clear the lowest bit, compare it with 0, and ask for the position of its lowest bit;
-otherwise the code stays as written. Comparisons with 0 use the integer before it is rotated, so that the CPU notices a
-mispredicted branch sooner.
+bits on Arm64, 1 bit elsewhere). This works only if the program does nothing with the integer but rotate it by a
+multiple of 4 bits, keep one bit per byte, clear the lowest of these, compare it with 0, and ask for the position of its
+lowest bit; otherwise the code stays as written. Comparisons with 0 use the integer before it is rotated, so that the
+CPU notices a mispredicted branch sooner.
 
 Together with the numbers widened where they are made ([Values](#values)), the steps after uses ([In loops](#in-loops)),
 and the lowest set bits ([Products, sums, and bit fields](#products-sums-and-bit-fields)), Zstandard at level 9 takes
 1.110 times the time of native code instead of 1.138 on an Intel Xeon (Emerald Rapids), as Native AOT for `x86-64-v3`
-with a profile, and executes 0.948x as many instructions. On Arm64, Zstandard, Brotli, Lua, and xz execute 0.988x to
-1.002x as many.
+with a profile, and executes 1.15 times as many instructions instead of 1.21. Under the JIT without tiers, 46 paths of
+14 other programs take 0.87 to 1.05 times as long as before (0.994 on average). The slowest are QuickJS's `objects` and
+PCRE's `calls`; with .NET's default tiers, they take 0.97 and 1.00. On Arm64, Zstandard, Brotli, Lua, and xz execute
+0.988x to 1.002x as many instructions as before.
 
 **Four-way byte dot products** map directly to the hardware instruction on Arm64. On x64 with AVX-VNNI, they use
 `vpdpbusd` (unsigned × signed bytes), synthesizing the other sign combinations by shifting one factor by 128 and
