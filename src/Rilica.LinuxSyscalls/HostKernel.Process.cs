@@ -86,7 +86,7 @@ internal static unsafe partial class HostKernel
             }
             else if (Marshal.GetLastPInvokeError() != Interrupted)
             {
-                // (a sandbox may forbid the call)
+                // (it has another way or says why there is none: where no call of the process is let through, as in some sandboxes, OpenSSL fails too)
                 FillWithRandomOfDotNet(bytes);
                 return;
             }
