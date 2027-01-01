@@ -1,7 +1,8 @@
 # Rilica.LinuxSyscalls and Rilica.Runtime
 
 [Rilica](https://www.nuget.org/packages/Rilica) compiles C and C++ programs for Arm64 Linux to .NET assemblies. These
-two libraries let such an assembly run inside your .NET application, on Linux, Windows, and macOS:
+two libraries let such an assembly run inside your .NET application, on Linux, Windows, and macOS with .NET 10 or
+later:
 
 - **`Rilica.LinuxSyscalls`** does what Linux does for the program: files, standard streams, sockets, threads, and
   signals. It has the types with which your application starts the program.
@@ -24,7 +25,8 @@ dotnet add package Rilica.LinuxSyscalls --prerelease
 </ItemGroup>
 ```
 
-The version of the package must be the same as that of the Rilica which compiled the program, or newer.
+Use the same version of the package as of the Rilica that compiled the program, or a newer one. While Rilica is
+experimental, a newer one may need the program to be compiled again.
 
 ```csharp
 using Rilica.LinuxSyscalls;
@@ -47,7 +49,8 @@ describes the options: streams, cancellation, file systems, and networks.
 ## Distribute a compiled program as a NuGet package
 
 Put the assembly of the program into the package, and depend on `Rilica.LinuxSyscalls` instead of adding its DLL.
-Applications that use several such packages then get one version that suits all of them.
+Applications that use several such packages then get one version, the newest that any of them needs. The license notices
+of [what the assembly contains](https://github.com/mayuki/Rilica#license) also belong in the package.
 
 ## When you do not need these packages
 

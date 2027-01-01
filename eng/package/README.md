@@ -54,8 +54,12 @@ dotnet hello.dll world
 
 ## Run a program inside a .NET application
 
-The DLL of a program also contains a class with the name of the DLL, which runs the program in your process. Add the
-package [Rilica.LinuxSyscalls](https://www.nuget.org/packages/Rilica.LinuxSyscalls) and a reference to `hello.dll`:
+The DLL of a program also contains a class with the name of the DLL, which runs the program in your process. Add a
+reference to `hello.dll` and the package [Rilica.LinuxSyscalls](https://www.nuget.org/packages/Rilica.LinuxSyscalls):
+
+```sh
+dotnet add package Rilica.LinuxSyscalls --prerelease
+```
 
 ```csharp
 int exitCode = await hello.RunAsync(["world"]);

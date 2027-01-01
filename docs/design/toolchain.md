@@ -294,6 +294,7 @@ system](https://learn.microsoft.com/dotnet/core/tools/rid-specific-tools): `Rili
 - **`Rilica.LinuxSyscalls` and `Rilica.Runtime` are also packages of their own,** for applications that run a compiled
   program but do not have the tool. Packages that each contained a copy of these DLLs would not work together: with the
   same assembly version in all copies, a build takes one of them without a warning, and that can be the older one. As a
-  dependency, NuGet takes one version that is new enough for all.
+  dependency, NuGet takes one version, the newest that any of them needs. That a newer version runs programs which an
+  older `rilica` compiled is not promised yet.
 - **Ordinary builds are unaffected:** the project of the tool sets the properties of the package only with
   `-p:RilicaTool=true`, which the script passes.
