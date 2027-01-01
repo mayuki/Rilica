@@ -73,4 +73,10 @@ public sealed unsafe class BitOfVectorTests
         byte[] made = Run("<8 x i8>", bits, static i => $"{(i == 0 ? "  %m = bitcast <8 x i8> %v to <64 x i1>\n" : "")}  %is{i} = extractelement <64 x i1> %m, i32 {i}\n");
         Assert.Equal(BitsOf(From(bits)), made);
     }
+
+    /// <summary>A type without operations is named as such here too, with the others of the program.</summary>
+    [Fact]
+    public void IsNotTakenOfATypeThatIsNotSupported() =>
+        Assert.Contains(
+            "bfloat", Assert.Throws<CompileException>(() => Run("<4 x bfloat>", 64, static i => $"  %m{i} = bitcast <4 x bfloat> %v to <64 x i1>\n  %is{i} = extractelement <64 x i1> %m{i}, i64 {i}\n")).Message);
 }

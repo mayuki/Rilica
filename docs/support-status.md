@@ -70,6 +70,7 @@ One function was compiled for each instruction, type, and intrinsic. Whatever is
 | `target("aarch64.svcount")` | No | The compiler ends with `LLVM ERROR` without naming a function | `arm_sve.h` with SVE2.1 |
 | `x86_fp80`, `ppc_fp128`, `x86_amx` | No | Error | Unsupported targets |
 | Vectors in memory whose elements are not whole bytes (`<8 x i1>`, `<4 x i4>`, `<3 x i7>`, `<2 x i12>`) | No | Error | Hardly any C: clang stores all bits as one integer. An exception is a `_Bool` vector (`ext_vector_type(16)`) that takes the result of `__builtin_convertvector` |
+| Bitcasts from numbers or vectors to vectors of bits (`<8 x i8>` to `<64 x i1>`), and from those to other vectors (`<16 x i1>` to `<2 x i8>`) | To take single bits at constant indices, and to integers (`<16 x i1>` to `i16`) | Error | LLVM makes the first from tests of the lowest bit of an element, as in Rust programs with several `bool` fields, and only takes single bits then |
 | `ifunc` | No | Error | `__attribute__((ifunc))`, `target_clones` |
 
 Also supported: integers up to 128 bits (including division), `half`, `fp128`, vectors of any other element type and

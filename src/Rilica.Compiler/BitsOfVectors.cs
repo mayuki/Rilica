@@ -30,7 +30,8 @@ internal sealed class BitsOfVectors : FunctionRewriting
             {
                 Op: Opcode.ExtractElement,
                 Operands: [Instruction { Op: Opcode.BitCast, Type: VectorType { Element: IntType { Bits: 1 } } bits, Operands: [var of] }, ConstantInt { Value: var at }],
-            } && !FunctionCompiler.IsMask(of.Type) && at < (UInt128)bits.Count)
+            } && !FunctionCompiler.IsMask(of.Type) && at < (UInt128)bits.Count &&
+            FunctionCompiler.ElementBits(of.Type is VectorType vector ? vector.Element : of.Type) > 0)
         {
             (source, bit) = (of, (int)at);
             return true;
