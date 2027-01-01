@@ -1079,13 +1079,14 @@ instead of 0.97 and 0.93 times.
   truncate, extend, and shift: `&base[(code >> 16) & 0xff]` with 16-byte elements becomes
   `base + ((code >> 12) & 0xff0)`. Otherwise the JIT emits two shifts, and its Arm64 additions cannot fold element
   scaling like LLVM's. This is used for entries larger than 8 bytes (such as interpreter variables) and smaller entries
-  when the address also has a constant offset (e.g., the second of several tables) or is used more than once (a load
-  and a store), since otherwise the shift folds into the access. Low-bit extractions stay unchanged there because x64
-  folds both shift and constant offset into the memory operand and would otherwise gain an instruction. The address of a
-  table or array that is held through a loop on Arm64 ([In loops](#in-loops)) already includes the offset, so smaller
-  entries count as having none there: one `ubfx` extracts the index, and the access scales it. This does not apply if
-  only a part of the entry is read, because Arm64 scales by the size of the access alone. Bits that are already in place
-  (`shorts[(x >> 1) & 63]`) are always only masked, which saves the shift.
+  when the address also has a constant offset (e.g., the second of several tables) or is held for several accesses
+  (e.g., a load and a store), since otherwise the shift folds into the access. Low-bit extractions stay unchanged there
+  because x64 folds both shift and constant offset into the memory operand and would otherwise gain an instruction. The
+  address of a table or array that is held through a loop on Arm64 ([In loops](#in-loops)) already includes the offset,
+  so smaller entries count as having none there: one `ubfx` (since .NET 11) extracts the index, and the access scales
+  it. This does not apply if only a part of the entry is read or written, because Arm64 scales by the size of the access
+  alone. Bits that are already in place (`shorts[(x >> 1) & 63]`) are always only masked, which saves a shift on x64,
+  and on Arm64 with .NET 10.
 
 ### In locals
 
