@@ -397,6 +397,9 @@ isolated libraries, export `_initialize` and use `LinuxSyscallHost.Initialize` /
     `-p:IlcInstructionSet=apple-m1%2caes` for AES-heavy code and `-mtune=apple-m1` to clang for longer vector loops
     ([docs/design/compiler-codegen.md](docs/design/compiler-codegen.md#vectors),
     [docs/programs-benchmark.md](docs/programs-benchmark.md)).
+  - `rilica profile app.dll -o app.mibc -- dotnet app.dll input.txt` counts which paths a typical run takes. Publish
+    with `-p:RilicaProfile=app.mibc`, and Native AOT compiles the program by these counts
+    ([docs/usage.md](docs/usage.md#native-aot-with-the-counts-of-a-run)).
 
 ### WebAssembly (WASI) and Linux kernel
 

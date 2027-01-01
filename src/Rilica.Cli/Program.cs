@@ -505,6 +505,17 @@ var map = new Command("map", "Print what a kept link placed where, as a linker's
 map.SetAction(result => MapCommand.Run(result.GetRequiredValue(mapInput), result.GetValue(mapOutput), result.GetValue(mapImage), Console.Out, result.GetValue(mapCompare)));
 root.Add(map);
 
+// ---- profile ----
+var profiled = new Argument<string>("assembly") { Description = "An assembly that `rilica compile` wrote" };
+var profileCommand = new Argument<string[]>("command") { Description = "What runs the assembly on .NET, with its arguments (`dotnet NAME.dll FILE`, or an application that uses it), behind two dashes", Arity = ArgumentArity.OneOrMore };
+var profileOutput = new Option<string>("--output", "-o") { Description = "The profile to write (NAME.mibc)", Required = true };
+var profile = new Command("profile", "Run a command and have .NET count how often each way through an assembly is taken, for Native AOT to compile that assembly by: rilica profile NAME.dll -o NAME.mibc -- COMMAND [ARG...]")
+{
+    profiled, profileCommand, profileOutput,
+};
+profile.SetAction(result => ProfileCommand.Run(result.GetRequiredValue(profiled), result.GetRequiredValue(profileOutput), result.GetRequiredValue(profileCommand)));
+root.Add(profile);
+
 // ---- section ----
 var sectionModule = new Argument<string>("module") { Description = "A WebAssembly module" };
 var sectionName = new Argument<string?>("name") { Description = "The custom section's name (without one, the names of all are listed)", Arity = ArgumentArity.ZeroOrOne };

@@ -15,18 +15,22 @@ public static class MethodCode
         .ToDictionary(static op => unchecked((ushort)op.Value));
 
     /// <summary>The instructions of a method, without their operands.</summary>
-    public static OpCode[] Of(MethodInfo method)
+    public static OpCode[] Of(MethodInfo method) => [.. InstructionsOf(method).Select(static instruction => instruction.Op)];
+
+    /// <summary>The instructions of a method, with the bytes of their operands.</summary>
+    public static (OpCode Op, byte[] Operand)[] InstructionsOf(MethodInfo method)
     {
         byte[] code = method.GetMethodBody()!.GetILAsByteArray()!;
-        var instructions = new List<OpCode>();
+        var instructions = new List<(OpCode, byte[])>();
         for (int at = 0; at < code.Length;)
         {
             // An instruction of two bytes begins with 0xFE, which is the high byte of its number
             ushort number = code[at] == 0xFE ? (ushort)(0xFE00 | code[at + 1]) : code[at];
             var op = s_opcodes[number];
             at += op.Size;
-            at += OperandSize(op, code, at);
-            instructions.Add(op);
+            int next = at + OperandSize(op, code, at);
+            instructions.Add((op, code[at..next]));
+            at = next;
         }
 
         return [.. instructions];

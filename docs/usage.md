@@ -401,7 +401,8 @@ out/app arg1 arg2
   [Files that the system starts](design/compiler-packaging.md#files-that-the-system-starts) compares their size, startup
   time, and requirements.
 - **Other platforms:** pass `-r RID` (`win-x64`, `osx-arm64`). Native AOT must run on the target OS.
-- **Options for Native AOT:** see [Performance options](#performance-options).
+- **Options for Native AOT:** see [Performance options](#performance-options), and [Native AOT with the counts of a
+  run](#native-aot-with-the-counts-of-a-run).
 - **On Windows**, Native AOT requires Visual Studio's C++ tools. If linking exits with code 123 (MSB3073), add
   `%ProgramFiles(x86)%\Microsoft Visual Studio\Installer` to `PATH`, so that `vswhere.exe` is found.
 - **On macOS**, the SDK signs the binary for the local machine only. To distribute it,
@@ -1304,8 +1305,38 @@ before the first call:
 - **Apple Silicon:** publish with `-p:IlcInstructionSet=apple-m1%2caes` for AES-heavy code, and pass `-mtune=apple-m1`
   to clang for longer vector loops.
 
+- **Native AOT with a profile:** [count a typical run](#native-aot-with-the-counts-of-a-run) first.
+
 [Vector width](design/compiler-codegen.md#vector-width) explains the choice of width, and
 [programs-benchmark.md](programs-benchmark.md) has the measurements.
+
+### Native AOT with the counts of a run
+
+Native AOT cannot know which paths of a program are taken often. `rilica profile` runs a command in which .NET counts
+that, and writes the counts of one assembly to a file that Native AOT compiles the assembly by:
+
+```sh
+rilica profile app.dll -o app.mibc -- dotnet app.dll input.txt
+dotnet publish eng/executable/Executable.csproj -p:RilicaAssembly=app.dll -p:RilicaProfile=app.mibc \
+    -o out -p:PublishAot=true
+```
+
+How much that gives depends on the program and the processor. On an x64 PC, Brotli took 0.88 of the time on average,
+Zstandard 0.87 for decompression and 0.95 for compression, and Lua 0.93; on an Apple M4, Lua took 0.89, and the others
+0.98 to 1.00 ([measurements](programs-benchmark.md#compiled-ahead-with-the-counts-of-a-run)).
+
+- **Libraries:** the command is an application that uses the library, started by `dotnet App.dll`. (`dotnet run` is a
+  .NET process of its own, and the last process to end is the one that is counted.) Name the file in the project of the
+  application: `<MibcFile Include="zlib.mibc" />` in an `ItemGroup`.
+- **Input:** choose a short one that is typical of the use. The command takes two to three times as long as without
+  counting. Native AOT takes the paths that the run does not reach for paths that are never taken.
+- **Several runs,** such as one that compresses and one that decompresses: write a file for each, and name them by a
+  pattern (`-p:RilicaProfile=*.mibc`, or `Include="*.mibc"`). Native AOT adds up their counts.
+- **The counts belong to one build of the assembly.** Make them again when it changes: Native AOT does not warn about
+  counts that are of another build. (The same version of `rilica` always compiles the same inputs and options to the
+  same assembly.)
+- **The command must come to its end.** .NET writes the counts then, and none when the process is killed or crashes. The
+  exit code of `rilica profile` is that of the command.
 
 ## WebAssembly programs (WASI)
 
@@ -1520,6 +1551,8 @@ Indexing supports regular archives containing only AArch64 Linux bitcode. Thin a
   [Building existing C projects](#building-existing-c-projects)).
 - [`rilica types`](#rilica-types) — Describe the C headers of a library for `rilica compile --types`.
 - `rilica sysroot` — Print [the directory of the sysroot](#where-the-sysroot-is-found).
+- `rilica profile ASSEMBLY -o FILE -- COMMAND` — Count a run of an assembly [for Native
+  AOT](#native-aot-with-the-counts-of-a-run).
 - `rilica index <archive>` — Write an [archive index](#archive-indexes) next to an AArch64 Linux bitcode archive.
 - `rilica inspect <inputs...>` — Summarize IR instruction and feature counts in bitcode/archives.
 - `rilica ld ...` — `wasm-ld`-compatible linker entry point (used by Kbuild for kernel builds; see [kernel.md](kernel.md)).
