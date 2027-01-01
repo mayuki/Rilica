@@ -561,7 +561,7 @@ internal sealed partial class FunctionCompiler
     /// True for a call that the JIT calls something for, so that no value stays in most of the registers: also a copy or a fill of as many bytes as the program computes.
     /// </summary>
     private static bool LeavesFewRegisters(CallInst call) =>
-        IsRealCall(call) || (call.IntrinsicName is { } name && BaseName(name) is "memcpy" or "memmove" or "memset" && call.Operands[2] is not ConstantInt);
+        IsRealCall(call) || (call.IntrinsicName is { } name && BaseName(name) is "memcpy" or "memmove" or "memset" && call.Operands[2] is not ConstantInt { ZExtValue: <= 256 });
 
     private static long AlignUp(long value, long align) => align <= 1 ? value : (value + align - 1) / align * align;
 
