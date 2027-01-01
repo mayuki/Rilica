@@ -7,13 +7,16 @@ namespace Rilica.Compiler;
 // What Arm64 has an instruction for (ArmInstructions). The code asks whether the processor is one of those and computes the
 // value in one of two ways. The JIT knows which it is, and compiles that way alone:
 //
-//     if (AdvSimd.IsSupported) goto arm;
+//     if (AdvSimd.IsSupported > 0) goto arm;
 //     ...the steps...
 //     result = what they give;
 //     goto end;
 //   arm:
 //     result = AdvSimd.X(...);
 //   end:
+//
+// (The comparison is for Native AOT's compiler. Where a jump is for a constant being 0 or not, that drops the other way before the JIT sees the code,
+// which costs the method its profile: ILBuilder.Reached. Of a comparison for an order it does not ask what it gives; the JIT does.)
 internal sealed partial class FunctionCompiler
 {
     // By the first of the steps that nothing else takes: the calls whose they are, the outermost first
@@ -104,7 +107,8 @@ internal sealed partial class FunctionCompiler
     private void BeginSteps(CallInst call)
     {
         _il.EmitToken(ILOpCode.Call, _module.ArmMethod(null), 0, 1);
-        _il.Branch(ILOpCode.Brtrue, _onArm[call] = _il.DefineLabel());
+        _il.LoadConstant(0);
+        _il.Branch(ILOpCode.Bgt_un, _onArm[call] = _il.DefineLabel());
     }
 
     private void EmitOnArm(CallInst call)
