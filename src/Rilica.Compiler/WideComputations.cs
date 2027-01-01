@@ -347,10 +347,11 @@ internal sealed class WideComputations
         foreach (var number in numbers)
         {
             var taken = new HashSet<Value>(OperandsOf(number), ReferenceEqualityComparer.Instance);
+            bool isMasked = number is { Op: Opcode.And, Operands: var masked } && Array.Exists(masked, static operand => operand is not ConstantInt);
             ((Instruction)_wide[number]).Operands = Array.ConvertAll(number.Operands, operand => !taken.Contains(operand) ? operand : operand switch
             {
-                // (x64 has instructions with constants of 32 bits that are widened with their sign, and a mask may have any upper half: there are zeros in the number)
-                ConstantInt constant => new ConstantInt { Type = s_wide, Value = number.Op == Opcode.And ? (ulong)(long)(int)constant.ZExtValue : constant.ZExtValue },
+                // (x64 has instructions with constants of 32 bits that are widened with their sign, and a mask may have any upper half: there are zeros in the number that is masked)
+                ConstantInt constant => new ConstantInt { Type = s_wide, Value = isMasked ? (ulong)(long)(int)constant.ZExtValue : constant.ZExtValue },
                 ConstantUndef => new ConstantInt { Type = s_wide, Value = 0 },
                 _ => _wide[operand],
             });
