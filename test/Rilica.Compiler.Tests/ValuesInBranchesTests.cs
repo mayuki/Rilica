@@ -55,8 +55,8 @@ public unsafe class ValuesInBranchesTests
             """, true, static (a, b) => a < b ? (a * b) ^ ((a * b) + b) : b
         },
 
-        // A block that nothing leads to is no way: a phi takes the product from it beside the way that does use it, beside the
-        // block of the product, and alone
+        // A block that nothing leads to is no way: a phi takes the product from it beside the way that does use it, and beside
+        // the block of the product
         {
             """
               br i1 %c, label %one, label %end
@@ -81,18 +81,6 @@ public unsafe class ValuesInBranchesTests
               %r = phi i64 [ %v, %0 ], [ %b, %one ], [ %v, %dead ]
               ret i64 %r
             """, false, static (a, b) => a < b ? a * b : b
-        },
-        {
-            """
-              br i1 %c, label %one, label %end
-            one:
-              br label %end
-            dead:
-              br label %end
-            end:
-              %r = phi i64 [ %a, %0 ], [ %b, %one ], [ %v, %dead ]
-              ret i64 %r
-            """, false, static (a, b) => a < b ? b : a
         },
 
         // Two blocks behind one jump, and behind a second

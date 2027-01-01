@@ -583,6 +583,9 @@ internal sealed partial class ModuleCompiler
             DebugInformation.Portable => new SymbolsOutput(SymbolsFileName, symbols),
             _ => new SymbolsOutput(SymbolsFileName, Output: null),
         };
+
+        // Before anything goes from one instruction to another
+        DefinedFunctions().ForEach(static target => UnreachedBlocks.Run(target.Function));
         if (Options.Host == HostKind.Rulidot)
         {
             CompileForRulidot(output);
@@ -825,6 +828,7 @@ internal sealed partial class ModuleCompiler
                     ChecksumSums.Run(target.Function);
                     ChecksumLoops.Run(this, target.Function);
                     CountsOfShifts.Run(target.Function);
+                    ShiftsByOneCount.Run(target.Function);
                     BlockTables.Run(target.Function);
                     var flow = new FunctionControlFlow(target.Function);
                     if (UsesHostAddresses)

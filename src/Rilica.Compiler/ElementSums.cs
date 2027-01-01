@@ -19,7 +19,7 @@ namespace Rilica.Compiler;
 /// <para>For a processor with <c>udot</c> clang (22 or later) says in the loop itself that it is no matter, by
 /// <c>llvm.vector.partial.reduce.add</c>. That is compiled in the same way, and whatever else it adds one part after the other.</para>
 /// </remarks>
-internal sealed class ElementSums : FunctionRewriting
+internal sealed partial class ElementSums : FunctionRewriting
 {
     /// <summary>
     /// What sums there are of 128 bits, by the names that <see cref="FusedOperations.MethodOf"/> knows: of bytes, of how far bytes are
@@ -64,7 +64,7 @@ internal sealed class ElementSums : FunctionRewriting
     public static void Run(Function function)
     {
         // (few functions have any)
-        if (function.Blocks.Any(static block => block.Instructions.Any(static instruction => IsSumOfAll(instruction) || IsPartialSum(instruction))))
+        if (function.Blocks.Any(static block => block.Instructions.Any(static instruction => IsSumOfAll(instruction) || IsSumOfFour(instruction) || IsPartialSum(instruction))))
         {
             new ElementSums(function).Run();
         }
@@ -90,7 +90,8 @@ internal sealed class ElementSums : FunctionRewriting
             _results[sum] = SumOf(sum.Operands[0], sum.Operands[1], code);
         }
 
-        foreach (var sum in Instructions.Where(IsSumOfAll).Cast<CallInst>().ToArray())
+        AddUpRows();
+        foreach (var sum in Instructions.Where(IsSumOfAll).Cast<CallInst>().Where(sum => !_results.ContainsKey(sum)).ToArray())
         {
             Replace(sum);
         }
@@ -220,6 +221,14 @@ internal sealed class ElementSums : FunctionRewriting
             case CallInst { IntrinsicName: { } name, Operands: [var difference, _] } when bits == 32 && FunctionCompiler.BaseName(name) == "abs" && DifferenceOf(difference) is { } far:
                 return new(Differences, far, IsSigned: false);
 
+            // (or computed in 16 bits, which hold any of them)
+            case
+            {
+                Op: Opcode.ZExt,
+                Operands: [CallInst { Type: VectorType { Element: IntType { Bits: 16 } }, IntrinsicName: { } name, Operands: [var difference, _] }],
+            } when FunctionCompiler.BaseName(name) == "abs" && DifferenceOf(difference) is { } far:
+                return new(Differences, far, IsSigned: false);
+
             case { Op: Opcode.Mul, Operands: [var left, var right] } when bits == 32:
                 if (left == right && DifferenceOf(left) is { } same)
                 {
@@ -312,7 +321,12 @@ internal sealed class ElementSums : FunctionRewriting
             }
         }
 
-        // And all of them together
+        // And all of them together. (In a chain of many each addition after those that it takes, so that none waits for all of the others)
+        foreach (var addition in AdditionsOf(nodes))
+        {
+            SumsOf(addition, count, narrow);
+        }
+
         List<Instruction> code = [];
         var sums = IsMade(sum.Operands[0]) ? SumsOf(sum.Operands[0], count, narrow) : AddedTo(new Value?[count], sum.Operands[0], code);
         var all = sums.Aggregate((left, right) => Append(code, new Instruction { Type = narrow, Op = Opcode.Add, Operands = [left, right] }));
@@ -369,6 +383,39 @@ internal sealed class ElementSums : FunctionRewriting
             _made[addition] = code;
             return _sums[addition] = sums!;
         }
+    }
+
+    /// <summary>The additions of a sum, each after those that it takes itself.</summary>
+    private static List<Instruction> AdditionsOf(List<Instruction> nodes)
+    {
+        var order = new List<Instruction>();
+        var left = new HashSet<Value>(nodes.Where(static node => node.Op == Opcode.Add), ReferenceEqualityComparer.Instance);
+        var open = new Stack<Instruction>(nodes);
+        while (open.TryPeek(out var node))
+        {
+            int before = open.Count;
+            if (left.Contains(node))
+            {
+                foreach (var operand in node.Operands)
+                {
+                    if (left.Contains(operand) && operand != node)
+                    {
+                        open.Push((Instruction)operand);
+                    }
+                }
+            }
+
+            if (open.Count == before)
+            {
+                open.Pop();
+                if (left.Remove(node))
+                {
+                    order.Add(node);
+                }
+            }
+        }
+
+        return order;
     }
 
     /// <summary>What a loop starts with in fewer sums: those that are put together in one are in its first element.</summary>

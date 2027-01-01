@@ -308,7 +308,7 @@ settings request them.
 - **Vector storage and signatures** match other values: typed locals, or the CIL evaluation stack between producer and
   consumer. Functions may accept and return vectors, except exports called by Rulidot's host (whose signature format has
   no vector type).
-- **Direct calls** cover arithmetic, bitwise ops, uniform shifts, comparisons, `select`, width and integer/float
+- **Direct calls** cover arithmetic, bitwise ops, shifts by a constant, comparisons, `select`, width and integer/float
   conversions, min/max, saturating sums, `abs`, `sqrt`, roundings, `fma`, sums and other reductions, element
   extract/insert, and `shufflevector` splats, slices, concatenations, or 1- or 2-vector `Shuffle`. Container width
   changes use `GetLower`, `GetUpper`, `ToVector256Unsafe`, and similar methods. Operators are used whenever available:
@@ -348,8 +348,12 @@ settings request them.
   (`Ops.VectorStoreHalves`); x64 combines the halves first.
 - **Single-element memory transfers** bypass general-purpose registers (`pinsrw`, lane `ld1` and `st1`) when unshared,
   and stay in place if immediately followed by a store. Broadcast scalars are not pre-splatted into a vector.
-- **Scalar into lane 0** (4- or 8-byte loads, `insertelement` into undef) uses `CreateScalar` to zero upper lanes. The
-  upper lanes are meaningless, but Arm64 lane insertion otherwise waits on the register's previous value.
+- **Scalar into lane 0** (loads, `insertelement` into undef). The other lanes are meaningless, but `CreateScalarUnsafe`
+  of an integer is a lane insertion on Arm64 (`ins`), which waits for the register's previous value: in a loop, for the
+  previous iteration. In vectors of up to 128 bits, 64-bit integers therefore go through a `double` (`fmov`), loads of 4
+  and 8 bytes through a `float` or `double` (`ldr`), and smaller integers go to all lanes (`dup`, `ld1r`;
+  `Ops.VectorOfFirst`, `VectorLoadFirst8`, `VectorLoadFirst16`). On x64, all of these are the same instructions as
+  `CreateScalarUnsafe`.
 - **Extracting lane 0 as an integer** uses `Ops.VectorFirst`, calling `Sse2.ConvertToInt32` explicitly rather than
   `ToScalar` or `GetElement`. The .NET 10.0 x64 JIT miscompiles `Vector128.CreateScalarUnsafe(x).AsInt64().ToScalar()`
   on a register-resident `double` to `mov rax, xmm0` (moving the wrong register); because small vectors are read as
@@ -394,6 +398,14 @@ settings request them.
   Only these inputs may feed the accumulator, and no intermediate lane sum may be observed. 64-bit accumulators apply
   when four terms cannot overflow 32 bits. LLVM backends do the same (`X86PartialReduction`), and from clang 22 onward,
   targets with `udot` emit `llvm.vector.partial.reduce.add` directly, compiled the same way.
+- **Sums of rows of pixels** (`ElementSums.Rows.cs`). For the sum of absolute differences between two blocks of pixels,
+  as in motion search, LLVM turns each row of 4, 8, or 16 bytes into one vector, unrolls the loop over the rows, and
+  reduces each row to a scalar (`vector.reduce.add`) that it adds to the total. When at least two such scalars from rows
+  of the same width are added in one basic block, the rows accumulate in one vector, which is reduced once at the end.
+  Absolute differences accumulate in 16-bit lanes with `uabal` (and `uabal2` for 16 bytes) or with `psadbw` and `paddw`,
+  for at most 32 rows of up to 16 bytes, since one lane can receive all eight differences of a `psadbw` (2,040). A row
+  that is reduced alone uses `uabd` or `uabdl` with `uaddlv`, or `psadbw`. Rows of other inputs that the previous item
+  lists accumulate in 32-bit lanes if they have at least 8 elements.
 
 ### Other operations
 
@@ -430,6 +442,13 @@ settings request them.
   vectors shift by each lane's count in turn and combine, while 16-bit vectors multiply by powers of two from a `pshufb`
   byte table. Shifts by the lane width or more yield 0 or the sign bit (LLVM yields poison; .NET operators take counts
   modulo width).
+- **Shifts of all lanes by one variable count** keep the count in a vector register. .NET's operators take it as an
+  `int`, which costs a move to a general-purpose register and back for each shift. Arm64 shifts right by a negative
+  count (`ushl`, `sshl`). `ShiftsByOneCount` negates the count where it is computed, because the JIT does not always
+  hoist a cheap instruction such as a negation out of a loop (not from a block that only some iterations run, for
+  example). x64 takes the count from the lower half of a register (`psrlw`), or with AVX2 per lane for 32 and 64 bits.
+  The operators remain for 8-bit lanes and arithmetic right shifts of 64-bit lanes on x64. Together with the item on
+  lane 0, this cut the time of dav1d (AV1) on an Apple M4 by 32% for 8-bit and 26% for 10-bit video.
 - **Fused multiply-add** (`llvm.fma`, including `vfmaq_f32` from `arm_neon.h`) is one instruction on Arm64 and x64 with
   FMA. Native AOT compiles for non-FMA x64 by default (unless `IlcInstructionSet` is set) and treats `Fma.IsSupported`
   as a compile-time constant, causing .NET's method to spill lanes to memory and call the C library per lane. The
@@ -816,13 +835,17 @@ in the block where the instruction ended up after sinking.
   Arm64, addresses (known only at load time), non-numeric data (whose bits need not be preserved), and variables with a
   custom section stay as loads. On Arm64, musl's `pow` runs 6 to 11% fewer instructions and `exp` 12% fewer.
 
-### Sharing control-flow analyses
+### Control-flow analyses and unreachable blocks
 
 `CompileBodies` gives the optimization passes for one function a `FunctionControlFlow` instance. A pass that needs
 dominance information checks the current block count and the ordered, distinct successor indices of every block
 against the last graph. This catches retargeted jumps, switch cases changed in place and renumbered blocks. Changes to
 ordinary instructions leave the graph valid. Loop membership is computed on demand once per graph. Analyses that
 depend on instruction contents, such as value liveness and block frequencies, stay local to each pass.
+
+`UnreachedBlocks` removes blocks that are unreachable from their function's entry before any other analysis of the
+program. In such a block a value can depend on itself without a phi (`%n = add i32 %n, 1`), so a pass following operands
+or uses might never end. Clang's optimized output has no such blocks; other IR can.
 
 ### In loops
 
