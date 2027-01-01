@@ -23,8 +23,8 @@ The tool contains the sysroot with musl and LLVM's libc++, so it works without t
     [Rust programs](#rust-programs). Instead, [compile with clang](#compiling-to-bitcode), and link with
     `rilica compile` or `rilica library`.
 - **Required software:** clang 18 to 22 and the .NET 10 SDK or later (the runtime is enough to run the compiled
-  programs). On macOS, install clang with `brew install llvm@22`: Apple's is not used. Linux also needs one of these for
-  LLVM:
+  programs). On macOS, install clang with `brew install llvm@22`, because Apple's is not suitable. `rilica` finds it. To
+  run `clang` yourself, add `/opt/homebrew/opt/llvm@22/bin` to `PATH`. Linux also needs one of these for LLVM:
   - Ubuntu 24.04 and Debian 13: `apt-get install libz3-4 libxml2 libedit2`.
   - Systems with `libxml2.so.16` instead of `libxml2.so.2`, such as Ubuntu 26.04: `apt-get install libllvm22`. The tool
     uses the system's LLVM 22 whenever it is installed.
@@ -47,9 +47,10 @@ dotnet tool install Rilica --source artifacts/packages --framework net10.0 --too
 export PATH="$HOME/rilica:$PATH"
 ```
 
-On macOS, `pack.sh` needs `brew install llvm@22`, and the package runs on the version of macOS that made it and on later
-ones. Without `--framework`, `dotnet` needs a second package there, which is only on nuget.org. On Windows, `pack.sh` runs in Git Bash and needs Visual Studio's C++ tools for Native AOT. The rest is for
-PowerShell, with `$env:PATH = "$HOME\rilica;$env:PATH"` as the last line.
+- **On macOS,** `pack.sh` needs `brew install llvm@22`, and the package runs on the version of macOS that made it and on
+  later ones. Without `--framework`, `dotnet` looks for a package that is only on nuget.org.
+- **On Windows,** `pack.sh` runs in Git Bash and needs Visual Studio's C++ tools for Native AOT. The rest is for
+  PowerShell, with `$env:PATH = "$HOME\rilica;$env:PATH"` as the last line.
 
 ### Building the sysroot in the repository
 
