@@ -59,11 +59,12 @@ to numbers that a phi takes, which would need a copy. The JIT does not know that
 adds a `mov w, w` on Arm64, where addresses accept a 32-bit index anyway: with those included, Zstandard's
 `ZSTD_encodeSequences` executed 2.8% more instructions.
 
-The number must be widened in the block that makes it; other extensions gave nothing. The block must also be entered
-with at most 16 integers and pointers, so that x64 has registers for them. Otherwise the change saves no register but
-alters which values the JIT keeps in the stack frame, on Arm64 too: Zstandard's decoder (21 values) had 17 more loads
-from the stack frame (94 instead of 77), and took 3% to 4% longer on an Apple M4 although it executed 1.3% fewer
-instructions.
+The number must be widened in the block that makes it. Extensions in other blocks gave nothing, and with those that
+seldom run included, QuickJS's loops took 1.17 times as long on x64. The block must also be entered with at most 16
+integers and pointers: x64 has 14 registers for them, and some values are not needed for long. With more, the change
+saves no register but alters which values the JIT keeps in the stack frame, on Arm64 too: Zstandard's decoder (21
+values) had 94 loads from the stack frame instead of 77, and took 3% to 4% longer on an Apple M4 although it executed
+1.3% fewer instructions.
 
 **Shift counts.** Decoders keep several fields in one table entry, with a code's bit length in the lowest byte, and
 consume the bits with `bits >>= (uint8_t)entry`. Processors use only the lower 5 or 6 bits of a count, and in IR a shift
@@ -1002,8 +1003,9 @@ instead of 0.97 and 0.93 times.
   overlap, and take two locals, two registers, and a copy for the next iteration. `StepsAfterUses` moves an addition of
   a constant that only feeds phis to the end of its block if the block uses the old number after it, so that the phi and
   its step share one local (see phi coalescing in [In locals](#in-locals)) and the step is one instruction on it. An
-  addition stays in place if this gains nothing, because the old number is needed up to the end anyway: by another
-  block, by a phi, or by the comparison for the block's branch.
+  addition stays in place where this gains nothing, because the old number is needed up to the end anyway: if the
+  comparison for the block's branch uses it last, or if it is made in the same block and another block or a phi uses it
+  too.
 - **Loop-latch duplication.** LLVM loops share one latch (step and compare) targeted by every `continue`. Native
   compilers place the latch before the loop header so each iteration takes one jump (to the latch or back to the
   header). The JIT assumes 50/50 branch probability (`ThreeOptLayout`), placing the latch after one predecessor and
