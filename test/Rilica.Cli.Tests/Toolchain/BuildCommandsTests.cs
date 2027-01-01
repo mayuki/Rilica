@@ -334,6 +334,6 @@ public sealed class BuildCommandsTests : IDisposable
     public void IsListedWithTheOtherCommands()
     {
         string help = _commandLine.Rilica("--help").Succeeded().Output;
-        Assert.All(["cc", EnvCommand.Name, MakeCommand.Name, GnuLdCommand.Name, "ld", "compile", "library"], name => Assert.Matches($@"(?m)^  {name} ", help));
+        Assert.All(["cc", EnvCommand.Name, MakeCommand.Name, CargoCommand.Name, GnuLdCommand.Name, "ld", "compile", "library"], name => Assert.Matches($@"(?m)^  {name} ", help));
     }
 }

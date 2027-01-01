@@ -1,0 +1,158 @@
+using Rilica.Cli.Toolchain;
+using Rilica.Llvm;
+using Rilica.TestSupport;
+
+namespace Rilica.Cli.Tests.Toolchain;
+
+/// <summary>What <c>rilica cargo</c> tells cargo. The cargo and the rustc of these tests are scripts; <see cref="RustTests"/> has the real ones.</summary>
+public sealed class CargoCommandTests : IDisposable
+{
+    private const string OfTarget = "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_", Flags = "-Clinker-plugin-lto -Clink-self-contained=no -Csplit-debuginfo=off";
+
+    /// <summary>The variables that a test sets itself, or that the machine may have.</summary>
+    private static readonly (string Name, string? Value)[] s_none =
+    [
+        .. ((string[])[
+            "RUSTC", "RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS", $"{OfTarget}RUSTFLAGS", "RUSTDOCFLAGS", "CARGO_ENCODED_RUSTDOCFLAGS", $"{OfTarget}RUSTDOCFLAGS", $"{OfTarget}LINKER",
+            "CC", "CXX", "CMAKE_TOOLCHAIN_FILE", "RUSTC_BOOTSTRAP", "CARGO_BUILD_TARGET", "CARGO_UNSTABLE_BUILD_STD", "CARGO_UNSTABLE_BUILD_STD_FEATURES",
+            "CC_aarch64_unknown_linux_musl", "CXX_aarch64_unknown_linux_musl", "AR_aarch64_unknown_linux_musl", "CMAKE_TOOLCHAIN_FILE_aarch64_unknown_linux_musl",
+        ]).Select(static name => (name, (string?)null)),
+    ];
+
+    private readonly CommandLine _commandLine = new();
+
+    public CargoCommandTests()
+    {
+        Assert.SkipUnless(OperatingSystem.IsLinux(), "rilica cargo needs Linux.");
+        Assert.SkipWhen(MuslSysroot.Path is null, CommandLine.NoSysroot);
+        HasRust(ModuleLoader.LlvmVersion);
+
+        // (the files that it reads have the flags of a crate's configuration, which cargo config shows)
+        _commandLine.Script("bin/cargo", """
+            case "$*" in
+                *"config get"*) cat "${0%/*}/${*##* }" 2>/dev/null; exit ;;
+            esac
+            printf '<%s>' "$@" > arguments
+            env > variables
+            exit 7
+            """);
+    }
+
+    public void Dispose() => _commandLine.Dispose();
+
+    private void HasRust(string llvm) =>
+        _commandLine.Script("bin/rustc", $"""printf '%s\n' 'rustc 1.2.3 (0 2020-01-01)' 'release: 1.2.3' "host: $*" 'LLVM version: {llvm}' """);
+
+    private CommandLine.Result Cargo((string Name, string? Value)[] environment, params string[] arguments) =>
+        _commandLine.RilicaWith([.. s_none, ("PATH", $"{_commandLine.At("bin")}:{Environment.GetEnvironmentVariable("PATH")}"), .. environment], ["cargo", .. arguments]);
+
+    /// <summary>Runs it, and returns the variables that cargo has.</summary>
+    private Dictionary<string, string> VariablesOf(params (string Name, string? Value)[] environment)
+    {
+        var result = Cargo(environment, "build");
+        Assert.Equal((7, "", ""), (result.ExitCode, result.Output, result.Error));
+        return File.ReadLines(_commandLine.At("variables")).Select(static line => line.Split('=', 2)).Where(static parts => parts.Length == 2).ToDictionary(static parts => parts[0], static parts => parts[1]);
+    }
+
+    [Fact]
+    public void NamesTheTargetAndItsCompilersAndTheLibraryToBuild()
+    {
+        var variables = VariablesOf(("CC", "gcc"), ("CXX", null));
+        string linker = variables[$"{OfTarget}LINKER"], tools = Path.GetDirectoryName(linker)!;
+        Assert.Matches($"^{_commandLine.At("home")}/toolchains/[^/]*/bin/aarch64-unknown-linux-musl-clang$", linker);
+        Assert.StartsWith(tools + ":", variables["PATH"]);
+        Assert.Equal(
+            ("aarch64-unknown-linux-musl", "1", "std,panic_unwind,panic_abort", ""),
+            (variables["CARGO_BUILD_TARGET"], variables["RUSTC_BOOTSTRAP"], variables["CARGO_UNSTABLE_BUILD_STD"], variables["CARGO_UNSTABLE_BUILD_STD_FEATURES"]));
+        Assert.Equal((Flags, Flags), (variables[$"{OfTarget}RUSTFLAGS"], variables[$"{OfTarget}RUSTDOCFLAGS"]));
+        Assert.Equal(
+            (linker, linker + "++", $"{tools}/../share/cmake/rilica.cmake"),
+            (variables["CC_aarch64_unknown_linux_musl"], variables["CXX_aarch64_unknown_linux_musl"], variables["CMAKE_TOOLCHAIN_FILE_aarch64_unknown_linux_musl"].Replace("/share/", "/bin/../share/")));
+        Assert.Equal(File.Exists($"{tools}/aarch64-unknown-linux-musl-ar") ? $"{tools}/aarch64-unknown-linux-musl-ar" : null, variables.GetValueOrDefault("AR_aarch64_unknown_linux_musl"));
+
+        // (build scripts are of this machine, and so is the C that they have)
+        Assert.Equal("gcc", variables["CC"]);
+        Assert.DoesNotContain("CXX", variables);
+
+        variables = VariablesOf(("CC_aarch64_unknown_linux_musl", "mine"), ("CARGO_BUILD_TARGET", "other"), ("CARGO_UNSTABLE_BUILD_STD", "core"));
+        Assert.Equal(("mine", "other", "core"), (variables["CC_aarch64_unknown_linux_musl"], variables["CARGO_BUILD_TARGET"], variables["CARGO_UNSTABLE_BUILD_STD"]));
+    }
+
+    [Fact]
+    public void GivesTheArgumentsWithThoseForTheStandardLibrary()
+    {
+        const string Optimized = "<--config><profile.dev.package.core.opt-level=3><--config><profile.dev.package.alloc.opt-level=3>" +
+            "<--config><profile.dev.package.std.opt-level=3><--config><profile.dev.package.compiler_builtins.opt-level=3>";
+        string ArgumentsOf(params string[] arguments)
+        {
+            Assert.Equal(7, Cargo([], arguments).ExitCode);
+            return File.ReadAllText(_commandLine.At("arguments")).Replace(Optimized, "<...>");
+        }
+
+        Assert.Equal("<...><run><--><a b><+c>", ArgumentsOf("run", "--", "a b", "+c"));
+        Assert.Equal("<+1.2.3><...><build>", ArgumentsOf("+1.2.3", "build"));
+        Assert.Equal("<...>", ArgumentsOf());
+
+        // (cargo takes those before its command for replaced by those behind it)
+        Assert.Equal("<...><--config><a.toml><build>", ArgumentsOf("--config", "a.toml", "build"));
+        Assert.Equal("<-C><run><-v><build><...><--release><--config><a.toml>", ArgumentsOf("-C", "run", "-v", "build", "--release", "--config", "a.toml"));
+        Assert.Equal("<+1.2.3><run><...><a><--config=b>", ArgumentsOf("+1.2.3", "run", "a", "--config=b"));
+        Assert.Equal("<...><run><--><--config><b>", ArgumentsOf("run", "--", "--config", "b"));
+    }
+
+    /// <summary>Cargo takes flags from one place alone, and those that somebody has set are for the program.</summary>
+    [Fact]
+    public void AddsItsFlagsToThoseThatCargoWouldTake()
+    {
+        File.WriteAllText(_commandLine.At("bin/build.rustflags"), """["--cfg","of_build"]""");
+        var variables = VariablesOf();
+        Assert.Equal(($"--cfg of_build {Flags}", Flags), (variables[$"{OfTarget}RUSTFLAGS"], variables[$"{OfTarget}RUSTDOCFLAGS"]));
+        Assert.Equal($"--cfg mine --cfg of_build {Flags}", VariablesOf(($"{OfTarget}RUSTFLAGS", "--cfg mine"))[$"{OfTarget}RUSTFLAGS"]);
+
+        variables = VariablesOf(("RUSTFLAGS", "--cfg mine"), ("RUSTDOCFLAGS", "--cfg of_doc"));
+        Assert.Equal(($"--cfg mine {Flags}", $"--cfg of_doc {Flags}"), (variables["RUSTFLAGS"], variables["RUSTDOCFLAGS"]));
+
+        string separated = Flags.Replace(' ', '\x1f');
+        Assert.Equal($"--cfg\x1fmine\x1f{separated}", VariablesOf(("RUSTFLAGS", "--cfg other"), ("CARGO_ENCODED_RUSTFLAGS", "--cfg\x1fmine"))["CARGO_ENCODED_RUSTFLAGS"]);
+        Assert.Equal(separated, VariablesOf(("CARGO_ENCODED_RUSTFLAGS", ""))["CARGO_ENCODED_RUSTFLAGS"]);
+
+        // (one flag may be given without a list, whose words are several)
+        File.WriteAllText(_commandLine.At("bin/build.rustflags"), "\"--cfg of_build\"");
+        Assert.Equal($"--cfg of_build {Flags}", VariablesOf()[$"{OfTarget}RUSTFLAGS"]);
+    }
+
+    [Fact]
+    public void DoesNotGiveBuildScriptsTheCompilersOfAShellThatHasThoseOfTheTarget()
+    {
+        string tools = Path.GetDirectoryName(VariablesOf()[$"{OfTarget}LINKER"])!;
+        var variables = VariablesOf(("CC", $"{tools}/aarch64-unknown-linux-musl-clang"), ("CXX", "aarch64-unknown-linux-musl-clang++"), ("CMAKE_TOOLCHAIN_FILE", $"{tools}/../share/cmake/rilica.cmake"));
+        Assert.All(["CC", "CXX", "CMAKE_TOOLCHAIN_FILE"], name => Assert.DoesNotContain(name, variables));
+    }
+
+    [Fact]
+    public void SaysThatRustIsTooNewBeforeItCompiles()
+    {
+        HasRust("99.1.2");
+        var result = Cargo([], "+new", "build");
+        Assert.Equal((1, ""), (result.ExitCode, result.Output));
+        Assert.StartsWith("rilica cargo: error: Rust 1.2.3 has LLVM 99.1.2, whose bitcode rilica cannot read: ", result.Error);
+        Assert.Contains($"rustup toolchain install {CargoCommand.NewestRust} --component rust-src", result.Error);
+        Assert.False(File.Exists(_commandLine.At("arguments")));
+
+        // (RUSTC names the one that cargo runs)
+        Assert.Equal(7, Cargo([("RUSTC", _commandLine.Script("old", "echo 'LLVM version: 15.0.1'"))], "build").ExitCode);
+    }
+
+    /// <summary>A later LLVM of this tool's reads the bitcode of later versions of Rust, which the message then has to name.</summary>
+    [Fact]
+    public void NamesTheNewestRustForItsLlvm() => Assert.Equal(("1.98.0", 22), (CargoCommand.NewestRust, ModuleLoader.LlvmMajorVersion));
+
+    [Fact]
+    public void LeavesItToCargoToSayWhatIsMissing()
+    {
+        File.Delete(_commandLine.At("bin/rustc"));
+        File.Delete(_commandLine.At("bin/cargo"));
+        var result = _commandLine.RilicaWith([.. s_none, ("PATH", _commandLine.At("bin"))], "cargo", "build");
+        Assert.Equal((127, "rilica cargo: error: cannot run cargo: No such file or directory\n"), (result.ExitCode, result.Error));
+    }
+}

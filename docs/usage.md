@@ -443,49 +443,48 @@ isolated linear memory and WASI.
 
 ## Rust programs
 
-`eng/rust/rilica-cc.sh` serves as rustc's linker. It needs `rilica` on `PATH` (or `RILICA` naming the command) and the
-musl sysroot (or `RILICA_MUSL_SYSROOT` naming another). It is a shell script, tested on Linux.
+`rilica cargo` runs Cargo so that it builds crates to .NET assemblies. It needs Linux, clang 18 to 22, and Rust 1.98 or
+older with the sources of its standard library:
 
 ```sh
 # Rust 1.98 is the newest version whose LLVM is not newer than Rilica's
 rustup toolchain install 1.98.0 --component rust-src
 
-# In Rilica's directory ($PWD)
-export RUSTC_BOOTSTRAP=1
-export RUSTFLAGS="-Clinker=$PWD/eng/rust/rilica-cc.sh -Clinker-plugin-lto -Ctarget-feature=-outline-atomics"
-
 # In the crate's directory
-cargo +1.98.0 run --release --target aarch64-unknown-linux-musl \
-    -Zbuild-std=std,panic_unwind -Zbuild-std-features=
+rilica cargo +1.98.0 run --release -- arg1 arg2
+rilica cargo +1.98.0 test
 ```
 
-- **Output:** `target/aarch64-unknown-linux-musl/release/deps/NAME-<hash>.dll`, which runs on every OS like any other
-  `--executable` assembly. `target/.../release/NAME` is a shell script that starts it.
-- **In a .NET application:** the assembly also contains
-  [a class that runs the program](#executables-in-an-application), named after the file and its hash. To choose the
-  name, add `-Clink-arg=--hosted=Tools.App` to `RUSTFLAGS`.
-- **Tests:** `cargo test` takes the same options.
-- **`panic=abort`:** set it in the Cargo profile and use `-Zbuild-std=std,panic_abort`.
-- **Whole-program optimization:** set `lto = "fat"` in the Cargo profile, which makes quiche's assembly 30% smaller.
-  `rilica compile --lto` has no effect on crates, because they are archive members.
-- **Source lines in stack traces:** set `debug = 1` in the Cargo profile and add `-Clink-arg=--debug=embedded` to
-  `RUSTFLAGS`. The script passes options that start with `--` on to `rilica compile`; options for a native linker
-  (`-Wl,OPTION`) are handled [separately](design/linux-syscalls.md#rust-programs-engrust).
-- **Libraries for C#:** build a `staticlib` crate with the same options and pass `libNAME.a` to `rilica compile` as in
-  [Calling libraries from C#](#calling-libraries-from-c). The script is not involved. Exported functions must catch their
-  panics (`catch_unwind`): a panic that leaves one aborts, and C# receives a `LinuxExitException` with exit code 134.
+All arguments go to Cargo. Neither the crate nor `.cargo/config.toml` needs a change. `+1.98.0` selects the version of
+Rust, as it does for Cargo with rustup; `export RUSTUP_TOOLCHAIN=1.98.0` does the same for a whole shell session.
 
-Crates that compile C or C++ in a build script need clang and the sysroot's headers:
+- **Output:** `target/aarch64-unknown-linux-musl/release/NAME` is a shell script that starts
+  `deps/NAME-<hash>.dll` beside it. This assembly runs on every OS like any other `--executable` assembly.
+- **In a .NET application:** the assembly also contains
+  [a class that runs the program](#executables-in-an-application), named after the file and its hash.
+- **Crates with C and C++** work without further settings if their build scripts use the crates `cc` or `cmake`. C for
+  the build scripts themselves is compiled by the host's compiler.
+- **Flags for rustc** in `RUSTFLAGS` or in `.cargo/config.toml` stay in effect.
+- **[Options of the linker](#rilica-ldlld)** are passed on by rustc. `RUSTFLAGS="-Clink-arg=-Wl,--rilica-namespace=Tools"`
+  puts the class into a namespace.
+- **Source lines in stack traces:** set `debug = 1` in the Cargo profile, and pass `--rilica-debug` in the same way.
+- **Whole-program optimization:** set `lto = "fat"` in the Cargo profile, which makes quiche's assembly 30% smaller.
+  `--rilica-lto` has no effect on crates, because they are archive members.
+- **Without optimization** (`opt-level = 0`), only the `dev` and `test` profiles work, for which `rilica cargo` optimizes
+  the standard library.
+
+To call a Rust library from C#, set `crate-type = ["staticlib"]` and make a class library from the result
+([`rilica library`](#rilica-library)):
 
 ```sh
-SYSTEM="-isystem $MUSL/include -isystem $(clang -print-resource-dir)/include"      # $MUSL as an absolute path
-export CC_aarch64_unknown_linux_musl=clang CXX_aarch64_unknown_linux_musl=clang++
-export AR_aarch64_unknown_linux_musl=llvm-ar
-export CFLAGS_aarch64_unknown_linux_musl="-emit-llvm -nostdinc $SYSTEM"
-export CXXFLAGS_aarch64_unknown_linux_musl="-emit-llvm -nostdinc -isystem $MUSL/include/c++/v1 $SYSTEM"
+rilica cargo +1.98.0 build --release
+rilica library target/aarch64-unknown-linux-musl/release/libcalc.a --export-pattern 'calc_*' -o Calc.dll
 ```
 
-See [design/linux-syscalls.md](design/linux-syscalls.md#rust-programs-engrust) for how it works, and
+Exported functions must catch their panics (`catch_unwind`): a panic that leaves one aborts, and C# receives a
+`LinuxExitException` with exit code 134.
+
+See [design/toolchain.md](design/toolchain.md#rilica-cargo) for what Cargo is told, and
 [support-status.md](support-status.md#c-c-and-rust) for what is missing.
 
 ## In-process hosted programs (`--hosted`)
@@ -1596,6 +1595,7 @@ Indexing supports regular archives containing only AArch64 Linux bitcode. Thin a
 - `rilica cc`, `rilica c++`, `rilica make`, `rilica env`, `rilica strip` — Compilers for existing builds, commands that
   run a build with them, and a `strip` that knows their files (see
   [Building existing C projects](#building-existing-c-projects)).
+- `rilica cargo` — Run Cargo to build [Rust programs](#rust-programs).
 - [`rilica types`](#rilica-types) — Describe the C headers of a library for `rilica compile --types`.
 - `rilica sysroot` — Print [the directory of the sysroot](#where-the-sysroot-is-found).
 - `rilica index <archive>` — Write an [archive index](#archive-indexes) next to an AArch64 Linux bitcode archive.

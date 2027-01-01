@@ -91,6 +91,25 @@ internal sealed record ToolchainDirectory(string Path, string Clang, string Sysr
         return directories is [] ? null : string.Join(System.IO.Path.PathSeparator, directories); // (an empty path names the current directory)
     }
 
+    /// <summary>Whether a build that was given this file, or this name of a compiler, was given one of a toolchain.</summary>
+    public static bool IsOfOne(string file)
+    {
+        if (file is CompilerName or CxxCompilerName)
+        {
+            return true;
+        }
+
+        for (string? directory = System.IO.Path.GetDirectoryName(file); !string.IsNullOrEmpty(directory); directory = System.IO.Path.GetDirectoryName(directory))
+        {
+            if (File.Exists(System.IO.Path.Combine(directory, DescriptionFile)))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
     /// <inheritdoc cref="Find(Toolchain.Sysroot, ILogger)"/>
     /// <param name="command">How this tool is started.</param>
     /// <param name="home">The directory of what is kept for the user.</param>

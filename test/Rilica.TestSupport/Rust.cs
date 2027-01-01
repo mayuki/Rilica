@@ -49,6 +49,26 @@ public static class Rust
     /// <param name="environment">Variables for what rustc starts.</param>
     public static string Build(string directory, string name, string source, bool isLibrary, string[] flags, params (string Name, string Value)[] environment)
     {
+        string[] offline = Write(directory, name, source, isLibrary);
+        Run(
+            "cargo",
+            [
+                "build", "--release", "--target", Target, "-Zbuild-std=std,panic_unwind", "-Zbuild-std-features=", .. offline,
+                "--manifest-path", Path.Combine(directory, "Cargo.toml"), "--target-dir", Output,
+            ],
+            [
+                // (what is asked for here is not in a stable rustc)
+                ("RUSTC_BOOTSTRAP", "1"),
+                ("CARGO_ENCODED_RUSTFLAGS", string.Join('\x1f', [.. flags, "-Clinker-plugin-lto", "-Ctarget-feature=-outline-atomics"])),
+                .. environment,
+            ]);
+        return PathOf(name, isLibrary);
+    }
+
+    /// <summary>Writes a crate, and returns the options by which cargo finds what it depends on among the crates of the standard library.</summary>
+    /// <param name="more">What its <c>Cargo.toml</c> has besides.</param>
+    public static string[] Write(string directory, string name, string source, bool isLibrary, string more = "")
+    {
         Directory.CreateDirectory(Path.Combine(directory, "src"));
         File.WriteAllText(Path.Combine(directory, "src", isLibrary ? "lib.rs" : "main.rs"), source);
         File.WriteAllText(
@@ -58,27 +78,21 @@ public static class Rust
             name = "{name}"
             version = "0.1.0"
             edition = "2021"
-            {(isLibrary ? "[lib]\ncrate-type = [\"staticlib\"]" : "")}
+            {(isLibrary ? "[lib]\ncrate-type = [\"staticlib\", \"rlib\"]" : "")}
+            {more}
             """);
 
-        // The library is compiled once for all of the tests, and for the next time that they run
-        string output = Path.Combine(Artifacts, "rust-tests");
         string vendored = Path.Combine(s_library.Value.Library!, "vendor").Replace('\\', '/');
-        Run(
-            "cargo",
-            [
-                "build", "--release", "--offline", "--target", Target, "-Zbuild-std=std,panic_unwind", "-Zbuild-std-features=",
-                "--config", "source.crates-io.replace-with='vendored'", "--config", $"source.vendored.directory='{vendored}'",
-                "--manifest-path", Path.Combine(directory, "Cargo.toml"), "--target-dir", output,
-            ],
-            [
-                // (what is asked for here is not in a stable rustc)
-                ("RUSTC_BOOTSTRAP", "1"),
-                ("CARGO_ENCODED_RUSTFLAGS", string.Join('\x1f', [.. flags, "-Clinker-plugin-lto", "-Ctarget-feature=-outline-atomics"])),
-                .. environment,
-            ]);
-        return Path.Combine(output, Target, "release", isLibrary ? $"lib{name}.a" : name);
+        return ["--offline", "--config", "source.crates-io.replace-with='vendored'", "--config", $"source.vendored.directory='{vendored}'"];
     }
+
+    /// <summary>
+    /// The directory of cargo's output. The library is compiled once for all of the tests, and for the next time that they run.
+    /// </summary>
+    public static string Output => Path.Combine(Artifacts, "rust-tests");
+
+    /// <summary>The path of what cargo makes of a crate.</summary>
+    public static string PathOf(string name, bool isLibrary) => Path.Combine(Output, Target, "release", isLibrary ? $"lib{name}.a" : name);
 
     private static string Artifacts
     {

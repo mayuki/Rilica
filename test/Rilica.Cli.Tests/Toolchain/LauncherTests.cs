@@ -68,6 +68,17 @@ public sealed class LauncherTests : IDisposable
         Starts($"<{_commandLine.At("build/app.tmp.dll")}>", "PATH=$PWD/other:$PATH; link");
     }
 
+    /// <summary>Cargo links in <c>deps</c> by a name of its own, and has a hard link to the program alone above it.</summary>
+    [Fact]
+    public void FindsTheAssemblyWhereCargoLinks()
+    {
+        Program("release/deps/app-0123");
+        Starts("<release/deps/app-0123.dll>", "ln release/deps/app-0123 release/app && release/app");
+        Starts("<deps/app-0123.dll>", "cd release && sh app");
+        File.WriteAllText(_commandLine.At("release/app.dll"), "of another link");
+        Starts("<release/deps/app-0123.dll>", "release/app");
+    }
+
     [Fact]
     public void StartsWhatItWasMadeWithAlsoWhereOthersHaveItsNames()
     {

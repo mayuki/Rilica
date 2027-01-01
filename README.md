@@ -150,8 +150,13 @@ rilica compile shapes.bc "$MUSL/lib/crt1.o" "$MUSL/lib/libc++.a" "$MUSL/lib/libc
     "$MUSL/lib/libc.a" --executable -o shapes.dll
 ```
 
-For Rust, `eng/rust/rilica-cc.sh` serves as rustc's linker, so that `cargo run` and `cargo test` work; see
-[Rust programs](docs/usage.md#rust-programs).
+`rilica cargo` builds Rust programs, and runs them and their tests (on Linux; see
+[Rust programs](docs/usage.md#rust-programs)):
+
+```sh
+rustup toolchain install 1.98.0 --component rust-src
+rilica cargo +1.98.0 run --release
+```
 
 `hello.dll` contains everything it needs from Rilica. It needs only `hello.runtimeconfig.json` beside it, and runs on
 Linux, Windows, and macOS with the host process's arguments, environment, streams, files, and exit code. Pointers

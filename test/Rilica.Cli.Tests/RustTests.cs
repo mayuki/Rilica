@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Runtime.Loader;
+using Rilica.Cli.Tests.Toolchain;
 using Rilica.LinuxSyscalls;
 using Rilica.TestSupport;
 
@@ -23,20 +24,6 @@ public sealed class RustTests : IDisposable
         Assert.SkipWhen(Rust.Missing is not null, Rust.Missing ?? "");
     }
 
-    private static string Script
-    {
-        get
-        {
-            var directory = new DirectoryInfo(AppContext.BaseDirectory);
-            while (!File.Exists(Path.Combine(directory.FullName, "Rilica.slnx")))
-            {
-                directory = directory.Parent!;
-            }
-
-            return Path.Combine(directory.FullName, "eng", "rust", "rilica-cc.sh");
-        }
-    }
-
     private static (int ExitCode, string Output, string Error) Run(string program, params string[] arguments)
     {
         using var process = Process.Start(new ProcessStartInfo(program, arguments) { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false })!;
@@ -45,67 +32,52 @@ public sealed class RustTests : IDisposable
         return (process.ExitCode, output.Result, error.Result);
     }
 
-    [Fact]
-    public void TheLinkerFindsTheLibraries()
+    /// <summary>Runs <c>rilica cargo</c> for the crate of the test.</summary>
+    /// <remarks>The toolchain has a directory that stays, since cargo compiles all anew for a linker with another path.</remarks>
+    private static CommandLine.Result Cargo(CommandLine commandLine, string command, params string[] arguments)
     {
-        Assert.SkipWhen(OperatingSystem.IsWindows(), "eng/rust/rilica-cc.sh is a script of the shell.");
-        string sysroot = Path.Combine(_directory, "sys root"), libraries = Path.Combine(_directory, "it's here"), output = Path.Combine(_directory, "program");
-        foreach (string file in (string[])[$"{sysroot}/lib/libc.a", $"{sysroot}/lib/crt1.o", $"{sysroot}/lib/libc++.a", $"{sysroot}/lib/libc++abi.a", $"{libraries}/libz.a", $"{_directory}/main.o"])
-        {
-            Directory.CreateDirectory(Path.GetDirectoryName(file)!);
-            File.WriteAllText(file, "");
-        }
+        Assert.SkipUnless(OperatingSystem.IsLinux(), "rilica cargo needs Linux.");
+        return commandLine.RilicaWith([("RILICA_HOME", Path.Combine(Rust.Output, "home"))], ["cargo", command, .. arguments, "--target-dir", Rust.Output]);
+    }
 
-        // What rilica would be given, an argument a line
-        string printer = Path.Combine(_directory, "print.sh");
-        File.WriteAllText(printer, "for a; do echo \"$a\"; done");
-        (int, string[], string) Link(params string[] arguments)
-        {
-            var (code, written, error) = Run("env", ["RILICA_MUSL_SYSROOT=" + sysroot, "RILICA=sh " + printer, Script, .. arguments]);
-            return (code, written.Split('\n', StringSplitOptions.RemoveEmptyEntries), error);
-        }
+    /// <summary>Without optimization, as <c>cargo test</c> is by default, with C for the program and for what makes its sources.</summary>
+    [Fact]
+    public void TestsOfACrateRun()
+    {
+        SkipWithoutRust();
+        using var commandLine = new CommandLine();
+        string[] offline = Rust.Write(
+            commandLine.Directory, "with-tests",
+            """
+            extern "C" { fn word() -> i32; }
 
-        string[] end = [$"{sysroot}/lib/crt1.o", $"{sysroot}/lib/libc.a", "--executable", "-o", $"{output}.dll"];
+            /// The bytes of C's `long double`, which are of the target.
+            ///
+            /// ```
+            /// assert_eq!(with_tests::digits(), 113);
+            /// ```
+            pub fn digits() -> i32 { unsafe { word() } }
 
-        // (a library may be named before its directory. That of C++ has the name that it has with gcc)
-        var (code, given, error) = Link("-o", output, $"{_directory}/main.o", "-lz", "-L", libraries, "-lc", "-lgcc_eh", "/x/self-contained/crt1.o", "-Wl,--gc-sections", "-lstdc++", "--lto");
-        Assert.Equal((0, ""), (code, error));
-        Assert.Equal(["compile", $"{_directory}/main.o", $"{libraries}/libz.a", $"{sysroot}/lib/libc++.a", $"{sysroot}/lib/libc++abi.a", "--lto", .. end], given);
+            #[test]
+            fn is_of_the_target() { assert_eq!((digits(), env!("HOST_DIGITS") != ""), (113, true)) }
 
-        // (so rustc gives a command that is too long for the system)
-        File.WriteAllText($"{_directory}/arguments", $"-o\n{output}\n{_directory.Replace("/", "\\/", StringComparison.Ordinal)}/main.o\n");
-        (code, given, _) = Link($"@{_directory}/arguments");
-        Assert.Equal((0, string.Join('\n', ["compile", $"{_directory}/main.o", .. end])), (code, string.Join('\n', given)));
+            #[test]
+            #[should_panic]
+            fn fails() { assert_eq!(digits(), 0) }
+            """,
+            isLibrary: true,
+            "[build-dependencies]\ncc = \"1\"\ndigits = { path = \"digits\" }");
+        const string C = "#include <float.h>\nint word(void) { return LDBL_MANT_DIG; }\n", Build = "fn main() { cc::Build::new().file(\"word.c\").compile(\"word\"); ";
+        File.WriteAllText(commandLine.At("word.c"), C);
+        File.WriteAllText(commandLine.At("build.rs"), Build + "println!(\"cargo:rustc-env=HOST_DIGITS={}\", digits::digits()); }");
+        Rust.Write(commandLine.At("digits"), "digits", "extern \"C\" { fn word() -> i32; } pub fn digits() -> i32 { unsafe { word() } }", isLibrary: true, "[build-dependencies]\ncc = \"1\"");
+        File.WriteAllText(commandLine.At("digits/word.c"), C);
+        File.WriteAllText(commandLine.At("digits/build.rs"), Build + "}");
 
-        // (rustc gives a library this way whose members are all wanted, and one whose name is not made of lib and .a)
-        (code, given, error) = Link(
-            "-L", libraries, "-Wl,--whole-archive", "-lz", "-Wl,--no-whole-archive", "-Wl,--whole-archive,-Bstatic", "/x/liby.a", "-l:libz.a", "-Wl,-Bdynamic,--no-whole-archive",
-            "-l", "z", "-Xlinker", "--whole-archive", "-lz", "/x/z.o", "-Xlinker", "--no-whole-archive", "-Xlinker", "-O1", "-o", output);
-        Assert.Equal((0, ""), (code, error));
-        string[] all = ["--whole-archive", $"{libraries}/libz.a"];
-        Assert.Equal(["compile", .. all, "--whole-archive", "/x/liby.a", .. all, $"{libraries}/libz.a", .. all, "/x/z.o", .. end], given);
-
-        // (what a native linker takes from a compiler may be libraries too)
-        (code, given, error) = Link(
-            "-L", libraries, "-Wl,--whole-archive,-lz,/x/liby.a,--no-whole-archive,/x/z.o,-z,now", "-Xlinker", "-lz",
-            "-Wl,--push-state,--whole-archive", "-lz", "-Wl,--push-state,--no-whole-archive", "-lz", "-Wl,--pop-state", "-lz", "-Wl,--pop-state", "-lz", "-o", output);
-        Assert.Equal((0, ""), (code, error));
-        string[] one = [$"{libraries}/libz.a"];
-        Assert.Equal(["compile", .. all, "--whole-archive", "/x/liby.a", "/x/z.o", .. one, .. all, .. one, .. all, .. one, .. end], given);
-
-        // An option that would change the program is not left out silently
-        foreach (var (option, arguments) in ((string, string[])[])
-            [("-u", ["-u", "name"]), ("-T", ["-T", "script"]), ("--defsym=a=b", ["-Wl,--gc-sections,--defsym=a=b"]), ("-u", ["-Wl,-u,name"]), ("--wrap=name", ["-Xlinker", "--wrap=name"]), ("-l", ["-Wl,-l,z"])])
-        {
-            (code, _, error) = Link(["-o", output, .. arguments]);
-            Assert.Equal((1, $"rilica-cc.sh does not support the linker option {option}\n"), (code, error));
-        }
-
-        (code, _, error) = Link("-o", output, "-lnothing");
-        Assert.Equal((1, "There is no library for -lnothing\n"), (code, error));
-        File.Delete($"{sysroot}/lib/libc++.a");
-        (code, _, error) = Link("-o", output, "-lc++");
-        Assert.Equal((1, $"There is no library of C++ in {sysroot}: eng/libcxx/build.sh adds it\n"), (code, error));
+        string output = Cargo(commandLine, "test", offline).Succeeded().Output;
+        Assert.Contains("test is_of_the_target ... ok", output);
+        Assert.Contains("test fails - should panic ... ok", output);
+        Assert.Contains("test src/lib.rs - digits (line 5) ... ok", output);
     }
 
     /// <summary>What it writes is what it writes natively.</summary>
@@ -113,7 +85,6 @@ public sealed class RustTests : IDisposable
     public void APanicUnwindsAProgram()
     {
         SkipWithoutRust();
-        Assert.SkipWhen(OperatingSystem.IsWindows(), "eng/rust/rilica-cc.sh is a script of the shell.");
         const string Source =
             """
             use std::hint::black_box;
@@ -232,10 +203,9 @@ public sealed class RustTests : IDisposable
 
             """;
 
-        string dotnet = Environment.GetEnvironmentVariable("DOTNET_HOST_PATH") ?? "dotnet";
-        string program = Rust.Build(
-            _directory, "panics", Source, isLibrary: false, [$"-Clinker={Script}"],
-            ("RILICA", $"{dotnet} {typeof(CompileCommand).Assembly.Location}"), ("RILICA_MUSL_SYSROOT", MuslSysroot.Path!));
+        using var commandLine = new CommandLine();
+        Cargo(commandLine, "build", ["--release", .. Rust.Write(commandLine.Directory, "panics", Source, isLibrary: false)]).Succeeded();
+        string program = Rust.PathOf("panics", isLibrary: false);
 
         Assert.Equal((0, Expected + "done\n", ""), Run(program));
 
