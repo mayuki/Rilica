@@ -90,15 +90,29 @@ standard library functions, `fwrite` and similar routines call musl's own; musl'
 for short copies with poorly predicted branches. `memcmp` (whose C version compares byte by byte) calls
 `rilica.memory.compare`, lowered by the compiler to `Ops.CompareBlocks`: it compares the first byte inline, then up to
 15 bytes without data- or length-dependent branches (since comparison branches in sorts are as unpredictable as the
-input order), then 16 bytes at a time, and uses .NET SIMD vectors for 64 bytes or more. Programs linked against this
-library therefore require a Rilica version that recognizes that name. The entire library compiles without warnings; only
-`setjmp` and `longjmp` remain undefined (musl implements them in assembly, and
-[the linker makes](compiler-memory-and-calls.md#going-back-to-a-place-setjmp-and-longjmp) them). `long double` is
-128-bit, and musl's `printf` and `strtod` compute every number in software 128-bit arithmetic
-([Values](compiler-codegen.md#values)):
-formatting a `double` takes 0.2 µs and parsing one 0.6–1 µs, versus 0.15 µs and 0.06–0.08 µs with glibc on the same x64
-CPU. `sinl` and `sqrtl` compute all 113 bits; `expl`, `logl`, and `powl` delegate to the `double` versions, as in
-wasi-libc.
+input order), then 16 bytes at a time, and uses .NET SIMD vectors for 64 bytes or more.
+
+The functions for strings (`strlen`, `strnlen`, `strchr`, `strrchr`, `memchr`, `memrchr`, `strcmp`, `strncmp`, `strcpy`,
+`strncpy`, `strncat`, `strlcpy`, and what musl builds on them) use the runtime in the same way (`rilica.string.length`
+and others, `Ops.Strings.cs`). musl's C looks at 8 bytes at a time at best, and at one for comparisons; glibc and macOS
+use vectors. The runtime looks at 16 bytes first and then at up to 128 at a time (64 without AVX2, as on Arm64;
+comparisons at up to 32). A string may end anywhere, and the next page need not exist, so 16 bytes are read from any
+address only if they are on one page, and longer vectors only at multiples of their size (comparisons stop at the nearer
+page end instead). On a Xeon (Emerald Rapids), `strlen` of 2,000 bytes takes 18 ns instead of 144 (glibc: 14), and
+`strcmp` 66 instead of 635 (glibc: 29), but `strcpy` of less than 8 bytes takes 0.7 ns longer
+([measurements](../programs-benchmark.md#functions-for-strings)).
+
+Programs linked against this library require a Rilica version that recognizes these names. Commands that take a
+[sysroot](../usage.md#where-the-sysroot-is-found) check this by its interface version, and `rilica compile` does not.
+With `--executable` or `--hosted`, an older version reports the names as missing. Otherwise it compiles the library
+without a message, and the first call of such a function traps.
+
+The entire library compiles without warnings; only `setjmp` and `longjmp` remain undefined (musl implements them in
+assembly, and [the linker makes](compiler-memory-and-calls.md#going-back-to-a-place-setjmp-and-longjmp) them).
+`long double` is 128-bit, and musl's `printf` and `strtod` compute every number in software 128-bit arithmetic
+([Values](compiler-codegen.md#values)): formatting a `double` takes 0.2 µs and parsing one 0.6–1 µs, versus 0.15 µs and
+0.06–0.08 µs with glibc on the same x64 CPU. `sinl` and `sqrtl` compute all 113 bits; `expl`, `logl`, and `powl`
+delegate to the `double` versions, as in wasi-libc.
 
 ### The library of C++ (`eng/libcxx`)
 

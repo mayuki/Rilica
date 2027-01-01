@@ -231,7 +231,7 @@ internal sealed partial class FunctionCompiler
                             _ => true,
                         };
 
-                    case Function { IsRegisterAccessor: true } or Function { IsMethodAddress: true } or Function { IsMemoryComparison: true } or Function { IsForMachineCode: true }:
+                    case Function { IsRegisterAccessor: true } or Function { IsMethodAddress: true } or Function { IsMemoryFunction: true } or Function { IsForMachineCode: true }:
                         return true;
 
                     // (the code takes the operands of the instruction or what the other steps give, and only that is computed for it alone)
@@ -333,7 +333,10 @@ internal sealed partial class FunctionCompiler
                         or Function { Name: MachineCodeFunctions.EnterStack or MachineCodeFunctions.Shape or MachineCodeFunctions.List or MachineCodeFunctions.HasAes or MachineCodeFunctions.HasSha2 }:
                         return Effects.None;
 
-                    case Function { IsMemoryComparison: true } or Function { Name: MachineCodeFunctions.Stack }:
+                    case Function { Name: "rilica.string.copy" }:
+                        return Effects.Reads | Effects.Writes;
+
+                    case Function { IsMemoryFunction: true } or Function { Name: MachineCodeFunctions.Stack }:
                         return Effects.Reads;
 
                     // The size of a memory that can grow is read where the program reads it, not after a call

@@ -988,6 +988,30 @@ No program of the benchmark often compares blocks as long as the longer ones her
 differ in their first three bytes, where a byte loop is fastest: `sqlite.index` and `sqlite.group` take 1.017 and 1.009
 of their time, `sqlite.lookup` 0.991, and the other four 0.994 to 1.002.
 
+#### Functions for strings
+
+musl's `strlen`, `memchr`, `strcmp`, `strcpy`, and the functions like them were replaced by the runtime's, which use
+vectors ([musl for Linux on AArch64](design/linux-syscalls.md#musl-for-linux-on-aarch64-engmusl)). Time of one call on a
+Xeon (Emerald Rapids) under the JIT (ns, strings of that length):
+
+| | Bytes | musl's C | Now | glibc |
+|---|---:|---:|---:|---:|
+| `strlen` | 12 | 3.5 | 1.2 | 1.1 |
+| | 200 | 18 | 5.8 | 3.5 |
+| | 2,000 | 144 | 18 | 14 |
+| `memchr` | 12 | 7.9 | 3.2 | 1.4 |
+| | 2,000 | 194 | 22 | 18 |
+| `strcmp` | 12 | 3.8 | 2.4 | 1.8 |
+| | 200 | 76 | 7.5 | 6.9 |
+| | 2,000 | 635 | 66 | 29 |
+| `strcpy` | 4 | 1.9 | 2.6 | 2.2 |
+| | 12 | 3.9 | 2.4 | 1.8 |
+| | 2,000 | 487 | 41 | 31 |
+
+Very short strings take longer than with musl's loops. On a Ryzen 7 255, `strcpy` of up to 4 bytes takes 0.6 to 1.0 ns
+more, and of exactly 16 bytes 1.7; `strncpy` of up to 2 bytes 1.1 to 1.9; `memrchr` in up to 12 bytes 1 to 3; `strcmp`
+of equal strings of up to 4 bytes 0.3 to 0.7, and of strings that end within 16 bytes of a page's end 2.
+
 #### Variables near the start of the data
 
 Addressing a variable in the program's data takes two instructions more than addressing one within 4 KiB of the start of

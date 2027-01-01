@@ -44,6 +44,65 @@ public abstract class LibcTests(AddressModel model) : IDisposable
             }
             """));
 
+    /// <summary>The functions for strings that look at whole vectors here (<c>eng/musl/src/string</c>), against what C says of each byte.</summary>
+    [Fact]
+    public void FindsComparesAndCopiesStrings() => Assert.Equal(
+        "done\n",
+        Run(
+            """
+            #define _GNU_SOURCE
+            #include <stdio.h>
+            #include <stdlib.h>
+            #include <string.h>
+            static char a[700], b[700], c[700], d[700];
+            static unsigned seed = 1;
+            static unsigned some(unsigned n) { seed = seed * 1103515245 + 12345; return (seed >> 16) % n; }
+            static void fail(const char *name) { printf("%s\n", name); exit(1); }
+            static int sign(int x) { return (x > 0) - (x < 0); }
+            #define IS(name, one, other) do { if ((one) != (other)) fail(name); } while (0)
+            #define SAME(name) do { if (memcmp(c, d, sizeof c)) fail(name); } while (0)
+            #define FILL() do { memset(c, '#', sizeof c); memset(d, '#', sizeof d); } while (0)
+            int main(void)
+            {
+                for (int round = 0; round < 20000; round++) {
+                    /* Few letters, so that they are met often, and bytes above 127 */
+                    int n = round & 1 ? some(20) : some(300), from = some(40), to = some(40), at, last;
+                    char *s = a + from, *t = b + to, x = some(4) ? "xy\xFF"[some(3)] : 0;
+                    for (int i = 0; i < n; i++) s[i] = t[i] = some(8) ? 'a' + some(3) : "xy\xFF"[some(3)];
+                    s[n] = t[n] = 0;
+                    if (n && some(3)) t[some(n)] = some(5) ? "abx\xFF"[some(4)] : 0;
+                    size_t m = some(3) ? some(n + 10) : (size_t)-1, k = m < n ? m : n;
+                    IS("strlen", strlen(s), n);
+                    IS("strnlen", strnlen(s, m), k);
+                    for (at = 0; at < n && s[at] != x; at++);
+                    for (last = n; last >= 0 && s[last] != x; last--);
+                    IS("strchrnul", strchrnul(s, x), s + at);
+                    IS("strchr", strchr(s, x), at < n || !x ? s + at : 0);
+                    IS("strrchr", strrchr(s, x), last >= 0 ? s + last : 0);
+                    IS("memchr", memchr(s, x, k), at < k ? s + at : 0);
+                    for (last = (int)k - 1; last >= 0 && s[last] != x; last--);
+                    IS("memrchr", memrchr(s, x, k), last >= 0 ? s + last : 0);
+                    for (at = 0; s[at] == t[at] && s[at]; at++);
+                    int apart = sign((unsigned char)s[at] - (unsigned char)t[at]);
+                    IS("strcmp", sign(strcmp(s, t)), apart);
+                    IS("strncmp", sign(strncmp(s, t, m)), at < m ? apart : 0);
+                    FILL(); for (int i = 0; i <= n; i++) d[from + i] = s[i];
+                    IS("stpcpy", stpcpy(c + from, s), c + from + n); SAME("stpcpy");
+                    FILL(); for (int i = 0; i <= n; i++) d[to + i] = s[i];
+                    IS("strcpy", strcpy(c + to, s), c + to); SAME("strcpy");
+                    size_t size = some(n + 20);
+                    FILL(); for (int i = 0; i < size; i++) d[to + i] = i < n ? s[i] : 0;
+                    IS("stpncpy", stpncpy(c + to, s, size), c + to + (size < n ? size : n)); SAME("stpncpy");
+                    FILL(); for (int i = 0; i < size; i++) d[to + i] = i < n && i < size - 1 ? s[i] : i <= n ? 0 : '#';
+                    IS("strlcpy", strlcpy(c + to, s, size), n); SAME("strlcpy");
+                    FILL(); c[to] = d[to] = c[to + 1] = d[to + 1] = '.'; c[to + 2] = 0; for (int i = 0; i <= k; i++) d[to + 2 + i] = i < k ? s[i] : 0;
+                    IS("strncat", strncat(c + to, s, m), c + to); SAME("strncat");
+                }
+                puts("done");
+                return 0;
+            }
+            """, "-fno-builtin"));
+
     [Fact]
     public void PrintsFloatingPointNumbers() => Assert.Equal(
         "3.141593 -0.500 1.234568e+04 0.0001 1e+100 inf nan 0x1.8p+1\n" +
