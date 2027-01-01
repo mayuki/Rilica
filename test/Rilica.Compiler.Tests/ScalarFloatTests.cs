@@ -50,4 +50,30 @@ public unsafe class ScalarFloatTests
 
         Assert.Equal(from.Select(static each => (float)(each / 3.0)), to);
     }
+
+    /// <summary>A float is chosen by how two halves compare, which are floats of the compiler's own type then: there is nothing to convert between the two.</summary>
+    [Fact]
+    public void AFloatIsChosenByHalves()
+    {
+        using var program = CompiledProgram.Build(
+            [ModuleLoader.Load(Encoding.UTF8.GetBytes("""
+                target datalayout = "e-m:e-i8:8:32-i16:16:32-i64:64-i128:128-n32:64-S128"
+                target triple = "aarch64-unknown-linux-musl"
+
+                define float @greater(ptr %p, ptr %q) {
+                  %a = load half, ptr %p, align 2
+                  %b = load half, ptr %q, align 2
+                  %x = fpext half %a to float
+                  %y = fpext half %b to float
+                  %c = fcmp ogt half %a, %b
+                  %s = select i1 %c, float %x, float %y
+                  ret float %s
+                }
+                """), "halves.ll")],
+            new CompiledProgram.Options { Link = static options => (options.ExportAllFunctions, options.AddressModel) = (true, AddressModel.Host) });
+        Assert.DoesNotContain("DoubleToSingle", MethodCode.CallsOf(program, "greater"));
+        Half small = (Half)1.5f, large = (Half)2.25f;
+        Assert.Equal(2.25f, program.Call<float>("greater", (nint)(&small), (nint)(&large)));
+        Assert.Equal(2.25f, program.Call<float>("greater", (nint)(&large), (nint)(&small)));
+    }
 }
