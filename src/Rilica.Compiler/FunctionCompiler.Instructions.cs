@@ -1099,6 +1099,9 @@ internal sealed partial class FunctionCompiler
         EmitLoadFromAddress(load.Type, AlignOf(load.Align, load.IsVolatile, load.Ordering), load.IsVolatile || load.Ordering != AtomicOrdering.NotAtomic);
     }
 
+    /// <summary>Whether CIL has an instruction that loads or stores so many bytes, which can be volatile.</summary>
+    private static bool IsOneAccess(long size) => size is 1 or 2 or 4 or 8;
+
     /// <summary>Loads a value of a type from the host address on the stack, zero-extended to its CIL type.</summary>
     private void EmitLoadFromAddress(IRType type, int align, bool isVolatile)
     {
@@ -1154,6 +1157,12 @@ internal sealed partial class FunctionCompiler
                 break;
             default:
                 throw new CompileException($"a load of {type} ({size} bytes) is not supported");
+        }
+
+        if (isVolatile && !IsOneAccess(size))
+        {
+            // (the methods that load these read a part after the other, which the JIT may do once before a loop)
+            Ops("ReadBarrier", CilType.Void);
         }
 
         // A pointer of 32 bits and the like: the CIL type is wider than what was loaded
@@ -1224,9 +1233,9 @@ internal sealed partial class FunctionCompiler
     private void EmitStoreToAddress(IRType type, int align, bool isVolatile)
     {
         long size = type.StoreSize;
-        if (type is VectorType or FloatType)
+        if (type is VectorType or FloatType { Bits: not 128 })
         {
-            // (what KeepFromStoreBefore is for: a volatile store stays where it is.)
+            // (what KeepFromStoreBefore is for: a volatile store stays where it is. No instruction reads a number of 128 bits from the flags)
             isVolatile |= _il.MayReadFlags();
         }
 
@@ -1243,6 +1252,11 @@ internal sealed partial class FunctionCompiler
                 EmitAccessPrefixes(isVolatile ? 1 : align, size, isVolatile);
                 _il.Emit(ILOpCode.Stind_r8);
                 return;
+        }
+
+        if (isVolatile && !IsOneAccess(size))
+        {
+            Ops("WriteBarrier", CilType.Void);
         }
 
         var cil = CilTypes.Of(type);

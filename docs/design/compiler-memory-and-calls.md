@@ -59,6 +59,12 @@ processors have not been measured. Checking the address at run time and choosing
 decompresses in 0.84 of that time. Integers and pointers keep `ldapr` and `stlr` in atomic accesses, which must be
 aligned, and in programs for Rulidot's host, where all volatile accesses are.
 
+**Volatile accesses of other sizes.** Numbers that are not 1, 2, 4, or 8 bytes wide, such as `__int128` and `long
+double`, are loaded and stored by helpers that access one part after the other, so such an access is not atomic. A read
+barrier follows the load and a write barrier precedes the store, which gives them the order of a `volatile.` access.
+Without the read barrier, the JIT, which inlines the helper, can move the load out of a loop that waits for the value to
+change.
+
 **Volatile loads whose value is not used.** The JIT drops such a load if the method has already accessed memory through
 the same pointer, also at a nearby offset (`device->control = 1; device->status;`). This matters only for memory that
 does something when it is read, such as the registers of a device.
