@@ -509,12 +509,13 @@ dotnet add package Rilica.LinuxSyscalls --prerelease
 </ItemGroup>
 ```
 
-- **Version:** the package must have the version of the `rilica` that compiled the program, or a newer one.
+- **Version:** use the version of the `rilica` that compiled the program, or a newer one. A newer one may need the
+  program to be compiled again.
 - **Without NuGet:** `--hosted` also copies `Rilica.LinuxSyscalls.dll` and `Rilica.Runtime.dll` to the directory of
   `Tools.App.dll`. Reference the former instead of the package.
 - **To distribute the program as a NuGet package,** depend on `Rilica.LinuxSyscalls` and do not add its DLL. If several
   packages each contain a copy, the build of an application takes one of them without a warning, and that can be the
-  older one.
+  older one. Add the license notices of [what the assembly contains](../README.md#license).
 
 **A program with a Makefile or `configure`** already has such a class when you
 [build it](#building-existing-c-projects), so you can [use it as it is](#executables-in-an-application). Only to choose
@@ -552,7 +553,7 @@ dotnet Tools.App.dll arg1 arg2
   `-Wl,--rilica-namespace=Tools` sets the namespace.
 - **To run it in an application**, reference it and the package `Rilica.LinuxSyscalls`, as for
   [`--hosted`](#in-process-hosted-programs---hosted). The DLLs of the package are the same for all programs. Without
-  NuGet, take those of any program that the same or a newer version of Rilica has compiled with `--hosted`.
+  NuGet, take those of any program that the same version of Rilica has compiled with `--hosted`.
 - **To start it**, only `Tools.App.dll` and `Tools.App.runtimeconfig.json` are needed. The assembly contains compressed
   copies of the two DLLs ([how it works and what it
   costs](design/compiler-packaging.md#one-assembly-for-both-uses)). If the DLLs are beside it, they are used instead.
