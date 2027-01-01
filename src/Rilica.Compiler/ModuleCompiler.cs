@@ -807,6 +807,7 @@ internal sealed partial class ModuleCompiler
                     var waysToPads = WaysToPads.Divide(target.Function);
                     ShortComparisons.Run(target.Function);
                     BytesAsNumbers.Run(target.Function);
+                    BitsOfFoundBytes.Run(target.Function);
                     ExtremesOfVectors.Run(target.Function);
                     VectorNarrowing.Run(target.Function);
                     NarrowComputations.Run(target.Function);
@@ -857,12 +858,14 @@ internal sealed partial class ModuleCompiler
                     {
                         EndsOfLoops.Run(flow);
                         NumbersHeldWide.Run(flow);
+                        WidenedWhereMade.Run(target.Function);
                     }
 
                     ValuesAtUses.Run(this, flow);
                     CutProducts.Run(flow);
                     TablesBeforeLoops.Run(this, flow);
                     ValuesInBranches.Run(this, flow);
+                    StepsAfterUses.Run(target.Function);
                     waysToPads?.Join();
                     JumpTargets.Run(this, target.Function);
 
