@@ -1232,9 +1232,9 @@ internal sealed partial class FunctionCompiler
     private void EmitStoreToAddress(IRType type, int align, bool isVolatile)
     {
         long size = type.StoreSize;
-        if (type is VectorType or FloatType)
+        if (type is VectorType or FloatType { Bits: not 128 })
         {
-            // (what KeepFromStoreBefore is for: a volatile store stays where it is.)
+            // (what KeepFromStoreBefore is for: a volatile store stays where it is. No instruction reads a number of 128 bits from the flags)
             isVolatile |= _il.MayReadFlags();
         }
 

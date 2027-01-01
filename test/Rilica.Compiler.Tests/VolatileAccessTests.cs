@@ -257,6 +257,23 @@ public unsafe class VolatileAccessTests
         Assert.Equal(expected, memory);
     }
 
+    /// <summary>Only a volatile store of a number of 128 bits takes a barrier, also where the number is made of a comparison.</summary>
+    [Theory]
+    [InlineData("", false)]
+    [InlineData("volatile", true)]
+    public void OnlyAVolatileNumberOfManyBitsTakesABarrier(string isVolatile, bool hasBarrier)
+    {
+        using var program = Build($$"""
+            define void @store(ptr %to, i32 %a) {
+            %c = icmp eq i32 %a, 3
+            %v = uitofp i1 %c to fp128
+            store {{isVolatile}} fp128 %v, ptr %to, align 16
+            ret void
+            }
+            """);
+        Assert.Equal(hasBarrier, MethodCode.CallsOf(program, "store").Contains("WriteBarrier"));
+    }
+
     /// <summary>A pointer, an integer of part of its bytes, and a number of 16 bits; and memory of the program's own.</summary>
     [Theory]
     [InlineData("ptr", 8, 0x1234_5678_9ABC_DEF0)]
