@@ -810,40 +810,20 @@ internal sealed partial class FunctionCompiler
     private void EmitVectorShift(Instruction instruction)
     {
         var type = TypeOf(instruction);
-        var lane = CilTypes.LaneOf(type);
-        int width = CilTypes.WidthOf(type);
         var count = instruction.Operands[1];
-        ulong? constant = SplatConstant(count);
-
-        // By one count all elements are shifted by an instruction of 128 bits, whose count is in a register for vectors as well. In larger vectors those with a count
-        // for each element take it from there, too. (To the right 128 bits are shifted by what ShiftsByOneCount made of the instruction.)
-        bool isByOne = IsSplat(count) && width == 128 && instruction.Op == Opcode.Shl;
-        if (constant is null && (!IsSplat(count) || isByOne || lane == Lane.U32 || (lane == Lane.U64 && instruction.Op != Opcode.AShr)))
+        if (SplatConstant(count) is not { } constant)
         {
+            // (to the right by one count: see ShiftsByOneCount)
             EmitVector(instruction.Operands[0], type);
             EmitVector(count, type);
-            EmitShiftOfEach(type, instruction.Op, isByOne);
+            EmitShiftOfEach(type, instruction.Op, isByOne: instruction.Op == Opcode.Shl && IsSplat(count));
             return;
         }
 
-        // Every element by the same count as a number
         bool signed = instruction.Op == Opcode.AShr;
         EmitVector(instruction.Operands[0], type);
         EmitSigned(type, signed);
-        if (constant is { } known)
-        {
-            _il.LoadConstant((int)known);
-        }
-        else
-        {
-            EmitVector(count, type);
-            EmitFirst(width, lane);
-            if (lane == Lane.U64)
-            {
-                _il.Emit(ILOpCode.Conv_i4);
-            }
-        }
-
+        _il.LoadConstant((int)constant);
         EmitShiftOfAll(type, instruction.Op);
         if (signed)
         {

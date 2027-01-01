@@ -39,7 +39,11 @@ public unsafe class ShiftsByOneCountTests
               ret void
             }
             """), "shifts.ll")],
-        new CompiledProgram.Options { Link = static options => (options.ExportAllFunctions, options.AddressModel) = (true, AddressModel.Host) });
+        new CompiledProgram.Options
+        {
+            Link = static options => (options.ExportAllFunctions, options.AddressModel) = (true, AddressModel.Host),
+            Compile = options => options.WidestVector = Math.Max(128, bits * count),
+        });
 
     public static TheoryData<string, int, int> Shapes
     {
@@ -50,7 +54,7 @@ public unsafe class ShiftsByOneCountTests
             {
                 foreach (int bits in (int[])[8, 16, 32, 64])
                 {
-                    foreach (int all in (int[])[32, 64, 128, 256])
+                    foreach (int all in (int[])[32, 64, 128, 256, 512])
                     {
                         if (all > bits)
                         {
@@ -69,11 +73,8 @@ public unsafe class ShiftsByOneCountTests
     public void EachElementIsShifted(string shift, int bits, int count)
     {
         using var program = Build(shift, bits, count);
-        if (bits * count <= 128)
-        {
-            Assert.Contains(shift switch { "shl" => "VectorShiftLeftByOne", "lshr" => "VectorShiftRightByOne", _ => "VectorShiftRightArithmeticByOne" }, MethodCode.CallsOf(program, "run"));
-            Assert.Equal(shift == "shl" ? [] : [0], MethodCode.LoopsAroundCalls(program, "run", "op_Subtraction"));
-        }
+        Assert.Contains(shift switch { "shl" => "VectorShiftLeftByOne", "lshr" => "VectorShiftRightByOne", _ => "VectorShiftRightArithmeticByOne" }, MethodCode.CallsOf(program, "run"));
+        Assert.Equal(shift == "shl" ? [] : [0], MethodCode.LoopsAroundCalls(program, "run", "op_Subtraction"));
 
         switch (bits)
         {

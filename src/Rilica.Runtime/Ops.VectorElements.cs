@@ -244,7 +244,7 @@ public static unsafe partial class Ops
     }
 
     // ---- All elements by one count, which each element of the second vector holds, and which is less than an element has bits. It stays in a register for
-    // vectors, where the instructions take it from ----
+    // vectors, where the instructions take it from: but for x64's shifts of 8 bits, and of 64 with the sign, which are made of others ----
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static Vector128<T> VectorShiftLeftByOne<T>(Vector128<T> value, Vector128<T> counts) where T : unmanaged, IBinaryInteger<T> =>
@@ -256,6 +256,21 @@ public static unsafe partial class Ops
         : value << FirstCount(counts);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static Vector256<T> VectorShiftLeftByOne<T>(Vector256<T> value, Vector256<T> counts) where T : unmanaged, IBinaryInteger<T> =>
+        !Avx2.IsSupported ? Vector256.Create(VectorShiftLeftByOne(value.GetLower(), counts.GetLower()), VectorShiftLeftByOne(value.GetUpper(), counts.GetLower()))
+        : sizeof(T) >= 4 ? VectorShiftLeft(value, counts)
+        : sizeof(T) == 2 ? Avx2.ShiftLeftLogical(value.AsUInt16(), CountOf(counts.GetLower()).AsUInt16()).As<ushort, T>()
+        : value << FirstCount(counts.GetLower());
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static Vector512<T> VectorShiftLeftByOne<T>(Vector512<T> value, Vector512<T> counts) where T : unmanaged, IBinaryInteger<T> =>
+        Avx512BW.IsSupported && sizeof(T) >= 4 ? VectorShiftLeft(value, counts)
+        : Avx512BW.IsSupported && sizeof(T) == 2 ? Avx512BW.ShiftLeftLogical(value.AsUInt16(), CountOf(counts.GetLower().GetLower()).AsUInt16()).As<ushort, T>()
+        : Vector512.Create(VectorShiftLeftByOne(value.GetLower(), counts.GetLower()), VectorShiftLeftByOne(value.GetUpper(), counts.GetLower()));
+
+    // (Arm64 shifts to the right by a count below 0)
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static Vector128<T> VectorShiftRightByOne<T>(Vector128<T> value, Vector128<T> counts, Vector128<T> negated) where T : unmanaged, IBinaryInteger<T> =>
         AdvSimd.IsSupported ? ShiftWithAdvSimd(value, negated)
         : Avx2.IsSupported && sizeof(T) >= 4 ? VectorShiftRight(value, counts)
@@ -263,6 +278,23 @@ public static unsafe partial class Ops
         : Sse41.IsSupported && sizeof(T) == 4 ? Sse2.ShiftRightLogical(value.AsUInt32(), CountOf(counts).AsUInt32()).As<uint, T>()
         : Sse41.IsSupported && sizeof(T) == 8 ? Sse2.ShiftRightLogical(value.AsUInt64(), counts.AsUInt64()).As<ulong, T>()
         : value >>> FirstCount(counts);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static Vector256<T> VectorShiftRightByOne<T>(Vector256<T> value, Vector256<T> counts, Vector256<T> negated) where T : unmanaged, IBinaryInteger<T> =>
+        !Avx2.IsSupported ? Vector256.Create(
+            VectorShiftRightByOne(value.GetLower(), counts.GetLower(), negated.GetLower()),
+            VectorShiftRightByOne(value.GetUpper(), counts.GetLower(), negated.GetLower()))
+        : sizeof(T) >= 4 ? VectorShiftRight(value, counts)
+        : sizeof(T) == 2 ? Avx2.ShiftRightLogical(value.AsUInt16(), CountOf(counts.GetLower()).AsUInt16()).As<ushort, T>()
+        : value >>> FirstCount(counts.GetLower());
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static Vector512<T> VectorShiftRightByOne<T>(Vector512<T> value, Vector512<T> counts, Vector512<T> negated) where T : unmanaged, IBinaryInteger<T> =>
+        Avx512BW.IsSupported && sizeof(T) >= 4 ? VectorShiftRight(value, counts)
+        : Avx512BW.IsSupported && sizeof(T) == 2 ? Avx512BW.ShiftRightLogical(value.AsUInt16(), CountOf(counts.GetLower().GetLower()).AsUInt16()).As<ushort, T>()
+        : Vector512.Create(
+            VectorShiftRightByOne(value.GetLower(), counts.GetLower(), negated.GetLower()),
+            VectorShiftRightByOne(value.GetUpper(), counts.GetLower(), negated.GetLower()));
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static Vector128<T> VectorShiftRightArithmeticByOne<T>(Vector128<T> value, Vector128<T> counts, Vector128<T> negated) where T : unmanaged, IBinaryInteger<T>
@@ -289,6 +321,27 @@ public static unsafe partial class Ops
                 _ => (value.AsInt64() >> FirstCount(counts)).As<long, T>(),
             };
     }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static Vector256<T> VectorShiftRightArithmeticByOne<T>(Vector256<T> value, Vector256<T> counts, Vector256<T> negated) where T : unmanaged, IBinaryInteger<T> =>
+        !Avx2.IsSupported ? Vector256.Create(
+            VectorShiftRightArithmeticByOne(value.GetLower(), counts.GetLower(), negated.GetLower()),
+            VectorShiftRightArithmeticByOne(value.GetUpper(), counts.GetLower(), negated.GetLower()))
+        : sizeof(T) switch
+        {
+            1 => (value.AsSByte() >> FirstCount(counts.GetLower())).As<sbyte, T>(),
+            2 => Avx2.ShiftRightArithmetic(value.AsInt16(), CountOf(counts.GetLower()).AsInt16()).As<short, T>(),
+            4 => VectorShiftRightArithmetic(value, counts),
+            _ => (value.AsInt64() >> FirstCount(counts.GetLower())).As<long, T>(),
+        };
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static Vector512<T> VectorShiftRightArithmeticByOne<T>(Vector512<T> value, Vector512<T> counts, Vector512<T> negated) where T : unmanaged, IBinaryInteger<T> =>
+        Avx512BW.IsSupported && sizeof(T) >= 4 ? VectorShiftRightArithmetic(value, counts)
+        : Avx512BW.IsSupported && sizeof(T) == 2 ? Avx512BW.ShiftRightArithmetic(value.AsInt16(), CountOf(counts.GetLower().GetLower()).AsInt16()).As<short, T>()
+        : Vector512.Create(
+            VectorShiftRightArithmeticByOne(value.GetLower(), counts.GetLower(), negated.GetLower()),
+            VectorShiftRightArithmeticByOne(value.GetUpper(), counts.GetLower(), negated.GetLower()));
 
     // (what x64 shifts all elements by is the lower half of a vector)
     [MethodImpl(MethodImplOptions.AggressiveInlining)]

@@ -286,7 +286,7 @@ settings request them.
 - **Vector storage and signatures** match other values: typed locals, or the CIL evaluation stack between producer and
   consumer. Functions may accept and return vectors, except exports called by Rulidot's host (whose signature format has
   no vector type).
-- **Direct calls** cover arithmetic, bitwise ops, uniform shifts, comparisons, `select`, width and integer/float
+- **Direct calls** cover arithmetic, bitwise ops, shifts by a constant, comparisons, `select`, width and integer/float
   conversions, min/max, saturating sums, `abs`, `sqrt`, roundings, `fma`, sums and other reductions, element
   extract/insert, and `shufflevector` splats, slices, concatenations, or 1- or 2-vector `Shuffle`. Container width
   changes use `GetLower`, `GetUpper`, `ToVector256Unsafe`, and similar methods. Operators are used whenever available:
@@ -328,9 +328,10 @@ settings request them.
   and stay in place if immediately followed by a store. Broadcast scalars are not pre-splatted into a vector.
 - **Scalar into lane 0** (loads, `insertelement` into undef). The other lanes are meaningless, but `CreateScalarUnsafe`
   of an integer is a lane insertion on Arm64 (`ins`), which waits for the register's previous value: in a loop, for the
-  previous iteration. Integers of 64 bits therefore go through a `double` (`fmov`), as do loads of 4 and 8 bytes
-  (`ldr`), and smaller integers go to all lanes (`dup`, `ld1r`; `Ops.VectorOfFirst`, `VectorLoadFirst8`,
-  `VectorLoadFirst16`). On x64, all of these are the same instructions as `CreateScalarUnsafe`.
+  previous iteration. In vectors of up to 128 bits, 64-bit integers therefore go through a `double` (`fmov`), loads of 4
+  and 8 bytes through a `float` or `double` (`ldr`), and smaller integers go to all lanes (`dup`, `ld1r`;
+  `Ops.VectorOfFirst`, `VectorLoadFirst8`, `VectorLoadFirst16`). On x64, all of these are the same instructions as
+  `CreateScalarUnsafe`.
 - **Extracting lane 0 as an integer** uses `Ops.VectorFirst`, calling `Sse2.ConvertToInt32` explicitly rather than
   `ToScalar` or `GetElement`. The .NET 10.0 x64 JIT miscompiles `Vector128.CreateScalarUnsafe(x).AsInt64().ToScalar()`
   on a register-resident `double` to `mov rax, xmm0` (moving the wrong register); because small vectors are read as
@@ -405,10 +406,11 @@ settings request them.
   modulo width).
 - **Shifts of all lanes by one variable count** keep the count in a vector register. .NET's operators take it as an
   `int`, which costs a move to a general-purpose register and back for each shift. Arm64 shifts right by a negative
-  count (`ushl`, `sshl`). `ShiftsByOneCount` negates the count where it is computed, because the JIT does not hoist a
-  single instruction such as a negation out of a loop. x64 takes the count from the lower half of a register (`psrlw`),
-  or with AVX2 per lane for 32 and 64 bits. Together with the item on lane 0, this cut the time of dav1d (AV1) on an
-  Apple M4 by 32% for 8-bit and 26% for 10-bit video.
+  count (`ushl`, `sshl`). `ShiftsByOneCount` negates the count where it is computed, because the JIT does not always
+  hoist a cheap instruction such as a negation out of a loop (not from a block that only some iterations run, for
+  example). x64 takes the count from the lower half of a register (`psrlw`), or with AVX2 per lane for 32 and 64 bits.
+  The operators remain for 8-bit lanes and arithmetic right shifts of 64-bit lanes on x64. Together with the item on
+  lane 0, this cut the time of dav1d (AV1) on an Apple M4 by 32% for 8-bit and 26% for 10-bit video.
 - **Fused multiply-add** (`llvm.fma`, including `vfmaq_f32` from `arm_neon.h`) is one instruction on Arm64 and x64 with
   FMA. Native AOT compiles for non-FMA x64 by default (unless `IlcInstructionSet` is set) and treats `Fma.IsSupported`
   as a compile-time constant, causing .NET's method to spill lanes to memory and call the C library per lane. The

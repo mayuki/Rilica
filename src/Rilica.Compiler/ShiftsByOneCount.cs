@@ -7,7 +7,8 @@ namespace Rilica.Compiler;
 /// the left by a count below 0 (<c>ushl</c>, <c>sshl</c>). The count is negated once, where it is computed.
 /// </summary>
 /// <remarks>
-/// The JIT does not take the negation out of a loop, since it does that only with what is more than one instruction.
+/// The JIT does not always take something as cheap as the negation out of a loop: not out of a block that only some rounds go through, for one
+/// (<c>optIsProfitableToHoistTree</c>).
 /// </remarks>
 internal sealed class ShiftsByOneCount : FunctionRewriting
 {
@@ -18,23 +19,28 @@ internal sealed class ShiftsByOneCount : FunctionRewriting
 
     private ShiftsByOneCount(Function function) : base(function)
     {
-        foreach (var shift in Instructions.Where(IsToTheRightByOne).ToList())
+        var counts = new HashSet<Value>(Instructions.Where(IsToTheRightByOne).Select(static shift => shift.Operands[1]), ReferenceEqualityComparer.Instance);
+        foreach (var block in function.Blocks.Where(block => block.Instructions.Exists(counts.Contains)))
         {
-            var count = (Instruction)shift.Operands[1];
-            if (!_negated.ContainsKey(count))
+            var code = new List<Instruction>(block.Instructions.Count + 1);
+            foreach (var instruction in block.Instructions)
             {
-                var code = count.Parent.Instructions;
-                var negated = new Instruction
+                code.Add(instruction);
+                if (counts.Contains(instruction))
                 {
-                    Type = count.Type,
-                    Op = Opcode.Sub,
-                    Operands = [new ConstantZero { Type = count.Type }, count],
-                    Parent = count.Parent,
-                    Location = count.Location,
-                };
-                code.Insert(code.IndexOf(count) + 1, negated);
-                _negated[count] = negated;
+                    code.Add(_negated[instruction] = new Instruction
+                    {
+                        Type = instruction.Type,
+                        Op = Opcode.Sub,
+                        Operands = [new ConstantZero { Type = instruction.Type }, instruction],
+                        Parent = block,
+                        Location = instruction.Location,
+                    });
+                }
             }
+
+            block.Instructions.Clear();
+            block.Instructions.AddRange(code);
         }
     }
 
@@ -52,6 +58,5 @@ internal sealed class ShiftsByOneCount : FunctionRewriting
         : null;
 
     private static bool IsToTheRightByOne(Instruction instruction) =>
-        instruction is { Op: Opcode.LShr or Opcode.AShr, Type: VectorType { Element: IntType { Bits: (8 or 16 or 32 or 64) and var bits } } type, Operands: [_, Instruction count] } &&
-        bits * type.Count <= 128 && FunctionCompiler.IsSplat(count);
+        instruction is { Op: Opcode.LShr or Opcode.AShr, Type: VectorType { Element: IntType { Bits: 8 or 16 or 32 or 64 } }, Operands: [_, Instruction count] } && FunctionCompiler.IsSplat(count);
 }
