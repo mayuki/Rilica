@@ -174,7 +174,7 @@ public sealed unsafe class FunctionTable : IDisposable
             return 0;
         }
 
-        if (Volatile.Read(ref _shared) is { } known && known[PlaceOf(known, function, type)] is > 0 and var index)
+        if (Volatile.Read(ref _shared) is { } known && FindShared(known, function, type, out _) is > 0 and var index)
         {
             return PointerTo(index);
         }
@@ -183,14 +183,15 @@ public sealed unsafe class FunctionTable : IDisposable
         {
             // (twice as many places as there can be entries, so that a search always ends at a free one)
             int[] shared = _shared ?? new int[BitOperations.RoundUpToPowerOf2((uint)(Size - _firstCallback + 1) * 2)];
-            int place = PlaceOf(shared, function, type);
-            if (shared[place] == 0)
+            int entry = FindShared(shared, function, type, out int place);
+            if (entry == 0)
             {
-                Volatile.Write(ref shared[place], AddCallback(function, type));
+                entry = AddCallback(function, type);
+                Volatile.Write(ref shared[place], entry);
                 Volatile.Write(ref _shared, shared);
             }
 
-            return PointerTo(shared[place]);
+            return PointerTo(entry);
         }
     }
 
@@ -199,7 +200,7 @@ public sealed unsafe class FunctionTable : IDisposable
     /// library would otherwise be found out where the program calls it, if it does so at all.
     /// </summary>
     /// <param name="pointer">
-    /// The pointer, which can also be a number that C gives a meaning of its own (<c>(sqlite3_destructor_type)-1</c>): the operating systems have
+    /// The pointer, of a function or of a callback that was not freed. It can also be a number that C gives a meaning of its own (<c>(sqlite3_destructor_type)-1</c>): the operating systems have
     /// no memory at the first and the last of all addresses.
     /// </param>
     /// <returns>The same pointer.</returns>
@@ -207,21 +208,23 @@ public sealed unsafe class FunctionTable : IDisposable
     public long CheckPointer(long pointer)
     {
         const int WithoutMemory = 4096;
-        return NumberOf(pointer) >= 0 || pointer is > -WithoutMemory and < WithoutMemory
+        return (NumberOf(pointer) is >= 0 and var index && GetType((int)index) != NoType) || pointer is > -WithoutMemory and < WithoutMemory
             ? pointer
             : throw new ArgumentException($"0x{pointer:x} is not the pointer to a function that the library can call: for a method of C#, write new(&Method).", nameof(pointer));
     }
 
-    /// <summary>Where the entry of a method is in <see cref="_shared"/>, or the free place where it would be.</summary>
-    private int PlaceOf(int[] shared, nint function, int type)
+    /// <summary>Finds the entry of a method in <see cref="_shared"/>.</summary>
+    /// <param name="place">Where the entry is, or the free place where it would be. Without the lock, another method can have that by now.</param>
+    /// <returns>The number of the entry, or 0 if there is none.</returns>
+    private int FindShared(int[] shared, nint function, int type, out int place)
     {
-        for (int place = HashCode.Combine(function, type);; place++)
+        for (place = HashCode.Combine(function, type);; place++)
         {
             place &= shared.Length - 1;
             int index = Volatile.Read(ref shared[place]);
             if (index == 0 || (*(nint*)EntryAt(index) == function && *(int*)(EntryAt(index) + TypeOffset) == type))
             {
-                return place;
+                return index;
             }
         }
     }
@@ -243,7 +246,7 @@ public sealed unsafe class FunctionTable : IDisposable
                 throw new ArgumentException($"{(_step < 0 ? $"0x{pointer:x}" : pointer)} is not the pointer to a callback, or it was freed already.", nameof(pointer));
             }
 
-            if (_shared is { } shared && shared[PlaceOf(shared, GetFunction((int)index), GetType((int)index))] == index)
+            if (_shared is { } shared && FindShared(shared, GetFunction((int)index), GetType((int)index), out _) == index)
             {
                 throw new ArgumentException("The pointer is shared by all that the same method is given to, and is not freed.", nameof(pointer));
             }
