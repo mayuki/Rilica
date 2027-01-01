@@ -80,12 +80,14 @@ Full support matrix and limitations: [docs/support-status.md](docs/support-statu
 The sections below show what Rilica can do. [docs/usage.md](docs/usage.md) describes each use in more detail and lists
 the [CLI options](docs/usage.md#common-cli-options).
 
-The commands below need `rilica`. [Build it in the repository](#building), or install
-[the .NET tool](docs/usage.md#installing-rilica-as-a-net-tool) on x64 Linux or Windows:
+The commands below need `rilica`. On x64 Linux or Windows, install
+[the .NET tool](docs/usage.md#installing-rilica-as-a-net-tool). Only prereleases are published so far:
 
 ```sh
 dotnet tool install --global Rilica --prerelease
 ```
+
+On other systems, [build it in the repository](#building).
 
 ### 1. Build the musl sysroot
 
@@ -157,7 +159,7 @@ default to the host address model (pass `--address-model isolated` for isolated 
 [A program that starts by itself](docs/design/compiler-packaging.md#a-program-that-starts-by-itself) and
 [Windows path rules](docs/design/linux-syscalls.md#windows-paths-and-console).
 
-Publish as a standalone native binary with no .NET runtime:
+Publish as a standalone native binary with no .NET runtime, in a clone of this repository:
 
 ```sh
 dotnet publish eng/executable/Executable.csproj -p:RilicaAssembly=hello.dll -o out -p:PublishAot=true
@@ -221,9 +223,14 @@ bin.AddProgram("/ls", Tools.Ls.Program);
 await Tools.Report.RunAsync(new ProgramOptions { Mounts = { ["/bin"] = bin } }); // Can start /bin/ls
 ```
 
-Reference the generated assembly and the package `Rilica.LinuxSyscalls` (`dotnet add package Rilica.LinuxSyscalls
---prerelease`). Without NuGet, reference `Rilica.LinuxSyscalls.dll`: `rilica` writes it and `Rilica.Runtime.dll`, which
-it needs, to the same directory. Multiple instances run concurrently with isolated state and threads, and stop via
+Reference the generated assembly and the package `Rilica.LinuxSyscalls`:
+
+```sh
+dotnet add package Rilica.LinuxSyscalls --prerelease
+```
+
+Without NuGet, reference `Rilica.LinuxSyscalls.dll`: `rilica` writes it and `Rilica.Runtime.dll`, which it needs, to the
+same directory. Multiple instances run concurrently with isolated state and threads, and stop via
 `StopAsync` or a `CancellationToken`. Setting `Network = new ProgramNetwork()` lets a server listen on any port solely
 inside the application—opening no OS port—and accept `Stream` connections via `hello.ConnectAsync(80)`
 ([A network inside of an application](docs/design/linux-syscalls.md#a-network-inside-of-an-application)). Because
@@ -262,10 +269,11 @@ clang --target=aarch64-unknown-linux-musl --sysroot="$(rilica sysroot)" -flto=fu
 rilica library library.o --export compress -o Library.dll
 ```
 
-It is a short form of the following `rilica compile` command, which you need for other options. The command links
-`crt1-reactor.o` (for libraries without `main`), uses `--address-model host` to pass caller buffers without copying, and
-initializes the library on the first call via `--start`. `--static-link` embeds the used parts of `Rilica.Runtime` and
-`Rilica.LinuxSyscalls` so consumers reference only one DLL (Native AOT compatible):
+It is a short form of the following `rilica compile` command, which you need for other options (`rilica library -v`
+prints it with the paths of the two DLLs for `--reference`). The command links `crt1-reactor.o` (for libraries without
+`main`), uses `--address-model host` to pass caller buffers without copying, and initializes the library on the first
+call via `--start`. `--static-link` embeds the used parts of `Rilica.Runtime` and `Rilica.LinuxSyscalls` so consumers
+reference only one DLL (Native AOT compatible):
 
 ```sh
 rilica compile library.bc "$MUSL/lib/crt1-reactor.o" "$MUSL/lib/libc.a" \
@@ -358,9 +366,10 @@ restrict file and network access, omit `--address-model host` and drive `LinuxSy
 
 ```sh
 rilica compile hello.bc "$MUSL/lib/crt1.o" "$MUSL/lib/libc.a" --export _start_c \
-    --import env=Rilica.LinuxSyscalls.SyscallImports,Rilica.LinuxSyscalls \
-    --reference Rilica.LinuxSyscalls.dll -o Hello.dll
+    --import env=Rilica.LinuxSyscalls.SyscallImports,Rilica.LinuxSyscalls -o Hello.dll
 ```
+
+The application references `Hello.dll` and the package `Rilica.LinuxSyscalls`:
 
 ```csharp
 using var memory = LinearMemory.Allocate(Hello.Module.MemoryMinimum);

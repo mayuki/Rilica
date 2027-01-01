@@ -26,7 +26,8 @@ The tool contains the sysroot with musl and LLVM's libc++, so it works without t
   - Systems with `libxml2.so.16` instead of `libxml2.so.2`, such as Ubuntu 26.04: `apt-get install libllvm22`. The tool
     uses the system's LLVM 22 whenever it is installed.
 
-Install the latest version, including prereleases, from nuget.org. In Git Bash on Windows, the command is `rilica.cmd`:
+Install it from nuget.org. Only prereleases are published so far, so `--prerelease` is needed. In Git Bash on Windows,
+the command is `rilica.cmd`:
 
 ```sh
 dotnet tool install --global Rilica --prerelease
@@ -399,8 +400,8 @@ dotnet app.dll arg1 arg2
 
 ### Publishing with the .NET SDK
 
-`eng/executable/Executable.csproj` turns the assembly into a native executable. With Native AOT, it needs no .NET
-runtime:
+`eng/executable/Executable.csproj`, which is not in the .NET tool, turns the assembly into a native executable. Run it
+in a clone of the repository. With Native AOT, the executable needs no .NET runtime:
 
 ```sh
 dotnet publish eng/executable/Executable.csproj -p:RilicaAssembly=app.dll -o out -p:PublishAot=true
@@ -509,8 +510,9 @@ dotnet add package Rilica.LinuxSyscalls --prerelease
 </ItemGroup>
 ```
 
-- **Version:** use the version of the `rilica` that compiled the program, or a newer one. A newer one may need the
-  program to be compiled again.
+- **Version:** the command adds the newest version. Use the version of the `rilica` that compiled the program
+  (`rilica --version`, without the part after `+`) or a newer one. A newer one may need the program to be compiled
+  again. To add a certain version, replace `--prerelease` with `--version 0.1.0-preview.1`.
 - **Without NuGet:** `--hosted` also copies `Rilica.LinuxSyscalls.dll` and `Rilica.Runtime.dll` to the directory of
   `Tools.App.dll`. Reference the former instead of the package.
 - **To distribute the program as a NuGet package,** depend on `Rilica.LinuxSyscalls` and do not add its DLL. If several
@@ -940,8 +942,8 @@ rilica library compress.o --list                               # the functions t
 It links `crt1-reactor.o` and `libc.a` from the [sysroot](#where-the-sysroot-is-found) and sets the options for a
 library that C# calls. `-flto=full` makes clang write LLVM bitcode; `--list` does not show functions of machine code.
 With `-g`, the structures of the header are [compared](#types-from-c-headers) with those of the library.
-See [`rilica library`](#rilica-library) for all options. Pass `-v` to see the equivalent `rilica compile` command, which
-you need for other languages and options:
+See [`rilica library`](#rilica-library) for all options. Pass `-v` to see the equivalent `rilica compile` command, with
+the paths of the two DLLs for `--reference`. You need it for other languages and options:
 
 ```sh
 rilica compile lib.bc "$MUSL/lib/crt1-reactor.o" "$MUSL/lib/libc.a" \
@@ -1261,12 +1263,12 @@ Under `--static-link`, `LinuxSyscallHost` is only accessible with `--public-type
 ### Isolated linear memory (`LinuxSyscallHost`)
 
 Without `--address-model host`, a library or a program runs in a sandboxed `LinearMemory`, where invalid pointers cannot
-reach the host process. Export the entry point, and run it on a `LinuxSyscallHost`:
+reach the host process. Export the entry point, and run it on a `LinuxSyscallHost`, in an application that references
+`Hello.dll` and the package [`Rilica.LinuxSyscalls`](#in-process-hosted-programs---hosted):
 
 ```sh
 rilica compile hello.bc "$MUSL/lib/crt1.o" "$MUSL/lib/libc.a" --export _start_c \
-    --import env=Rilica.LinuxSyscalls.SyscallImports,Rilica.LinuxSyscalls \
-    --reference Rilica.LinuxSyscalls.dll -o Hello.dll
+    --import env=Rilica.LinuxSyscalls.SyscallImports,Rilica.LinuxSyscalls -o Hello.dll
 ```
 
 ```csharp
