@@ -263,7 +263,7 @@ of their result from an extra operand. For this operand the JIT names the destin
 value: in a loop often for the previous iteration, including its divisions. Like clang, the runtime
 (`Ops.ScalarFloats.cs`) names the source register instead (`Sse2.ConvertScalarToVector128Double(vector.AsDouble(),
 vector)`), and rounds a whole vector (`roundpd`), which has no extra operand. On x64, encoding LogLuv in libtiff takes
-0.56 of its previous time, Little CMS's `float` transform 0.70, and Opus speech encoding 0.91. Conversions from integers
+0.56 of its previous time, Little CMS's `float` transform 0.70, and Opus speech encoding 0.90. Conversions from integers
 are not affected, since the JIT clears the register first. Arm64's instructions have no such operand.
 
 ## Vectors
