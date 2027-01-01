@@ -497,8 +497,24 @@ threads.
 rilica compile app.bc "$MUSL/lib/crt1.o" "$MUSL/lib/libc.a" --hosted Tools.App -o Tools.App.dll
 ```
 
-This also copies `Rilica.LinuxSyscalls.dll` and `Rilica.Runtime.dll` to the directory of `Tools.App.dll`. Reference
-`Tools.App.dll` and `Rilica.LinuxSyscalls.dll` from your .NET project.
+Reference `Tools.App.dll` and the package `Rilica.LinuxSyscalls` from your .NET project:
+
+```sh
+dotnet add package Rilica.LinuxSyscalls --prerelease
+```
+
+```xml
+<ItemGroup>
+  <Reference Include="path/to/Tools.App.dll" />
+</ItemGroup>
+```
+
+- **Version:** the package must have the version of the `rilica` that compiled the program, or a newer one.
+- **Without NuGet:** `--hosted` also copies `Rilica.LinuxSyscalls.dll` and `Rilica.Runtime.dll` to the directory of
+  `Tools.App.dll`. Reference the former instead of the package.
+- **To distribute the program as a NuGet package,** depend on `Rilica.LinuxSyscalls` and do not add its DLL. If several
+  packages each contain a copy, the build of an application takes one of them without a warning, and that can be the
+  older one.
 
 **A program with a Makefile or `configure`** already has such a class when you
 [build it](#building-existing-c-projects), so you can [use it as it is](#executables-in-an-application). Only to choose
@@ -534,9 +550,9 @@ dotnet Tools.App.dll arg1 arg2
   `--hosted`.
 - **In a build**, the name is the one that the program was linked as, also if the Makefile renames the file afterwards.
   `-Wl,--rilica-namespace=Tools` sets the namespace.
-- **To run it in an application**, reference it and `Rilica.LinuxSyscalls.dll`, with `Rilica.Runtime.dll` beside it.
-  These two DLLs are written only with `--hosted`, but they are the same for all programs. Take those of any program
-  that the same or a newer version of Rilica has compiled with `--hosted`.
+- **To run it in an application**, reference it and the package `Rilica.LinuxSyscalls`, as for
+  [`--hosted`](#in-process-hosted-programs---hosted). The DLLs of the package are the same for all programs. Without
+  NuGet, take those of any program that the same or a newer version of Rilica has compiled with `--hosted`.
 - **To start it**, only `Tools.App.dll` and `Tools.App.runtimeconfig.json` are needed. The assembly contains compressed
   copies of the two DLLs ([how it works and what it
   costs](design/compiler-packaging.md#one-assembly-for-both-uses)). If the DLLs are beside it, they are used instead.

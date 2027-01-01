@@ -221,8 +221,9 @@ bin.AddProgram("/ls", Tools.Ls.Program);
 await Tools.Report.RunAsync(new ProgramOptions { Mounts = { ["/bin"] = bin } }); // Can start /bin/ls
 ```
 
-Reference the generated assembly with `Rilica.LinuxSyscalls.dll`. `rilica` writes it and `Rilica.Runtime.dll`, which it
-needs, to the same directory. Multiple instances run concurrently with isolated state and threads, and stop via
+Reference the generated assembly and the package `Rilica.LinuxSyscalls` (`dotnet add package Rilica.LinuxSyscalls
+--prerelease`). Without NuGet, reference `Rilica.LinuxSyscalls.dll`: `rilica` writes it and `Rilica.Runtime.dll`, which
+it needs, to the same directory. Multiple instances run concurrently with isolated state and threads, and stop via
 `StopAsync` or a `CancellationToken`. Setting `Network = new ProgramNetwork()` lets a server listen on any port solely
 inside the application—opening no OS port—and accept `Stream` connections via `hello.ConnectAsync(80)`
 ([A network inside of an application](docs/design/linux-syscalls.md#a-network-inside-of-an-application)). Because
@@ -242,8 +243,7 @@ int exitCode = await hello.RunAsync(["world"]);
 ```
 
 Started by itself, it needs only `hello.dll` and `hello.runtimeconfig.json`. An application also references
-`Rilica.LinuxSyscalls.dll`, with `Rilica.Runtime.dll` beside it. `rilica` writes these two only with `--hosted`, but
-those of any other program that was compiled with it will do ([details](docs/usage.md#executables-in-an-application)).
+the package `Rilica.LinuxSyscalls` ([details](docs/usage.md#executables-in-an-application)).
 
 ### 4. Call a C library from C#
 
