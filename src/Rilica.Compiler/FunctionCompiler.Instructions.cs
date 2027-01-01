@@ -581,8 +581,9 @@ internal sealed partial class FunctionCompiler
         switch (cast.Op)
         {
             case Opcode.FPTrunc or Opcode.FPExt:
+                // (conv.r4 and conv.r8 of x64 wait for more than the number: see the runtime's)
                 EmitValue(source);
-                _il.Emit(to == CilType.R4 ? ILOpCode.Conv_r4 : ILOpCode.Conv_r8);
+                Ops(to == CilType.R4 ? "DoubleToSingle" : "SingleToDouble", to, from);
                 break;
 
             case Opcode.SIToFP:

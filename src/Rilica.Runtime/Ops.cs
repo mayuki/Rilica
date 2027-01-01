@@ -1239,26 +1239,6 @@ public static unsafe partial class Ops
 
     public static double AbsF64(double value) => Math.Abs(value);
 
-    public static float SqrtF32(float value) => MathF.Sqrt(value);
-
-    public static double SqrtF64(double value) => Math.Sqrt(value);
-
-    public static float FloorF32(float value) => MathF.Floor(value);
-
-    public static double FloorF64(double value) => Math.Floor(value);
-
-    public static float CeilingF32(float value) => MathF.Ceiling(value);
-
-    public static double CeilingF64(double value) => Math.Ceiling(value);
-
-    public static float TruncateF32(float value) => MathF.Truncate(value);
-
-    public static double TruncateF64(double value) => Math.Truncate(value);
-
-    public static float RoundToEvenF32(float value) => MathF.Round(value, MidpointRounding.ToEven);
-
-    public static double RoundToEvenF64(double value) => Math.Round(value, MidpointRounding.ToEven);
-
     public static float RoundAwayFromZeroF32(float value) => MathF.Round(value, MidpointRounding.AwayFromZero);
 
     public static double RoundAwayFromZeroF64(double value) => Math.Round(value, MidpointRounding.AwayFromZero);
