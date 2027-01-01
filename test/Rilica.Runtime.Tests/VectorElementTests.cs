@@ -36,10 +36,30 @@ public class VectorElementTests
                     var shifted = by < bits ? v >>> by : T.Zero;
                     return isNegative ? shifted | ~(by < bits ? T.AllBitsSet >>> by : T.Zero) : shifted;
                 });
+            CheckByOneCount(value, random);
             Check1(value, "bits", Ops.VectorPopCount, Ops.VectorPopCount, Ops.VectorPopCount, T.PopCount);
             Check1(value, "leading", Ops.VectorLeadingZeroCount, Ops.VectorLeadingZeroCount, Ops.VectorLeadingZeroCount, T.LeadingZeroCount);
             Check1(value, "trailing", Ops.VectorTrailingZeroCount, Ops.VectorTrailingZeroCount, Ops.VectorTrailingZeroCount, T.TrailingZeroCount);
         }
+    }
+
+    /// <summary>Shifts by a count that is less than the bits, which each element of a vector holds.</summary>
+    private static void CheckByOneCount<T>(Vector512<T> value, Random random) where T : unmanaged, IBinaryInteger<T>
+    {
+        int count = random.Next(8 * Marshal.SizeOf<T>());
+        var (counts, negated) = (Vector512.Create(T.CreateTruncating(count)), Vector512.Create(T.CreateTruncating(-count)));
+        var (half, quarter) = (negated.GetLower(), negated.GetLower().GetLower());
+        Check2(value, counts, "left by one", Ops.VectorShiftLeftByOne, Ops.VectorShiftLeftByOne, Ops.VectorShiftLeftByOne, static (v, by, _) => v << by);
+        Check2(
+            value, counts, "right by one",
+            (v, by) => Ops.VectorShiftRightByOne(v, by, quarter), (v, by) => Ops.VectorShiftRightByOne(v, by, half), (v, by) => Ops.VectorShiftRightByOne(v, by, negated),
+            static (v, by, _) => v >>> by);
+        Check2(
+            value, counts, "right by one with the sign",
+            (v, by) => Ops.VectorShiftRightArithmeticByOne(v, by, quarter),
+            (v, by) => Ops.VectorShiftRightArithmeticByOne(v, by, half),
+            (v, by) => Ops.VectorShiftRightArithmeticByOne(v, by, negated),
+            static (v, by, bits) => v >>> (bits - 1) != T.Zero ? ~(~v >>> by) : v >>> by);
     }
 
     /// <summary>Elements of any value, with few bits, and the ends; as counts, most of them of no more than the bits.</summary>
