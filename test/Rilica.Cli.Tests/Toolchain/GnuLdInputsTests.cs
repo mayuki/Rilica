@@ -204,4 +204,22 @@ public sealed class GnuLdInputsTests : IDisposable
             ErrorOf(_commandLine.At(archive)));
         Assert.EndsWith(", which cannot be linked: give the library as an archive (libNAME.a)", ErrorOf(_commandLine.At("libx.so.1")));
     }
+
+    /// <summary>
+    /// The ar of macOS leaves out what is not for macOS, and says that all is well. LLVM's has a table of symbols there as well, and
+    /// makes an empty archive only where it is given nothing.
+    /// </summary>
+    [Fact]
+    public void TellAnArchiveThatHasLostItsObjectsFromAnEmptyOne()
+    {
+        string Archive(string file, string table, int length)
+        {
+            File.WriteAllText(_commandLine.At(file), $"!<arch>\n{$"#1/{length}",-16}{0,-12}{0,-6}{0,-6}{"100644",-8}{length + 8,-10}`\n{table.PadRight(length + 8, '\0')}");
+            return _commandLine.At(file);
+        }
+
+        Assert.Equal(["libempty.a"], NamesOf(Archive("libempty.a", "__.SYMDEF", 12)));
+        string lost = Archive("liblost.a", "__.SYMDEF SORTED", 20);
+        Assert.StartsWith($"{lost} is empty: the ar and the libtool of macOS leave out objects that are not for macOS.", ErrorOf(lost));
+    }
 }

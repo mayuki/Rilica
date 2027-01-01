@@ -50,8 +50,9 @@ internal static class NamedInput
             throw new ToolchainException($"{path} has no object for {Sysroot.Target}: {source.Members[0].Name}{ProblemOf(source.Members[0].Data)}");
         }
 
-        // (a table of symbols in its format, and no object. An empty archive of other tools is nothing but its beginning)
-        if (source is { IsArchive: true, Members: [] } && source.ArchiveData.Span.IndexOf("__.SYMDEF"u8) >= 0)
+        // (a table of symbols by the name that Apple's tools give it, and no object. An archive can be empty by right: on macOS, that of
+        // LLVM's ar has a table too, whose name is __.SYMDEF alone)
+        if (source is { IsArchive: true, Members: [] } && source.ArchiveData.Span.IndexOf("__.SYMDEF SORTED"u8) >= 0)
         {
             throw new ToolchainException(
                 $"{path} is empty: the ar and the libtool of macOS leave out objects that are not for macOS. Make it with the ar of `rilica env` or `rilica make`, or with llvm-ar");

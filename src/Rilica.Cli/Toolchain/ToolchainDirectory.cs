@@ -316,7 +316,7 @@ internal sealed record ToolchainDirectory(string Path, string Clang, string Sysr
         #!/bin/sh
         # Made by rilica: says the machine of the target where the system's uname says its own
         o=$(command -p uname "$@") || exit
-        printf '%s\n' "$o" | sed '{(OperatingSystem.IsMacOS() ? "s/Darwin/Linux/g; s/arm64/aarch64/g; s/^arm$/aarch64/; s/^i386$/aarch64/; " : "")}s/x86_64/aarch64/g'
+        printf '%s\n' "$o" | sed '{(OperatingSystem.IsMacOS() ? "s/Darwin/Linux/g; s/arm64/aarch64/g; s/^arm$/aarch64/; s/ arm$/ aarch64/; s/^i386$/aarch64/; s/ i386$/ aarch64/; " : "")}s/x86_64/aarch64/g'
 
         """;
 
@@ -395,8 +395,8 @@ internal sealed record ToolchainDirectory(string Path, string Clang, string Sysr
                 }
             }
         }
-
-        // (File.Exists says of a link to nothing that it is there)
-        static bool IsToProgram(string link) => File.Exists(link) && File.Exists(File.ResolveLinkTarget(link, returnFinalTarget: true)?.FullName);
     }
+
+    /// <summary>Whether a link is to a file that is there. (<c>File.Exists</c> says of a link to nothing that it is)</summary>
+    public static bool IsToProgram(string link) => File.Exists(link) && File.Exists(File.ResolveLinkTarget(link, returnFinalTarget: true)?.FullName);
 }
