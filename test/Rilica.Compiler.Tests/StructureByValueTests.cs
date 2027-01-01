@@ -1,5 +1,4 @@
 using System.Reflection;
-using Microsoft.Extensions.Logging;
 using Rilica.Runtime;
 using Rilica.TestSupport;
 using static Rilica.Compiler.Tests.TypedLibrary;
@@ -327,19 +326,5 @@ public sealed class StructureByValueTests
 
         Assert.All(program.Type("Exports").GetMethod("f")!.GetParameters(), static p => Assert.Null(p.Name));
         Assert.Contains($"0 of the 1 exported functions have the types of lib.types.json; f: {reason}", log.Messages);
-    }
-
-    /// <summary>Keeps what is logged.</summary>
-    private sealed class Collector : ILogger
-    {
-        public List<string> Messages { get; } = [];
-
-        public IDisposable? BeginScope<TState>(TState state)
-            where TState : notnull => null;
-
-        public bool IsEnabled(LogLevel logLevel) => true;
-
-        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter) =>
-            Messages.Add(formatter(state, exception));
     }
 }

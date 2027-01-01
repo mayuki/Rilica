@@ -243,6 +243,14 @@ internal sealed partial class ModuleCompiler
     {
         if (!IsStructure(type))
         {
+            if (CallbackTypeOf(type) is { } callback)
+            {
+                il.LoadArgumentAddress(index);
+                il.EmitToken(ILOpCode.Ldfld, _describedTypes[callback].Fields[0].Token, 1, 1);
+                il.Emit(ILOpCode.Conv_u8);
+                return 1;
+            }
+
             il.LoadArgument(index);
             if (type is CType.Pointer)
             {

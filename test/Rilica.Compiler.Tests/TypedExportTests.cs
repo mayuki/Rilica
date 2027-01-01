@@ -42,7 +42,7 @@ public sealed class TypedExportTests
           "zlibVersion": { "returns": "u8*", "parameters": [] },
           "flip": { "returns": "shape_kind", "parameters": [{ "name": "kind", "type": "shape_kind" }] },
           "scale": { "returns": "f64", "parameters": [{ "name": "value", "type": "f32" }, { "name": "by", "type": "f64" }] },
-          "apply": { "returns": "i32", "parameters": [{ "name": "function", "type": "func*" }, { "name": "data", "type": "void*" }] },
+          "apply": { "returns": "i32", "parameters": [{ "name": "function", "type": "void*" }, { "name": "data", "type": "void*" }] },
           "notThere": { "returns": "i32", "parameters": [] }
         },
         "types": {

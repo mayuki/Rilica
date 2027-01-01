@@ -43,6 +43,9 @@ public sealed class TypeDescriptionTests
                 "internal_state": { "kind": "opaque", "tag": "internal_state" },
                 "kind": { "kind": "enum", "type": "i64", "members": { "LEAST": -9223372036854775808, "MOST": 9223372036854775807 } },
                 "wide": { "kind": "enum", "type": "u64", "members": { "ALL": 18446744073709551615 } },
+                "alloc_func": { "kind": "function", "typedef": "alloc_func", "returns": "void*", "parameters": ["void*", "u32", "alloc_func*"] },
+                "log_func": { "kind": "function", "returns": "void", "parameters": [], "variadic": true },
+                "wide_func": { "kind": "function", "problem": "the result is long double" },
               },
               "constants": {
                 "Z_DATA_ERROR": { "type": "i32", "value": -3 },
@@ -71,6 +74,10 @@ public sealed class TypeDescriptionTests
         Assert.IsType<DescribedOpaque>(description.Types["internal_state"]);
         Assert.Equal([long.MinValue, long.MaxValue], Assert.IsType<DescribedEnum>(description.Types["kind"]).Members.Values);
         Assert.Equal([ulong.MaxValue], Assert.IsType<DescribedEnum>(description.Types["wide"]).Members.Values);
+        var allocate = Assert.IsType<DescribedFunctionType>(description.Types["alloc_func"]);
+        Assert.Equal(("void*", "void* u32 alloc_func*", false, "alloc_func"), ($"{allocate.Returns}", string.Join(' ', allocate.Parameters), allocate.IsVariadic, allocate.Typedef));
+        Assert.True(Assert.IsType<DescribedFunctionType>(description.Types["log_func"]).IsVariadic);
+        Assert.Equal((null, "the result is long double"), (description.Types["wide_func"] as DescribedFunctionType) is { } wide ? (wide.Returns, wide.Problem) : default);
         Assert.Equal([-3, ulong.MaxValue, 0.5, "1.3.1"], description.Constants.Values.Select(static constant => constant.Value));
         Assert.Equal("long double", description.Skipped["wide_add"]);
     }
@@ -134,6 +141,22 @@ public sealed class TypeDescriptionTests
                     "LEAST": -9223372036854775808,
                     "MOST": 9223372036854775807
                   }
+                },
+                "alloc_func": {
+                  "kind": "function",
+                  "typedef": "alloc_func",
+                  "returns": "void*",
+                  "parameters": ["void*", "u32"]
+                },
+                "log_func": {
+                  "kind": "function",
+                  "returns": "void",
+                  "parameters": [],
+                  "variadic": true
+                },
+                "wide_func": {
+                  "kind": "function",
+                  "problem": "the result is long double"
                 }
               },
               "constants": {
@@ -162,7 +185,7 @@ public sealed class TypeDescriptionTests
     [Theory]
     [InlineData("void")]
     [InlineData("u8**")]
-    [InlineData("func*")]
+    [InlineData("row_func*")]
     [InlineData("i32[4][3]")]
     [InlineData("z_stream[2]*")]
     [InlineData("u8[]")]
@@ -205,8 +228,12 @@ public sealed class TypeDescriptionTests
     [InlineData(""" "functions": { "f": { "returns": "i32", "parameters": [{ "name": "a", "type": "i32", "size": 1 }] } } """, "functions: f: parameters 1: unknown item 'size'")]
     [InlineData(""" "functions": { "f": { "returns": "i3 2", "parameters": [] } } """, "functions: f: returns: 'i3 2' is no type")]
     [InlineData(""" "types": { "t": { "size": 1 } } """, "types: t: 'kind' is missing")]
-    [InlineData(""" "types": { "t": { "kind": "class" } } """, "types: t: kind has to be struct, union, enum or opaque, not 'class'")]
+    [InlineData(""" "types": { "t": { "kind": "class" } } """, "types: t: kind has to be struct, union, enum, opaque or function, not 'class'")]
     [InlineData(""" "types": { "t": { "kind": "opaque", "size": 1 } } """, "types: t: unknown item 'size'")]
+    [InlineData(""" "types": { "t": { "kind": "opaque", "parameters": [] } } """, "types: t: unknown item 'parameters'")]
+    [InlineData(""" "types": { "t": { "kind": "function", "returns": "void" } } """, "types: t: 'parameters' is missing")]
+    [InlineData(""" "types": { "t": { "kind": "function", "returns": "void", "parameters": ["u8 *"] } } """, "types: t: parameters 1: 'u8 *' is no type")]
+    [InlineData(""" "types": { "t": { "kind": "function", "problem": "x", "returns": "void" } } """, "types: t: unknown item 'returns'")]
     [InlineData(""" "types": { "t": { "kind": "struct", "size": 1.5 } } """, "types: t: size has to be an integer from 0 to 2147483647")]
     [InlineData(""" "constants": { "C": { "type": "i32", "value": 2147483648 } } """, "constants: C: value has to be an integer from -2147483648 to 2147483647")]
     [InlineData(""" "constants": { "C": { "type": "u8", "value": 1 } } """, "constants: C: type has to be i32, u32, i64, u64, f64 or string, not 'u8'")]
@@ -215,7 +242,7 @@ public sealed class TypeDescriptionTests
 
     [Theory]
     [InlineData(""" "functions": { "f": { "returns": "thing*", "parameters": [] } } """, "functions: f: returns: there is no type 'thing' in 'types'")]
-    [InlineData(""" "functions": { "f": { "returns": "func", "parameters": [] } } """, "functions: f: returns: there is no value of 'func'")]
+    [InlineData(""" "functions": { "f": { "returns": "void[2]", "parameters": [] } } """, "functions: f: returns: 'void[2]' is an array, which C passes as a pointer")]
     [InlineData(""" "functions": { "f": { "returns": "void", "parameters": [{ "name": "a", "type": "void" }] } } """, "functions: f: parameter 1 'a': there is no value of 'void'")]
     [InlineData(""" "functions": { "f": { "returns": "void", "parameters": [{ "name": "a", "type": "u8[2]" }] } } """, "functions: f: parameter 1 'a': 'u8[2]' is an array, which C passes as a pointer")]
     [InlineData(""" "functions": { "f": { "returns": "u8[]*", "parameters": [] } } """, "functions: f: returns: 'u8[]*' is an array without a length, which only a variable can be")]
@@ -224,6 +251,9 @@ public sealed class TypeDescriptionTests
     [InlineData(""" "functions": { "f": { "returns": "void", "parameters": [{ "name": "a", "type": "void[2]*" }] } } """, "functions: f: parameter 1 'a': there is no value of 'void'")]
     [InlineData(""" "functions": { "f": { "returns": "void", "parameters": [{ "name": "a", "type": "u8" }, { "name": "a", "type": "u8" }] } } """, "functions: f: parameter 2 'a': another parameter has this name")]
     [InlineData(""" "functions": { "f": { "returns": "void", "parameters": [{ "name": "", "type": "u8" }] } } """, "functions: f: parameter 1 '': it has to have a name")]
+    [InlineData(""" "types": { "c": { "kind": "function", "returns": "void", "parameters": ["c"] } } """, "types: c: parameter 1: there is no value of 'c', which is a function: a pointer to it is 'c*'")]
+    [InlineData(""" "types": { "c": { "kind": "function", "returns": "u8[2]", "parameters": [] } } """, "types: c: returns: 'u8[2]' is an array, which C passes as a pointer")]
+    [InlineData(""" "types": { "c": { "kind": "function", "returns": "void", "parameters": [] }, "s": { "kind": "struct", "size": 8, "align": 8, "fields": [{ "name": "c", "offset": 0, "type": "c" }] } } """, "types: s: field 'c': there is no value of 'c', which is a function: a pointer to it is 'c*'")]
     [InlineData(""" "types": { "o": { "kind": "opaque" } }, "functions": { "f": { "returns": "o", "parameters": [] } } """, "functions: f: returns: there is no value of 'o', which has no definition")]
     [InlineData(""" "types": { "i32": { "kind": "opaque" } } """, "types: i32: the name is that of a type which needs no description")]
     [InlineData(""" "types": { "a.b": { "kind": "opaque" } } """, "types: a.b: this is no name of a type")]

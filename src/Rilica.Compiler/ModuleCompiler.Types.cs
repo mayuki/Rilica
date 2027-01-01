@@ -176,6 +176,11 @@ internal sealed partial class ModuleCompiler
         // (a type without fields is as large as one of C#, which has a size of 1 there. It is only pointed to)
         var valueType = Writer.GetTypeReference(_systemRuntime, "System", "ValueType");
         const TypeAttributes Attributes = TypeAttributes.Public | TypeAttributes.Sealed | TypeAttributes.BeforeFieldInit;
+        if (type is DescribedFunctionType)
+        {
+            return Writer.DefineType(_namespace, name, Attributes | TypeAttributes.SequentialLayout, valueType);
+        }
+
         return type is DescribedRecord { Size: > 0 } record
             ? Writer.DefineType(_namespace, name, Attributes | TypeAttributes.ExplicitLayout, valueType, (int)record.Size, (int)Math.Min(record.Align, 128))
             : Writer.DefineType(_namespace, name, Attributes | TypeAttributes.SequentialLayout, valueType, layoutSize: 1, layoutPack: 0);
@@ -207,6 +212,7 @@ internal sealed partial class ModuleCompiler
 
             // (of a pointer to an array that has no type, as Sig has it)
             CType.Pointer { Element: CType.Array inner } when !HasType(inner) => "void_ptr",
+            CType.Pointer { Element: var function } when CallbackTypeOf(type) is not null => NameOf(function),
             CType.Pointer pointer => $"{NameOf(pointer.Element)}_ptr",
             _ => throw new ArgumentOutOfRangeException(nameof(type)),
         };
@@ -215,7 +221,6 @@ internal sealed partial class ModuleCompiler
     private static readonly Dictionary<BasicType, string> s_namesInCSharp = new()
     {
         [BasicType.Void] = "void",
-        [BasicType.Func] = "void",
         [BasicType.Bool] = "bool",
         [BasicType.I8] = "sbyte",
         [BasicType.U8] = "byte",
@@ -262,8 +267,6 @@ internal sealed partial class ModuleCompiler
         BasicType.U64 => SigType.UInt64,
         BasicType.F32 => SigType.Single,
         BasicType.F64 => SigType.Double,
-
-        // (a function has no type of its own yet: what points to one is a void*)
         _ => SigType.Void,
     };
 
@@ -274,6 +277,7 @@ internal sealed partial class ModuleCompiler
         CType.Named named => SigType.ValueType(_describedTypes[named.Name].Handle),
         CType.Array array => SigType.ValueType(ArrayTypeOf(array).Handle),
         CType.Pointer { Element: CType.Array array } when !HasType(array) => s_pointer,
+        CType.Pointer { Element: CType.Named named } when CallbackTypeOf(type) is not null => Sig(named),
         CType.Pointer pointer => SigType.Pointer(Sig(pointer.Element)),
         _ => throw new ArgumentOutOfRangeException(nameof(type)),
     };
@@ -553,6 +557,11 @@ internal sealed partial class ModuleCompiler
         if (conversion is { } narrow)
         {
             il.Emit(narrow);
+        }
+
+        if (CallbackTypeOf(type) is { } callback)
+        {
+            il.EmitToken(ILOpCode.Newobj, _pointerConstructors[callback].Token, 1, 1);
         }
     }
 }

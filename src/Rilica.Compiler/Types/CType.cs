@@ -18,9 +18,6 @@ public enum BasicType
     U64,
     F32,
     F64,
-
-    /// <summary>A function, of which there are only pointers.</summary>
-    Func,
 }
 
 /// <summary>

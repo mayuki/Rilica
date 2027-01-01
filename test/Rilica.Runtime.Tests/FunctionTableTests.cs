@@ -54,6 +54,32 @@ public unsafe class FunctionTableTests
         Assert.Equal((1003, 6), (table.GetFunction(3), table.GetType(3)));
     }
 
+    /// <summary>A method that is given a pointer wherever one is needed has one entry, whoever asks, and no one frees it.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ASharedCallbackHasOnePointer(bool isBeforeData)
+    {
+        nint data = isBeforeData ? Ops.CreateImage(0, 0, 0, 0, DataSize, alignment: 64, before: 16 * 12) : 0;
+        using var table = isBeforeData ? new FunctionTable(data, functions: 3, callbacks: 9) : new FunctionTable(functions: 3, callbacks: 9);
+        long own = table.CreateCallback(1001, type: 5), shared = table.ShareCallback(1001, type: 5), other = table.ShareCallback(1001, type: 6);
+        Assert.Equal(3, new[] { own, shared, other }.Distinct().Count());
+        Assert.Equal((shared, other), (table.ShareCallback(1001, type: 5), table.ShareCallback(1001, type: 6)));
+
+        // Null is null. What others have is refused, and one that is one's own is not, though it is of the same method
+        Assert.Equal(0, table.ShareCallback(0, type: 5));
+        Assert.Contains("shared", Assert.Throws<ArgumentException>("pointer", () => table.RemoveCallback(shared)).Message);
+        table.RemoveCallback(own);
+        Assert.Equal(shared, table.ShareCallback(1001, type: 5));
+
+        // Several threads get the same pointers, each time as many as there are methods
+        long[][] all = [.. Enumerable.Range(0, 8).AsParallel().WithDegreeOfParallelism(8).Select(_ => Enumerable.Range(0, 7).Select(i => table.ShareCallback(2000 + i, type: 5)).ToArray())];
+        Assert.All(all, pointers => Assert.Equal(all[0], pointers));
+        Assert.Equal(7, all[0].Distinct().Count());
+        Assert.Throws<InvalidOperationException>(() => table.ShareCallback(3000, type: 5));
+        Assert.Equal(all[0][0], table.ShareCallback(2000, type: 5));
+    }
+
     [Fact]
     public void ACallThatCannotBeMadeSaysWhy()
     {

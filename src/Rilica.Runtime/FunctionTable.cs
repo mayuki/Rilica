@@ -1,3 +1,4 @@
+using System.Numerics;
 using System.Runtime.InteropServices;
 
 namespace Rilica.Runtime;
@@ -37,6 +38,10 @@ public sealed unsafe class FunctionTable : IDisposable
     private readonly Queue<int> _freed = [];
     private readonly int _firstCallback;
     private int _nextCallback;
+
+    // The entries of the callbacks that are shared, each where its method and its type lead (a hash table whose free places have 0, which
+    // is no callback's entry). It is read without the lock, so that a place is written last and never again
+    private int[]? _shared;
 
     public FunctionTable(int size)
         : this(size, callbacks: 0)
@@ -155,8 +160,56 @@ public sealed unsafe class FunctionTable : IDisposable
         }
     }
 
+    /// <summary>
+    /// Gives a method the pointer that it has had before, if there is one for it, so that a pointer can be made wherever one is needed,
+    /// and there are never more than methods. It is nobody's to free.
+    /// </summary>
+    /// <param name="function">The method, or 0, whose pointer is 0.</param>
+    /// <param name="type">The number of its type.</param>
+    /// <exception cref="InvalidOperationException">Every entry for callbacks has one.</exception>
+    public long ShareCallback(nint function, int type)
+    {
+        if (function == 0)
+        {
+            return 0;
+        }
+
+        if (Volatile.Read(ref _shared) is { } known && known[PlaceOf(known, function, type)] is > 0 and var index)
+        {
+            return PointerTo(index);
+        }
+
+        lock (_lock)
+        {
+            // (twice as many places as there can be entries, so that a search always ends at a free one)
+            int[] shared = _shared ?? new int[BitOperations.RoundUpToPowerOf2((uint)(Size - _firstCallback + 1) * 2)];
+            int place = PlaceOf(shared, function, type);
+            if (shared[place] == 0)
+            {
+                Volatile.Write(ref shared[place], AddCallback(function, type));
+                Volatile.Write(ref _shared, shared);
+            }
+
+            return PointerTo(shared[place]);
+        }
+    }
+
+    /// <summary>Where the entry of a method is in <see cref="_shared"/>, or the free place where it would be.</summary>
+    private int PlaceOf(int[] shared, nint function, int type)
+    {
+        for (int place = HashCode.Combine(function, type);; place++)
+        {
+            place &= shared.Length - 1;
+            int index = Volatile.Read(ref shared[place]);
+            if (index == 0 || (*(nint*)EntryAt(index) == function && *(int*)(EntryAt(index) + TypeOffset) == type))
+            {
+                return place;
+            }
+        }
+    }
+
     /// <summary>Takes a callback's pointer back: a call of it is an error until another callback has it. 0 is none.</summary>
-    /// <exception cref="ArgumentException">The pointer is not one to a callback that is there.</exception>
+    /// <exception cref="ArgumentException">The pointer is not one to a callback that is there, or others may have it too.</exception>
     public void RemoveCallback(long pointer)
     {
         if (pointer == 0)
@@ -170,6 +223,11 @@ public sealed unsafe class FunctionTable : IDisposable
             if (index < _firstCallback || GetType((int)index) == NoType)
             {
                 throw new ArgumentException($"{(_step < 0 ? $"0x{pointer:x}" : pointer)} is not the pointer to a callback, or it was freed already.", nameof(pointer));
+            }
+
+            if (_shared is { } shared && shared[PlaceOf(shared, GetFunction((int)index), GetType((int)index))] == index)
+            {
+                throw new ArgumentException("The pointer is shared by all that the same method is given to, and is not freed.", nameof(pointer));
             }
 
             // (the address stays: a thread that has just seen the type goes there, and not to 0)

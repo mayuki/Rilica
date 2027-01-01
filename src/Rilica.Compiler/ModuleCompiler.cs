@@ -1036,6 +1036,7 @@ internal sealed partial class ModuleCompiler
         EmitExports(_exportMethods);
         EmitConversions();
         EmitFunctionPointers(initialize);
+        EmitCallbackTypes(initialize);
         EmitCallsByRegisters();
         if (stateConstructor is not null)
         {

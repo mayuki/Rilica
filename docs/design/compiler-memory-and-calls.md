@@ -377,8 +377,10 @@ cancellation, and scheduling.
 
 ## Callbacks
 
-C libraries accept caller function pointers such as `qsort`'s comparator or `sqlite3_exec`'s row callback. Managed
-methods are converted through the assembly's generated `Callbacks` class:
+C libraries accept caller function pointers such as `qsort`'s comparator or `sqlite3_exec`'s row callback. With the
+library's headers, each of these types is [a structure that C# makes of a method](typed-exports.md#types-of-functions)
+(`new(&Compare)`). Without them, and for callbacks that have to be freed, managed methods are converted through the
+assembly's generated `Callbacks` class:
 
 ```csharp
 static unsafe int Compare(void* a, void* b) => (*(int*)a).CompareTo(*(int*)b);
@@ -421,9 +423,11 @@ another (via a C function-pointer cast) traps at the call site, just like a prog
   }
   ```
 
-- **Sub-32-bit integer parameters.** Values narrower than 32 bits arrive as `int` with unspecified upper bits. The AArch64
-  calling convention leaves sign/zero extension of `char` and `short` to the callee, so managed callbacks must cast
-  explicitly (`(sbyte)value`, `(ushort)value`). (On WebAssembly, the caller extends.) `_Bool` uses the lowest bit.
+- **Sub-32-bit integer parameters.** Values narrower than 32 bits arrive as `int` with unspecified upper bits. The
+  AArch64 calling convention leaves sign/zero extension of `char` and `short` to the callee, so managed callbacks must
+  cast explicitly (`(sbyte)value`, `(ushort)value`). (On WebAssembly, the caller extends.) A `_Bool` is always 0 or 1,
+  because the compiler converts it in calls through pointers. The methods of typed callbacks take the small types
+  themselves.
 - **Exceptions.** Managed exceptions unwind cleanly through intervening C functions back to the caller without crashing
   the process, because those C functions are regular .NET methods. However, no cleanup runs along the way — not even C++
   destructors — leaving resources unreleased as after `longjmp` (held mutexes, allocated memory, or unfinalized SQLite
@@ -452,6 +456,8 @@ generated `FunctionPointers` class exposes a method for each exported function t
 ```csharp
 Sqlite.Exports.sqlite3_bind_text(statement, 1, text, length, Sqlite.FunctionPointers.sqlite3_free());
 ```
+
+With the types of the headers, the argument is `new(Sqlite.FunctionPointers.sqlite3_free())`.
 
 - **Pointer identity.** Returns the same pointer that C code obtains when taking the function's address (pointer
   equality holds), dispatching directly to the internal function rather than the export wrapper.

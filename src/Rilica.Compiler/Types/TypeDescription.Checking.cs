@@ -32,6 +32,14 @@ public sealed partial record TypeDescription
                 case DescribedEnum enumeration:
                     Check(enumeration, where);
                     break;
+                case DescribedFunctionType { Returns: { } returns } function:
+                    CheckResult(returns, $"{where}: returns");
+                    for (int i = 0; i < function.Parameters.Count; i++)
+                    {
+                        CheckValue(function.Parameters[i], $"{where}: parameter {i + 1}");
+                    }
+
+                    break;
             }
         }
 
@@ -44,11 +52,7 @@ public sealed partial record TypeDescription
         foreach (var (name, function) in Functions)
         {
             string where = $"functions: {name}";
-            if (function.Returns is not CType.Basic { Type: BasicType.Void })
-            {
-                CheckValue(function.Returns, $"{where}: returns");
-            }
-
+            CheckResult(function.Returns, $"{where}: returns");
             var names = new HashSet<string>(StringComparer.Ordinal);
             for (int i = 0; i < function.Parameters.Count; i++)
             {
@@ -148,6 +152,14 @@ public sealed partial record TypeDescription
         }
     }
 
+    private void CheckResult(CType type, string where)
+    {
+        if (type is not CType.Basic { Type: BasicType.Void })
+        {
+            CheckValue(type, where);
+        }
+    }
+
     private void CheckValueOrArray(CType type, string where)
     {
         var element = type;
@@ -165,10 +177,13 @@ public sealed partial record TypeDescription
         string? problem = type switch
         {
             CType.Array => $"'{type}' is an array, which C passes as a pointer",
-            CType.Basic { Type: BasicType.Void or BasicType.Func } => $"there is no value of '{type}'",
-            CType.Named { Name: var name } when Types.TryGetValue(name, out var described) => described is DescribedOpaque
-                ? $"there is no value of '{name}', which has no definition"
-                : null,
+            CType.Basic { Type: BasicType.Void } => $"there is no value of '{type}'",
+            CType.Named { Name: var name } when Types.TryGetValue(name, out var described) => described switch
+            {
+                DescribedOpaque => $"there is no value of '{name}', which has no definition",
+                DescribedFunctionType => $"there is no value of '{name}', which is a function: a pointer to it is '{name}*'",
+                _ => null,
+            },
             _ => null,
         };
         if (problem is not null)
@@ -186,7 +201,7 @@ public sealed partial record TypeDescription
                     break;
                 case CType.Array { Count: 0 }:
                     throw WithoutLength(type, where);
-                case CType.Array { Element: CType.Basic { Type: BasicType.Void or BasicType.Func } and var element }:
+                case CType.Array { Element: CType.Basic { Type: BasicType.Void } and var element }:
                     throw Wrong(where, $"there is no value of '{element}'");
                 case CType.Array array:
                     pointed = array.Element;

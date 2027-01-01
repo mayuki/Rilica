@@ -1055,7 +1055,7 @@ static unsafe int Compress(ReadOnlySpan<byte> input, Span<byte> output)
 | `unsigned short`, `unsigned`, `unsigned long`, `size_t` | `ushort`, `uint`, `ulong`, `ulong` |
 | `bool`, `float`, `double` | `bool`, `float`, `double` |
 | Pointers, and arrays as parameters | A pointer to the type: `z_stream*`, `byte**` |
-| Function pointers | `void*` ([Callbacks](#callbacks-and-function-pointers)) |
+| Function pointers | A type for each type of function. `new(&Method)` makes a value of it from a C# method ([Callbacks](#callbacks-and-function-pointers)) |
 | `struct` and `union` (also by value), `enum` | A type in the library's namespace, named after its typedef, or its tag if it has none |
 | An array in a structure | A structure that C# can index: `s.name[3]` |
 | Macros with a value (`#define Z_OK 0`), and enumerators without a type | Constants of the class `Constants` |
@@ -1118,14 +1118,14 @@ fixed (byte* url = "https://www.example.com\0"u8)
 curl_easy_setopt(curl, CURLoption.CURLOPT_FOLLOWLOCATION, 1);
 curl_easy_setopt(curl, CURLoption.CURLOPT_USERAGENT, null);
 
-// static readonly void* s_write = Callbacks.Create((delegate*<void*, long, long, void*, long>)&Write);
-curl_easy_setopt(curl, CURLoption.CURLOPT_WRITEFUNCTION, s_write);
+// static ulong Write(byte* data, ulong size, ulong count, void* user)
+curl_easy_setopt(curl, CURLoption.CURLOPT_WRITEFUNCTION, new curl_write_callback(&Write));
 ```
 
 The parameter is `params ReadOnlySpan<VariableArgument>`. Pointers, integers, `bool`, `float` (as a `double`, like in
-C), `double`, and the enumerations of the headers convert to `VariableArgument`. Others are an error of the C# compiler:
-pass a text as a `byte*`, a method as a [callback](#callbacks-and-function-pointers), and another enumeration as its
-integer type.
+C), `double`, and the enumerations and [callbacks](#callbacks-and-function-pointers) of the headers convert to
+`VariableArgument`. Others are an error of the C# compiler: pass a text as a `byte*`, a method as a callback, and
+another enumeration as its integer type.
 
 - **C# code that passes an [area](#types-of-exported-functions) still compiles, but is wrong,** for example after you
   add `--header`: C gets the address of the area as the first argument. Pass the arguments instead of the area.
@@ -1137,7 +1137,37 @@ integer type.
 
 ### Callbacks and function pointers
 
-`Library.Callbacks.Create` turns a `static` C# method into a C function pointer:
+C# can give its `static` methods to C. With [the types of the headers](#types-from-c-headers), write `new(&Method)`
+where C expects a function pointer. The method needs the same parameters and the same result as the C function. For
+`sqlite3.h`:
+
+```csharp
+static unsafe int OnRow(void* user, int columns, byte** values, byte** names)
+{
+    Console.WriteLine(Marshal.PtrToStringUTF8((nint)values[0]));
+    return 0;
+}
+
+fixed (byte* sql = "select name from people\0"u8)
+{
+    sqlite3_exec(db, sql, new(&OnRow), null, null);
+}
+```
+
+- **Write the name of the type** where C# does not know it, as in [variable arguments](#variable-arguments) or after
+  `var`. It is the name of the typedef (`curl_write_callback`). If there is none, it comes from the place:
+  `<function>_<parameter>` (`sqlite3_exec_callback`) or `<structure>_<field>` (`sqlite3_module_xOpen`).
+- **Nothing needs to be freed.** The same method always gives the same pointer, so `new(&Method)` can be used for each
+  call. There is room for 256 different methods (`--callback-slots`).
+- **`null` is a null pointer.** `new(pointer)` takes a `void*` that C can use as a function pointer, such as
+  `new((void*)-1)` for `SQLITE_TRANSIENT` or `new(FunctionPointers.sqlite3_free())` for a function of the library.
+- **C# cannot call a function pointer that it gets from C.** It is not the address of code, but C# can pass it back to
+  C.
+- **Some types do not accept methods:** those with variable arguments, with a structure by value, or with a type that C#
+  does not have ([list](design/typed-exports.md#types-of-functions)). `-v` names them. C# can only use pointers from C,
+  and `default` instead of `null`.
+
+Without headers, or for a pointer that has to be freed, `Library.Callbacks.Create` turns a method into a `void*`:
 
 ```csharp
 static unsafe int Compare(void* a, void* b) => (*(int*)a).CompareTo(*(int*)b);

@@ -1,0 +1,337 @@
+{
+  "schema": 1,
+  "target": "aarch64-unknown-linux-musl",
+  "abi": { "pointer": 8, "long": 8, "charIsSigned": false },
+  "functions": {
+    "set": {
+      "returns": "i32",
+      "parameters": [
+        { "name": "option", "type": "i32", "c": "int" }
+      ],
+      "variadic": true
+    },
+    "sort": {
+      "returns": "void",
+      "parameters": [
+        { "name": "items", "type": "void*", "c": "void *" },
+        { "name": "count", "type": "u64", "c": "size_t" },
+        { "name": "by", "type": "compare*", "c": "compare" },
+        { "name": "then", "type": "compare*", "c": "const order" }
+      ]
+    },
+    "write_by": {
+      "returns": "void",
+      "parameters": [
+        { "name": "first", "type": "write_func*", "c": "write_func *" },
+        { "name": "second", "type": "write_func*", "c": "write_func *" },
+        { "name": "third", "type": "write_func*", "c": "write_ptr" },
+        { "name": "others", "type": "write_func**", "c": "write_ptr *" }
+      ]
+    },
+    "open_stream": {
+      "returns": "i32",
+      "parameters": [
+        { "name": "s", "type": "stream*", "c": "stream *" },
+        { "name": "arg2", "type": "open_stream_arg2*", "c": "int (*)(int)" },
+        { "name": "callback", "type": "open_stream_callback*", "c": "void (*)(stream *)" },
+        { "name": "out", "type": "open_stream_out**", "c": "void (**)(void)" }
+      ]
+    },
+    "replace": {
+      "returns": "replace_result*",
+      "parameters": [
+        { "name": "handler", "type": "replace_handler*", "c": "void (*)(int)" }
+      ]
+    },
+    "nested_in": {
+      "returns": "void",
+      "parameters": [
+        { "name": "outer", "type": "nested_in_outer*", "c": "void (*)(int (*)(int, void (*)(void)))" }
+      ]
+    },
+    "read_by": {
+      "returns": "void",
+      "parameters": [
+        { "name": "read", "type": "cookie_read_function_t*", "c": "cookie_read_function_t *" }
+      ]
+    },
+    "with_all": {
+      "returns": "void",
+      "parameters": [
+        { "name": "a", "type": "without_prototype*", "c": "without_prototype *" },
+        { "name": "b", "type": "extended*", "c": "extended" },
+        { "name": "c", "type": "takes_extended*", "c": "takes_extended" },
+        { "name": "d", "type": "takes_nothing*", "c": "takes_nothing" },
+        { "name": "e", "type": "takes_transparent*", "c": "takes_transparent" },
+        { "name": "f", "type": "returns_large*", "c": "returns_large" },
+        { "name": "g", "type": "takes_large*", "c": "takes_large" },
+        { "name": "h", "type": "takes_opaque*", "c": "takes_opaque" }
+      ]
+    },
+    "same_names": {
+      "returns": "void",
+      "parameters": [
+        { "name": "a", "type": "same_function*", "c": "same" },
+        { "name": "b", "type": "same_names_b*", "c": "void (*)(void)" }
+      ]
+    }
+  },
+  "variables": {
+    "hook": "hook*",
+    "hooks": "compare*[4]"
+  },
+  "types": {
+    "stream": {
+      "kind": "struct",
+      "tag": "stream",
+      "typedef": "stream",
+      "size": 96,
+      "align": 8,
+      "fields": [
+        { "name": "alloc", "offset": 0, "type": "stream_alloc*" },
+        { "name": "free", "offset": 8, "type": "stream_free*" },
+        { "name": "write", "offset": 16, "type": "write_func*" },
+        { "name": "by", "offset": 24, "type": "compare*[2]" },
+        { "name": "rows", "offset": 40, "type": "stream_rows*[3][2]" },
+        { "name": "nested", "offset": 88, "type": "stream_nested" }
+      ]
+    },
+    "stream_nested": {
+      "kind": "struct",
+      "size": 8,
+      "align": 8,
+      "fields": [
+        { "name": "close", "offset": 0, "type": "stream_nested_close*" }
+      ]
+    },
+    "level": {
+      "kind": "enum",
+      "typedef": "level",
+      "type": "u32",
+      "members": {
+        "LOW": 0,
+        "HIGH": 1
+      }
+    },
+    "point": {
+      "kind": "struct",
+      "typedef": "point",
+      "size": 8,
+      "align": 4,
+      "fields": [
+        { "name": "x", "offset": 0, "type": "i32" },
+        { "name": "y", "offset": 4, "type": "i32" }
+      ]
+    },
+    "unseen": {
+      "kind": "opaque",
+      "tag": "unseen"
+    },
+    "nothing": {
+      "kind": "struct",
+      "typedef": "nothing",
+      "size": 0,
+      "align": 1,
+      "fields": []
+    },
+    "transparent": {
+      "kind": "union",
+      "typedef": "transparent",
+      "size": 8,
+      "align": 8,
+      "fields": [
+        { "name": "numbers", "offset": 0, "type": "i32*" },
+        { "name": "text", "offset": 0, "type": "u8*" }
+      ]
+    },
+    "large": {
+      "kind": "opaque",
+      "tag": "large"
+    },
+    "same": {
+      "kind": "struct",
+      "tag": "same",
+      "size": 4,
+      "align": 4,
+      "fields": [
+        { "name": "a", "offset": 0, "type": "i32" }
+      ]
+    },
+    "owner": {
+      "kind": "struct",
+      "tag": "owner",
+      "size": 8,
+      "align": 8,
+      "fields": [
+        { "name": "same", "offset": 0, "type": "owner_same_function*" }
+      ]
+    },
+    "compare": {
+      "kind": "function",
+      "typedef": "compare",
+      "returns": "i32",
+      "parameters": ["void*", "void*"]
+    },
+    "write_func": {
+      "kind": "function",
+      "typedef": "write_func",
+      "returns": "u64",
+      "parameters": ["u8*", "u64", "void*"]
+    },
+    "only_by_variable_arguments": {
+      "kind": "function",
+      "typedef": "only_by_variable_arguments",
+      "returns": "void",
+      "parameters": ["i32"],
+      "variadic": true
+    },
+    "all_types": {
+      "kind": "function",
+      "typedef": "all_types",
+      "returns": "level",
+      "parameters": ["bool", "i8", "u16", "level", "f64", "point", "void*", "unseen*", "i32*", "all_types_arg10*", "compare*"]
+    },
+    "all_types_arg10": {
+      "kind": "function",
+      "returns": "point",
+      "parameters": ["level"]
+    },
+    "without_prototype": {
+      "kind": "function",
+      "typedef": "without_prototype",
+      "problem": "it has no prototype"
+    },
+    "extended": {
+      "kind": "function",
+      "typedef": "extended",
+      "problem": "the result is long double"
+    },
+    "takes_extended": {
+      "kind": "function",
+      "typedef": "takes_extended",
+      "problem": "parameter 2 is long double"
+    },
+    "takes_nothing": {
+      "kind": "function",
+      "typedef": "takes_nothing",
+      "problem": "parameter 1 is a structure without members"
+    },
+    "takes_transparent": {
+      "kind": "function",
+      "typedef": "takes_transparent",
+      "problem": "parameter 1 is a transparent union"
+    },
+    "returns_large": {
+      "kind": "function",
+      "typedef": "returns_large",
+      "problem": "the result is a structure that is too large"
+    },
+    "takes_large": {
+      "kind": "function",
+      "typedef": "takes_large",
+      "problem": "parameter 2 is a structure that is too large"
+    },
+    "takes_opaque": {
+      "kind": "function",
+      "typedef": "takes_opaque",
+      "problem": "parameter 1 is a structure without a definition"
+    },
+    "same_function": {
+      "kind": "function",
+      "typedef": "same",
+      "returns": "void",
+      "parameters": ["same*"]
+    },
+    "owner_same": {
+      "kind": "function",
+      "typedef": "owner_same",
+      "returns": "void",
+      "parameters": ["i32"]
+    },
+    "open_stream_arg2": {
+      "kind": "function",
+      "returns": "i32",
+      "parameters": ["i32"]
+    },
+    "open_stream_callback": {
+      "kind": "function",
+      "returns": "void",
+      "parameters": ["stream*"]
+    },
+    "open_stream_out": {
+      "kind": "function",
+      "returns": "void",
+      "parameters": []
+    },
+    "replace_result": {
+      "kind": "function",
+      "returns": "void",
+      "parameters": ["i32"]
+    },
+    "replace_handler": {
+      "kind": "function",
+      "returns": "void",
+      "parameters": ["i32"]
+    },
+    "nested_in_outer": {
+      "kind": "function",
+      "returns": "void",
+      "parameters": ["nested_in_outer_arg1*"]
+    },
+    "nested_in_outer_arg1": {
+      "kind": "function",
+      "returns": "i32",
+      "parameters": ["i32", "nested_in_outer_arg1_arg2*"]
+    },
+    "nested_in_outer_arg1_arg2": {
+      "kind": "function",
+      "returns": "void",
+      "parameters": []
+    },
+    "cookie_read_function_t": {
+      "kind": "function",
+      "typedef": "cookie_read_function_t",
+      "returns": "i64",
+      "parameters": ["void*", "u8*", "u64"]
+    },
+    "same_names_b": {
+      "kind": "function",
+      "returns": "void",
+      "parameters": []
+    },
+    "hook": {
+      "kind": "function",
+      "returns": "void",
+      "parameters": ["u8*"]
+    },
+    "stream_alloc": {
+      "kind": "function",
+      "returns": "void*",
+      "parameters": ["void*", "u32", "u32"]
+    },
+    "stream_free": {
+      "kind": "function",
+      "returns": "void",
+      "parameters": ["void*", "void*"]
+    },
+    "stream_rows": {
+      "kind": "function",
+      "returns": "i32",
+      "parameters": ["stream*"]
+    },
+    "owner_same_function": {
+      "kind": "function",
+      "returns": "void",
+      "parameters": []
+    },
+    "stream_nested_close": {
+      "kind": "function",
+      "returns": "void",
+      "parameters": []
+    }
+  },
+  "constants": {},
+  "skipped": {
+    "skipped": "parameter 1 'value' is long double"
+  }
+}
