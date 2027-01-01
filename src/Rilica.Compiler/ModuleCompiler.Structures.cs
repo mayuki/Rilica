@@ -136,6 +136,9 @@ internal sealed partial class ModuleCompiler
         var signature = Lower(type);
         var il = new ILBuilder();
         var locals = new List<SigType>();
+
+        // (first, because localloc needs an evaluation stack without anything else)
+        int area = function.IsVariadic ? EmitArea(il, method, function.Parameters.Count, AddLocal) : -1;
         var guard = BeginGuard(il, export.Target, locals);
 
         // A result of more than one value is written to memory, whose address is the first argument
@@ -166,8 +169,7 @@ internal sealed partial class ModuleCompiler
 
         if (function.IsVariadic)
         {
-            il.LoadArgument(function.Parameters.Count);
-            il.Emit(ILOpCode.Conv_u8);
+            il.LoadLocal(area);
             pushed++;
         }
 

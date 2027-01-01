@@ -973,6 +973,7 @@ internal sealed partial class ModuleCompiler
 
         DefineDescribedTypes();
         FindTypedExports();
+        DefineVariableArgument();
 
         // (without BeforeFieldInit, a first call of an export is what runs the type's initializer, and nothing before it)
         var exports = Writer.DefineType(_namespace, "Exports", InitializesItself ? StaticClass & ~TypeAttributes.BeforeFieldInit : IsHosted ? InnerClass : StaticClass, ObjectType);
@@ -1033,6 +1034,7 @@ internal sealed partial class ModuleCompiler
         EmitImportThunks();
         EmitFill(importsFill, Program.Imports.Select(import => ((FunctionTarget)import, ImportToken(import))));
         EmitExports(_exportMethods);
+        EmitConversions();
         EmitFunctionPointers(initialize);
         EmitCallsByRegisters();
         if (stateConstructor is not null)
