@@ -359,6 +359,12 @@ internal sealed partial class FunctionCompiler
                 Ops(type == CilType.I8 ? "TrailingZeroCount64" : "TrailingZeroCount32", type, type);
                 break;
 
+            case BitsOfFoundBytes.Turned or BitsOfFoundBytes.OneBit or BitsOfFoundBytes.First:
+                EmitValue(arguments[0]);
+                EmitValue(arguments[1]);
+                Ops(BaseName(name) switch { BitsOfFoundBytes.Turned => "FoundBytesTurned", BitsOfFoundBytes.OneBit => "FoundBytesByOneBit", _ => "FirstFoundByte" }, type, type, type);
+                break;
+
             case "umin" or "umax" or "smin" or "smax":
             {
                 string operation = BaseName(name);

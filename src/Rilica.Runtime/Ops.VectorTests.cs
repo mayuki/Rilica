@@ -1,3 +1,4 @@
+using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.Intrinsics;
 using System.Runtime.Intrinsics.Arm;
@@ -198,4 +199,34 @@ public static partial class Ops
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static Vector128<ulong> VectorHasCommonBits(Vector128<ulong> left, Vector128<ulong> right) =>
         AdvSimd.Arm64.IsSupported ? AdvSimd.Arm64.CompareTest(left, right) : ~Vector128.Equals(left & right, Vector128<ulong>.Zero);
+
+    // ---- Which bytes of a vector were found, as an integer: four bits for each on Arm64, one on others (BitsOfFoundBytes of the compiler) ----
+
+    /// <summary>The integer of a comparison's result, whose bytes are all ones or 0.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static ulong FoundBytes(Vector128<byte> mask) =>
+        AdvSimd.IsSupported ? AdvSimd.ShiftRightLogicalNarrowingLower(mask.AsUInt16(), 4).AsUInt64().ToScalar() : mask.ExtractMostSignificantBits();
+
+    /// <summary>It turned to the right, by four times as many bytes.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static long FoundBytesTurned(long found, long by)
+    {
+        if (AdvSimd.IsSupported)
+        {
+            return (long)BitOperations.RotateRight((ulong)found, (int)by);
+        }
+
+        // (what leaves the lower end comes in at the upper one, by way of 32 bits: no upper bits have to be cut off then, which would take longer)
+        int bytes = ((int)by >> 2) & 15;
+        return ((uint)found >> bytes) | (((uint)found << -bytes) >> 16);
+    }
+
+    /// <summary>It with one of the four bits that Arm64 has for each byte.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static long FoundBytesByOneBit(long found, long bits) => AdvSimd.IsSupported ? found & bits : found;
+
+    /// <summary>The place that the first byte of some has in the integer of Arm64: of its lowest bit there.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static long FirstFoundByte(long found, long lowest) =>
+        AdvSimd.IsSupported ? BitOperations.TrailingZeroCount(found) : (4L * BitOperations.TrailingZeroCount((uint)found)) + lowest;
 }

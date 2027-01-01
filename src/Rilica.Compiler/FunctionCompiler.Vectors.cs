@@ -2703,6 +2703,13 @@ internal sealed partial class FunctionCompiler
     {
         var arguments = call.Operands;
         CilType type = TypeOf(call), from = CilTypes.Of(arguments[0].Type);
+        if (name == BitsOfFoundBytes.Found)
+        {
+            Push(arguments[0], false);
+            Helper("FoundBytes", SigType.UInt64, VSig(128, SigType.UInt8));
+            return;
+        }
+
         if (!CilTypes.IsVector(type))
         {
             // (one number of all elements)
