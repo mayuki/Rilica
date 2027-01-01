@@ -23,4 +23,17 @@
     <InternalsVisibleTo Include="Rilica.Wasi" />
   </ItemGroup>
 
+  <!-- The version as a constant (RuntimeBuild.cs) -->
+  <Target Name="WriteRuntimeBuild" BeforeTargets="BeforeCompile;CoreCompile">
+    <PropertyGroup>
+      <RuntimeBuildFile>$(IntermediateOutputPath)RuntimeBuild.g.cs</RuntimeBuildFile>
+    </PropertyGroup>
+    <WriteLinesToFile File="$(RuntimeBuildFile)" Lines="namespace Rilica.Runtime%3B;internal static partial class RuntimeBuild;{;    public const string Version = &quot;$(Version)&quot;%3B;}"
+                      Overwrite="true" WriteOnlyWhenDifferent="true" />
+    <ItemGroup>
+      <Compile Include="$(RuntimeBuildFile)" />
+      <FileWrites Include="$(RuntimeBuildFile)" />
+    </ItemGroup>
+  </Target>
+
 </Project>
