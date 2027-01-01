@@ -5,13 +5,16 @@ namespace Rilica.Compiler;
 
 /// <summary>
 /// Takes as many of the lowest bits of a number as another number says by one operation, before a function is compiled: x64 has an
-/// instruction for that (<c>bzhi</c>), which the JIT makes of nothing else.
+/// instruction for that (<c>bzhi</c>), which the JIT uses for one form of it only, and only since .NET 11.
 /// </summary>
 /// <remarks>
 /// <para>
 /// What reads or writes codes of different lengths does this for each code. C has no operator for it, so programs compute a mask,
 /// <c>bits &amp; ((1 &lt;&lt; n) - 1)</c>, which LLVM has as <c>~(-1 &lt;&lt; n)</c>, or look the mask up: Zstandard has a table of 32 masks. LLVM's back
 /// ends make the instruction of the first. Of the second they do not, but Zstandard has functions of its own for processors with the instruction.
+/// </para>
+/// <para>
+/// The form that the JIT knows is <c>x &amp; ((1 &lt;&lt; n) - 1)</c> (<c>Lowering::TryLowerAndOpToZeroHighBits</c>), which LLVM leaves in few programs.
 /// </para>
 /// <para>
 /// Where a processor has no such instruction, the mask is computed or looked up as the program says.

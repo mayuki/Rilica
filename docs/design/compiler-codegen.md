@@ -1049,13 +1049,14 @@ instead of 0.97 and 0.93 times.
 - **Lowest set bits.** x64 has one instruction each for `x & (x - 1)` (`blsr`) and `x ^ (x - 1)` (`blsmsk`), which the
   JIT recognizes only if `x` comes first (`Lowering::TryLowerAndOpToResetLowestSetBit`). LLVM IR often has the
   difference first, so `EmitBinary` swaps the operands.
-- **As many of the lowest bits as a number says.** Code that reads or writes variable-length codes takes the lowest `n`
-  bits of a number for each code, either with a computed mask, `x & ((1 << n) - 1)`, or with one from a table: Zstandard
-  has a table of 32 masks. x64 has an instruction for this (`bzhi`, part of BMI2), which the JIT uses for neither form.
-  `LowestBits` recognizes both, and `Ops.LowestBits` uses the instruction where the CPU has it. Without it, and on
-  Arm64, the mask is computed or read from the program's table as written. Tables are only recognized in host-addressed
-  mode. On an Intel Xeon, Zstandard takes about 0.95 of its previous time at level -1 and 0.97 at level 3. Native AOT
-  needs `IlcInstructionSet` (such as `x86-64-v3`) for this, because it compiles for older CPUs by default.
+- **A variable number of low bits.** Code that reads or writes variable-length codes takes the lowest `n` bits of a
+  number for each code, with a mask that it computes or reads from a table (Zstandard's has 32 masks). x64 does this in
+  one instruction (`bzhi`, part of BMI2). The JIT uses it only for `x & ((1 << n) - 1)`, and only since .NET 11
+  (`Lowering::TryLowerAndOpToZeroHighBits`), while LLVM IR usually has the mask as `~(-1 << n)`. `LowestBits` recognizes
+  both, and in host-addressed mode also constant tables of the masks for 0 to at most 32 bits. `Ops.LowestBits` uses the
+  instruction where the CPU has it, and otherwise (as on Arm64) computes or reads the mask. On an Intel Xeon (Emerald
+  Rapids), as Native AOT for `x86-64-v3` with a profile, Zstandard takes 0.94 of its previous time at level -1 and 0.96
+  at level 3. Without `IlcInstructionSet`, Native AOT compiles for older CPUs and does not use the instruction.
 - **Shifted bit fields.** LLVM shifts before masking: `(x << 1) & 0x1fffffffe` is twice the low half of `x`. The JIT
   emits Arm64's single `ubfiz` only when truncation precedes the shift via a conversion, so `EmitCutAndShift` truncates
   to 8, 16, or 32 bits before shifting (Argon2 runs 0.91x instructions). Bitfield-indexed lookups
