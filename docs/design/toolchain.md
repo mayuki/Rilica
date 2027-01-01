@@ -333,7 +333,7 @@ system](https://learn.microsoft.com/dotnet/core/tools/rid-specific-tools): `Rili
 | Files | Size in the package | Purpose |
 |---|---|---|
 | `rilica` (`rilica.exe`) | 8 MB | The CLI, compiled by Native AOT: linking a small program takes 0.1 s instead of 1 s, and a build links often |
-| `libLLVM.so`, `libLLVMSharp.so` (`LLVM-C.dll`, `libLLVMSharp.dll`; `libLLVM.dylib`, `libzstd.1.dylib`) | 54 MB (29 MB; XX MB) | Read the bitcode |
+| `libLLVM.so`, `libLLVMSharp.so` (`LLVM-C.dll`, `libLLVMSharp.dll`; `libLLVM.dylib`, `libzstd.1.dylib`) | 54 MB (29 MB; 37 MB) | Read the bitcode |
 | `Rilica.Runtime.dll`, `Rilica.LinuxSyscalls.dll`, `Rilica.Wasi.dll` | 0.3 MB | Merged into or embedded in the assemblies that `rilica` writes. With `--hosted`, copied beside them |
 | `sysroot/aarch64-linux-musl` | 4.6 MB | The sysroot: musl with an [index](../usage.md#archive-indexes) of `libc.a` (1.4 MB), and libc++ (3.2 MB) |
 | `LICENSE`, `THIRD-PARTY-NOTICES.md`, `licenses` | | |
