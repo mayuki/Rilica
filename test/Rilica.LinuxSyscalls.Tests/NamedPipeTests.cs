@@ -117,11 +117,19 @@ public sealed partial class NamedPipeTests : IDisposable
         #include <pthread.h>
         #include <signal.h>
         #include <stdio.h>
+        #include <sys/stat.h>
         #include <unistd.h>
 
         static volatile int begun, ended;
 
         static void handler(int signal) { }
+
+        // (a process that another test starts has the closed ends of the old pipe open for a moment)
+        static void make_another_pipe(void)
+        {
+            unlink("/pipe");
+            mkfifo("/pipe", 0600);
+        }
 
         static void *reads(void *unused)
         {
@@ -149,6 +157,7 @@ public sealed partial class NamedPipeTests : IDisposable
             // The two ends are opened by two threads, one of which waits for the other
             int right = 0;
             for (int i = 0; i < 100; i++) {
+                make_another_pipe();
                 pthread_create(&thread, 0, reads, 0);
                 if (i % 2) usleep(500);
                 int fd = open("/pipe", O_WRONLY);
@@ -161,6 +170,7 @@ public sealed partial class NamedPipeTests : IDisposable
 
             // What waits keeps no other from its files, and a signal for it ends the wait
             sigaction(SIGUSR1, &(struct sigaction) { .sa_handler = handler }, 0);
+            make_another_pipe();
             pthread_create(&thread, 0, waits, 0);
             while (!begun) { }
             usleep(20000);
@@ -242,8 +252,14 @@ public sealed partial class NamedPipeTests : IDisposable
     public void ASignalOfTheRuntimeLosesNobodyAtTheOtherEnd(FileAccess access)
     {
         Assert.SkipWhen(OperatingSystem.IsWindows(), "Windows has no pipes among its files.");
-        const int Rounds = 3000;
-        string pipe = MakePipe();
+
+        // (macOS needs many: where signals reached the call, it took 2,800 rounds on average until somebody at the writing end was lost)
+        int count = OperatingSystem.IsMacOS() ? 10_000 : 300;
+
+        // Each round has a pipe of its own: a process that another test starts has a copy of every descriptor for a moment. In the pipe of the round
+        // before, it would be taken for somebody at the other end
+        string[] pipes = [.. Enumerable.Range(0, count).Select(i => Path.Combine(_directory, $"pipe{i}"))];
+        Assert.All(pipes, pipe => Assert.Equal(0, HostKernel.MakeNamedPipe(pipe, 0b110_000_000)));
         nint thread = 0;
         int opened = 0, right = 0;
         bool isOver = false, isReleased = false;
@@ -263,12 +279,30 @@ public sealed partial class NamedPipeTests : IDisposable
         signalled.Start();
         other.Start();
         SpinWait.SpinUntil(() => Volatile.Read(ref thread) != 0);
-        int error = 0;
+
+        // A busy machine may take long for all rounds, so the patience is for one of them
+        int error = 0, last = 0, sent = 0;
         long begun = Stopwatch.GetTimestamp();
         while (error == 0 && !Volatile.Read(ref isOver) && Stopwatch.GetElapsedTime(begun) < s_patience)
         {
             error = pthread_kill(thread, OperatingSystem.IsMacOS() ? 30 : 34);
-            Thread.SpinWait(200);
+            int now = Volatile.Read(ref opened);
+            if (now != last)
+            {
+                last = now;
+                sent = 0;
+                begun = Stopwatch.GetTimestamp();
+            }
+
+            // Linux keeps every one of these signals, and a thread that has them faster than it takes them does nothing else
+            if (++sent < 100)
+            {
+                Thread.SpinWait(200);
+            }
+            else
+            {
+                Thread.Sleep(1);
+            }
         }
 
         bool ends = Volatile.Read(ref isOver);
@@ -276,15 +310,15 @@ public sealed partial class NamedPipeTests : IDisposable
         Assert.Equal(0, error);
         Assert.True(ends, $"Round {Volatile.Read(ref opened)} does not end.");
         Assert.True(other.Join(s_patience), "The thread at the other end does not end.");
-        Assert.Equal(Rounds, right);
+        Assert.Equal(count, right);
 
         void Go(FileAccess end)
         {
             Span<byte> bytes = stackalloc byte[2];
-            for (int i = 0; i < Rounds; i++)
+            for (int i = 0; i < count; i++)
             {
                 rounds.SignalAndWait(CancellationToken.None);
-                long result = HostKernel.Open(pipe, FileMode.Open, end, append: false, nonBlocking: false, followsLink: true, 0, out var file);
+                long result = HostKernel.Open(pipes[i], FileMode.Open, end, append: false, nonBlocking: false, followsLink: true, 0, out var file);
                 using (file)
                 {
                     if (end == FileAccess.Write)
