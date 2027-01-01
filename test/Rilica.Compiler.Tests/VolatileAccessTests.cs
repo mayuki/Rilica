@@ -213,6 +213,67 @@ public unsafe class VolatileAccessTests
         }
     }
 
+    /// <summary>A loop that waits for another thread ends with a number that no instruction of CIL loads, too, and one that is stored goes there.</summary>
+    [Theory]
+    [InlineData("i24", 3)]
+    [InlineData("i40", 5)]
+    [InlineData("i48", 6)]
+    [InlineData("i72", 9)]
+    [InlineData("i128", 16)]
+    [InlineData("fp128", 16)]
+    public void ANumberOfAnySizeIsLoadedEachTime(string type, int size)
+    {
+        using var program = Build($$"""
+            define i64 @wait(ptr %p, ptr %to) {
+            entry:
+            br label %loop
+            loop:
+            %i = phi i64 [ 0, %entry ], [ %j, %loop ]
+            %v = load volatile {{type}}, ptr %p, align 1
+            %j = add i64 %i, 1
+            %c = {{(type == "fp128" ? "fcmp oeq fp128 %v, 0xL00000000000000000000000000000000" : $"icmp eq {type} %v, 0")}}
+            br i1 %c, label %loop, label %end
+            end:
+            store volatile {{type}} %v, ptr %to, align 1
+            ret i64 %j
+            }
+            """);
+        byte[] memory = new byte[64], expected = new byte[64];
+        fixed (byte* p = memory)
+        {
+            nint from = (nint)p + 1;
+            object? turns = null;
+            var waiting = new Thread(() => turns = program.Call("wait", from, from + 32)) { IsBackground = true };
+            waiting.Start();
+            Assert.False(waiting.Join(100));
+
+            // (the last byte, which is part of the exponent of a number of 128 bits)
+            Volatile.Write(ref memory[size], 0x40);
+            Assert.True(waiting.Join(TimeSpan.FromSeconds(60)));
+            Assert.True((long)turns! > 1);
+        }
+
+        expected[size] = expected[32 + size] = 0x40;
+        Assert.Equal(expected, memory);
+    }
+
+    /// <summary>Only a volatile store of a number of 128 bits takes a barrier, also where the number is made of a comparison.</summary>
+    [Theory]
+    [InlineData("", false)]
+    [InlineData("volatile", true)]
+    public void OnlyAVolatileNumberOfManyBitsTakesABarrier(string isVolatile, bool hasBarrier)
+    {
+        using var program = Build($$"""
+            define void @store(ptr %to, i32 %a) {
+            %c = icmp eq i32 %a, 3
+            %v = uitofp i1 %c to fp128
+            store {{isVolatile}} fp128 %v, ptr %to, align 16
+            ret void
+            }
+            """);
+        Assert.Equal(hasBarrier, MethodCode.CallsOf(program, "store").Contains("WriteBarrier"));
+    }
+
     /// <summary>A pointer, an integer of part of its bytes, and a number of 16 bits; and memory of the program's own.</summary>
     [Theory]
     [InlineData("ptr", 8, 0x1234_5678_9ABC_DEF0)]

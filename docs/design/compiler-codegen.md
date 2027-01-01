@@ -257,6 +257,18 @@ same conversions.
 runtimes. Without a C library, they fall back to .NET's `Math` (host-dependent last digit). For `fp128`, only the C
 library is available; without it, the intrinsic is reported as unsupported.
 
+**Scalar conversions, roots, and roundings on x64.** `cvtss2sd`, `cvtsd2ss`, `sqrtss`, `sqrtsd`, `roundss`, and
+`roundsd` copy the upper part of their result from an extra operand. For this operand the JIT names the destination
+register (`genFloatToFloatCast`, `genIntrinsic`, and `genIntrinsicRoundOp` in `codegenxarch.cpp`), so the instruction
+can wait for that register's previous value: in a loop often for the previous iteration, including its divisions. Which
+of them wait depends on the CPU: all six do on an Intel Xeon (Emerald Rapids), and only `cvtsd2ss` and `sqrtss` on a
+Ryzen 7 255. The runtime (`Ops.ScalarFloats.cs`) passes a zeroed vector for this operand, and rounds a whole vector
+(`roundpd`), which has no extra operand. Clang names the source register instead. In C#, this uses the value twice and
+costs the JIT one more local per call, so it stops inlining the helpers earlier in functions with hundreds of them. On
+that Xeon, encoding LogLuv in libtiff takes 0.56 of its previous time, Little CMS's `float` transform 0.70, and Opus
+speech encoding 0.90. Conversions from integers are not affected, since the JIT clears the register first. Arm64's
+instructions have no such operand.
+
 ## Vectors
 
 An LLVM vector (`<4 x i32>`, a clang-vectorized loop, or a `vector_size` type) maps to a single CIL value:
@@ -397,6 +409,15 @@ settings request them.
   for at most 32 rows of up to 16 bytes, since one lane can receive all eight differences of a `psadbw` (2,040). A row
   that is reduced alone uses `uabd` or `uabdl` with `uaddlv`, or `psadbw`. Rows of other inputs that the previous item
   lists accumulate in 32-bit lanes if they have at least 8 elements.
+- **Differences of eight adjacent bytes** (`AdjacentDifferences`, before lowering). Transforms that compare blocks of
+  pixels (`satd` in x264 and x265) put the first four differences of a row into the lower halves of 32-bit lanes and the
+  next four into the upper halves, so LLVM loads and widens each group of four bytes on its own. A difference of two
+  bytes fits in 16 bits, so two such groups at adjacent addresses are loaded, widened, and subtracted as eight 16-bit
+  lanes; each half is then sign-extended to the type the program uses. This applies only if nothing else uses the loaded
+  bytes and nothing between the loads can write memory, read volatile memory, or leave the function.
+- **Lanes shifted into the upper halves** (`FusedOperations.WidenedToUpperHalves`). Lanes that are extended and then
+  shifted left by their original width, as the second group above, need no extension: zipping them with zeros puts them
+  in the upper halves.
 
 ### Other operations
 

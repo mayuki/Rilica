@@ -21,7 +21,7 @@ public static unsafe class ProgramStart
     /// <returns>The program's exit code (<see cref="LinuxSyscallHost.Run"/>).</returns>
     public static int Run(string[] arguments, delegate*<void*, void> start) => Run(arguments, start, static _ => { });
 
-    /// <inheritdoc cref="Run(string[], delegate*{void*, void})"/>
+    /// <summary>The same, with a host that the caller changes.</summary>
     /// <param name="configure">What makes the host another than the process, before the program starts.</param>
     public static int Run(string[] arguments, delegate*<void*, void> start, Action<LinuxSyscallHost> configure) => HostProcess.Run(() =>
     {
@@ -51,7 +51,7 @@ public static unsafe class ProgramStart
     public static int Run(string[] arguments, long minimum, delegate*<LinearMemory, void> initialize, delegate*<long, void> start) =>
         Run(arguments, minimum, initialize, start, static _ => { });
 
-    /// <inheritdoc cref="Run(string[], long, delegate*{LinearMemory, void}, delegate*{long, void})"/>
+    /// <summary>The same, with a host that the caller changes.</summary>
     /// <param name="configure">What makes the host another than the process, before the program starts.</param>
     public static int Run(
         string[] arguments, long minimum, delegate*<LinearMemory, void> initialize, delegate*<long, void> start, Action<LinuxSyscallHost> configure) => HostProcess.Run(() =>
