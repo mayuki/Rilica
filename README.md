@@ -43,7 +43,7 @@ Full support matrix and limitations: [docs/support-status.md](docs/support-statu
   ([docs/design/compiler-memory-and-calls.md](docs/design/compiler-memory-and-calls.md#exceptions-of-the-programs-language)),
   running llama.cpp with native-matching output and passing the 18 tested cases (C++ without exceptions also works on
   WebAssembly). Rust works on Arm64 Linux with its standard library built as bitcode, including unwinding panics
-  (`catch_unwind`); `cargo run` and `cargo test` work through a linker wrapper script
+  (`catch_unwind`); `rilica cargo` builds and runs programs and their tests
   ([docs/usage.md](docs/usage.md#rust-programs)). Rust's own `core` and `alloc` tests pass, as do all 1,292 tests of
   quiche, which includes BoringSSL. Unsupported IR and missing symbols are reported upfront per function rather than
   silently miscompiled.
@@ -150,8 +150,13 @@ rilica compile shapes.bc "$MUSL/lib/crt1.o" "$MUSL/lib/libc++.a" "$MUSL/lib/libc
     "$MUSL/lib/libc.a" --executable -o shapes.dll
 ```
 
-For Rust, `eng/rust/rilica-cc.sh` serves as rustc's linker, so that `cargo run` and `cargo test` work; see
-[Rust programs](docs/usage.md#rust-programs).
+`rilica cargo` builds Rust programs, and runs them and their tests (on Linux; see
+[Rust programs](docs/usage.md#rust-programs)). In the crate's directory:
+
+```sh
+rustup toolchain install 1.98.0 --component rust-src
+rilica cargo +1.98.0 run --release
+```
 
 `hello.dll` contains everything it needs from Rilica. It needs only `hello.runtimeconfig.json` beside it, and runs on
 Linux, Windows, and macOS with the host process's arguments, environment, streams, files, and exit code. Pointers

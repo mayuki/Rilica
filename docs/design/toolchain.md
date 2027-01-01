@@ -78,7 +78,7 @@ creates one with scripts that call `rilica` with the clang and the sysroot that 
 - **The directory name contains a hash of everything it depends on**: the scripts, the version of `rilica`, clang's
   path, size, and date, and the sysroot's description. A different clang gets a different directory, and an existing
   directory never changes, so old build trees keep working as long as that `rilica` exists. The exception is a link to a
-  tool that was installed later: `rilica env` and `rilica make` add it.
+  tool that was installed later: `rilica env`, `rilica make`, and `rilica cargo` add it.
 - **It is created under a temporary name and then renamed**, because `make -j` may start several first compilers at
   once.
 - **The scripts contain no logic**, except `uname`, which replaces one word. Everything else is in C#, where it can be
@@ -96,6 +96,43 @@ command, like `rilica cc`: `make` keeps the file descriptors and `MAKEFLAGS` of 
   If the path contains characters that a shell would interpret, they are only names, with a warning.
 - **Replacing `gcc` and `uname` is optional (`--shims`)**, because it also affects programs that the build compiles for
   the host. The `uname` script does not affect scripts that ask the system without this command (Perl's `Config`).
+
+### `rilica cargo`
+
+`rilica cargo` sets environment variables for Cargo and then replaces itself with Cargo
+([usage](../usage.md#rust-programs)). Cargo builds for `aarch64-unknown-linux-musl` and calls the compiler of the
+toolchain directory as its linker.
+
+| Setting | Reason |
+|---|---|
+| `-Clinker-plugin-lto` | rustc leaves its output as bitcode |
+| `-Clink-self-contained=no` | The C library, start files, and unwinder that come with rustc are machine code |
+| `-Csplit-debuginfo=off` | rustc would take `packed` debug information out of an ELF file, and there is none |
+| `-Zbuild-std=std,panic_unwind,panic_abort` | The standard library that rustup installs is [machine code](linux-syscalls.md#rust-programs). Both panic strategies are built, for whichever the profile names |
+| An empty `-Zbuild-std-features` | Cargo's default includes the `backtrace` feature, and the unwinder reports no frames |
+| `RUSTC_BOOTSTRAP=1` | `-Zbuild-std` is an option of nightly versions |
+| `opt-level = 3` for `core`, `alloc`, `std`, and `compiler_builtins` in the `dev` profile | Without optimization, `core` contains 16-byte atomic operations and `compiler_builtins` landing pads, which are not supported. The library that rustup installs is optimized too |
+| `CC_aarch64_unknown_linux_musl` and others like it | The crates `cc` and `cmake` look for these first. A plain `CC` would also compile the C of build scripts, which run on the host. One that `eval "$(rilica env)"` has set is removed |
+
+- **Variables instead of arguments or files**, because they also reach the Cargo that another tool starts. The
+  optimization of single crates has no variable, so it is passed as `--config`. Cargo ignores a `--config` before its
+  subcommand if there is one behind it, so the position depends on the user's arguments.
+- **Variables that the user has set are kept**, such as `CARGO_BUILD_TARGET` and `CC_aarch64_unknown_linux_musl`. Only
+  the linker is always Rilica's.
+- **`PATH` loses the directories of `rilica env --shims`**: their `cc` compiles for the target, and rustc links build
+  scripts with `cc`.
+- **Flags are added to the user's.** Cargo takes flags from one source only: `CARGO_ENCODED_RUSTFLAGS`, `RUSTFLAGS`, the
+  configuration of the target, or that of the build, in this order. `rilica cargo` adds its own to the first that
+  exists, or to the target's if there is none. It runs `cargo config get`, with the user's `--config` and `-C`, to see
+  which configuration has flags. The flags themselves stay in the files: Cargo joins them with the variables
+  `CARGO_TARGET_<TARGET>_RUSTFLAGS` and `CARGO_BUILD_RUSTFLAGS`.
+- **Flags under a condition** (`[target.'cfg(unix)']`) replace those of the build if the condition is true.
+  `rilica cargo` does not evaluate conditions, so it adds its flags to each of them by `--config` as well.
+- **rustdoc gets the same flags** (`RUSTDOCFLAGS`), because it compiles and links the tests in the documentation.
+- **The version of rustc is checked first** (`rustc -vV`) for Cargo's own commands that compile. With a newer LLVM, the
+  build would fail only after minutes, with messages such as `duplicate lang item in crate core`.
+- **`deps`.** Cargo links `deps/NAME-<hash>` and then creates a hard link `NAME` above it. It does not know the `.dll`,
+  so the script also looks in `deps`.
 
 ### CMake and Meson
 

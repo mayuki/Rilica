@@ -57,7 +57,7 @@ public sealed class GnuLdArgumentsTests : IDisposable
             "-EL", "-z", "relro", "-znow", "--hash-style=gnu", "--build-id", "--build-id=sha1", "-m", "aarch64linux", "-maarch64elf", "-pie", "-dynamic-linker", "/lib/ld.so",
             "-plugin-opt=O2", "-(", "-)", "-O1", "-O", "2", "-s", "-S", "-x", "-X", "-rpath", "/lib", "-rpath=/lib", "-soname", "libx.so.1", "-hlibx.so.1", "-E", "-export-dynamic",
             "--threads", "--threads=4", "-Map", "app.map", "-Map=app.map", "-M", "--color-diagnostics=always", "--icf=all", "--version-script=x.map", "-mllvm", "-x",
-            "--sort-common", "--sort-common=descending", "--sort-section", "alignment", "--sort-section=name", "--verbose", "--stats", "-t", "--trace", "--print-gc-sections", "-w",
+            "--sort-common", "--sort-common=descending", "--sort-section", "alignment", "--sort-section=name", "--verbose", "--stats", "-t", "--trace", "--print-gc-sections", "--fix-cortex-a53-843419", "-w",
         ];
         var arguments = Parse(words);
 

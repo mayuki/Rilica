@@ -1,8 +1,8 @@
 # Rilica
 
-Rilica compiles C and C++ programs and libraries to .NET assemblies: executables that `dotnet` runs, and class
+Rilica compiles C, C++, and Rust programs and libraries to .NET assemblies: executables that `dotnet` runs, and class
 libraries that C# calls without P/Invoke. The same DLL runs on Linux, Windows, and macOS, without native binaries.
-Rilica links and compiles the LLVM IR that clang writes for Arm64 Linux with musl.
+Rilica links and compiles the LLVM IR that clang and rustc write for Arm64 Linux with musl.
 
 > Rilica is experimental. Its options and APIs may change between versions.
 
@@ -17,11 +17,10 @@ compiles runs on Linux, Windows, and macOS with .NET 10 or later.
 - On Linux, libraries for LLVM: `apt-get install libz3-4 libxml2 libedit2`, or `apt-get install libllvm22` on systems
   without `libxml2.so.2`, such as Ubuntu 26.04
 
-The commands that build existing projects (`rilica cc`, `c++`, `make`, `env`, and `strip`) need Linux, for example
-in WSL.
+The commands that build existing projects (`rilica cc`, `c++`, `make`, `env`, `cargo`, and `strip`) need Linux, for
+example in WSL.
 
-The C library (musl) and the C++ standard library (LLVM's libc++) come with the tool. Rust programs need files from the
-[repository](https://github.com/mayuki/Rilica) as well.
+The C library (musl) and the C++ standard library (LLVM's libc++) come with the tool.
 
 ```sh
 dotnet tool install --global Rilica --prerelease
@@ -50,6 +49,16 @@ $sysroot = rilica sysroot
 clang --target=aarch64-unknown-linux-musl "--sysroot=$sysroot" -flto=full -O2 -c hello.c
 rilica compile hello.o "$sysroot/lib/crt1.o" "$sysroot/lib/libc.a" --executable -o hello.dll
 dotnet hello.dll world
+```
+
+## Compile a Rust program
+
+`rilica cargo` builds Rust programs on Linux with Rust 1.98 or older
+([details](https://github.com/mayuki/Rilica/blob/main/docs/usage.md#rust-programs)). In the crate's directory:
+
+```sh
+rustup toolchain install 1.98.0 --component rust-src
+rilica cargo +1.98.0 run --release
 ```
 
 ## Run a program inside a .NET application

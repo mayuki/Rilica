@@ -26,6 +26,7 @@ internal static partial class Launcher
     /// may then be of an earlier link, and one under the old name of a later one, so the script knows its own by what
     /// <c>cksum</c> says of it.
     /// </para>
+    /// <para>Cargo links in the directory <c>deps</c>, and has the script alone under the program's own name above it.</para>
     /// </remarks>
     /// <param name="name">The name of the assembly's file without <c>.dll</c>.</param>
     /// <param name="checksum">What <see cref="ChecksumOf"/> says of the assembly.</param>
@@ -39,11 +40,12 @@ internal static partial class Launcher
             [ -f "$p" ] && [ "$(cksum < "$p")" = "$c" ]
         }
         beside() {
-            p=$1.dll
-            its && return
-            p=${1%/*}/$n.dll
-            [ "$p" != "$1/$n.dll" ] || p=$n.dll
-            its
+            d=${1%/*}/
+            [ "$d" != "$1/" ] || d=
+            for p in "$1.dll" "$d$n.dll" "${d}deps/$n.dll"; do
+                ! its || return 0
+            done
+            return 1
         }
         if ! beside "$0" && ! { [ -L "$0" ] && beside "$(readlink -f -- "$0")"; }; then
             echo "$0: the $n.dll of the link that made this launcher is not beside it: copy it and its .runtimeconfig.json together with this file" >&2

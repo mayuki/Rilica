@@ -27,7 +27,6 @@ The projects are in `src` and `test` under the repository root.
 		- package: the scripts that make the NuGet packages of the `rilica` tool, `Rilica.Runtime`, and `Rilica.LinuxSyscalls`
     (`pack.sh`), try them (`check.sh`), publish them (`push.sh`), and collect the license texts in musl (`notices.sh`),
     and the READMEs of their pages on nuget.org
-		- rust: the linker wrapper script for rustc, which calls `rilica compile`
 		- toolchain: the script that builds real C projects with `rilica make` and `rilica env` (`check.sh`)
 		- wasi: the script that fetches wasi-sdk's sysroot
 		- kernel: the script that builds a kernel
@@ -49,9 +48,9 @@ The projects are in `src` and `test` under the repository root.
 		- Rilica.LinuxSyscalls: the Linux system calls of AArch64 Linux programs (musl's)
 		- Rilica.Wasi: the WASI host (files, clocks, and arguments for wasi-libc)
 		- Rilica.Cli: the `rilica` command
-			- Toolchain: the commands that build C programs and libraries with a sysroot (`rilica cc`, `rilica c++`,
-    `rilica env`, `rilica make`, `rilica strip`, `rilica ld.lld`, `rilica library`, `rilica sysroot`), and the reader of
-    C headers (`rilica types`)
+			- Toolchain: the commands that build C and Rust programs and libraries with a sysroot (`rilica cc`, `rilica c++`,
+    `rilica env`, `rilica make`, `rilica cargo`, `rilica strip`, `rilica ld.lld`, `rilica library`, `rilica sysroot`),
+    and the reader of C headers (`rilica types`)
 	- test
 		- Rilica.*.Tests
 		- Rilica.TestSupport: code shared by the tests (clang, a compiled program, a program started as Rulidot's host starts
@@ -170,7 +169,7 @@ change that could affect a C library.
 - **libc++** is built from the version of the clang in use (18 to 22). The script downloads all of LLVM's sources for
   that version once (130 to 170 MB, of which 60 MB are kept); the build itself takes 10 seconds. `eng/package/pack.sh`
   builds one of its own, version 20.
-- **Rust:** the first test run compiles the standard library to `artifacts/rust-tests` (30 seconds). Nothing is
+- **Rust:** the first test run compiles the standard library to `artifacts/rust-tests` (2 minutes). Nothing is
   downloaded.
 - **Publishing tests** (`ExecutableTests.Publish.cs`): the .NET SDK downloads what it needs for single-file and Native
   AOT publishing from NuGet the first time. Until then they fail without a network (NU1301).

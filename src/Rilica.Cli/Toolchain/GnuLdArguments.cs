@@ -172,7 +172,7 @@ internal sealed class GnuLdArguments
             "X", "discard-locals", "enable-new-dtags", "disable-new-dtags", "Bsymbolic", "Bsymbolic-functions", "no-undefined",
             "undefined-version", "no-undefined-version", "allow-shlib-undefined", "no-allow-shlib-undefined", "E", "export-dynamic",
             "no-export-dynamic", "fatal-warnings", "no-fatal-warnings", "warn-common", "no-warnings", "w", "relax", "no-relax", "M", "print-map", "cref",
-            "print-gc-sections", "no-print-gc-sections", "stats", "t", "trace");
+            "print-gc-sections", "no-print-gc-sections", "fix-cortex-a53-843419", "stats", "t", "trace");
         Value(
             null,
             "dynamic-linker", "hash-style", "plugin", "plugin-opt", "rpath", "rpath-link", "soname", "icf", "Map", "mllvm", "sort-section");

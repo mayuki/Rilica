@@ -24,6 +24,8 @@ switch (args)
         return EnvCommand.Run(rest);
     case [MakeCommand.Name, .. var rest]:
         return MakeCommand.Run(rest);
+    case [CargoCommand.Name, .. var rest]:
+        return CargoCommand.Run(rest);
 }
 
 var (own, flagsOfClang) = args is [TypesCommand.Name, ..] ? TypesCommand.Split(args) : (args, []);
@@ -35,6 +37,7 @@ root.Add(new Command(CcCommand.CxxName, "The same for C++, with LLVM's standard 
 root.Add(new Command(StripCommand.Name, "Leave the files of this toolchain as they are, and run the system's strip for others"));
 root.Add(new Command(EnvCommand.Name, "Run a command, such as ./configure, with that compiler in CC and PATH, or print the variables for a shell: rilica env [--shims] [--] [COMMAND...]"));
 root.Add(new Command(MakeCommand.Name, "Run make with that compiler, whatever the Makefile says that CC is"));
+root.Add(new Command(CargoCommand.Name, "Run cargo, and have it build crates of Rust to assemblies"));
 root.Add(new Command(GnuLdCommand.Name, "Link as the linker that clang starts for Linux on AArch64"));
 root.Add(new Command("ld", "Link as wasm-ld does, for the kernel's build"));
 
