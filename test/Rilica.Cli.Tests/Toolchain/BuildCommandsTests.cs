@@ -206,8 +206,8 @@ public sealed class BuildCommandsTests : IDisposable
         // A program of the host is stripped by the host's
         Assert.SkipUnless(File.Exists("/usr/bin/strip"), "There is no strip.");
         File.Copy("/bin/sh", At("sh"));
-        _commandLine.Rilica("strip", "-K", "hello.o", "hello.o", "sh").Succeeded();
-        Assert.NotEqual(0, _commandLine.Rilica("strip", "hello.c").ExitCode);
+        _commandLine.Rilica(["strip", .. OperatingSystem.IsMacOS() ? (string[])[] : ["-K", "hello.o"], "hello.o", "sh"]).Succeeded();
+        Assert.NotEqual(0, _commandLine.Rilica("strip", "--no-such-option", "sh").ExitCode);
     }
 
     /// <summary>

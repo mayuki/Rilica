@@ -111,7 +111,7 @@ configuration files are needed.
 - Install LLVM with `brew install llvm@22`. `rilica` finds it there without `PATH` or `RILICA_CLANG`, and does not use
   Apple's clang. The command line tools of Xcode (`xcode-select --install`) contain `make`.
 - **Use the `ar` of LLVM,** as `rilica make` and `rilica env` do. The `ar` and the `libtool` of macOS leave out objects
-  that are not for macOS, and only warn about it. If a Makefile names `/usr/bin/ar`, pass `AR=llvm-ar`.
+  that are not for macOS, and only warn about it. If a Makefile calls them by another name or path, pass `AR=ar`.
 - **Builds see Linux:** `uname` prints `Linux` and `aarch64` for programs that `rilica make` and `rilica env` start.
 
 ### The compiler

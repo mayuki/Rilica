@@ -49,7 +49,7 @@ public sealed class LauncherTests : IDisposable
     {
         Program($"some where/{name}");
         File.WriteAllText(_commandLine.At("name"), name);
-        Starts($"<some where/{name}.dll>", "exec \"some where/$(cat name)\"");
+        Starts($"<some where/{name}.dll>", "\"some where/$(cat name)\"");
 
         // (under the other name, the one that is in the script is looked for)
         File.Move(_commandLine.At($"some where/{name}"), _commandLine.At("some where/renamed"));
