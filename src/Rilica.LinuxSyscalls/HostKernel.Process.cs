@@ -21,7 +21,37 @@ internal static unsafe partial class HostKernel
         }
     }
 
+    /// <summary>What macOS knows of a user (<c>struct passwd</c>).</summary>
+    [StructLayout(LayoutKind.Sequential)]
+    private struct UserOfMacOS
+    {
+        public byte* Name, Password;
+        public uint User, Group;
+        public long Change;
+        public byte* Class, FullName, Directory, Shell;
+        public long End;
+    }
+
+    /// <summary>
+    /// The line that Linux has in <c>/etc/passwd</c> for a user, or null for one that macOS does not know. Its own file has only the users of its
+    /// services: all others are known by its directory service, which a C library for Linux does not ask.
+    /// </summary>
+    public static string? LineOfUserOfMacOS(uint user)
+    {
+        const int Room = 4096;
+        byte* buffer = stackalloc byte[Room];
+        UserOfMacOS found;
+        UserOfMacOS* result = null;
+        return getpwuid_r(user, &found, buffer, Room, &result) != 0 || result == null ? null
+            : string.Join(':', Text(found.Name), "*", user, found.Group, Text(found.FullName), Text(found.Directory), Text(found.Shell));
+
+        static string Text(byte* text) => (Marshal.PtrToStringUTF8((nint)text) ?? "").Replace(':', ' ').Replace('\n', ' ');
+    }
+
 #pragma warning disable IDE1006 // The names are the C library's
+    [LibraryImport("libc")]
+    private static partial int getpwuid_r(uint user, UserOfMacOS* found, byte* buffer, nuint size, UserOfMacOS** result);
+
     [LibraryImport("libc")]
     private static partial uint getuid();
 

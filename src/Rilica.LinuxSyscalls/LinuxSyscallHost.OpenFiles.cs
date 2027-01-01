@@ -371,7 +371,8 @@ public sealed partial class LinuxSyscallHost
 
         /// <remarks>
         /// Pages that only the program has are a copy of what is not the system's. So what is written to the file later is not seen in them, which a program
-        /// cannot count on by POSIX. All others are the system's, of a file of its own that has the contents from then on.
+        /// cannot count on by POSIX. All others are the system's, of a file of its own that has the contents from then on. A file that stays as it is needs
+        /// none: so C libraries have the files of time zones (<see cref="TimeZoneFileSystem"/>), also where the system maps no files.
         /// </remarks>
         public override unsafe long Map(ProgramMemory memory, long length, int protection, bool shared, long offset)
         {
@@ -380,7 +381,7 @@ public sealed partial class LinuxSyscallHost
                 return Error(LinuxErrno.Access);
             }
 
-            if (shared || file.IsOfSystem)
+            if ((shared && !file.StaysAsItIs) || file.IsOfSystem)
             {
                 return OpenForSystem(out var handle, out bool isOwn) is < 0 and var error ? error : MapFile(handle, isOwn);
             }

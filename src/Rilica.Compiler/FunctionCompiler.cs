@@ -1779,7 +1779,7 @@ internal sealed partial class FunctionCompiler
     }
 
     /// <summary>The comparison that holds where the given one does not.</summary>
-    private static IntPredicate Opposite(IntPredicate predicate) => predicate switch
+    internal static IntPredicate Opposite(IntPredicate predicate) => predicate switch
     {
         IntPredicate.Eq => IntPredicate.Ne,
         IntPredicate.Ne => IntPredicate.Eq,

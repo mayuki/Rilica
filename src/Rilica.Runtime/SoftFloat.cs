@@ -482,7 +482,8 @@ internal static class SoftFloat
         }
         else
         {
-            quotient = Divide(high, low, divisorHigh, out rest);
+            quotient = WideDivision.Divide(high, low, divisorHigh, isNormalized: true);
+            rest = low - (quotient * divisorHigh);
         }
 
         ulong productHigh = Math.BigMul(quotient, divisorLow, out ulong productLow);
@@ -498,30 +499,6 @@ internal static class SoftFloat
         low = next - productLow;
         high = rest - productHigh - (next < productLow ? 1UL : 0);
         return quotient;
-    }
-
-    /// <summary>128 bits by 64: a divisor above <paramref name="high"/> whose highest bit is set. As on paper, with digits of 32 bits.</summary>
-    private static ulong Divide(ulong high, ulong low, ulong divisor, out ulong rest)
-    {
-        ulong upper = Step(high, low >> 32, divisor, out high), lower = Step(high, (uint)low, divisor, out rest);
-        return (upper << 32) + lower;
-
-        static ulong Step(ulong high, ulong next, ulong divisor, out ulong rest)
-        {
-            ulong first = divisor >> 32, second = (uint)divisor, quotient = high / first, left = high - (quotient * first);
-            while (quotient >> 32 != 0 || quotient * second > ((left << 32) | next))
-            {
-                quotient--;
-                left += first;
-                if (left >> 32 != 0)
-                {
-                    break;
-                }
-            }
-
-            rest = ((high << 32) | next) - (quotient * divisor);
-            return quotient;
-        }
     }
 
     /// <summary>What is left of a division whose quotient is cut to an integer (C's <c>fmod</c>): exact.</summary>

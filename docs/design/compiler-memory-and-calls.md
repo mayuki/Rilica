@@ -15,9 +15,10 @@ programs. Everything else defaults to `isolated`.
 In `isolated` mode, a pointer is an offset into linear memory. Each memory access computes
 `Memory + (pointer & MemoryMask) + displacement` with no bounds check: `LinearMemory` reserves the entire reachable
 address space, so out-of-bounds accesses fault instead of reaching host memory. Constant layout addresses are not
-masked. `unaligned.` and `volatile.` prefixes are emitted whenever the IR requires them (and `volatile.` for some stores,
-see "Stores of values computed from the flags" below). Each function loads the memory base address and mask into locals
-once and caches masked pointer offsets for subsequent accesses
+masked. `unaligned.` and `volatile.` prefixes are emitted as the IR requires, `unaligned.` also for volatile accesses
+(see "Volatile accesses at unaligned addresses" below), and `volatile.` also for some other stores (see "Stores of
+values computed from the flags"). Each function loads the memory base address and mask into locals once and caches
+masked pointer offsets for subsequent accesses
 ([Displacements and masked pointers](#displacements-and-masked-pointers)). Programs whose memory never exceeds 4 GiB
 omit the mask ([The width of a pointer](#the-width-of-a-pointer)).
 
@@ -44,6 +45,24 @@ atomic accesses are left unchanged. SQLite reads page numbers this way in roughl
 A 16- or 32-bit integer widened to a larger type is byte-swapped at full width and right-shifted into place
 (`rev; lsr`), because for `bswap.i16` the JIT emits `rev16` and truncates the result twice.
 
+**Volatile accesses at unaligned addresses.** Some C code casts any pointer to `volatile uint64_t *` and dereferences
+it, as LZO does to copy 8 bytes at a time. This is undefined in C, and the IR claims that the address is aligned, but
+native code works because it uses an ordinary `ldr` or `str`. For a `volatile.` access to an integer or pointer, the
+.NET JIT emits `ldapr` or `stlr` on Arm64, which fault on unaligned addresses (`DataMisalignedException`). Volatile
+accesses of more than one byte therefore have the prefix `unaligned. 1`, with which the JIT emits `ldr` or `str` and a
+barrier (`dmb`). On x64, the prefix changes nothing. Floating-point accesses need it too: without it, optimized code has
+`ldr` and `str`, but tier-0 code has `ldapr` or `stlr`.
+
+On an Apple M4, the second instruction makes no measurable difference: with the prefix on every volatile access, Lua
+took 1.003 of its previous time and Mbed TLS 1.005, and the position of the code in memory changes as much. Other Arm64
+processors have not been measured. Checking the address at run time and choosing between the two was slower: LZO
+decompresses in 0.84 of that time. Integers and pointers keep `ldapr` and `stlr` in atomic accesses, which must be
+aligned, and in programs for Rulidot's host, where all volatile accesses are.
+
+**Volatile loads whose value is not used.** The JIT drops such a load if the method has already accessed memory through
+the same pointer, also at a nearby offset (`device->control = 1; device->status;`). This matters only for memory that
+does something when it is read, such as the registers of a device.
+
 **Stores of values computed from the flags.** .NET 10's JIT for Arm64 pairs two stores to adjacent addresses into one
 `stp` by moving the computation of the second value ahead of the first store. If that computation reads the processor's
 flags, it is moved without the instruction that sets them, and a wrong value is stored
@@ -64,6 +83,18 @@ results are as well, since the other method may pass a constant.
 The compiler does all this for every host and version of .NET, because the same assembly runs on all of them. .NET 10 then
 emits two `str` in place of the wrong `stp`, as .NET 11 does without this. On emulated Arm64, SQLite, Lua, and QuickJS run
 0 to 0.6% more instructions.
+
+**Narrow loads taken as a `float`.** In optimized code, the JIT of .NET 10 and 11 merges
+`BitConverter.Int32BitsToSingle` with the load of its operand without comparing their sizes
+([dotnet/runtime#133580](https://github.com/dotnet/runtime/issues/133580), fixed for .NET 12). An 8- or 16-bit integer
+in memory whose value becomes the bits of a `float` is then loaded as 4 bytes, and the bytes behind it end up in the
+upper bits. The compiler cannot tell where this may happen, because the JIT also narrows the load of `x & 0xffff`, and
+finds a load through locals, inlined calls, and operations that cancel each other out. `Ops.Int32BitsToSingle` therefore
+always goes through the first element of a vector, whose load the JIT does size correctly. For a value in a register,
+that is the same instruction on x64 (`vmovd`), and `dup` instead of `fmov` on Arm64. A 32-bit integer in memory takes
+one instruction more than a load of the `float` itself. When .NET 12 is the oldest supported version,
+`BitConverter.Int32BitsToSingle` can be used again. Conversions of 64 bits are not affected: the JIT does not merge
+across the widening to 64 bits.
 
 **Short comparisons.** Calls to `memcmp` or `bcmp` with a constant length are lowered to inline integer comparisons
 (`ShortComparisons`), matching what LLVM backends do after the last IR pass. For equality-only checks, up to 32 bytes

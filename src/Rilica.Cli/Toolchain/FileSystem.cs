@@ -59,14 +59,26 @@ internal static class FileSystem
     }
 
     /// <summary>
+    /// Whether a path is of a device as <c>/dev/null</c>, which a file must not take the place of. (<c>/dev/shm</c> has files as any
+    /// other directory)
+    /// </summary>
+    public static bool IsDevice(string path) => Path.GetDirectoryName(Path.GetFullPath(path)) == "/dev" && File.Exists(path);
+
+    /// <summary>
     /// Copies a file with its mode in the place of another, which stays as it is if that fails. The other can be the same file by
-    /// way of a link.
+    /// way of a link. A device is written to.
     /// </summary>
     public static void Replace(string from, string to)
     {
         string temporary = $"{to}.{Guid.NewGuid():n}";
         try
         {
+            if (IsDevice(to))
+            {
+                File.WriteAllBytes(to, File.ReadAllBytes(from));
+                return;
+            }
+
             File.Copy(from, temporary);
             File.Move(temporary, to, overwrite: true);
         }
