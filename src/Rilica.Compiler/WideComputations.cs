@@ -19,7 +19,7 @@ namespace Rilica.Compiler;
 /// </para>
 /// <para>
 /// Only where a function does this in a loop, and saves more than it costs: other code would get other registers for nothing. A number that is only the count of
-/// a shift is not widened in IL, and Arm64 widens one as it adds it. (Zstandard's loop that writes sequences has 0.86 of the instructions so on Arm64.)
+/// a shift is not widened in IL, and Arm64 widens one as it adds it, or as it finds an element with it. (Zstandard's loop that writes sequences has 0.86 of the instructions so on Arm64.)
 /// </para>
 /// <para>
 /// A byte that is loaded and needed with 32 bits and with 64 is held only once too, and widened as it is loaded, not where a later block needs it.
@@ -273,13 +273,30 @@ internal sealed class WideComputations
         return saved > needed * LeastGain;
     }
 
-    /// <summary>Whether a widening is more than a part of what takes the number: the count of a shift, or a number that Arm64 widens as it adds or subtracts it.</summary>
-    private bool CostsInstruction(Instruction widening) => UsersOf(widening).Exists(user => user switch
+    /// <summary>
+    /// Whether a widening is more than a part of what takes the number: the count of a shift, a number that Arm64 widens as it adds or subtracts it, or the index of an element
+    /// that is loaded or stored, which the access widens and scales.
+    /// </summary>
+    private bool CostsInstruction(Instruction widening)
     {
-        { Op: Opcode.Shl or Opcode.LShr or Opcode.AShr or Opcode.Sub } => user.Operands[0] == widening,
-        { Op: Opcode.Add } or GetElementPtrInst { SourceElementType: IntType { Bits: 8 }, Operands.Length: 2 } => false,
-        _ => true,
-    });
+        var users = UsersOf(widening);
+        return users is not [GetElementPtrInst { SourceElementType: var element, Operands: [_, var index] } place] || index != widening || !IsOnlyAccessed(place, element.StoreSize)
+            ? users.Exists(user => user switch
+            {
+                { Op: Opcode.Shl or Opcode.LShr or Opcode.AShr or Opcode.Sub } => user.Operands[0] == widening,
+                { Op: Opcode.Add } or GetElementPtrInst { SourceElementType: IntType { Bits: 8 }, Operands.Length: 2 } => false,
+                _ => true,
+            })
+            : false;
+    }
+
+    /// <summary>Whether the address of an element is only that of one access to all of it.</summary>
+    private bool IsOnlyAccessed(Instruction place, long size) => UsersOf(place) switch
+    {
+        [LoadInst load] => load.Type.StoreSize == size,
+        [StoreInst store] => store.Operands[0] != place && store.Operands[0].Type.StoreSize == size,
+        _ => false,
+    };
 
     /// <summary>Whether the same number with 64 bits costs no instruction.</summary>
     private bool IsWideAnyway(Instruction number) => number switch

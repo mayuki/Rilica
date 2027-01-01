@@ -79,12 +79,12 @@ of a function's address there.
 A group is changed only if its loops widen numbers at least once per call of the function, and if this removes more than
 1.5 times as many widenings as it adds widenings and copies, by estimated block frequency. A group that takes a
 parameter of the function stays unchanged. Widenings that cost nothing are not counted: shift counts, which have 32 bits
-in CIL, and operands that Arm64's additions, subtractions, and byte addresses widen themselves. Without these limits,
-functions that gain nothing get other registers, which can cost time (a quarter in QuickJS's sort on an Apple M4). The
-same pass widens a byte or 16-bit number in a loop directly after its load if it is needed with both 32 and 64 bits, or
-with 64 bits in another block. Zstandard's `ZSTD_encodeSequences` executes 0.86 of its previous instructions on Arm64
-with this, and compression at levels 1 and 3 executes 0.967. On an Apple M4, these levels take 0.97 to 0.98 of their
-time.
+in CIL, and operands that Arm64's additions, subtractions, byte addresses, and accesses to an array element widen
+themselves. Without these limits, functions that gain nothing get other registers, which can cost time (a quarter in
+QuickJS's sort on an Apple M4). The same pass widens a byte or 16-bit number in a loop directly after its load if it is
+needed with both 32 and 64 bits, or with 64 bits in another block. Zstandard's `ZSTD_encodeSequences` executes 0.86 of
+its previous instructions on Arm64 with this, and compression at levels 1 and 3 executes 0.967. On an Apple M4, these
+levels take 0.97 to 0.98 of their time.
 
 **Shift counts.** Decoders keep several fields in one table entry, with a code's bit length in the lowest byte, and
 consume the bits with `bits >>= (uint8_t)entry`. Processors use only the lower 5 or 6 bits of a count, and in IR a shift

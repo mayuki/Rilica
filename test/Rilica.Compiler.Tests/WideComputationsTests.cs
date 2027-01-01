@@ -134,6 +134,35 @@ public unsafe class WideComputationsTests
         Assert.Equal(isWide ? 0 : 1, WidenedAfterwards(program));
     }
 
+    /// <summary>An access to an element widens its index itself on Arm64: nothing is gained there, but for an address that is held, or an entry of which a part is read.</summary>
+    [Theory]
+    [InlineData("i32", "", false)]
+    [InlineData("i64", "", true)]
+    [InlineData("i32", "%h = getelementptr i8, ptr %e, i64 4\nstore ptr %h, ptr %to, align 8", true)]
+    [InlineData("i32", "%m = mul i64 %j, %j\nstore i64 %m, ptr %to, align 8", true)]
+    public void AnIndexIsWidenedByTheAccess(string element, string other, bool isWide)
+    {
+        using var program = Build(Loop($"""
+            %s = lshr i32 %x, 28
+            %j = zext i32 %s to i64
+            %e = getelementptr {element}, ptr @masks, i64 %j
+            {other}
+            %n = load i32, ptr %e, align 4
+            """));
+        ulong stored = 0, sum = 0;
+        foreach (uint x in s_numbers)
+        {
+            sum = (sum * 3) + ((uint)((1UL << (int)((x >> 28) * (element == "i32" ? 1u : 2u))) - 1) ^ 1UL);
+        }
+
+        fixed (uint* numbers = s_numbers)
+        {
+            Assert.Equal(sum, (ulong)program.Call<long>("run", (nint)numbers, (long)s_numbers.Length, 0, (nint)(&stored)));
+        }
+
+        Assert.Equal(isWide ? 0 : 1, MethodCode.Of(program, "run").CountOf(OpCodes.Shr_Un, OpCodes.Conv_U8));
+    }
+
     /// <summary>What needs 32 bits takes the lower half: a store, a comparison with the sign, a call, and a number that could get too large.</summary>
     [Theory]
     [InlineData("%r = sub i32 %n, 10", 0x7FFF_FFFF)]
