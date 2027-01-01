@@ -342,6 +342,12 @@ settings request them.
   all-zeros regardless of width, bit-count, shift, saturating, and division intrinsics on `i1` vectors
   (`llvm.ctpop.v16i1`) lower to their boolean equivalents rather than lane arithmetic, and a sum reduction checks whether
   the true-lane count is odd.
+- **Single bits of a vector.** LLVM rewrites `trunc i8 (extractelement <8 x i8> %v, 3) to i1` to
+  `extractelement (bitcast <8 x i8> %v to <64 x i1>), 24`. This occurs in Rust programs that compare eight `bool` fields
+  of a struct at once and then test them one by one. Such bitcasts are otherwise [unsupported](#vector-limitations), and
+  the `i1` vector would be eight times as large as its source. `BitsOfVectors` therefore extracts the element that
+  contains the bit, shifts it if the bit is not the lowest, and truncates it. Only constant indices are handled; the
+  rewrite creates no others.
 - **Non-standard element widths** also arise from C: clang reads a struct of three `uint16_t` as one `i48`, producing
   vectors of `i48` in color-lookup loops, and loops over `_BitInt(12)` produce `<8 x i12>`. These compile element by
   element. Loops are no slower than scalar code when only some values use such widths, and 1.5x slower when all do
@@ -629,11 +635,15 @@ multiplies lower to two four-way dot products on every CPU.
 
 ### Vector limitations
 
-Unsupported and reported as errors: masked loads, stores, and gathers (`llvm.masked.*`), loading/storing or
-creating-from-integer `i1` vectors, non-standard element widths (`<4 x i24>`), scalable vectors (`<vscale x 4 x i32>`,
-SVE), and non-element-wise intrinsics on vectors wider than `--widest-vector` (`llvm.vector.splice`,
-`llvm.sadd.with.overflow`). Because querying the size of a scalable vector aborts LLVM, the reader rejects them by type
-kind beforehand (`UnsupportedType.IsScalable`).
+Unsupported and reported as errors (complete tables: [support-status.md](../support-status.md#instructions-and-types)):
+
+- Masked loads, stores, and gathers (`llvm.masked.*`).
+- Loads and stores of vectors whose elements are not whole bytes (`<8 x i1>`, `<2 x i12>`).
+- Bitcasts from other types to `i1` vectors, except to extract single bits at constant indices, and from `i1` vectors to
+  other vectors, `float`, or `double`.
+- `llvm.vector.splice` and, on vectors, `llvm.sadd.with.overflow` and similar intrinsics.
+- Scalable vectors (`<vscale x 4 x i32>`, SVE). Because querying their size aborts LLVM, the reader rejects them by type
+  kind beforehand (`UnsupportedType.IsScalable`).
 
 Known limitations:
 

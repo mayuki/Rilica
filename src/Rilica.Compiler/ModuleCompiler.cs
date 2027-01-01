@@ -805,6 +805,7 @@ internal sealed partial class ModuleCompiler
                 {
                     _compiling = _inlining[_inliningPositions[target.Function]].Facts;
                     var waysToPads = WaysToPads.Divide(target.Function);
+                    BitsOfVectors.Run(target.Function);
                     ShortComparisons.Run(target.Function);
                     BytesAsNumbers.Run(target.Function);
                     BitsOfFoundBytes.Run(target.Function);
