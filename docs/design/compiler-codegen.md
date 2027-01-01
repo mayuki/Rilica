@@ -35,8 +35,8 @@ between one load and the next that depends on it. In host-addressed mode, `Numbe
 extend as they load (`ldrsh`), other incoming values are extended where they are computed, equality and signed
 comparisons compare the wide values, and remaining users truncate, which costs nothing. Phis that feed each other are
 widened together, and only if this removes more than 1.5 times as many extensions as it adds, by estimated block
-frequency and as if all were held with 64 bits. Unsigned numbers need no such pass, because loads leave zeros above
-them. When the pass also covered unsigned numbers and phis of 32 bits, libdeflate executed 3% more instructions.
+frequency and as if all were held with 64 bits. Unsigned phis are left alone, because loads leave zeros above them: when
+the pass also covered them and phis of 32 bits, libdeflate executed 3% more instructions.
 
 Phis that feed each other have the same width:
 
@@ -49,6 +49,17 @@ Phis that feed each other have the same width:
 On an Apple M4, holding the numbers with 64 bits took libdeflate at level 9 to 0.91 of its previous time, at level 6 to
 0.97, and LAME's decoder to 0.98. With 32 bits instead of 64, libdeflate takes 0.88 of the time at level 9 and 0.95 at
 level 6. On x64, the time changes by at most 3%.
+
+**Unsigned 32-bit numbers that are widened later.** Match finders load a position with 32 bits, compare it, and add it
+to an address with 64 bits only if it is in range. The load already leaves zeros in the upper half of its register, but
+the JIT does not know this after a jump, or if the number is used again later. x64 then needs another instruction
+(`mov ecx, ecx`), and sometimes another register. In host-addressed mode, `WidenedWhereMade` therefore widens such
+numbers directly after the instruction that makes them, and other uses truncate, which costs nothing. It applies only to
+loads and to masks with a nonnegative constant. The JIT does not know that sums and shifts leave zeros too, and adds a
+`mov w, w` on Arm64, where addresses accept a 32-bit index anyway: with those included, Zstandard's
+`ZSTD_encodeSequences` executed 2.8% more instructions. The extensions must also run at least half as often as the
+number is made, by estimated block frequency. Interpreters load operands that they widen only for rare types, and
+without this rule QuickJS's loops took 1.17 times as long on x64.
 
 **Shift counts.** Decoders keep several fields in one table entry, with a code's bit length in the lowest byte, and
 consume the bits with `bits >>= (uint8_t)entry`. Processors use only the lower 5 or 6 bits of a count, and in IR a shift
@@ -542,6 +553,21 @@ unsupported: SHA-512, SM3, SM4, complex numbers, `bfloat16_t` products, and SVE.
 type is 32 or 64 bits: Arm's header specification maps them all to 16-bit instructions, which clang emits. Upper bits
 are zero-filled, so `-5` becomes `65531` in an `int32_t`, matching hardware.)
 
+**Which bytes of a vector were found.** NEON has no instruction that collects one bit per byte of a comparison's result.
+Programs shift and narrow it instead (`vshrn_n_u16(equal, 4)`), which gives a 64-bit integer with 4 bits per byte;
+Zstandard's match finder and many memory searches do so. x64 collects one bit per byte with one instruction (`pmovmskb`)
+but needs several for the 4-bit form. `BitsOfFoundBytes` therefore lets each CPU keep its own form (`Ops.FoundBytes`: 4
+bits on Arm64, 1 bit elsewhere). This works only if the program does nothing with the integer but rotate it by whole
+bytes, keep one bit per byte, clear the lowest bit, compare it with 0, and ask for the position of its lowest bit;
+otherwise the code stays as written. Comparisons with 0 use the integer before it is rotated, so that the CPU notices a
+mispredicted branch sooner.
+
+Together with the numbers widened where they are made ([Values](#values)), the steps after uses ([In loops](#in-loops)),
+and the lowest set bits ([Products, sums, and bit fields](#products-sums-and-bit-fields)), Zstandard at level 9 takes
+1.110 times the time of native code instead of 1.138 on an Intel Xeon (Emerald Rapids), as Native AOT for `x86-64-v3`
+with a profile, and executes 0.948x as many instructions. On Arm64, Zstandard, Brotli, Lua, and xz execute 0.988x to
+1.002x as many.
+
 **Four-way byte dot products** map directly to the hardware instruction on Arm64. On x64 with AVX-VNNI, they use
 `vpdpbusd` (unsigned × signed bytes), synthesizing the other sign combinations by shifting one factor by 128 and
 subtracting the bias; without AVX-VNNI, they use two 16-bit `pmaddwd` operations (even bytes and odd bytes). Because
@@ -966,6 +992,10 @@ instead of 0.97 and 0.93 times.
   iteration, and decoding took 1.03x the time on an Apple M4. `BZ2_decompress` runs 0.85x as many instructions on Arm64
   (LLVM's code: 0.79x), and its machine code grows from 17 to 25 KB. On an Apple M4, bzip2 decompresses in 0.88x the
   time and Brotli in 0.98x.
+- **Steps after uses.** For `found[n++] = x`, LLVM places the addition before the store. The old and the new number then
+  overlap, and take two locals, two registers, and a copy for the next iteration. `StepsAfterUses` moves an addition of
+  a constant that only feeds phis to the end of its block if the block uses the old number after it, so that the phi and
+  its step share one local (see phi coalescing in [In locals](#in-locals)) and the step is one instruction on it.
 - **Loop-latch duplication.** LLVM loops share one latch (step and compare) targeted by every `continue`. Native
   compilers place the latch before the loop header so each iteration takes one jump (to the latch or back to the
   header). The JIT assumes 50/50 branch probability (`ThreeOptLayout`), placing the latch after one predecessor and
@@ -1005,6 +1035,9 @@ instead of 0.97 and 0.93 times.
   instruction (`movsxd` on x64, `sxtw` on Arm64), or none where an Arm64 operand can include it (`cmp x0, w0, sxtw`).
   On Arm64, QuickJS's `calls` benchmark runs 0.988x as many instructions, LZ4 at level 9 0.996x, and Opus speech
   0.998x.
+- **Lowest set bits.** x64 has one instruction each for `x & (x - 1)` (`blsr`) and `x ^ (x - 1)` (`blsmsk`), which the
+  JIT recognizes only if `x` comes first (`Lowering::TryLowerAndOpToResetLowestSetBit`). LLVM IR often has the
+  difference first, so `EmitBinary` swaps the operands.
 - **Shifted bit fields.** LLVM shifts before masking: `(x << 1) & 0x1fffffffe` is twice the low half of `x`. The JIT
   emits Arm64's single `ubfiz` only when truncation precedes the shift via a conversion, so `EmitCutAndShift` truncates
   to 8, 16, or 32 bits before shifting (Argon2 runs 0.91x instructions). Bitfield-indexed lookups

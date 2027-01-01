@@ -160,8 +160,15 @@ internal sealed partial class FunctionCompiler
         }
 
         var type = CilTypes.Of(instruction.Type);
-        EmitValue(instruction.Operands[0], extension);
-        EmitValue(instruction.Operands[1], extension);
+        Value left = instruction.Operands[0], right = instruction.Operands[1];
+        if (op is ILOpCode.And or ILOpCode.Xor && left is Instruction { Op: Opcode.Add, Operands: [var number, ConstantInt { SExtValue: -1 }] } less && number == right && IsInlined(less))
+        {
+            // x & (x - 1) and x ^ (x - 1), for which the JIT has an instruction of x64 each, if x comes first (Lowering::TryLowerAndOpToResetLowestSetBit)
+            (left, right) = (right, left);
+        }
+
+        EmitValue(left, extension);
+        EmitValue(right, extension);
         if (type != CilType.I128)
         {
             _il.Emit(op);
