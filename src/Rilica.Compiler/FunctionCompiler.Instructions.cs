@@ -911,7 +911,7 @@ internal sealed partial class FunctionCompiler
     {
         // The constant indices add up to one offset; an index that is a value is multiplied by its element's size
         EmitBaseOfElement(gep);
-        bool hasConstant = OffsetOf(gep).Constant != 0 || gep.Operands[0] is Constant or TableAddress || (gep.Operands[0] is GetElementPtrInst from && IsInlined(from) && OffsetOf(from) is (not 0, false));
+        bool hasConstant = OffsetOf(gep).Constant != 0 || gep.Operands[0] is Constant || (gep.Operands[0] is GetElementPtrInst from && IsInlined(from) && OffsetOf(from) is (not 0, false));
         IRType type = gep.SourceElementType;
         for (int i = 1; i < gep.Operands.Length; i++)
         {
@@ -936,7 +936,9 @@ internal sealed partial class FunctionCompiler
                 continue;
             }
 
-            if (EmitScaledBits(index, size, isPartOfAccess: size <= 8 && _uses[gep.Id] <= 1 && !hasConstant))
+            // (Arm64 scales an index by the size of what is accessed alone. x64 has the address of a table with its constant.)
+            bool isPartOfAccess = size <= 8 && _uses[gep.Id] <= 1 && !hasConstant && (gep.Operands[0] is not TableAddress || _accessed[gep.Id] == size);
+            if (EmitScaledBits(index, size, isPartOfAccess))
             {
                 _il.Emit(ILOpCode.Add);
                 continue;
@@ -1034,11 +1036,12 @@ internal sealed partial class FunctionCompiler
     /// The instructions of an interpreter name their variables so: <c>&amp;base[(code >> 16) &amp; 0xff]</c>, where a variable has 16
     /// bytes, is <c>base + ((code >> 12) &amp; 0xff0)</c>. The JIT makes neither one of the other nor what LLVM has for it on Arm64
     /// (an extended register, shifted), and shifts twice. A size of up to 8 bytes is a part of an access where nothing else is
-    /// added to the address, as it is to one in the second of several tables.
+    /// added to the address, as it is to one in the second of several tables. Then only the bits that are where they belong already are
+    /// taken so: <c>shorts[(x >> 1) &amp; 63]</c> needs no shift at all.
     /// </remarks>
     private bool EmitScaledBits(Value index, long size, bool isPartOfAccess)
     {
-        if (size == 1 || isPartOfAccess || !long.IsPow2(size))
+        if (size == 1 || !long.IsPow2(size))
         {
             return false;
         }
@@ -1051,7 +1054,8 @@ internal sealed partial class FunctionCompiler
         }
 
         var kind = CilTypes.Of(type);
-        if (number is Instruction { Op: Opcode.LShr, Operands: [var value, ConstantInt by] } shifted && IsInlined(shifted) && by.ZExtValue >= (ulong)scale && by.ZExtValue < (ulong)type.Bits)
+        if (number is Instruction { Op: Opcode.LShr, Operands: [var value, ConstantInt by] } shifted && IsInlined(shifted) && by.ZExtValue >= (ulong)scale && by.ZExtValue < (ulong)type.Bits &&
+            (!isPartOfAccess || by.ZExtValue == (ulong)scale))
         {
             // (no bit of the mask is lost by its shift, once those are gone that the value has no bits for)
             ulong kept = (mask.ZExtValue & (ulong.MaxValue >> (64 - type.Bits + (int)by.ZExtValue))) << scale;
@@ -1078,7 +1082,7 @@ internal sealed partial class FunctionCompiler
 
         // The lowest 8 or 16 bits: a conversion and a shift are one instruction of Arm64 (as in EmitCutAndShift). To shift by up to 3 is a part of an
         // address on x64, with an offset as well: a look-up would take one instruction more there (xz's CRC-64 7% more time)
-        if (mask.ZExtValue is byte.MaxValue or ushort.MaxValue && scale is > 3 and < 16)
+        if (!isPartOfAccess && mask.ZExtValue is byte.MaxValue or ushort.MaxValue && scale is > 3 and < 16)
         {
             EmitValue(number, Extension.Any);
             _il.Emit(mask.ZExtValue == byte.MaxValue ? ILOpCode.Conv_u1 : ILOpCode.Conv_u2);

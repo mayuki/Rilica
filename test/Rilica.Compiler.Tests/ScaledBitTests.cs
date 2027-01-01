@@ -107,6 +107,11 @@ public unsafe class ScaledBitTests
                   ret i{{size}} %v
                 }
 
+                define i{{size}} @first_{{of}}({{of}} %x, ptr %t) {
+                {{Look(of, "%t")}}
+                  ret i{{size}} %v
+                }
+
                 define i{{size}} @count_{{of}}({{of}} %x, ptr %t) {
                 {{Look(of, "%t")}}
                   %more = add i{{size}} %v, 1
@@ -141,8 +146,13 @@ public unsafe class ScaledBitTests
         bool isOnce = (1 << by) >= bytes;
         Assert.All(["global_i32", "given_i32", "count_i32", "global_i64", "given_i64", "count_i64"], name => Assert.Equal(!isOnce, MethodCode.Of(program, name).Contains(OpCodes.Mul)));
 
+        // (an entry that is only loaded, of a table at no constant distance, is scaled by the access, but for bits that are in place already)
+        bool isInPlace = by > 0 && 1 << by == bytes;
+        Assert.All(["first_i32", "first_i64"], name => Assert.Equal((!isInPlace, !isInPlace && by > 0), (MethodCode.Of(program, name).Contains(OpCodes.Mul), MethodCode.Of(program, name).Contains(OpCodes.Shr_Un))));
+
         void Check(string of, object x, int index)
         {
+            Assert.Equal(Cut(Entry(1024 + index)), Cut(program.Call($"first_{of}", x, (nint)(tablesAt + (1024 * bytes)))));
             Assert.Equal(Cut(Entry(1024 + index)), Cut(program.Call($"global_{of}", x)));
             Assert.Equal(Cut(Entry(1024 + index)), Cut(program.Call($"given_{of}", x, (nint)tablesAt)));
             long before = Cut(program.Call($"count_{of}", x, (nint)tablesAt));
