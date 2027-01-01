@@ -11,8 +11,8 @@
 # RILICA_MUSL_OUTPUT names a directory to write to in place of artifacts/musl-sysroot.
 #
 # sysroot.json says what the sysroot was built from. The number in INTERFACE is the version of what the library and
-# Rilica.LinuxSyscalls agree on: raise it with a change here that a rilica built before does not work with, or the
-# other way around.
+# Rilica agree on (Rilica.LinuxSyscalls, and the names that the compiler gives a meaning to): raise it with a change here
+# that a rilica built before does not work with, or the other way around.
 #
 # musl's own configure and Makefile are not run: they build machine code, and what they do for the C files is little.
 # The files under arch/ and src/ here take the place of musl's of the same name, so that nothing is left of assembly.

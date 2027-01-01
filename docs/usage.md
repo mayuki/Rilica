@@ -1491,7 +1491,8 @@ before those of the sysroot. `--gcc-toolchain="$(rilica sysroot)"` prevents that
 
 These commands reject a sysroot in two cases:
 
-- Its interface version differs from that of `rilica`: run the `eng/musl/build.sh` of the same version of Rilica.
+- Its interface version differs from that of `rilica`: run the `eng/musl/build.sh` of the same version of Rilica. For
+  C++, run `eng/libcxx/build.sh` again too, because the first script removes libc++.
 - Its clang is newer than Rilica's LLVM: set `RILICA_CLANG` to an older clang and run the script again.
 
 ### Archive indexes
