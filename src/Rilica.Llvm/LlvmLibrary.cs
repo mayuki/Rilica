@@ -7,8 +7,8 @@ namespace Rilica.Llvm;
 /// <summary>Finds libLLVM where the one that comes from NuGet cannot be loaded, or says why it cannot.</summary>
 /// <remarks>
 /// It is found on macOS: the library was built against Homebrew's z3 of its day (4.16), which it names by a path with that
-/// version in it, and Homebrew has only a later one. Homebrew's own LLVM of the same version needs no z3. (The tool from NuGet has
-/// that one beside it, where it is found like any other.)
+/// version in it, and Homebrew has only a later one. Homebrew's own LLVM of the same version needs no z3. The tool's package has
+/// that one beside the program.
 /// </remarks>
 internal static partial class LlvmLibrary
 {
@@ -56,6 +56,12 @@ internal static partial class LlvmLibrary
 
     private static nint Resolve(string name, Assembly assembly, DllImportSearchPath? searchPath)
     {
+        // (the binding asks for safe directories alone, so Native AOT does not look beside the program)
+        if (NativeLibrary.TryLoad(Path.Combine(AppContext.BaseDirectory, $"{name}.dylib"), out nint own))
+        {
+            return own;
+        }
+
         try
         {
             return NativeLibrary.Load(name, assembly, searchPath);
