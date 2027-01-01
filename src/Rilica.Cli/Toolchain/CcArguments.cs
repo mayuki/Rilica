@@ -121,6 +121,8 @@ internal sealed class CcArguments
             case "-flto=thin" or "-flto=auto" or "-flto=jobserver":
                 OtherLinkTimeOptimization.Add(word);
                 return 1;
+            case "-no-pie":
+                return 1; // (an assembly has no position either way, and clang 18 warns of it beside -static)
             case "-fno-lto" or "-ffat-lto-objects":
                 MachineCode.Add(word);
                 return 1;

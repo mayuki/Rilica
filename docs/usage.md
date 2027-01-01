@@ -352,7 +352,8 @@ All options go to clang unchanged, except these:
 
 | Option | Effect |
 |---|---|
-| `-flto=thin`, `-flto=auto`, `-flto=jobserver` | Compiled as `-flto=full`, with a note |
+| `-flto=thin`, `-flto=auto`, `-flto=jobserver` | Compiled as `-flto=full` |
+| `-no-pie` | Ignored: an assembly is the same with and without it |
 | `-fno-lto`, `-ffat-lto-objects` | Ignored with a warning: objects compiled from C are always LLVM bitcode |
 | `--target=...`, `-mbig-endian`, `-EB` | An error, except `--target` for AArch64 Linux with musl |
 | `-fuse-ld=...`, `--ld-path=...` | Ignored |
@@ -374,7 +375,7 @@ All options go to clang unchanged, except these:
 | `RILICA_MAKE` | The `make` that `rilica make` runs |
 | `RILICA_SETTINGS` | The file to use instead of [`rilica.json`](#settings-for-an-output-rilicajson) |
 | `RILICA_VERBOSE=1` | Print the commands that run, ignored linker arguments, and progress logs |
-| `RILICA_LOG=FILE` | Append all of this, notes, and warnings to a file instead, also without `RILICA_VERBOSE`. Errors go to the file and to standard error. Useful if a `configure` script takes such a message for a failure |
+| `RILICA_LOG=FILE` | Append all of this and warnings to a file instead, also without `RILICA_VERBOSE`. Errors go to the file and to standard error. Useful if a `configure` script takes such a message for a failure |
 | `DOTNET_ROOT` | The .NET directory for the scripts that start programs, if `dotnet` is not on `PATH` |
 
 ## Standalone executables (`--executable`)

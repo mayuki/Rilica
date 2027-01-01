@@ -731,8 +731,7 @@ public sealed class MachineCodeTests
         Assert.Equal(0L, program.Call<long>("run", 0L));
         Assert.ThrowsAny<Exception>(() => program.Call<long>("run", 1L));
         Assert.ThrowsAny<Exception>(() => program.Call("end"));
-        Assert.StartsWith("1 function(s) in machine code need SVE or SME, which the processor that the program finds does not have", Assert.Single(log.Messages));
-        Assert.EndsWith("(guarded)", log.Messages[0]);
+        Assert.StartsWith("1 function(s) in machine code need SVE or SME, which Rilica does not support (guarded). Most programs check for it first ", Assert.Single(log.Messages));
     }
 
     // (no processor comes to what is after it, so it is no matter that it is not translated)

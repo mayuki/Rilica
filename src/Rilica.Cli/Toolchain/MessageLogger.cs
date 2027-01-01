@@ -52,9 +52,6 @@ internal sealed class MessageLogger(string command, TextWriter writer, bool isVe
         Write($"{command}: {kind}{formatter(state, exception)}", isError: logLevel >= LogLevel.Error);
     }
 
-    /// <summary>Says something that is no warning, and is said also to whom has not asked for what is done.</summary>
-    public void Note(string message) => Write($"{command}: note: {message}", isError: false);
-
     private void Write(string line, bool isError)
     {
         // (an error is in the file too, after what led to it)
