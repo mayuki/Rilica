@@ -136,7 +136,8 @@ toolchain directory as its linker.
   that it was built with. So the assembly and its class are named after the program (`MyTool`), and the link puts a copy
   `MyTool.dll` beside the hard link (`CargoProgram`).
   - **The linker recognizes a program of Cargo** by the variable `CARGO_BIN_NAME` and the form of the file name. Cargo
-    also sets the variable for the unit tests of a program, whose link contains `libtest-<hash>.rlib`.
+    also sets the variable for the unit tests of a program. Their link contains `libtest-<hash>.rlib`, and they keep the
+    name with the hash.
   - **The assembly in `deps` stays**, because Cargo switches between earlier builds by only replacing the hard link. The
     script looks for both files and starts the one that it was linked with.
   - **Cargo does not know the copy**: `cargo clean` with `-p` leaves it.

@@ -564,13 +564,13 @@ dotnet Tools.App.dll arg1 arg2
 - **The class has the name of the assembly in PascalCase:** `Tools.App` for `Tools.App.dll`, and, without a namespace,
   `App` for `app.dll` and `MyTool` for `my-tool.dll`. Dots separate namespaces if C# allows the name with them.
   Otherwise, they separate words, as all other characters do that are neither letters nor digits (`Tools.App-2` →
-  `ToolsApp2`). A `_` stays between two numbers (`lua5.4` → `Lua5_4`) and comes before a digit at the start (`7z` →
-  `_7z`). `--namespace Tools` puts the class of `app.dll` in a namespace (`Tools.App`), and `--hosted Tools.App` sets
-  its whole name.
+  `ToolsApp2`). A `_` separates two numbers (`lua5.4` → `Lua5_4`) and precedes a digit at the start (`7z` → `_7z`).
+  `--namespace Tools` puts the class of `app.dll` in a namespace (`Tools.App`), and `--hosted Tools.App` sets its whole
+  name.
 - **Names to avoid:** the class of `file.dll` or `console.dll` hides .NET's `File` or `Console` in the application.
   Choose another name with `--hosted`, or a namespace.
 - **In a build**, the name is the one that the program was linked as, also if the Makefile renames the file afterwards.
-  `-Wl,--rilica-namespace=Tools` sets the namespace.
+  With `rilica cargo`, it is the name of the program in Cargo. `-Wl,--rilica-namespace=Tools` sets the namespace.
 - **To run it in an application**, reference it and the package `Rilica.LinuxSyscalls`, as for
   [`--hosted`](#in-process-hosted-programs---hosted). The DLLs of the package are the same for all programs. Without
   NuGet, take those of any program that the same version of Rilica has compiled with `--hosted`.
