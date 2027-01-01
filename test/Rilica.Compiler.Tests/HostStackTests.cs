@@ -87,9 +87,9 @@ public sealed unsafe class HostStackTests
         // Its address is made where it is used, which the JIT makes an operand of the access, and nothing is before that
         Assert.Equal(
             [
-                OpCodes.Ldloca_S, OpCodes.Conv_U, OpCodes.Ldarg_0, OpCodes.Volatile, OpCodes.Stind_I8,
-                OpCodes.Ldloca_S, OpCodes.Conv_U, OpCodes.Ldc_I4_8, OpCodes.Add, OpCodes.Ldarg_1, OpCodes.Volatile, OpCodes.Stind_I8,
-                OpCodes.Ldloca_S, OpCodes.Conv_U, OpCodes.Volatile, OpCodes.Ldind_I8,
+                OpCodes.Ldloca_S, OpCodes.Conv_U, OpCodes.Ldarg_0, OpCodes.Unaligned, OpCodes.Volatile, OpCodes.Stind_I8,
+                OpCodes.Ldloca_S, OpCodes.Conv_U, OpCodes.Ldc_I4_8, OpCodes.Add, OpCodes.Ldarg_1, OpCodes.Unaligned, OpCodes.Volatile, OpCodes.Stind_I8,
+                OpCodes.Ldloca_S, OpCodes.Conv_U, OpCodes.Unaligned, OpCodes.Volatile, OpCodes.Ldind_I8,
                 OpCodes.Ret,
             ],
             MethodCode.Of(program, "pair"));

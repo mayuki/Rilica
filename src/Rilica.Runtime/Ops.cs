@@ -418,93 +418,6 @@ public static unsafe partial class Ops
     }
 
     /// <summary>
-    /// A volatile load by a program whose pointer may not be aligned, though its type says so. The instruction that the JIT has for it on Arm64 faults
-    /// at such an address, while machine code has a plain load there.
-    /// </summary>
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public static int LoadVolatile16(nint address)
-    {
-        if (!ArmBase.IsSupported || (address & 1) == 0)
-        {
-            return Volatile.Read(ref *(ushort*)address);
-        }
-
-        int value = Unsafe.ReadUnaligned<ushort>((void*)address);
-        Volatile.ReadBarrier();
-        return value;
-    }
-
-    /// <inheritdoc cref="LoadVolatile16"/>
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public static int LoadVolatile32(nint address)
-    {
-        if (!ArmBase.IsSupported || (address & 3) == 0)
-        {
-            return Volatile.Read(ref *(int*)address);
-        }
-
-        int value = Unsafe.ReadUnaligned<int>((void*)address);
-        Volatile.ReadBarrier();
-        return value;
-    }
-
-    /// <inheritdoc cref="LoadVolatile16"/>
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public static long LoadVolatile64(nint address)
-    {
-        if (!ArmBase.IsSupported || (address & 7) == 0)
-        {
-            return Volatile.Read(ref *(long*)address);
-        }
-
-        long value = Unsafe.ReadUnaligned<long>((void*)address);
-        Volatile.ReadBarrier();
-        return value;
-    }
-
-    /// <summary>A volatile store by a program whose pointer may not be aligned (<see cref="LoadVolatile16"/>).</summary>
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public static void StoreVolatile16(nint address, int value)
-    {
-        if (!ArmBase.IsSupported || (address & 1) == 0)
-        {
-            Volatile.Write(ref *(short*)address, (short)value);
-            return;
-        }
-
-        Volatile.WriteBarrier();
-        Unsafe.WriteUnaligned((void*)address, (short)value);
-    }
-
-    /// <inheritdoc cref="StoreVolatile16"/>
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public static void StoreVolatile32(nint address, int value)
-    {
-        if (!ArmBase.IsSupported || (address & 3) == 0)
-        {
-            Volatile.Write(ref *(int*)address, value);
-            return;
-        }
-
-        Volatile.WriteBarrier();
-        Unsafe.WriteUnaligned((void*)address, value);
-    }
-
-    /// <inheritdoc cref="StoreVolatile16"/>
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public static void StoreVolatile64(nint address, long value)
-    {
-        if (!ArmBase.IsSupported || (address & 7) == 0)
-        {
-            Volatile.Write(ref *(long*)address, value);
-            return;
-        }
-
-        Volatile.WriteBarrier();
-        Unsafe.WriteUnaligned((void*)address, value);
-    }
-
-    /// <summary>
     /// Tells the processor that the thread waits for another one in a loop: what C code says with AArch64's <c>yield</c>,
     /// <c>wfe</c> and <c>isb</c>. It gives no time to other threads of the system, and is no instruction on a processor
     /// without one for it.
@@ -994,7 +907,7 @@ public static unsafe partial class Ops
                 2 => BitConverter.HalfToUInt16Bits(
                     Combined(BitConverter.UInt16BitsToHalf((ushort)current), BitConverter.UInt16BitsToHalf((ushort)value), operation)),
                 4 => BitConverter.SingleToUInt32Bits(
-                    Combined(BitConverter.UInt32BitsToSingle((uint)current), BitConverter.UInt32BitsToSingle((uint)value), operation)),
+                    Combined(Int32BitsToSingle((int)current), Int32BitsToSingle((int)value), operation)),
                 _ => BitConverter.DoubleToInt64Bits(
                     Combined(BitConverter.Int64BitsToDouble(current), BitConverter.Int64BitsToDouble(value), operation)),
             };
@@ -1105,9 +1018,61 @@ public static unsafe partial class Ops
         return exact >= range || exact < (signed != 0 ? -range : BigInteger.Zero) ? 1 : 0;
     }
 
-    public static UInt128 Divide128(UInt128 left, UInt128 right) => left / right;
+    /// <summary>
+    /// A quotient of numbers of 128 bits. Long numbers are divided by a digit so, with what the digit before has left above the next: then the quotient has
+    /// one word.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static UInt128 Divide128(UInt128 left, UInt128 right)
+    {
+        if ((ulong)(right >> 64) != 0)
+        {
+            return DivideAny128(left, right);
+        }
 
-    public static UInt128 Remainder128(UInt128 left, UInt128 right) => left % right;
+        ulong high = (ulong)(left >> 64), low = (ulong)left, divisor = (ulong)right, upper = 0;
+        if (high == 0)
+        {
+            // As by a small divisor where a number's digits have less than 64 bits. A processor that foresees this jump does not wait for the upper word,
+            // which is the last thing that the step before computes.
+            return low / divisor;
+        }
+
+        if (high >= divisor)
+        {
+            upper = high / divisor;
+            high -= upper * divisor;
+        }
+
+        return new UInt128(upper, WideDivision.Divide(high, low, divisor));
+    }
+
+    private static UInt128 DivideAny128(UInt128 left, UInt128 right) => left / right;
+
+    /// <inheritdoc cref="Divide128"/>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static UInt128 Remainder128(UInt128 left, UInt128 right)
+    {
+        if ((ulong)(right >> 64) != 0)
+        {
+            return RemainderOfAny128(left, right);
+        }
+
+        ulong high = (ulong)(left >> 64), low = (ulong)left, divisor = (ulong)right;
+        if (high == 0)
+        {
+            return low % divisor;
+        }
+
+        if (high >= divisor)
+        {
+            high %= divisor;
+        }
+
+        return low - (WideDivision.Divide(high, low, divisor) * divisor);
+    }
+
+    private static UInt128 RemainderOfAny128(UInt128 left, UInt128 right) => left % right;
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static UInt128 And128(UInt128 left, UInt128 right) => left & right;
@@ -1223,8 +1188,15 @@ public static unsafe partial class Ops
 
     // ---- Floating point ----
 
+    /// <summary>The number whose bits an integer has.</summary>
+    /// <remarks>
+    /// Not <see cref="BitConverter.Int32BitsToSingle"/>: of that and a load of the integer the JIT of .NET 10 and 11 makes a load of a <see langword="float"/>, also where the
+    /// integer has 8 or 16 bits in memory (dotnet/runtime#133580). Where the integer comes from is not to be seen here, nor in the function that has it: the JIT finds
+    /// the load through locals, inlined calls, and operations that cancel each other out. An element of a vector it loads by its size. .NET 12 has that fixed.
+    /// </remarks>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public static float Int32BitsToSingle(int value) => BitConverter.Int32BitsToSingle(value);
+    public static float Int32BitsToSingle(int value) =>
+        (AdvSimd.IsSupported ? AdvSimd.DuplicateToVector128(value) : Vector128.CreateScalarUnsafe(value)).AsSingle().ToScalar();
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static int SingleToInt32Bits(float value) => BitConverter.SingleToInt32Bits(value);
@@ -1580,7 +1552,7 @@ public static unsafe partial class Ops
 
     /// <summary>The nearest float to the number itself: by way of a double it would be rounded twice.</summary>
     public static float F128ToF32(UInt128 value) =>
-        BitConverter.UInt32BitsToSingle((uint)SoftFloat.Convert<QuadFormat, SingleFormat>(value));
+        Int32BitsToSingle((int)SoftFloat.Convert<QuadFormat, SingleFormat>(value));
 
     public static UInt128 Int64ToF128(long value) => SoftFloat.FromInteger<QuadFormat>(value < 0, (ulong)(value < 0 ? -value : value));
 
@@ -1613,10 +1585,10 @@ public static unsafe partial class Ops
         BitConverter.UInt64BitsToDouble((ulong)SoftFloat.FromInteger<DoubleFormat>(false, value));
 
     public static float Int128ToF32(UInt128 value) =>
-        BitConverter.UInt32BitsToSingle((uint)SoftFloat.FromInteger<SingleFormat>((Int128)value < 0, MagnitudeOf(value)));
+        Int32BitsToSingle((int)SoftFloat.FromInteger<SingleFormat>((Int128)value < 0, MagnitudeOf(value)));
 
     public static float UInt128ToF32(UInt128 value) =>
-        BitConverter.UInt32BitsToSingle((uint)SoftFloat.FromInteger<SingleFormat>(false, value));
+        Int32BitsToSingle((int)SoftFloat.FromInteger<SingleFormat>(false, value));
 
     public static UInt128 F64ToInt128(double value) =>
         SoftFloat.ToInteger<DoubleFormat>(BitConverter.DoubleToUInt64Bits(value), 128, isSigned: true);

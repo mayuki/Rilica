@@ -36,10 +36,19 @@ public unsafe class VolatileAccessTests
         [ModuleLoader.Load(Encoding.UTF8.GetBytes(Header + code), "volatile.ll")],
         new CompiledProgram.Options { Link = options => (options.ExportAllFunctions, options.AddressModel) = (true, model) });
 
-    private static string[] HelpersOf(CompiledProgram program, string function) =>
-        [.. MethodCode.CallsOf(program, function).Where(static name => name.Contains("Volatile", StringComparison.Ordinal))];
+    /// <summary>
+    /// How many volatile loads and stores of a function the JIT is told may be at any address (<c>unaligned. 1 volatile.</c>): it has no instruction for them that minds.
+    /// </summary>
+    private static int Anywhere(CompiledProgram program, string function, params OpCode[] accesses)
+    {
+        byte[] code = program.Type("F0").GetMethod(function)!.GetMethodBody()!.GetILAsByteArray()!;
+        return accesses.Sum(access => code.AsSpan().Count<byte>([0xFE, 0x12, 1, 0xFE, 0x13, (byte)access.Value]));
+    }
 
-    /// <summary>A number with a fraction needs no look: with the prefix that says that its address may be anything the JIT has no instruction that minds.</summary>
+    private static OpCode LoadOf(int size) => size switch { 2 => OpCodes.Ldind_U2, 4 => OpCodes.Ldind_I4, _ => OpCodes.Ldind_I8 };
+
+    private static OpCode StoreOf(int size) => size switch { 2 => OpCodes.Stind_I2, 4 => OpCodes.Stind_I4, _ => OpCodes.Stind_I8 };
+
     [Theory]
     [InlineData("float", 4)]
     [InlineData("double", 8)]
@@ -47,10 +56,9 @@ public unsafe class VolatileAccessTests
     {
         using var program = Build(LoadAndStore(type, size));
         var (load, store) = size == 4 ? (OpCodes.Ldind_R4, OpCodes.Stind_R4) : (OpCodes.Ldind_R8, OpCodes.Stind_R8);
-        Assert.Empty(HelpersOf(program, "store"));
-        Assert.Equal(1, MethodCode.Of(program, "load").CountOf(OpCodes.Unaligned, OpCodes.Volatile, load));
-        Assert.Equal(1, MethodCode.Of(program, "store").CountOf(OpCodes.Unaligned, OpCodes.Volatile, store));
-        Assert.Equal(1, MethodCode.Of(program, "store").CountOf(OpCodes.Unaligned, OpCodes.Volatile, load));
+        Assert.Equal(1, Anywhere(program, "load", load));
+        Assert.Equal(1, Anywhere(program, "store", store));
+        Assert.Equal(1, Anywhere(program, "store", load));
 
         byte* p = stackalloc byte[48];
         for (int at = 0; at < 24; at++)
@@ -62,14 +70,17 @@ public unsafe class VolatileAccessTests
     }
 
     [Theory]
-    [InlineData("i16", 2)]
-    [InlineData("i32", 4)]
-    [InlineData("i64", 8)]
-    public void AnAddressThatIsNotAlignedIsReadAndWritten(string type, int size)
+    [InlineData("i16", 2, 2)]
+    [InlineData("i32", 4, 4)]
+    [InlineData("i64", 8, 8)]
+    [InlineData("i32", 4, 1)] // a field of a packed structure
+    [InlineData("i64", 8, 2)]
+    public void AnAddressThatIsNotAlignedIsReadAndWritten(string type, int size, int align)
     {
-        using var program = Build(LoadAndStore(type, size));
-        Assert.Equal([$"LoadVolatile{size * 8}"], HelpersOf(program, "load"));
-        Assert.Equal([$"StoreVolatile{size * 8}", $"LoadVolatile{size * 8}"], HelpersOf(program, "store"));
+        using var program = Build(LoadAndStore(type, align));
+        Assert.Equal(1, Anywhere(program, "load", LoadOf(size)));
+        Assert.Equal(1, Anywhere(program, "store", StoreOf(size)));
+        Assert.Equal(1, Anywhere(program, "store", LoadOf(size)));
 
         // Around the end of a block of 16 bytes too: some processors take an address within one, and no other
         byte[] bytes = new byte[64];
@@ -93,40 +104,15 @@ public unsafe class VolatileAccessTests
     }
 
     /// <summary>
-    /// What needs no look at the address: a variable's, one that the program says is not aligned, an atomic one, which has to be aligned, and one
-    /// through a pointer that there is another access through on every way, which is not volatile and says how it is aligned.
+    /// An atomic access has to be aligned, and one that is not volatile is as the program says; so are the volatile ones of a kernel, which has thousands.
+    /// Through one pointer there may be both kinds.
     /// </summary>
     [Fact]
-    public void AnAddressThatIsKnownIsNotLookedAt()
+    public void OnlyVolatileAccessesMayBeAnywhere()
     {
         using var program = Build("""
             @flag = global i32 7, align 4
-            @own = thread_local global i32 9, align 4
-            @bytes = global [16 x i8] c"abcdefghijklmnop", align 1
-            @numbers = global [8 x { i32, i32 }] zeroinitializer, align 8
 
-            define i32 @variable() {
-            store volatile i32 5, ptr @flag, align 4
-            %v = load volatile i32, ptr @flag, align 4
-            ret i32 %v
-            }
-            define i32 @element(i64 %i) {
-            %p = getelementptr inbounds [8 x { i32, i32 }], ptr @numbers, i64 0, i64 %i, i32 1
-            store volatile i32 6, ptr %p, align 4
-            %v = load volatile i32, ptr %p, align 4
-            ret i32 %v
-            }
-            define i32 @local() {
-            %a = alloca i32, align 4
-            store volatile i32 8, ptr %a, align 4
-            %v = load volatile i32, ptr %a, align 4
-            ret i32 %v
-            }
-            define i32 @packed(ptr %p) {
-            %v = load volatile i32, ptr %p, align 1
-            store volatile i32 9, ptr %p, align 1
-            ret i32 %v
-            }
             define i32 @atomic(ptr %p) {
             %v = load atomic volatile i32, ptr %p acquire, align 4
             store atomic volatile i32 10, ptr %p release, align 4
@@ -137,111 +123,29 @@ public unsafe class VolatileAccessTests
             store i32 11, ptr %p, align 4
             ret i32 %v
             }
-            define i64 @field(ptr %s, i64 %i) {
-            %p = getelementptr inbounds { i64, i32 }, ptr %s, i64 %i, i32 1
-            %v = load volatile i32, ptr %p, align 4
-            %q = getelementptr inbounds i8, ptr %s, i64 24
-            %u = load i64, ptr %q, align 8
-            %w = zext i32 %v to i64
-            %r = add i64 %u, %w
-            ret i64 %r
-            }
-
-            define i32 @among(i64 %i) {
-            %p = getelementptr inbounds i8, ptr @numbers, i64 %i
-            %v = load volatile i32, ptr %p, align 4
-            ret i32 %v
-            }
-            define i32 @past() {
-            %p = getelementptr inbounds i8, ptr @numbers, i64 5
-            %v = load volatile i32, ptr %p, align 4
-            ret i32 %v
-            }
-            define i32 @second(ptr %s) {
-            %p = getelementptr inbounds i8, ptr %s, i64 4
-            %v = load volatile i32, ptr %p, align 4
-            ret i32 %v
-            }
-            define i32 @lessKnown(ptr %s) {
-            %p = getelementptr inbounds i8, ptr %s, i64 4
-            %v = load volatile i32, ptr %p, align 4
-            %q = getelementptr inbounds i8, ptr %s, i64 2
-            store i32 %v, ptr %q, align 4
-            %w = load i16, ptr %s, align 2
-            %z = zext i16 %w to i32
-            ret i32 %z
-            }
-            define i32 @otherWay(ptr %s, i1 %c) {
-            br i1 %c, label %plain, label %copy
-            plain:
-            %v = load i32, ptr %s, align 4
-            ret i32 %v
-            copy:
-            %w = load volatile i32, ptr %s, align 4
-            ret i32 %w
-            }
-            define i32 @table(i64 %n) {
-            entry:
-            br label %loop
-            loop:
-            %i = phi i64 [ 0, %entry ], [ %j, %loop ]
-            %s = phi i32 [ 0, %entry ], [ %t, %loop ]
-            %k = urem i64 %i, 7
-            %p = getelementptr inbounds [8 x { i32, i32 }], ptr @numbers, i64 0, i64 %k, i32 0
-            %v = load volatile i32, ptr %p, align 4
-            store volatile i32 %s, ptr %p, align 4
-            %t = add i32 %s, %v
-            %j = add i64 %i, 1
-            %c = icmp ult i64 %j, %n
-            br i1 %c, label %loop, label %end
-            end:
-            ret i32 %t
-            }
-            define i32 @eachWay(ptr %s, i1 %c) {
-            %v = load i32, ptr %s, align 4
-            br i1 %c, label %plain, label %copy
-            plain:
-            ret i32 %v
-            copy:
-            %w = load volatile i32, ptr %s, align 4
+            define i32 @both(ptr %p) {
+            %v = load i32, ptr %p, align 4
+            store volatile i32 %v, ptr @flag, align 4
+            %w = load volatile i32, ptr %p, align 4
             %r = add i32 %v, %w
             ret i32 %r
             }
-            define i32 @ofThread() {
-            %v = load volatile i32, ptr @own, align 4
-            ret i32 %v
-            }
-            define i32 @nowhere(ptr %s, i64 %i) {
-            ret i32 1
-            lost:
-            %p = getelementptr inbounds i32, ptr %p, i64 %i
-            %v = load volatile i32, ptr %p, align 4
-            store i32 %v, ptr %p, align 4
-            br label %lost
-            }
-            define i32 @ofBytes() {
-            %v = load volatile i32, ptr @bytes, align 4
-            ret i32 %v
-            }
             """);
-        foreach (string function in (string[])["variable", "element", "local", "packed", "atomic", "plain", "field", "eachWay", "table"])
-        {
-            Assert.Empty(HelpersOf(program, function));
-        }
+        Assert.Equal(0, Anywhere(program, "atomic", OpCodes.Ldind_I4, OpCodes.Stind_I4));
+        Assert.Equal(0, Anywhere(program, "plain", OpCodes.Ldind_I4, OpCodes.Stind_I4));
+        Assert.Equal(2, Anywhere(program, "both", OpCodes.Ldind_I4, OpCodes.Stind_I4));
 
-        foreach (string function in (string[])["among", "past", "second", "lessKnown", "otherWay", "ofThread"])
-        {
-            Assert.Equal(["LoadVolatile32"], HelpersOf(program, function));
-        }
+        int* numbers = stackalloc int[2];
+        (numbers[0], numbers[1]) = (0x01020304, 0x05060708);
+        Assert.Equal(2 * 0x08010203, program.Call("both", (nint)numbers + 1));
+        Assert.Equal(0x01020304, program.Call("plain", (nint)numbers));
+        Assert.Equal(11, program.Call("atomic", (nint)numbers));
+        Assert.Equal(10, numbers[0]);
 
-        Assert.Equal(5, program.Call("variable"));
-        Assert.Equal(6, program.Call("element", 3L));
-        Assert.Equal(8, program.Call("local"));
-        Assert.Equal(6, program.Call("among", 28L));
-        Assert.Equal(6 << 24, program.Call("among", 25L));
-        Assert.Equal(0x64636261, program.Call("ofBytes"));
-        Assert.Equal(9, program.Call("ofThread"));
-        Assert.Equal(1, program.Call("nowhere", (nint)0, 0L));
+        var kernel = RulidotProgram.Build("int both(volatile int *p) { return *p = *p + 1; }");
+        var code = MethodCode.Of(kernel.Assembly.GetType("Wasm.F0")!.GetMethod("both")!);
+        Assert.Equal(0, code.CountOf(OpCodes.Unaligned));
+        Assert.True(code.CountOf(OpCodes.Volatile, OpCodes.Ldind_I4) > 0);
     }
 
     /// <summary>
@@ -283,8 +187,8 @@ public unsafe class VolatileAccessTests
             ret void
             }
             """);
-        Assert.Equal(["LoadVolatile32"], HelpersOf(program, "wait"));
-        Assert.Equal(["LoadVolatile32"], HelpersOf(program, "touch"));
+        Assert.Equal(1, Anywhere(program, "wait", OpCodes.Ldind_I4));
+        Assert.Equal(1, Anywhere(program, "touch", OpCodes.Ldind_I4));
 
         byte* memory = (byte*)NativeMemory.AlignedAlloc(64, 64);
         try
@@ -332,7 +236,8 @@ public unsafe class VolatileAccessTests
             ret i64 %r
             }
             """, AddressModel.Isolated);
-        Assert.Equal([$"LoadVolatile{size * 8}", $"StoreVolatile{size * 8}", $"LoadVolatile{size * 8}"], HelpersOf(program, "run"));
+        Assert.Equal(2, Anywhere(program, "run", LoadOf(size)));
+        Assert.Equal(1, Anywhere(program, "run", StoreOf(size)));
         for (long at = 0; at < 9; at++)
         {
             Assert.Equal(expected, program.Call("run", at));

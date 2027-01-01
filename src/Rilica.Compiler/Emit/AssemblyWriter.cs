@@ -63,7 +63,8 @@ internal sealed class FieldDef
 
 /// <summary>A parameter as whoever calls the method by a compiler of .NET's sees it.</summary>
 /// <param name="IsOptional">Whether it may be left out, and is null or all zeros then.</param>
-internal readonly record struct ParameterDef(string Name, bool IsOptional = false);
+/// <param name="Attribute">The constructor of an attribute that the parameter has, one without arguments; nil for none.</param>
+internal readonly record struct ParameterDef(string Name, bool IsOptional = false, EntityHandle Attribute = default);
 
 internal sealed class MethodDef
 {
@@ -145,6 +146,10 @@ internal sealed class AssemblyWriter
     private readonly List<(EntityHandle Constructor, string Key, string Value)> _assemblyMetadata = [];
     private readonly Dictionary<string, int> _userStrings = new(StringComparer.Ordinal);
     private bool _handlesAssigned;
+
+    /// <summary>What an attribute without arguments has: a prolog, and the number of its named arguments.</summary>
+    private static readonly byte[] s_noArguments = [1, 0, 0, 0];
+
     private int _nextMethodRow;
 
     public AssemblyWriter(string name, Version version)
@@ -435,8 +440,7 @@ internal sealed class AssemblyWriter
                 fieldRow++;
                 if (!field.Attribute.IsNil)
                 {
-                    // A prolog, and no named arguments either
-                    _metadata.AddCustomAttribute(fieldHandle, field.Attribute, _metadata.GetOrAddBlob((byte[])[1, 0, 0, 0]));
+                    _metadata.AddCustomAttribute(fieldHandle, field.Attribute, _metadata.GetOrAddBlob(s_noArguments));
                 }
 
                 if (field.Offset >= 0)
@@ -507,12 +511,17 @@ internal sealed class AssemblyWriter
 
                 for (int i = 0; i < method.Parameters.Count; i++, parameterRow++)
                 {
-                    var (name, isOptional) = method.Parameters[i];
+                    var (name, isOptional, parameterAttribute) = method.Parameters[i];
                     var parameter = _metadata.AddParameter(
                         isOptional ? ParameterAttributes.Optional | ParameterAttributes.HasDefault : ParameterAttributes.None, _metadata.GetOrAddString(name), i + 1);
                     if (isOptional)
                     {
                         _metadata.AddConstant(parameter, null);
+                    }
+
+                    if (!parameterAttribute.IsNil)
+                    {
+                        _metadata.AddCustomAttribute(parameter, parameterAttribute, _metadata.GetOrAddBlob(s_noArguments));
                     }
                 }
 

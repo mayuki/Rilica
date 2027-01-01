@@ -583,6 +583,9 @@ internal sealed partial class ModuleCompiler
             DebugInformation.Portable => new SymbolsOutput(SymbolsFileName, symbols),
             _ => new SymbolsOutput(SymbolsFileName, Output: null),
         };
+
+        // Before anything goes from one instruction to another
+        DefinedFunctions().ForEach(static target => UnreachedBlocks.Run(target.Function));
         if (Options.Host == HostKind.Rulidot)
         {
             CompileForRulidot(output);
@@ -795,6 +798,7 @@ internal sealed partial class ModuleCompiler
                     var waysToPads = WaysToPads.Divide(target.Function);
                     ShortComparisons.Run(target.Function);
                     BytesAsNumbers.Run(target.Function);
+                    ExtremesOfVectors.Run(target.Function);
                     VectorNarrowing.Run(target.Function);
                     NarrowComputations.Run(target.Function);
                     Widenings.Run(target.Function);
@@ -825,6 +829,7 @@ internal sealed partial class ModuleCompiler
                     ChecksumSums.Run(target.Function);
                     ChecksumLoops.Run(this, target.Function);
                     CountsOfShifts.Run(target.Function);
+                    ShiftsByOneCount.Run(target.Function);
                     BlockTables.Run(target.Function);
                     var flow = new FunctionControlFlow(target.Function);
                     if (UsesHostAddresses)
@@ -974,6 +979,7 @@ internal sealed partial class ModuleCompiler
 
         DefineDescribedTypes();
         FindTypedExports();
+        DefineVariableArgument();
 
         // (without BeforeFieldInit, a first call of an export is what runs the type's initializer, and nothing before it)
         var exports = Writer.DefineType(_namespace, "Exports", InitializesItself ? StaticClass & ~TypeAttributes.BeforeFieldInit : IsHosted ? InnerClass : StaticClass, ObjectType);
@@ -1034,6 +1040,7 @@ internal sealed partial class ModuleCompiler
         EmitImportThunks();
         EmitFill(importsFill, Program.Imports.Select(import => ((FunctionTarget)import, ImportToken(import))));
         EmitExports(_exportMethods);
+        EmitConversions();
         EmitFunctionPointers(initialize);
         EmitCallsByRegisters();
         if (stateConstructor is not null)

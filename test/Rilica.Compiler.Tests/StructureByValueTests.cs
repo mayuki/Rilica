@@ -186,7 +186,7 @@ public sealed class StructureByValueTests
 
         Assert.Equal("uv_buf_t uv_buf_init(Byte* base, UInt32 len)", SignatureOf(program, "uv_buf_init"));
         Assert.Equal("Int32 JS_ToInt32(Void* ctx, Int32* result, JSValue value)", SignatureOf(program, "JS_ToInt32"));
-        Assert.Equal("Int32 sum(point first, Int32 count, Void* arguments)", SignatureOf(program, "sum"));
+        Assert.Equal("Int32 sum(point first, Int32 count, ReadOnlySpan`1 arguments)", SignatureOf(program, "sum"));
 
         // (what C# has no field for is still there in what C has made)
         Assert.Equal(
@@ -202,9 +202,7 @@ public sealed class StructureByValueTests
                 bits made = Exports.bits_of(7, 98);
                 int all = made.all;
                 made.all = 7;
-                long* arguments = stackalloc long[8];
-                (arguments[0], arguments[1]) = (4, 5);
-                return $"{buffer.@base == &text} {buffer.len} | {error} {back} | {middle.x} {middle.y} | {all} {Exports.sum_of(made)} | {Exports.sum(new() { x = 4, y = 5 }, 2, arguments)}";
+                return $"{buffer.@base == &text} {buffer.len} | {error} {back} | {middle.x} {middle.y} | {all} {Exports.sum_of(made)} | {Exports.sum(new() { x = 4, y = 5 }, 2, 4, 5)}";
                 """));
     }
 

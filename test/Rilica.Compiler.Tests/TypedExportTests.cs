@@ -144,27 +144,6 @@ public sealed class TypedExportTests
     }
 
     [Fact]
-    public void VariableArgumentsAreAPointerAfterTheOthers()
-    {
-        const string Source =
-            """
-            int count(const char *format, ...) { __builtin_va_list list; __builtin_va_start(list, format); int v = __builtin_va_arg(list, int); __builtin_va_end(list); return v; }
-            int other(int arguments, ...) { return arguments; }
-            """;
-        using var program = Build(
-            Source,
-            """
-            "functions": {
-              "count": { "returns": "i32", "parameters": [{ "name": "format", "type": "u8*" }], "variadic": true },
-              "other": { "returns": "i32", "parameters": [{ "name": "arguments", "type": "i32" }], "variadic": true }
-            }
-            """);
-        Assert.Equal("Int32 count(Byte* format, Void* arguments)", SignatureOf(program, "count"));
-        Assert.Equal("Int32 other(Int32 arguments, Void* arguments_)", SignatureOf(program, "other"));
-        Assert.Equal(7, Use(program, "long* arguments = stackalloc long[8]; arguments[0] = 7; return Exports.count(null, arguments);"));
-    }
-
-    [Fact]
     public void ATypeIsAsLargeAsInC()
     {
         using var program = Build(
