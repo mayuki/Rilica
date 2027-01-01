@@ -487,6 +487,16 @@ rilica cargo +1.98.0 build --release
 rilica library target/aarch64-unknown-linux-musl/release/libcalc.a --export-pattern 'calc_*' -o Calc.dll
 ```
 
+In this assembly, pointers are `void*`, and `u32` and `u8` are `int`, as for any library
+[without its headers](#types-of-exported-functions). [cbindgen](https://github.com/mozilla/cbindgen) writes a C header
+from the source, and with it, the functions get their types, including structures and enumerations with `#[repr(C)]`:
+
+```sh
+cargo install cbindgen
+cbindgen --lang c -o calc.h .
+rilica library target/aarch64-unknown-linux-musl/release/libcalc.a --header calc.h -o Calc.dll
+```
+
 Exported functions must catch their panics (`catch_unwind`): a panic that leaves one aborts, and C# receives a
 `LinuxExitException` with exit code 134.
 

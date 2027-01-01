@@ -13,7 +13,7 @@ public sealed class CargoCommandTests : IDisposable
     private static readonly (string Name, string? Value)[] s_none =
     [
         .. ((string[])[
-            "RUSTC", "RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS", $"{OfTarget}RUSTFLAGS", "CARGO_BUILD_RUSTFLAGS",
+            "RUSTC", "CARGO_BUILD_RUSTC", "RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS", $"{OfTarget}RUSTFLAGS", "CARGO_BUILD_RUSTFLAGS",
             "RUSTDOCFLAGS", "CARGO_ENCODED_RUSTDOCFLAGS", $"{OfTarget}RUSTDOCFLAGS", "CARGO_BUILD_RUSTDOCFLAGS", $"{OfTarget}LINKER",
             "CC", "CXX", "CMAKE_TOOLCHAIN_FILE", "RUSTC_BOOTSTRAP", "CARGO_BUILD_TARGET", "CARGO_UNSTABLE_BUILD_STD", "CARGO_UNSTABLE_BUILD_STD_FEATURES",
             "CC_aarch64_unknown_linux_musl", "CXX_aarch64_unknown_linux_musl", "AR_aarch64_unknown_linux_musl", "CMAKE_TOOLCHAIN_FILE_aarch64_unknown_linux_musl",
@@ -132,11 +132,13 @@ public sealed class CargoCommandTests : IDisposable
         Assert.Equal((Flags, Flags), FlagsWith("{}"));
         Assert.Equal((null, Flags), FlagsWith("""{"build":{"rustflags":["--cfg","of_build"]}}"""));
         Assert.Equal(Flags, VariablesOf()["CARGO_BUILD_RUSTFLAGS"]);
-        Assert.Equal((Flags, null), FlagsWith("""{"build":{"rustdocflags":"--cfg of_build"},"target":{"aarch64-unknown-linux-musl":{"rustflags":[]}}}"""));
-        Assert.Equal((Flags, null), FlagsWith("""{"build":{"rustflags":[],"rustdocflags":[]},"target":{"aarch64-unknown-linux-musl":{"rustflags":"--cfg a"}}}"""));
+        Assert.Equal((Flags, null), FlagsWith("""{"build":{"rustdocflags":"--cfg of_build"},"target":{"aarch64-unknown-linux-musl":{"rustflags":["-Ca"]}}}"""));
+        Assert.Equal((Flags, null), FlagsWith("""{"build":{"rustflags":["-Ca"],"rustdocflags":["-Ca"]},"target":{"aarch64-unknown-linux-musl":{"rustflags":"--cfg a"}}}"""));
+        Assert.Equal((null, Flags), FlagsWith("""{"build":{"rustflags":["-Ca"],"rustdocflags":[]},"target":{"aarch64-unknown-linux-musl":{"rustflags":[],"rustdocflags":""}}}"""));
         Assert.Equal((Flags, Flags), FlagsWith("""{"target":{"cfg(unix)":{"rustflags":"--cfg a"},"x86_64-unknown-linux-gnu":{"linker":"a"}}}"""));
 
-        Configuration("""{"build":{"rustflags":[]}}""");
+        Configuration("""{"build":{"rustflags":["-Ca"]}}""");
+        Assert.Equal(Flags, VariablesOf(($"{OfTarget}RUSTFLAGS", ""))["CARGO_BUILD_RUSTFLAGS"]);
         var variables = VariablesOf(($"{OfTarget}RUSTFLAGS", "--cfg mine"), ("CARGO_BUILD_RUSTFLAGS", "--cfg of_build"), ("CARGO_BUILD_RUSTDOCFLAGS", "--cfg of_doc"));
         Assert.Equal(($"--cfg mine {Flags}", "--cfg of_build"), (variables[$"{OfTarget}RUSTFLAGS"], variables["CARGO_BUILD_RUSTFLAGS"]));
         Assert.Equal((null, $"--cfg of_doc {Flags}"), (variables.GetValueOrDefault($"{OfTarget}RUSTDOCFLAGS"), variables["CARGO_BUILD_RUSTDOCFLAGS"]));
@@ -196,6 +198,7 @@ public sealed class CargoCommandTests : IDisposable
         // (the one that cargo runs)
         string old = _commandLine.Script("old", "echo 'LLVM version: 15.0.1'");
         Assert.Equal(7, Cargo([("RUSTC", old)], "build").ExitCode);
+        Assert.Equal(7, Cargo([("CARGO_BUILD_RUSTC", old)], "build").ExitCode);
         Configuration($$$"""{"build":{"rustc":"{{{old}}}"}}""");
         Assert.Equal(7, Cargo([], "build").ExitCode);
     }

@@ -53,7 +53,7 @@ internal static class CargoCommand
         using var configuration = JsonDocument.Parse(json is ['{', ..] ? json : "{}");
         if (arguments.Compiles)
         {
-            ThrowIfTooNew(ValueOf("RUSTC") ?? ItemOf(configuration.RootElement, "build", "rustc")?.ToString(), version);
+            ThrowIfTooNew(ValueOf("RUSTC") ?? ValueOf("CARGO_BUILD_RUSTC") ?? ItemOf(configuration.RootElement, "build", "rustc")?.ToString(), version);
         }
 
         List<string> options = [.. s_optimized];
@@ -195,7 +195,9 @@ internal static class CargoCommand
             return WithOurs(name);
         }
 
-        if (ValueOf(ofTarget) is not null || ItemOf(configuration, "target", Sysroot.Target, key) is not null || (ValueOf(ofBuild) is null && ItemOf(configuration, "build", key) is null))
+        // (none is as if the key were not there)
+        bool isForTarget = ValueOf(ofTarget) is { Length: > 0 } || FlagsAt(configuration, "target", Sysroot.Target, key) is not null;
+        if (isForTarget || (ValueOf(ofBuild) is null or "" && FlagsAt(configuration, "build", key) is null))
         {
             return WithOurs(ofTarget);
         }
@@ -203,7 +205,7 @@ internal static class CargoCommand
         // Those of the build are taken unless a condition of the configuration holds that has flags, which cargo knows. So each of them has these too
         foreach (var target in ItemOf(configuration, "target")?.EnumerateObject().Where(target => target.Name.StartsWith("cfg(", StringComparison.Ordinal)) ?? [])
         {
-            if (ItemOf(target.Value, key) is { } flags)
+            if (FlagsAt(target.Value, key) is { } flags)
             {
                 // (a list is joined with the one that is there, and words in one string replace those that are there)
                 string value = flags.ValueKind == JsonValueKind.Array ? $"[{string.Join(',', s_flags.Select(Quoted))}]" : Quoted(string.Join(' ', [flags.ToString(), .. s_flags]));
@@ -212,6 +214,9 @@ internal static class CargoCommand
         }
 
         return WithOurs(ofBuild);
+
+        static JsonElement? FlagsAt(JsonElement configuration, params ReadOnlySpan<string> keys) =>
+            ItemOf(configuration, keys) is { } flags && (flags.ValueKind == JsonValueKind.Array ? flags.GetArrayLength() > 0 : flags.ToString().Length > 0) ? flags : null;
 
         static (string, string?) WithOurs(string variable) => (variable, string.Join(' ', [ValueOf(variable) ?? "", .. s_flags]).TrimStart());
 
