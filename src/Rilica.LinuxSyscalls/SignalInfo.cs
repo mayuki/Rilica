@@ -179,7 +179,8 @@ internal static class SignalSet
 /// <summary>The signals that have come and were not taken yet, in the order in which they came.</summary>
 internal sealed class PendingSignals
 {
-    private readonly List<SignalInfo> _signals = [];
+    /// <summary>(Few programs are sent any, and no list is made for the others.)</summary>
+    private List<SignalInfo>? _signals;
 
     public ulong Set { get; private set; }
 
@@ -192,18 +193,18 @@ internal sealed class PendingSignals
             return false;
         }
 
-        _signals.Add(signal);
+        (_signals ??= []).Add(signal);
         Set |= bit;
         return true;
     }
 
     /// <summary>The first one of a kind, which is there.</summary>
-    public SignalInfo Find(int number) => _signals.Find(signal => signal.Number == number);
+    public SignalInfo Find(int number) => _signals!.Find(signal => signal.Number == number);
 
     /// <summary>Takes the first one of a kind, which is there.</summary>
     public SignalInfo Take(int number)
     {
-        int place = _signals.FindIndex(signal => signal.Number == number);
+        int place = _signals!.FindIndex(signal => signal.Number == number);
         var taken = _signals[place];
         _signals.RemoveAt(place);
         if (!_signals.Exists(signal => signal.Number == number))
@@ -223,16 +224,19 @@ internal sealed class PendingSignals
         }
 
         Set &= ~SignalSet.Of(number);
-        return _signals.RemoveAll(signal => signal.Number == number);
+        return _signals!.RemoveAll(signal => signal.Number == number);
     }
 
     /// <summary>Adds all that others are, which are none there any more, and says how many of them were not added.</summary>
     public int TakeFrom(PendingSignals others)
     {
         int left = 0;
-        foreach (var signal in others._signals)
+        if (others._signals is { } signals)
         {
-            left += Add(in signal) ? 0 : 1;
+            foreach (var signal in signals)
+            {
+                left += Add(in signal) ? 0 : 1;
+            }
         }
 
         others.Clear();
@@ -242,8 +246,8 @@ internal sealed class PendingSignals
     /// <summary>Forgets all, and says how many there were.</summary>
     public int Clear()
     {
-        int count = _signals.Count;
-        _signals.Clear();
+        int count = _signals?.Count ?? 0;
+        _signals = null;
         Set = 0;
         return count;
     }

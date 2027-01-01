@@ -1,4 +1,3 @@
-using System.Collections.Immutable;
 using System.Numerics;
 using Rilica.Runtime;
 
@@ -40,7 +39,7 @@ public sealed partial class LinuxSyscallHost
             {
                 if (Interlocked.Decrement(ref _descriptors) == 0)
                 {
-                    ImmutableInterlocked.Update(ref host._signalQueues, static (queues, queue) => queues.Remove(queue), this);
+                    host.ChangeSignalQueues(this, isThere: false);
                     counter.Close();
                 }
             }
@@ -80,7 +79,17 @@ public sealed partial class LinuxSyscallHost
         }
     }
 
-    private ImmutableArray<SignalQueue> _signalQueues = [];
+    /// <summary>Those that there are. What is in the array never changes: another one takes its place (<see cref="ChangeSignalQueues"/>).</summary>
+    private volatile SignalQueue[] _signalQueues = [];
+    private readonly Lock _signalQueuesLock = new();
+
+    private void ChangeSignalQueues(SignalQueue queue, bool isThere)
+    {
+        lock (_signalQueuesLock)
+        {
+            _signalQueues = isThere ? [.. _signalQueues, queue] : Array.FindAll(_signalQueues, other => other != queue);
+        }
+    }
 
     /// <summary>
     /// Tells those who wait for descriptors that signals have come, or were taken. Not to be called with the lock of the
@@ -143,7 +152,7 @@ public sealed partial class LinuxSyscallHost
 
         Keep(asked);
         var made = new SignalQueue(this, own, CurrentSignals.Group, asked);
-        ImmutableInterlocked.Update(ref _signalQueues, static (queues, queue) => queues.Add(queue), made);
+        ChangeSignalQueues(made, isThere: true);
         made.Tell(0);
         lock (_lock)
         {

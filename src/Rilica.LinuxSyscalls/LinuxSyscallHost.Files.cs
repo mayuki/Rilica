@@ -2307,7 +2307,7 @@ public sealed partial class LinuxSyscallHost
         static int NumberOf(string path) => (int)((uint)string.GetHashCode(Path.GetFileName(path.AsSpan()), StringComparison.OrdinalIgnoreCase) % (uint)s_names.Length);
     }
 
-    private static readonly Lock[] s_names = [.. Enumerable.Range(0, 64).Select(static _ => new Lock())];
+    private static readonly Lock[] s_names = Array.ConvertAll(new Lock[64], static _ => new Lock());
 
     private readonly ref struct NameInUse
     {

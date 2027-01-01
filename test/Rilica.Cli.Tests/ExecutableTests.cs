@@ -822,6 +822,41 @@ public sealed partial class ExecutableTests : IDisposable
         Assert.Equal("1", output[2]);
     }
 
+    /// <summary>
+    /// Whoever starts a program waits for all that is loaded until it runs. OpenSSL takes longer than all else, and random bytes, of which every program
+    /// has some from its start on, are to be had without it.
+    /// </summary>
+    [Fact]
+    public void HasRandomBytesWithoutTheLibraryForCryptography()
+    {
+        Assert.SkipUnless(OperatingSystem.IsLinux(), "Only Linux tells a process what it has loaded.");
+        const string Source =
+            """
+            #include <stdio.h>
+            #include <string.h>
+            #include <sys/auxv.h>
+            #include <unistd.h>
+
+            int main(void)
+            {
+                static const unsigned char zeros[16];
+                unsigned char asked[16] = { 0 };
+                char line[4096];
+                int libraries = 0, cryptography = 0;
+                FILE *maps = fopen("/proc/self/maps", "r");
+                while (maps && fgets(line, sizeof line, maps)) {
+                    libraries += strstr(line, "System.Private.CoreLib") != 0;
+                    cryptography += strstr(line, "Cryptography") != 0 || strstr(line, "libcrypto") != 0;
+                }
+                printf("%d %d %d", getentropy(asked, sizeof asked), memcmp(asked, zeros, 16) != 0, memcmp((void *)getauxval(AT_RANDOM), zeros, 16) != 0);
+                printf(" %d %d", libraries > 0, cryptography);
+                return 0;
+            }
+            """;
+        Assert.Equal(0, Compile(Library.Musl, Source, "--executable"));
+        Assert.Equal((0, "0 1 1 1 0", ""), RunCommand(Dotnet, "", At("program.dll")));
+    }
+
     [Fact]
     public void GivesAFileToAnotherUserWhereItsOwnMay()
     {

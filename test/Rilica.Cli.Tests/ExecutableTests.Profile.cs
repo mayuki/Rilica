@@ -23,10 +23,13 @@ public sealed partial class ExecutableTests
         WriteProfile("one.mibc", "one");
         WriteProfile("two.mibc", "two");
 
-        // (the path is one from where the command is given)
+        // (the path is one from where the command is given, and the whole path may have macOS's /private in front of the one that the test has)
         PublishProgram(AheadOfTime, "-p:RilicaProfile=*.mibc");
         string options = Assert.Single(Directory.GetFiles(At("artifacts"), "*.ilc.rsp", SearchOption.AllDirectories));
-        Assert.Equal(["--mibc:" + At("one.mibc"), "--mibc:" + At("two.mibc")], File.ReadAllLines(options).Where(static line => line.StartsWith("--mibc:", StringComparison.Ordinal)).Order());
+        string[] profiles = [.. File.ReadAllLines(options).Where(static line => line.StartsWith("--mibc:", StringComparison.Ordinal)).Select(static line => line["--mibc:".Length..]).Order()];
+        Assert.Equal(2, profiles.Length);
+        Assert.EndsWith(At("one.mibc"), profiles[0], StringComparison.Ordinal);
+        Assert.EndsWith(At("two.mibc"), profiles[1], StringComparison.Ordinal);
         Assert.Equal((3, "", ""), Start(At("out/" + NameOf("program")), "", "3", "4"));
 
         // It is compiled again where a profile is another, be its file the older one, and not where they are the same
