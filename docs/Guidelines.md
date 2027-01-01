@@ -226,7 +226,7 @@ version of clang.
 
 `.github/workflows/publish.yml` publishes the NuGet packages to nuget.org. You start it by hand and enter the version.
 It makes and tries the packages with the same `package.yml` as a pull request, publishes them after an approval, and
-tags the commit. All have the same version:
+then tags the commit (`v0.1.0`). All packages have the same version:
 
 - The tool: `Rilica`, which one installs, and `Rilica.linux-x64` and `Rilica.win-x64`, which it refers to
 - Libraries for applications that run compiled programs: `Rilica.LinuxSyscalls`, and `Rilica.Runtime`, which it needs
@@ -243,12 +243,14 @@ publish, and GitHub creates an environment without rules when a run names one th
 
 **For each version:**
 
-1. Wait for the tests of `main`. The workflow does not look at them.
+1. Wait until the tests of the newest commit of `main` have passed. The workflow does not look at them, and publishes
+   that commit.
 2. On GitHub, open "Actions", "Publish", "Run workflow". Keep the branch `main` and enter the version: `0.1.0` for a
-   release, or `0.1.0-preview.1` for a prerelease. The version comes from here alone: `VersionPrefix` in
-   `Directory.Build.props` is for local builds only.
+   release, or `0.1.0-preview.1` for a prerelease. `VersionPrefix` in `Directory.Build.props` does not matter here:
+   it is the version of other builds.
 3. Check the version in the title of the run, and approve the job "nuget.org". The packages it will publish are an
-   artifact of the run. They are made from the commit that `main` had when you started the run.
+   artifact of the run. They are made from the commit that `main` had when you started the run. To publish a newer
+   commit as this version instead, cancel the run first: the new one waits for it to end.
 
 - **A new musl or libc++ can bring other licenses.** Nothing checks that. Compare `NOTICES.musl` in the packed sysroot
   and the license files with `PackageLicenseExpression` in `src/Rilica.Cli/Rilica.Cli.csproj` and with
@@ -257,11 +259,13 @@ publish, and GitHub creates an environment without rules when a run names one th
   are `eng/package/README.md` and `eng/package/libraries/README.md`. Before you publish, check the install commands in
   them: `--prerelease` is needed while there are only prereleases, and has to go before the first release, because it
   also installs prereleases that are newer.
-- **After a failure,** run the failed job alone again, within the 14 days that the run keeps its packages.
-  `eng/package/push.sh` skips packages that are already published, and stops if they were made from another commit: use
-  a new version then. It publishes `Rilica` last, when the packages it refers to can be downloaded, because it cannot be
-  installed before that.
-- **If the job "Tag" fails,** the packages are published and only the commit's tag, such as `v0.1.0`, is missing. The
-  log has the command that pushes it. GitHub can refuse the tag from a workflow when workflow files have changed in
-  `main` since the run started.
+- **If a job of "Package" fails,** nothing is published. After a fix in `main`, start the workflow with the same
+  version.
+- **If the job "nuget.org" fails,** run it alone again, within the 14 days that the run keeps its packages.
+  `eng/package/push.sh` skips packages that are already published, and stops if they were made from another commit, as
+  those of a new run can be: use a new version then. It publishes `Rilica` last, when the packages it refers to can be
+  downloaded, because it cannot be installed before that.
+- **If the job "Tag" fails,** the packages are published and only the tag is missing. Run `git fetch` in a clone, and
+  then the command in the log. Running the job again does not help if GitHub refused the tag, which it can do when
+  workflow files have changed in `main` since the run started.
 - **Rehearsal:** start the workflow without a version. It makes and tries the packages and publishes nothing.
