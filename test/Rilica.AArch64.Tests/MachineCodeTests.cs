@@ -533,6 +533,39 @@ public sealed class MachineCodeTests
         """,
         model);
 
+    /// <summary>A hint at data that is used soon is no access: where nothing is, nothing happens.</summary>
+    [Theory]
+    [MemberData(nameof(Models), MemberType = typeof(MachineCodeProgram))]
+    public void AHintAtDataIsNoAccess(AddressModel model) => Check(
+        """
+            .globl hint
+        hint:
+            prfm pldl1keep, [x0]
+            prfm pstl2strm, [x0, x1]
+            prfm pldl1strm, [x0, w1, sxtw #3]
+            prfum pldl3keep, [x0, #-9]
+            prfm pstl1keep, [x0, #32760]
+            prfm pldl1keep, numbers
+            add x0, x0, x1
+            ret
+            .data
+        numbers: .quad 1, 2
+        """,
+        """
+        u64 hint(u64, u64);
+        int check(void)
+        {
+            static char here[16];
+            CHECK(hint(0, 1) == 1);
+            CHECK(hint(-1ull, 2) == 1);
+            CHECK(hint(1ull << 60, 1ull << 62) == 5ull << 60);
+            CHECK(hint((u64)here, 3) == (u64)here + 3);
+            return 0;
+        }
+        """,
+        model,
+        further: static program => Assert.Equal(6, MethodCode.CallsOf(program, "hint").Count(static name => name == nameof(Runtime.Ops.Prefetch))));
+
     // ---- What is not translated ----
 
     [Fact]

@@ -846,6 +846,7 @@ public sealed class MachineCodeCallTests
         {
             Assert.Equal(23, program.Call<long>("tail"));
             Assert.Equal(0, program.Call<long>("left_on_stack"));
+            Assert.Empty(MethodCode.ObjectsAtJumps(program));
             // (these are of no machine code)
             Assert.ThrowsAny<TrapException>(() => program.Call<long>("wrong", 0));
             Assert.ThrowsAny<TrapException>(() => program.Call<long>("wrong", 1));

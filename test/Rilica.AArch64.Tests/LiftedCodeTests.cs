@@ -78,6 +78,43 @@ public sealed class LiftedCodeTests
         Assert.Single(instructions, static i => i is PhiInst);
     }
 
+    /// <summary>
+    /// A hint that data is read or written soon is C's <c>__builtin_prefetch</c>: of the cache that it names, whether or not the data
+    /// is said to be used once, for which a processor of another kind has no word that means the same.
+    /// </summary>
+    [Theory]
+    [InlineData("prfm pldl1keep, [x0]", 0, 3)]
+    [InlineData("prfm pldl2keep, [x0, #64]", 0, 2)]
+    [InlineData("prfm pldl3keep, [x0, x1]", 0, 1)]
+    [InlineData("prfm pstl1keep, [x0, x1, lsl #3]", 1, 3)]
+    [InlineData("prfm pldl1strm, [x0, w1, sxtw]", 0, 3)]
+    [InlineData("prfm pstl2strm, [x0]", 1, 2)]
+    [InlineData("prfum pldl1keep, [x0, #-1]", 0, 3)]
+    [InlineData("prfm pldl1keep, table", 0, 3)]
+    public void AHintAtDataThatIsUsedSoonIsKept(string hint, int write, int locality)
+    {
+        var function = Lift($"{hint}\nret", "void f(char *, long)");
+
+        var call = Assert.IsType<CallInst>(Assert.Single(InstructionsOf(function), static i => i.Op == Opcode.Call));
+        Assert.Equal("llvm.prefetch.p0", Assert.IsAssignableFrom<Function>(call.Callee).Name);
+        Assert.Equal([(ulong)write, (ulong)locality, 1UL], call.Operands.Skip(1).Take(3).Select(static operand => Assert.IsType<ConstantInt>(operand).ZExtValue));
+    }
+
+    /// <summary>
+    /// A hint at instructions that run soon is nothing, since what is translated has its code elsewhere; nor is one at the cache of
+    /// the whole system (<c>pldslckeep</c>, by its number for assemblers that do not know the name), nor an operation that Arm has
+    /// kept for later.
+    /// </summary>
+    [Theory]
+    [InlineData("prfm plil1keep, [x0]")]
+    [InlineData("prfm plil2strm, [x0, x1]")]
+    [InlineData("prfm #0x06, [x0]")]
+    [InlineData("prfm #0x16, [x0, x1]")]
+    [InlineData("prfm #0x18, [x0]")]
+    [InlineData("prfm plil1keep, table")]
+    public void AHintAtInstructionsIsNothing(string hint) =>
+        Assert.Equal(["Ret"], Opcodes(Lift($"{hint}\nret", "void f(char *, long)")));
+
     [Fact]
     public void ALoopCarriesOnlyWhatItChanges()
     {
