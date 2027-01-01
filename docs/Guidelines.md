@@ -258,8 +258,8 @@ publish, and GitHub creates an environment without rules when a run names one th
   `THIRD-PARTY-NOTICES.md`.
 - **A published version is final.** nuget.org can hide it, but not delete or replace it. That includes the pages, which
   are `eng/package/README.md` and `eng/package/libraries/README.md`. Before you publish, check the install commands in
-  them: `--prerelease` is needed while there are only prereleases, and has to go before the first release, because it
-  also installs prereleases that are newer.
+  them, in `README.md`, and in `docs/usage.md`: `--prerelease` is needed while there are only prereleases, and has to go
+  before the first release, because it also installs prereleases that are newer.
 - **If a job of "Package" fails,** nothing is published. After a fix in `main`, start the workflow with the same
   version.
 - **If the job "nuget.org" fails,** run it alone again, within the 14 days that the run keeps its packages.
