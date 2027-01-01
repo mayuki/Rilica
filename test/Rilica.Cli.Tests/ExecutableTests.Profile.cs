@@ -106,6 +106,17 @@ public sealed partial class ExecutableTests
         Assert.Equal(["--mibc:" + At("one.mibc"), "--mibc:" + At("two.mibc")], File.ReadAllLines(options).Where(static line => line.StartsWith("--mibc:", StringComparison.Ordinal)).Order());
         Assert.Equal((1, Run("", "3", "4").Output, ""), Start(At("out/" + NameOf("program")), "", "3", "4"));
 
+        // It is compiled again where the counts are others, be their file the older one, and not where they are the same
+        string machineCode = Assert.Single(Directory.GetFiles(At("artifacts"), "program.o*", SearchOption.AllDirectories));
+        var compiled = File.GetLastWriteTimeUtc(machineCode);
+        PublishProgram(AheadOfTime, "-p:RilicaProfile=*.mibc");
+        Assert.Equal(compiled, File.GetLastWriteTimeUtc(machineCode));
+
+        Assert.Equal(0, RunTool("profile", At("program.dll"), "-o", At("two.mibc"), "--", Dotnet, At("program.dll"), "0").ExitCode);
+        File.SetLastWriteTimeUtc(At("two.mibc"), compiled.AddHours(-1));
+        PublishProgram(AheadOfTime, "-p:RilicaProfile=*.mibc");
+        Assert.NotEqual(compiled, File.GetLastWriteTimeUtc(machineCode));
+
         foreach (string none in new[] { "three.mibc", "*.txt" })
         {
             var (exitCode, output, error) = Publish("program.dll", AheadOfTime, $"-p:RilicaProfile={none}");

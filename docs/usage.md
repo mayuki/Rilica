@@ -1355,7 +1355,9 @@ PC and 0.89 to 1.00 on an Apple M4. Some paths became slower, by up to 6%
 
 - **Libraries:** the command is an application that uses the library, started by `dotnet App.dll`. (`dotnet run` is a
   .NET process of its own, and the last process to end is the one that is counted.) Name the file in the project of the
-  application: `<MibcFile Include="zlib.mibc" />` in an `ItemGroup`.
+  application: `<MibcFile Include="zlib.mibc" />` in an `ItemGroup`. When only the counts have changed, delete the
+  application's `obj` directory before publishing: Native AOT does not notice that they have. (`Executable.csproj`
+  does.)
 - **Input:** choose a short one that is typical of the use. The command takes two to three times as long as without
   counting. In the methods that the run reaches, Native AOT takes paths without counts for paths that are never taken.
   For the other methods it guesses, as without a profile.
