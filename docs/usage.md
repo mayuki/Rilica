@@ -464,9 +464,12 @@ Rust, as it does for Cargo with rustup; `export RUSTUP_TOOLCHAIN=1.98.0` does th
 - **Output:** for a program `my-tool`, `target/aarch64-unknown-linux-musl/release` contains the assembly `MyTool.dll`,
   `MyTool.runtimeconfig.json`, and the shell script `my-tool`, which starts the assembly. The assembly runs on every OS
   like any other `--executable` assembly. `rilica cargo install` copies only the script, which needs the other two files
-  beside it.
+  beside it. With `build.build-dir` in Cargo's configuration, the assembly is in that directory, where the script does
+  not find it.
 - **In a .NET application:** reference `MyTool.dll` and call `await MyTool.RunAsync(["--version"])`
-  ([details](#executables-in-an-application)).
+  ([details](#executables-in-an-application)). It is the program that Cargo linked last. If you switch back to features
+  that Cargo has built before, it does not link again, and only the script changes: `touch src/main.rs` before the build
+  makes it link.
 - **Crates with C and C++** work without further settings if their build scripts use the crates `cc` or `cmake`. C for
   the build scripts themselves is compiled by the host's compiler.
 - **Flags for rustc** in `RUSTFLAGS` or in `.cargo/config.toml` stay in effect. As always in Cargo, `RUSTFLAGS` replaces
@@ -568,13 +571,16 @@ dotnet Tools.App.dll arg1 arg2
   `ToolsApp2`). A `_` separates two numbers (`lua5.4` → `Lua5_4`) and precedes a digit at the start (`7z` → `_7z`).
   `--namespace Tools` puts the class of `app.dll` in a namespace (`Tools.App`), and `--hosted Tools.App` sets its whole
   name.
-- **Names to avoid:** the class of `file.dll` or `console.dll` hides .NET's `File` or `Console` in the application.
-  Choose another name with `--hosted`, or a namespace.
+- **Names to avoid:** the class of `file.dll` or `console.dll` hides .NET's `File` or `Console` in the application, and
+  the application's own `Program` hides the class of `program.dll`. Choose another name with `--hosted`, or a namespace.
+  `system.dll`, `mscorlib.dll`, `netstandard.dll`, and `windowsbase.dll` do not start, because .NET loads its own
+  assemblies of these names.
 - **In a build**, the name is the one that the program was linked as, also if the Makefile renames the file afterwards.
   With `rilica cargo`, it is the name of the program in Cargo. `-Wl,--rilica-namespace=Tools` sets the namespace.
 - **To run it in an application**, reference it and the package `Rilica.LinuxSyscalls`, as for
-  [`--hosted`](#in-process-hosted-programs---hosted). The DLLs of the package are the same for all programs. Without
-  NuGet, take those of any program that the same version of Rilica has compiled with `--hosted`.
+  [`--hosted`](#in-process-hosted-programs---hosted). The application needs another name than the program: in a project
+  `MyTool` that references `MyTool.dll`, set another `AssemblyName`. The DLLs of the package are the same for all
+  programs. Without NuGet, take those of any program that the same version of Rilica has compiled with `--hosted`.
 - **To start it**, only `Tools.App.dll` and `Tools.App.runtimeconfig.json` are needed. The assembly contains compressed
   copies of the two DLLs ([how it works and what it
   costs](design/compiler-packaging.md#one-assembly-for-both-uses)). If the DLLs are beside it, they are used instead.

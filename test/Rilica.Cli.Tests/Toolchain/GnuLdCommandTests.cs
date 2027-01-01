@@ -283,15 +283,21 @@ public sealed class GnuLdCommandTests : IDisposable
     /// <summary>Cargo sets the variable for the tests of a program too, which would take its place.</summary>
     [Theory]
     [InlineData("my-tool", "deps/my_tool-0123456789abcdef", "hello.o libtest-0123456789abcdef.rlib")]
+    [InlineData("my-tool", "deps/my_tool-0123456789abcdef", "hello.o new.o")] // (with lto = "fat", rustc has put the library into its one object)
+    [InlineData("my-tool", "deps/my_tool-0123456789abcdef", "hello.o old.o")]
     [InlineData("my-tool", "deps/other-0123456789abcdef", "hello.o")]
     [InlineData("my-tool", "deps/my_tool", "hello.o")]
     [InlineData("", "deps/my_tool-0123456789abcdef", "hello.o")]
+    [InlineData("system", "deps/system-0123456789abcdef", "hello.o")] // (.NET would load its own)
     public void LeavesOtherNamesOfABuildByCargoAlone(string program, string output, string inputs)
     {
         _commandLine.Compile("hello.o", Hello);
         _commandLine.Archive("libtest-0123456789abcdef.rlib", _commandLine.Compile("other.o", "int other;"));
+        _commandLine.Compile("new.o", "void _RINvCs7C833VON1nb_4test15test_main_innerNCNvB2_16test_main_static0EB2_(void) { }");
+        _commandLine.Compile("old.o", "void _ZN4test7console17run_tests_console17h0123456789abcdefE(void) { }");
         LinksForCargo(program, output, inputs);
-        Assert.DoesNotContain("MyTool.dll", FilesIn("."));
+        Assert.DoesNotContain(FilesIn("."), static file => file.EndsWith(".dll", StringComparison.Ordinal));
+        Assert.Equal("hello\n", Run($"{output}.dll").Succeeded().Output);
         using var image = new PEReader(File.OpenRead(At($"{output}.dll")));
         var metadata = image.GetMetadataReader();
         Assert.Equal(Path.GetFileName(output), metadata.GetString(metadata.GetAssemblyDefinition().Name));
