@@ -48,7 +48,30 @@
     <RuntimeHostConfigurationOption Include="Rilica.MachineCpu" Value="$(MachineCpu)" Condition="'$(MachineCpu)' != ''" />
   </ItemGroup>
 
+  <!-- How often each way through the program is taken, for Native AOT (.mibc, which dotnet-pgo writes). The counts of several files, as a
+       pattern names them, are added up by .NET's compiler. (A pattern is none any more once a function has returned it) -->
+  <ItemGroup Condition="'$(RilicaProfile)' != ''">
+    <_ProgramProfile Include="$([MSBuild]::Unescape($([MSBuild]::NormalizePath('$(MSBuildStartupDirectory)', '$(RilicaProfile)'))))" />
+    <MibcFile Include="@(_ProgramProfile)" />
+  </ItemGroup>
+
   <Import Project="Sdk.targets" Sdk="Microsoft.NET.Sdk" />
+
+  <!-- .NET compiles a program ahead again where its assembly or its options are others, but does not look at what is in a profile. So what
+       was compiled by other counts is taken away. -->
+  <Target Name="CompileByItsProfile" BeforeTargets="IlcCompile" Condition="'@(_ProgramProfile)' != ''">
+    <PropertyGroup>
+      <_LastProfileFile>$(NativeIntermediateOutputPath)$(TargetName).profile.txt</_LastProfileFile>
+    </PropertyGroup>
+    <GetFileHash Files="@(_ProgramProfile)">
+      <Output TaskParameter="Items" ItemName="_GivenProfile" />
+    </GetFileHash>
+    <ReadLinesFromFile File="$(_LastProfileFile)">
+      <Output TaskParameter="Lines" PropertyName="_LastProfile" />
+    </ReadLinesFromFile>
+    <Delete Files="$(NativeObject)" Condition="'@(_GivenProfile->'%(FileHash)')' != '$(_LastProfile)'" />
+    <WriteLinesToFile File="$(_LastProfileFile)" Lines="@(_GivenProfile->'%(FileHash)')" Overwrite="true" WriteOnlyWhenDifferent="true" />
+  </Target>
 
   <!-- program.deps.json says nothing of a program that is one assembly. But with the runtime in its directory, a program that is
        started there without this file takes itself for the command `dotnet`, and its first argument for the program to run. (Whether
@@ -60,6 +83,7 @@
   <Target Name="CheckProgram" BeforeTargets="_CheckForInvalidConfigurationAndPlatform;Restore;CollectPackageReferences">
     <Error Condition="'$(RilicaAssembly)' == ''" Text="Name the assembly that `rilica compile --executable` wrote: -p:RilicaAssembly=/path/to/program.dll" />
     <Error Condition="!Exists('$(_ProgramAssembly)')" Text="There is no assembly $(_ProgramAssembly) (RilicaAssembly)" />
+    <Error Condition="'$(RilicaProfile)' != '' And ('@(_ProgramProfile)' == '' Or !Exists('%(_ProgramProfile.Identity)'))" Text="There is no profile $(RilicaProfile)" />
   </Target>
 
   <!-- A program that applications can run as well has its host in it compressed (docs/design/compiler-packaging.md, One assembly for

@@ -1361,27 +1361,36 @@ glibc:
 | Reading a clock, on one thread | 52 ns | 27 ns |
 | Reading a clock, on each of four threads | 62 ns | 30 ns |
 
-### Compiled ahead with a measured profile
+### Compiled ahead with a profile
 
-Native AOT accepts counts from an earlier run (`<MibcFile Include="..." />` in the project that publishes the program).
-It uses them to arrange the code, to choose what to inline, and to weight blocks in register allocation; without them it
-guesses. No tool creates such a file from a program that was compiled ahead, but the JIT can run the same assembly and
-count:
+A profile gives Native AOT [the counts of an earlier run](usage.md#native-aot-with-a-profile) on the JIT. The table has
+the time with one by the time without, for the same assembly (medians of 9 rounds, in which the variants took turns).
+The counts are of one pass over the measured paths, which is the best case. They were made on x64, and used for both
+processors. (They are the JIT's own counts, as those of `dotnet-pgo` are, but were written out by .NET as text.)
 
-1. Run the assembly that is to be compiled ahead (`--whole-functions`) under the JIT, with counters in every method from
-   its first call (`DOTNET_TieredPGO_InstrumentOnlyHotCode=0`), and without replacing the counting code in a loop
-   (`DOTNET_TC_OnStackReplacement=0`) or after a number of calls (`DOTNET_TC_CallCountThreshold=1000000`).
-2. Write the counts to a trace with `dotnet-trace collect --providers Microsoft-Windows-DotNETRuntime:0x1E000080018:5`.
-3. Create the profile with `dotnet-pgo create-mibc --trace ... --output program.mibc -r ...`. The tool is part of the
-   runtime's build and only available on its feed (`dotnet11-transport` for .NET 11), not on nuget.org.
+The assemblies were compiled with `--address-model host --whole-functions --widest-vector 128`, and published for the
+instruction set that Native AOT takes by default. These programs are not the script's: Zstandard 1.6.0, Brotli 1.1.0,
+liblzma of xz 5.6.4, and Lua 5.4.7, each called once over a whole block of memory. Zstandard's block is 16 MiB of the
+Silesia corpus (4 MiB at level 19). Brotli and xz take the first 2 MiB of [the script's input](#the-programs) (Brotli's
+level 11 takes 256 KiB).
 
-With a profile of the measured paths themselves, the best case:
+| Program | Ryzen 7 255 (x64, .NET 11.0.1) | Apple M4 (.NET 11.0.0) |
+|---|---|---|
+| Zstandard, compression at levels 1, 3, 9, and 19 | 0.95 (0.91 to 0.98) | 0.99 (0.97 to 1.00) |
+| Zstandard, decompression | 0.87 (0.85 to 0.90) | 0.99 (0.99 to 1.00) |
+| Lua, six scripts (calls, loops, a sort, strings, tables of numbers, objects) | 0.93 (0.86 to 1.03) | 0.89 (0.80 to 1.04) |
+| Brotli, levels 1, 5, 9, and 11, and decoding | 0.88 (0.76 to 1.00) | 0.98 (0.93 to 1.02) |
+| xz, levels 1 and 6, decoding, CRC-32, and CRC-64 | 1.00 (0.95 to 1.06) | 1.00 (0.99 to 1.02) |
 
-- **Instructions:** zlib runs 2 to 13% fewer, Zstandard 1 to 8%, SQLite 4 to 7%, and LZ4 4%. `bzip2.compress` runs 3%
-  more, and the paths of `image` as many as without.
-- **Time on x64:** SQLite takes about 0.9 of its time, zlib 0.97, and Zstandard between 0.93 and 1.02.
+The path that loses on both is the decoding of xz (1.06 and 1.02). Against clang's machine code for the same processor,
+Zstandard with the counts compresses in 1.07 to 1.20 of the time on the Ryzen and in 1.03 to 1.20 on the M4, each time
+with level 9 as the slowest, and it decompresses in 1.09 to 1.10 and in 0.96 of the time.
 
-The script does not include this.
+`eng/bench/programs.sh` does not include these measurements.
+
+Earlier measurements of the script's programs: zlib ran 2 to 13% fewer instructions, SQLite 4 to 7%, and LZ4 4%.
+`bzip2.compress` ran 3% more, and the paths of `image` as many as without. On x64, SQLite took about 0.9 of its time,
+and zlib 0.97.
 
 ## What is not measured
 

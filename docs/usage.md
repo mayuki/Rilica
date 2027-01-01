@@ -1332,9 +1332,52 @@ before the first call:
   improves floating-point and cipher throughput.
 - **Apple Silicon:** publish with `-p:IlcInstructionSet=apple-m1%2caes` for AES-heavy code, and pass `-mtune=apple-m1`
   to clang for longer vector loops.
+- **Native AOT with a profile:** [count a typical run](#native-aot-with-a-profile) first.
 
 [Vector width](design/compiler-codegen.md#vector-width) explains the choice of width, and
 [programs-benchmark.md](programs-benchmark.md) has the measurements.
+
+### Native AOT with a profile
+
+Native AOT cannot know which paths of a program are taken often. It reads that from a profile (`.mibc`) of a run in
+which the JIT counted them, made by .NET's own tools:
+
+```sh
+DOTNET_TieredPGO_InstrumentOnlyHotCode=0 DOTNET_TC_OnStackReplacement=0 DOTNET_TC_CallCounting=0 \
+    dotnet-trace collect --providers Microsoft-Windows-DotNETRuntime:0x1E000080018:5 -o app.nettrace \
+    -- dotnet app.dll input.txt
+dotnet-pgo create-mibc --trace app.nettrace --output app.mibc \
+    -r RILICA/Rilica.Runtime.dll -r RILICA/Rilica.LinuxSyscalls.dll
+dotnet publish eng/executable/Executable.csproj -p:RilicaAssembly=app.dll -p:RilicaProfile=app.mibc \
+    -o out -p:PublishAot=true
+```
+
+With counts of the same input, which is the best case, the measured programs took 0.87 to 1.00 of their time on an x64
+PC and 0.89 to 1.00 on an Apple M4. Some paths became slower, by up to 6%
+([measurements](programs-benchmark.md#compiled-ahead-with-a-profile)).
+
+- **The tools:** `dotnet-trace` is on nuget.org.
+  [`dotnet-pgo`](https://github.com/dotnet/runtime/blob/release/11.0/docs/design/features/dotnet-pgo.md) is not: build
+  it in dotnet/runtime, or install it from the feed of .NET's own builds, for .NET 11
+  `https://pkgs.dev.azure.com/dnceng/public/_packaging/dotnet11-transport/nuget/v3/index.json`.
+- **The settings** have every method count from its first call and to the end of the run, long loops included.
+- **The run must come to its end.** .NET writes the counts when the process ends: none when it is killed or crashes, or
+  when `dotnet-trace` stops first. Add `--show-child-io` to `dotnet-trace collect` for a program that reads its standard
+  input, or to see its output.
+- **`-r`** names the assemblies that `app.dll` carries in it, as an executable does. They are in the directory of
+  `rilica` (`RILICA`), which for a tool from NuGet is below `.store` in the directory of its command. Without them,
+  `dotnet-pgo` leaves out the methods that use them. It finds the files of an application by itself.
+- **Libraries:** count a run of an application that uses the library. Name the profile in the project of the
+  application: `<MibcFile Include="app.mibc" />` in an `ItemGroup`. When only the profile has changed, delete the
+  application's `obj` directory before publishing: Native AOT does not notice that it has. (`Executable.csproj` does.)
+- **Input:** choose one that is typical of the use. In the methods that the run reaches, Native AOT takes paths without
+  counts for paths that are never taken. For the other methods it guesses, as without a profile.
+- **Several runs,** such as one that compresses and one that decompresses: make a profile of each, and name them by a
+  pattern (`"-p:RilicaProfile=*.mibc"`, or `Include="*.mibc"`). Native AOT adds up their counts.
+- **Other systems and processors:** the assembly is the same everywhere, so counts made on x64 also serve Arm64.
+- **The counts belong to one build of the assembly.** Make them again when it changes: Native AOT does not warn about
+  counts that are of another build. (The same version of `rilica` always compiles the same inputs and options to the
+  same assembly.)
 
 ## WebAssembly programs (WASI)
 
