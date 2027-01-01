@@ -327,8 +327,8 @@ both or neither.
   multiplication uses one block per word, each returning a carry and two pointers, so every word waited for three stores
   and loads. An RSA signature takes 0.56 times as long as with calls on an Apple M4. Forward branches are allowed: the
   assembly's basic blocks then split the caller's basic block at the call. FFmpeg reads each context-coded CABAC bit of
-  H.264 with such assembly, which returns seven values. Decoding takes 0.92–0.94 times as long as with calls (Native
-  AOT, one thread, a Xeon with AVX-512). These blocks stay functions:
+  H.264 with such assembly, which returns seven values. Decoding with one thread under Native AOT takes 0.86 times as
+  long as with calls on an Apple M4, and 0.92–0.94 times on a Xeon with AVX-512. These blocks stay functions:
   - Blocks that branch backward or to C labels (`asm goto`), call another function, or have more than 200 IR
     instructions, and further blocks once their caller would exceed 3,000. Limits of 4,000 and 12,000 did not make
     FFmpeg's decoder faster.
