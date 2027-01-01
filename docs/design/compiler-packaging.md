@@ -239,6 +239,13 @@ and therefore must run on that OS.
   path is an MSBuild property, special characters (`;`, `,`, `$`, `%`, quotes, parentheses) have syntactic meaning;
   programs with such characters in their name must be published under another name.
 - **Relative paths** are resolved from the current working directory rather than the project directory.
+- **Processors of Native AOT on x64.** The project sets `IlcInstructionSet` to `x86-64-v2` unless it is given. .NET 10's
+  compiler otherwise targets every x64 processor (SSE2), and expands `Vector128.Shuffle` only from SSE4.2 on: each use
+  becomes a call to a loop over the elements. Vector code shuffles often (FFmpeg has 16,958 such calls), and FFmpeg's
+  H.264 decoder takes 0.85x as long with `x86-64-v2`. .NET 11
+  [requires that level](https://learn.microsoft.com/dotnet/core/compatibility/jit/11/minimum-hardware-requirements) of
+  every x64 processor anyway. The property is set after the SDK's targets, because the target platform is not known
+  before them when `-r` is omitted.
 - **Invocation name (`argv[0]`).** On Linux and macOS, `argv[0]` matches a native executable in every publishing mode
   because it is read from the OS. On Windows, it comes from .NET: Native AOT reports the invocation name; other modes do
   so [from .NET 11 on](https://learn.microsoft.com/dotnet/core/compatibility/core-libraries/11/environment-getcommandlineargs-apphost-invocation-name).

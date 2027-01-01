@@ -412,6 +412,8 @@ out/app arg1 arg2
   [Files that the system starts](design/compiler-packaging.md#files-that-the-system-starts) compares their size, startup
   time, and requirements.
 - **Other platforms:** pass `-r RID` (`win-x64`, `osx-arm64`). Native AOT must run on the target OS.
+- **Processors:** on x64, a Native AOT executable needs a processor with SSE4.2 and POPCNT (`x86-64-v2`: Intel since
+  2008, AMD since 2011). Pass `-p:IlcInstructionSet=...` for another level.
 - **Options for Native AOT:** see [Performance options](#performance-options).
 - **On Windows**, Native AOT requires Visual Studio's C++ tools. If linking exits with code 123 (MSB3073), add
   `%ProgramFiles(x86)%\Microsoft Visual Studio\Installer` to `PATH`, so that `vswhere.exe` is found.
@@ -1329,7 +1331,10 @@ before the first call:
   `--whole-functions` for cryptography such as libsodium, whose long products
   [run faster in several methods](design/compiler-codegen.md#a-function-as-several-methods).
 - **Native AOT on x64:** publish with `-p:IlcInstructionSet=x86-64-v3` (or `x86-64-v3%2caes` for AES-heavy code), which
-  improves floating-point and cipher throughput.
+  improves floating-point and cipher throughput. An application of your own that targets .NET 10 should set at least
+  `x86-64-v2`: without it, .NET 10 compiles for every x64 processor, and code that
+  [reorders vector elements](design/compiler-packaging.md#files-that-the-system-starts) is much slower.
+  `Executable.csproj` sets `x86-64-v2` by default.
 - **Apple Silicon:** publish with `-p:IlcInstructionSet=apple-m1%2caes` for AES-heavy code, and pass `-mtune=apple-m1`
   to clang for longer vector loops.
 - **Native AOT with a profile:** [count a typical run](#native-aot-with-a-profile) first.

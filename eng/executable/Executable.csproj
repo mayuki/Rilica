@@ -57,6 +57,13 @@
 
   <Import Project="Sdk.targets" Sdk="Microsoft.NET.Sdk" />
 
+  <!-- The processors that Native AOT compiles for where nothing is said. .NET 10's compiler takes every x64 one, with SSE2 alone, and
+       then has no instruction that permutes the elements of a vector by another: each use is a call of a loop. So the level that .NET 11
+       asks of every processor by itself is asked for (SSE4.2, POPCNT). The system that is compiled for is known only here. -->
+  <PropertyGroup Condition="'$(IlcInstructionSet)' == '' And $([System.String]::Copy('$(RuntimeIdentifier)').EndsWith('-x64'))">
+    <IlcInstructionSet>x86-64-v2</IlcInstructionSet>
+  </PropertyGroup>
+
   <!-- .NET compiles a program ahead again where its assembly or its options are others, but does not look at what is in a profile. So what
        was compiled by other counts is taken away. -->
   <Target Name="CompileByItsProfile" BeforeTargets="IlcCompile" Condition="'@(_ProgramProfile)' != ''">

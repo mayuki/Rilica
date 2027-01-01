@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json.Nodes;
 using Rilica.TestSupport;
@@ -101,6 +102,31 @@ public sealed partial class ExecutableTests
         Assert.Equal((7, "told"), (exitCode, error));
         Assert.EndsWith(";a file.txt;ない;of the process;typed;read;none", output);
         Assert.Equal("made", File.ReadAllText(At("made.txt")));
+
+        if (options.Contains(AheadOfTime))
+        {
+            // (what .NET's compiler is told, where the system that is compiled for is the one that the SDK finds)
+            string told = File.ReadAllText(Directory.EnumerateFiles(At("artifacts"), "*.ilc.rsp", SearchOption.AllDirectories).Single());
+            Assert.Equal(RuntimeInformation.ProcessArchitecture == Architecture.X64, told.Contains("--instruction-set:x86-64-v2"));
+        }
+    }
+
+    /// <summary>
+    /// .NET 10's compiler takes every x64 processor where nothing is said, and a vector's elements are then permuted by a call of a
+    /// loop. So the processors that .NET 11 asks for are named, unless the one who publishes names others.
+    /// </summary>
+    [Theory]
+    [InlineData("linux-x64", "x86-64-v2")]
+    [InlineData("win-x64", "x86-64-v2")]
+    [InlineData("osx-arm64", "")]
+    [InlineData("linux-x64", "x86-64-v3,aes", "-p:IlcInstructionSet=x86-64-v3%2caes")]
+    [InlineData("linux-arm64", "armv8.2-a", "-p:IlcInstructionSet=armv8.2-a")]
+    public void IsCompiledAheadForTheProcessorsOfDotNet11(string system, string instructions, params string[] options)
+    {
+        var (exitCode, output, error) = Start(
+            Dotnet, "", ["msbuild", s_project.Value, "-getProperty:IlcInstructionSet", "-p:PublishAot=true", $"-p:RuntimeIdentifier={system}", .. options]);
+        Assert.True(exitCode == 0, output + error);
+        Assert.Equal(instructions, output.Trim());
     }
 
     /// <summary>.NET's host looks into the current directory to find out whether it is the command `dotnet`, if the runtime is beside it.</summary>
