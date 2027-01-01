@@ -299,6 +299,38 @@ public unsafe class ChoicesWithoutJumpsTests
         }
     }
 
+    /// <summary>One of two constants that are 2^n - 1 apart, by two numbers, by one and 0, and by a bit: the sign, moved down to those bits, is all that one has more.</summary>
+    [Theory]
+    [MemberData(nameof(Conditions))]
+    public void ConstantsAreChosenByAShift(string predicate, int bits)
+    {
+        string narrow = bits switch { 32 => "%l = add i32 %a, 0\n%r = add i32 %b, 0", 64 => "%l = sext i32 %a to i64\n%r = sext i32 %b to i64", _ => $"%l = trunc i32 %a to i{bits}\n%r = trunc i32 %b to i{bits}" };
+        var (left, right) = Pairs();
+        (string Comparison, Func<int, int, bool> Holds, bool IsShift)[] conditions =
+        [
+            ($"%c = icmp {predicate} i{bits} %l, %r", (a, b) => Holds(predicate, a, b, bits), bits < 64),
+            ($"%c = icmp {predicate} i{bits} %l, 0", (a, _) => Holds(predicate, a, 0, bits), false),
+            ($"%c = icmp {predicate} i{bits} %l, 5", (a, _) => Holds(predicate, a, 5, bits), bits < 64),
+            ($"%d = and i{bits} %l, 4\n%c = icmp {(predicate[0] is 'u' or 's' ? "eq" : "ne")} i{bits} %d, 0", (a, _) => (a & 4) == 0 == predicate[0] is 'u' or 's', false),
+        ];
+        foreach (var (type, one, other, isShift) in ((string, long, long, bool)[])
+            [
+                ("i8", 15, 0, true), ("i8", 0, 15, true), ("i8", -1, 0, false), ("i8", 127, -128, true), ("i16", 3, 10, true), ("i16", 32767, -32768, true), ("i32", 1, 0, true), ("i32", 0, 1, true),
+                ("i32", 99, 100, false), ("i32", -1, 0, false), ("i32", 0, -1, false), ("i32", int.MinValue, int.MaxValue, false), ("i64", 255, 0, true), ("i64", 0, uint.MaxValue, true),
+                ("i64", 0, 0x1_ffff_ffff, false), ("i64", long.MinValue, 0, false), ("i64", long.MinValue, long.MaxValue, false), ("i64", 20, 5, true),
+            ])
+        {
+            foreach (var (comparison, holds, isOfMany) in conditions)
+            {
+                string extended = type == "i64" ? "%v = add i64 %s, 0" : $"%v = sext {type} %s to i64";
+                using var program = Build(Loop($"{narrow}\n{comparison}\n%s = select i1 %c, {type} {one}, {type} {other}\n{extended}"));
+                Assert.Equal(0, Jumps(program));
+                Assert.Equal(left.Zip(right, (a, b) => holds(a, b) ? one : other), Run(program, left, right));
+                Assert.True(!isShift || !isOfMany || !MethodCode.Of(program, "run").Any(static code => code == OpCodes.Shr), $"{type} {one} {other} {comparison}");
+            }
+        }
+    }
+
     /// <summary>
     /// An address in what a pointer leads to that was chosen: the place in the other is computed beside the choice, and the pointer
     /// itself only where something else takes it. A second choice by the same condition is in another block.
