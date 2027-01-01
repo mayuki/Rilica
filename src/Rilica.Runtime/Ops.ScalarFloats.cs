@@ -8,9 +8,9 @@ namespace Rilica.Runtime;
 /// Operations on one floating point number whose instruction on x64 leaves the upper part of a register as it was.
 /// </content>
 /// <remarks>
-/// <c>cvtss2sd</c>, <c>cvtsd2ss</c>, <c>sqrtsd</c> and <c>roundsd</c> take that part from an operand of their own. The JIT names the register of the result there, and
-/// so they wait for what was in it before (<c>genFloatToFloatCast</c>, <c>genIntrinsic</c> and <c>genSSE41RoundOp</c> of <c>codegenxarch.cpp</c>): in a loop often for the
-/// round before. Here it is the register of the number itself, as clang has it. Whole vectors are rounded, which is the same work.
+/// <c>cvtss2sd</c>, <c>cvtsd2ss</c>, <c>sqrtss</c>, <c>sqrtsd</c>, <c>roundss</c> and <c>roundsd</c> take that part from an operand of their own. The JIT names the register of the
+/// result there (<c>genFloatToFloatCast</c>, <c>genIntrinsic</c> and <c>genIntrinsicRoundOp</c> of <c>codegenxarch.cpp</c>), and so they may wait for what was in it before, in a loop
+/// often for the round before. Which of them do is the processor's. Here it is the register of the number itself, as clang has it. Whole vectors are rounded, which is the same work.
 /// </remarks>
 public static unsafe partial class Ops
 {
