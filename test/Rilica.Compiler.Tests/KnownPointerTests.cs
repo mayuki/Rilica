@@ -225,6 +225,7 @@ public class KnownPointerTests
             new CompiledProgram.Options { Link = options => options.AddressModel = model, Compile = options => options.StateMode = state });
         Assert.Equal(["square", "twice"], CalledByName(program).Order());
         Assert.DoesNotContain(OpCodes.Calli, MethodCode.Of(program, "call_done"));
+        Assert.Empty(MethodCode.ObjectsAtJumps(program));
         program.Call("start", 0);
         Assert.Equal(18, program.Call<int>("run", 9));
         Assert.Equal(0, program.Call<int>("call_done"));

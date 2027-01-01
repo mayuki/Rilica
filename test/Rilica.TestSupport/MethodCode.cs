@@ -176,6 +176,151 @@ public static class MethodCode
         return ([.. written], [.. read], [.. addressed]);
     }
 
+    /// <summary>
+    /// The offsets in a method's code of the jumps, and of the places that jumps lead to, at which an object or an address in one is
+    /// on the evaluation stack. What is on the stack there becomes a local of the JIT's own, and the JIT clears those of objects that it
+    /// does not track when the method begins, with all of the frame between the first of them and the last: in a method of more locals
+    /// than it tracks, and in one that is too large for it to optimize.
+    /// </summary>
+    public static int[] ObjectsAtJumps(MethodInfo method)
+    {
+        var body = method.GetMethodBody()!;
+        var module = method.Module;
+        var stack = new List<bool>();
+        var at = new Dictionary<int, bool[]>();
+        var found = new SortedSet<int>();
+        foreach (var clause in body.ExceptionHandlingClauses)
+        {
+            // (a handler begins with what was thrown)
+            at[clause.HandlerOffset] = clause.Flags is ExceptionHandlingClauseOptions.Clause or ExceptionHandlingClauseOptions.Filter ? [false] : [];
+            if (clause.Flags == ExceptionHandlingClauseOptions.Filter)
+            {
+                at[clause.FilterOffset] = [false];
+            }
+        }
+
+        bool isReached = true;
+        int offset = 0;
+        foreach (var (op, operand) in InstructionsOf(method))
+        {
+            int next = offset + op.Size + operand.Length;
+            if (at.TryGetValue(offset, out bool[]? led))
+            {
+                // What jumps lead to: the stack is the same on all ways
+                if (isReached)
+                {
+                    Note(offset, stack);
+                }
+
+                stack = [.. isReached ? led.Zip(stack, static (a, b) => a || b) : led];
+            }
+            else if (!isReached)
+            {
+                stack.Clear();
+            }
+
+            isReached = true;
+            int token = op.OperandType is OperandType.InlineMethod or OperandType.InlineField or OperandType.InlineSig or OperandType.InlineType or OperandType.InlineTok
+                ? BitConverter.ToInt32(operand) : 0;
+            var called = op.OperandType == OperandType.InlineMethod ? module.ResolveMethod(token)! : null;
+            byte[] signature = op == OpCodes.Calli ? module.ResolveSignature(token) : [];
+            int pops = op.StackBehaviourPop switch
+            {
+                StackBehaviour.Pop0 => 0,
+                StackBehaviour.Pop1 or StackBehaviour.Popi or StackBehaviour.Popref => 1,
+                StackBehaviour.Pop1_pop1 or StackBehaviour.Popi_pop1 or StackBehaviour.Popi_popi or StackBehaviour.Popi_popi8 or StackBehaviour.Popi_popr4 or
+                    StackBehaviour.Popi_popr8 or StackBehaviour.Popref_pop1 or StackBehaviour.Popref_popi => 2,
+                StackBehaviour.Varpop when op == OpCodes.Ret => stack.Count,
+                StackBehaviour.Varpop when op == OpCodes.Calli => signature[1] + 1,
+                StackBehaviour.Varpop => called!.GetParameters().Length + (called.IsStatic || op == OpCodes.Newobj ? 0 : 1),
+                _ => 3,
+            };
+            if (op == OpCodes.Leave || op == OpCodes.Leave_S || op == OpCodes.Endfinally || op == OpCodes.Throw || op == OpCodes.Rethrow)
+            {
+                pops = stack.Count;
+            }
+
+            bool top = stack.Count > 0 && stack[^1], below = stack.Count >= pops && pops > 0 && stack[^pops];
+            stack.RemoveRange(stack.Count - pops, pops);
+
+            const byte voidType = 0x01, stringType = 0x0E, classType = 0x12, arrayType = 0x14, objectType = 0x1C, vectorType = 0x1D;
+            bool? pushed = op.StackBehaviourPush switch
+            {
+                StackBehaviour.Push0 => null,
+                StackBehaviour.Pushref => true,
+                StackBehaviour.Varpush when op == OpCodes.Calli => signature[2] == voidType ? null : signature[2] is stringType or classType or arrayType or objectType or vectorType,
+                StackBehaviour.Varpush => called is MethodInfo { ReturnType: var returned } ? returned == typeof(void) ? null : IsObject(returned) : IsObject(called!.DeclaringType!),
+                _ when op == OpCodes.Ldarg_0 || op == OpCodes.Ldarg_1 || op == OpCodes.Ldarg_2 || op == OpCodes.Ldarg_3 => IsObject(ArgumentType(op.Value - OpCodes.Ldarg_0.Value)),
+                _ when op == OpCodes.Ldarg_S => IsObject(ArgumentType(operand[0])),
+                _ when op == OpCodes.Ldarg => IsObject(ArgumentType(BitConverter.ToUInt16(operand))),
+                _ when op == OpCodes.Ldloc_0 || op == OpCodes.Ldloc_1 || op == OpCodes.Ldloc_2 || op == OpCodes.Ldloc_3 => IsObject(body.LocalVariables[op.Value - OpCodes.Ldloc_0.Value].LocalType),
+                _ when op == OpCodes.Ldloc_S => IsObject(body.LocalVariables[operand[0]].LocalType),
+                _ when op == OpCodes.Ldloc => IsObject(body.LocalVariables[BitConverter.ToUInt16(operand)].LocalType),
+                _ when op == OpCodes.Ldfld || op == OpCodes.Ldsfld => IsObject(module.ResolveField(token)!.FieldType),
+                _ when op == OpCodes.Ldflda => below,
+                _ when op == OpCodes.Ldsflda || op == OpCodes.Ldelema || op == OpCodes.Box => true,
+                _ when op == OpCodes.Dup => top,
+                _ => false,
+            };
+            if (op == OpCodes.Dup)
+            {
+                stack.Add(top);
+            }
+
+            if (pushed is { } isObject)
+            {
+                stack.Add(isObject);
+            }
+
+            int[] targets = op.OperandType switch
+            {
+                OperandType.ShortInlineBrTarget => [next + (sbyte)operand[0]],
+                OperandType.InlineBrTarget => [next + BitConverter.ToInt32(operand)],
+                OperandType.InlineSwitch => [.. Enumerable.Range(1, BitConverter.ToInt32(operand)).Select(i => next + BitConverter.ToInt32(operand, 4 * i))],
+                _ => [],
+            };
+            if (targets.Length > 0)
+            {
+                Note(offset, stack);
+                foreach (int target in targets)
+                {
+                    at[target] = at.TryGetValue(target, out bool[]? other) ? [.. other.Zip(stack, static (a, b) => a || b)] : [.. stack];
+                }
+            }
+
+            if (op.FlowControl is FlowControl.Branch or FlowControl.Return or FlowControl.Throw)
+            {
+                isReached = false;
+            }
+
+            offset = next;
+        }
+
+        return [.. found];
+
+        void Note(int place, List<bool> held)
+        {
+            if (held.Contains(true))
+            {
+                found.Add(place);
+            }
+        }
+
+        Type ArgumentType(int number) =>
+            method.IsStatic ? method.GetParameters()[number].ParameterType : number == 0 ? method.DeclaringType! : method.GetParameters()[number - 1].ParameterType;
+
+        static bool IsObject(Type type) => !type.IsValueType && !type.IsPointer && !type.IsFunctionPointer && !type.IsUnmanagedFunctionPointer || type.IsByRef;
+    }
+
+    /// <summary>The methods of a compiled program's functions at whose jumps an object is on the stack (<see cref="ObjectsAtJumps(MethodInfo)"/>).</summary>
+    public static string[] ObjectsAtJumps(CompiledProgram program) =>
+    [
+        .. program.Assembly.GetTypes()
+            .SelectMany(static type => type.GetMethods(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static | BindingFlags.Instance | BindingFlags.DeclaredOnly))
+            .Where(static method => method.GetMethodBody() is not null && ObjectsAtJumps(method).Length > 0)
+            .Select(static method => $"{method.DeclaringType!.Name}.{method.Name}"),
+    ];
+
     private static int OperandSize(OpCode op, byte[] code, int at) => op.OperandType switch
     {
         OperandType.InlineNone => 0,
