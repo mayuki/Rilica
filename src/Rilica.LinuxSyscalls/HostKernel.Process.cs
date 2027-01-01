@@ -1,4 +1,6 @@
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
 
 namespace Rilica.LinuxSyscalls;
 
@@ -48,7 +50,60 @@ internal static unsafe partial class HostKernel
         static string Text(byte* text) => (Marshal.PtrToStringUTF8((nint)text) ?? "").Replace(':', ' ').Replace('\n', ' ');
     }
 
+    /// <summary>Fills a span with random bytes of the system's generator, which are fit for keys.</summary>
+    /// <remarks>
+    /// <see cref="RandomNumberGenerator"/> gives the same, but loads OpenSSL on Linux for it, which takes 2 to 3 ms at the start of every program and library.
+    /// </remarks>
+    public static void FillWithRandom(Span<byte> bytes)
+    {
+        if (OperatingSystem.IsMacOS())
+        {
+            fixed (byte* start = bytes)
+            {
+                arc4random_buf(start, (nuint)bytes.Length);
+            }
+
+            return;
+        }
+
+        if (!OperatingSystem.IsLinux())
+        {
+            FillWithRandomOfDotNet(bytes);
+            return;
+        }
+
+        while (!bytes.IsEmpty)
+        {
+            nint given;
+            fixed (byte* start = bytes)
+            {
+                given = getrandom(start, (nuint)bytes.Length, flags: 0);
+            }
+
+            if (given >= 0)
+            {
+                bytes = bytes[(int)given..];
+            }
+            else if (Marshal.GetLastPInvokeError() != Interrupted)
+            {
+                // (a sandbox may forbid the call)
+                FillWithRandomOfDotNet(bytes);
+                return;
+            }
+        }
+    }
+
+    /// <summary>(By itself, since the JIT loads what a method uses before it runs.)</summary>
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void FillWithRandomOfDotNet(Span<byte> bytes) => RandomNumberGenerator.Fill(bytes);
+
 #pragma warning disable IDE1006 // The names are the C library's
+    [LibraryImport("libc", SetLastError = true)]
+    private static partial nint getrandom(byte* bytes, nuint count, uint flags);
+
+    [LibraryImport("libc")]
+    private static partial void arc4random_buf(byte* bytes, nuint count);
+
     [LibraryImport("libc")]
     private static partial int getpwuid_r(uint user, UserOfMacOS* found, byte* buffer, nuint size, UserOfMacOS** result);
 

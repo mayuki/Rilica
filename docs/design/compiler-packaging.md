@@ -212,17 +212,17 @@ dotnet publish eng/executable/Executable.csproj -p:RilicaAssembly=program.dll -o
 out/program ARGUMENTS
 ```
 
-All options of [any published .NET application](https://learn.microsoft.com/dotnet/core/deploying/) apply. For busybox
-with 36 commands (a 682 KB `program.dll` taking 71 ms for `echo` under `dotnet`), results on Linux x64 with .NET 11:
+All options of [any published .NET application](https://learn.microsoft.com/dotnet/core/deploying/) apply. For a program
+that prints its arguments (a 413 KB `program.dll`), results on Linux x64 with .NET 11:
 
-| Options | What is in `out` | Needs .NET | `echo` |
+| Options | What is in `out` | Needs .NET | Time |
 |---|---|---|---|
-| none | `program` (78 KB), `program.dll`, `program.runtimeconfig.json` | yes | 71 ms |
-| `-p:PublishSingleFile=true --self-contained false` | 0.8 MB | yes | 72 ms |
-| the same and `-p:PublishReadyToRun=true` | 3.4 MB | yes | 42 ms |
-| `-p:PublishSingleFile=true` | 74 MB | no | 73 ms |
-| the same and `-p:PublishTrimmed=true -p:PublishReadyToRun=true` | 23 MB | no | 35 ms |
-| `-p:PublishAot=true` | 4.0 MB | no | 6 ms |
+| none | `program` (78 KB), `program.dll`, `program.runtimeconfig.json` | yes | 79 ms |
+| `-p:PublishSingleFile=true --self-contained false` | 0.5 MB | yes | 79 ms |
+| the same and `-p:PublishReadyToRun=true` | 2.7 MB | yes | 42 ms |
+| `-p:PublishSingleFile=true` | 74 MB | no | 79 ms |
+| the same and `-p:PublishTrimmed=true -p:PublishReadyToRun=true` | 22 MB | no | 36 ms |
+| `-p:PublishAot=true` | 3.7 MB | no | 5 ms |
 
 `-r RID` (`win-x64`, `osx-arm64`) targets another OS or architecture. Only Native AOT requires
 [the target system's linker and libraries](https://learn.microsoft.com/dotnet/core/deploying/native-aot/cross-compile),
@@ -339,8 +339,8 @@ API, and examples.
 
   | | `--executable --static-link` | `--executable` | `--hosted` |
   |---|---|---|---|
-  | Assembly | 551 KB | 374 KB (in an application, also the 807 KB) | 53 KB, and 807 KB for the two host assemblies |
-  | Start with `dotnet` | 63 ms | 71 ms (64 ms with the host assemblies beside it) | - |
+  | Assembly | 661 KB | 413 KB (in an application, also the 904 KB) | 53 KB, and 904 KB for the two host assemblies |
+  | Start with `dotnet` | 65 ms | 76 ms (68 ms with the host assemblies beside it) | - |
 
   Across 35 benchmark cases of seven libraries, the instance state costs 0.4% under the JIT; QuickJS, the most affected,
   is 6% slower. Native AOT shows no difference.

@@ -49,7 +49,7 @@ public sealed partial class LinuxSyscallHost
                 return SignalThread(a, b);
             case 131: // tgkill
                 return a == _processId ? SignalThread(b, c) : Error(LinuxErrno.NoProcess);
-            case 178: // gettid
+            case 96 or 178: // set_tid_address, which a C library calls when it starts, and gettid
                 return ThreadId;
 
             // Signals, which another thread may be told of
@@ -424,8 +424,6 @@ public sealed partial class LinuxSyscallHost
                 throw new LinuxExitException((int)(a & 0xff));
             case 172: // getpid
                 return _processId;
-            case 96: // set_tid_address
-                return ThreadId;
             case 173: // getppid
                 return IsTheProcess && HostKernel.HasProcesses ? HostKernel.ParentProcess : ParentOfHosted;
             case 153: // times

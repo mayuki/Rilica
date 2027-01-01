@@ -981,6 +981,11 @@ static unsafe int Compress(ReadOnlySpan<byte> input, Span<byte> output)
   it, they have [these](#types-of-exported-functions): `size_t` is `long`, and the lengths above need no cast.
 - **Text:** a library that converts UTF-8 needs [`setlocale`](#text-that-is-not-ascii).
 - **Initialization:** `--start` makes the first call run `_initialize` automatically.
+- **The first calls are slow under the JIT,** because .NET compiles the code that they use. For Zstandard on an Intel
+  Xeon, the library's start takes 21 ms, the first compression 28 ms, and the first decompression 11 ms. To compile it
+  in advance, publish the application with
+  [`-p:PublishReadyToRun=true -r RID`](https://learn.microsoft.com/dotnet/core/deploying/ready-to-run) (8, 1, and 0.3
+  ms) or as Native AOT.
 - **Freestanding libraries** (no libc): `rilica compile sum.bc --export sum --address-model host -o Sum.dll`.
 - **Static link vs. shared host:** `--static-link` puts the used parts of `Rilica.Runtime` and `Rilica.LinuxSyscalls`
   into one self-contained DLL (Native AOT compatible). With `rilica compile`, omit it to share one copy of both across

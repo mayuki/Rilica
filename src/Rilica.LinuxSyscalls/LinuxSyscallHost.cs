@@ -1,7 +1,6 @@
 using System.Buffers.Binary;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
-using System.Security.Cryptography;
 using System.Text;
 using Microsoft.Win32.SafeHandles;
 using Rilica.Runtime;
@@ -289,7 +288,7 @@ public sealed partial class LinuxSyscallHost : IDisposable
     /// Where the program's random bytes come from: the system's generator, until it is set. This is what <c>getrandom</c> gives, and on
     /// Windows also <c>/dev/random</c> and <c>/dev/urandom</c>. Elsewhere these are the system's own devices. One thread of the program calls it at a time.
     /// </summary>
-    public LinuxRandomSource Random { get; set; } = RandomNumberGenerator.Fill;
+    public LinuxRandomSource Random { get; set; } = HostKernel.FillWithRandom;
 
     /// <summary>Held while <see cref="Random"/> is called, and not the host's own lock: it may take long, for many bytes or by an application's source.</summary>
     private Lock _randomLock = new();
@@ -350,7 +349,16 @@ public sealed partial class LinuxSyscallHost : IDisposable
         RootDirectory = FileSystemRoot;
         try
         {
-            CurrentDirectory = Environment.CurrentDirectory;
+            string directory = Environment.CurrentDirectory;
+            if (HasDrives)
+            {
+                CurrentDirectory = directory;
+            }
+            else
+            {
+                // (the system has just told where it is, without links: there is nothing to follow or to look for)
+                _currentDirectory = directory.Split('/', StringSplitOptions.RemoveEmptyEntries);
+            }
         }
         catch (IOException)
         {
@@ -599,17 +607,21 @@ public sealed partial class LinuxSyscallHost : IDisposable
         const int RandomSize = 16;
 
         byte[][] arguments = _given?.Arguments ?? [.. (user?.TakeArguments(Arguments) ?? Arguments.AsEnumerable()).Select(HostProcess.BytesOf)];
-        byte[][] environment = _given?.Variables ?? [.. EnvironmentVariables.Select(v => Encoding.UTF8.GetBytes($"{v.Key}={user?.TakeVariable(v.Value) ?? v.Value}\0"))];
-        (long Type, long Value)[] auxiliary =
-        [
-            (PageSizeEntry, PageSize), (UserEntry, _user.User), (EffectiveUserEntry, _user.EffectiveUser),
-            (GroupEntry, _user.Group), (EffectiveGroupEntry, _user.EffectiveGroup),
-            (CapabilitiesEntry, MachineCpu.Capabilities), (MoreCapabilitiesEntry, MachineCpu.MoreCapabilities),
-            (RandomEntry, 0), .. TakesHostAddresses ? [(ThreadsEntry, 1L)] : ReadOnlySpan<(long, long)>.Empty, (0, 0),
-        ];
+        byte[][] environment = _given?.Variables ?? VariablesFor(user);
 
-        long words = 1 + arguments.Length + 1 + environment.Length + 1 + auxiliary.Length * 2;
-        long size = words * 8 + RandomSize + arguments.Sum(static a => (long)a.Length) + environment.Sum(static e => (long)e.Length);
+        int entries = TakesHostAddresses ? 10 : 9;
+        long words = 1 + arguments.Length + 1 + environment.Length + 1 + entries * 2;
+        long size = words * 8 + RandomSize;
+        foreach (byte[] argument in arguments)
+        {
+            size += argument.Length;
+        }
+
+        foreach (byte[] variable in environment)
+        {
+            size += variable.Length;
+        }
+
         long block;
         lock (_lock)
         {
@@ -626,6 +638,12 @@ public sealed partial class LinuxSyscallHost : IDisposable
         {
             _memory.WriteInt64(word, value);
             word += 8;
+        }
+
+        void Entry(long type, long value)
+        {
+            Word(type);
+            Word(value);
         }
 
         void Strings(byte[][] strings)
@@ -648,14 +666,36 @@ public sealed partial class LinuxSyscallHost : IDisposable
         Strings(arguments);
         Strings(environment);
         long vector = word;
-        foreach (var (type, value) in auxiliary)
+        Entry(PageSizeEntry, PageSize);
+        Entry(UserEntry, _user.User);
+        Entry(EffectiveUserEntry, _user.EffectiveUser);
+        Entry(GroupEntry, _user.Group);
+        Entry(EffectiveGroupEntry, _user.EffectiveGroup);
+        Entry(CapabilitiesEntry, MachineCpu.Capabilities);
+        Entry(MoreCapabilitiesEntry, MachineCpu.MoreCapabilities);
+        Entry(RandomEntry, random);
+        if (TakesHostAddresses)
         {
-            Word(type);
-            Word(type == RandomEntry ? random : value);
+            Entry(ThreadsEntry, 1);
         }
 
+        Entry(0, 0);
+        Debug.Assert(word == random);
         _auxiliaryVector = _memory.GetSpan(vector, (int)(word - vector)).ToArray();
         return block;
+    }
+
+    /// <summary>The program's environment as it has it in its memory: each variable with its value, ended by a null.</summary>
+    private byte[][] VariablesFor(WindowsUser? user)
+    {
+        byte[][] variables = new byte[EnvironmentVariables.Count][];
+        int count = 0;
+        foreach (var (name, value) in EnvironmentVariables)
+        {
+            variables[count++] = Encoding.UTF8.GetBytes($"{name}={user?.TakeVariable(value) ?? value}\0");
+        }
+
+        return variables;
     }
 
     // ---- Clocks, random bytes, waiting ----

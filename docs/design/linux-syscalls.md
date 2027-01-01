@@ -282,6 +282,13 @@ current thread, and `LinuxSyscallHost.Run` returning the exit code.
   [One assembly with all that it uses](compiler-packaging.md#one-assembly-with-all-that-it-uses).) A thread's active
   host (`Run`, `Enter`) takes precedence over `Default`, so calling a self-starting library from a callback invoked by a
   program running on another host requires entering `LinuxSyscallHost.Default.Enter()` for that call.
+- **Start time.** Every program and library pays for the host's start, which under the JIT is mostly the compilation of
+  about 160 methods. Code that always runs there therefore avoids what .NET's libraries do not contain precompiled, such
+  as LINQ and generic collections over Rilica's own structs, and creates lists that few programs need only when they are
+  used. Random bytes come from `getrandom` (on macOS `arc4random_buf`) instead of `RandomNumberGenerator`, which loads
+  OpenSSL on Linux and takes 2 to 3 ms. On an Intel Xeon, these changes shortened the first call of a library in an
+  application from 35 to 21 ms, and the start of a program that prints its arguments from 93 to 80 ms with `dotnet` and
+  from 7 to 5 ms as Native AOT.
 - **Concurrency:** Multiple threads may issue syscalls on one host, since libraries share a host across arbitrary caller
   threads and programs spawn threads. Operations touching host state (descriptor tables, mappings) are serialized.
   Blocking calls run concurrently outside the host lock: sleeps, `sched_yield`, futexes, file locks, all reads and
