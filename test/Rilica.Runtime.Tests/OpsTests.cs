@@ -101,6 +101,40 @@ public unsafe class OpsTests
     }
 
     [Fact]
+    public unsafe void TakesAsManyOfTheLowestBitsAsANumberSays()
+    {
+        const int Most = 32;
+        uint* masks = stackalloc uint[Most + 1];
+        ulong* wideMasks = stackalloc ulong[Most + 1];
+        for (int count = 0; count <= Most; count++)
+        {
+            (masks[count], wideMasks[count]) = ((uint)((1UL << count) - 1), (1UL << count) - 1);
+        }
+
+        foreach (long value in (long[])[-1, 0, 0x123456789ABCDEF0, -0x7654321012345678])
+        {
+            for (int count = 0; count < 64; count++)
+            {
+                ulong mask = (1UL << count) - 1;
+                Assert.Equal((long)((ulong)value & mask), Ops.LowestBits(value, (long)count));
+                if (count < 32)
+                {
+                    Assert.Equal((int)((uint)value & (uint)mask), Ops.LowestBits((int)value, count));
+                }
+
+                if (count <= Most)
+                {
+                    foreach (var (table, size) in ((nint, int)[])[((nint)masks, sizeof(uint)), ((nint)wideMasks, sizeof(ulong))])
+                    {
+                        Assert.Equal((long)((ulong)value & mask), Ops.LowestBits(value, count, table, size));
+                        Assert.Equal((int)((uint)value & (uint)mask), Ops.LowestBits((int)value, count, table, size));
+                    }
+                }
+            }
+        }
+    }
+
+    [Fact]
     public void RotatesByAnAmountTakenByTheWidth()
     {
         Assert.Equal(0x23456781, Ops.RotateLeft32(0x12345678, 4));
