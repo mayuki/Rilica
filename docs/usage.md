@@ -412,8 +412,8 @@ out/app arg1 arg2
   [Files that the system starts](design/compiler-packaging.md#files-that-the-system-starts) compares their size, startup
   time, and requirements.
 - **Other platforms:** pass `-r RID` (`win-x64`, `osx-arm64`). Native AOT must run on the target OS.
-- **Options for Native AOT:** see [Performance options](#performance-options), and [Native AOT with the counts of a
-  run](#native-aot-with-the-counts-of-a-run).
+- **Options for Native AOT:** see [Performance options](#performance-options), and [Native AOT with a
+  profile](#native-aot-with-a-profile).
 - **On Windows**, Native AOT requires Visual Studio's C++ tools. If linking exits with code 123 (MSB3073), add
   `%ProgramFiles(x86)%\Microsoft Visual Studio\Installer` to `PATH`, so that `vswhere.exe` is found.
 - **On macOS**, the SDK signs the binary for the local machine only. To distribute it,
@@ -1333,43 +1333,48 @@ before the first call:
   improves floating-point and cipher throughput.
 - **Apple Silicon:** publish with `-p:IlcInstructionSet=apple-m1%2caes` for AES-heavy code, and pass `-mtune=apple-m1`
   to clang for longer vector loops.
-- **Native AOT with a profile:** [count a typical run](#native-aot-with-the-counts-of-a-run) first.
+- **Native AOT with a profile:** [count a typical run](#native-aot-with-a-profile) first.
 
 [Vector width](design/compiler-codegen.md#vector-width) explains the choice of width, and
 [programs-benchmark.md](programs-benchmark.md) has the measurements.
 
-### Native AOT with the counts of a run
+### Native AOT with a profile
 
-Native AOT cannot know which paths of a program are taken often. `rilica profile` runs a command in which .NET counts
-that, and writes the counts of one assembly to a file that Native AOT compiles the assembly by:
+Native AOT cannot know which paths of a program are taken often. It reads that from a profile (`.mibc`) of a run in
+which the JIT counted them, made by .NET's own tools:
 
 ```sh
-rilica profile app.dll -o app.mibc -- dotnet app.dll input.txt
+DOTNET_TieredPGO_InstrumentOnlyHotCode=0 DOTNET_TC_OnStackReplacement=0 DOTNET_TC_CallCountThreshold=1000000 \
+    dotnet-trace collect --providers Microsoft-Windows-DotNETRuntime:0x1E000080018:5 -o app.nettrace \
+    -- dotnet app.dll input.txt
+dotnet-pgo create-mibc --trace app.nettrace --output app.mibc \
+    -r RILICA/Rilica.Runtime.dll -r RILICA/Rilica.LinuxSyscalls.dll
 dotnet publish eng/executable/Executable.csproj -p:RilicaAssembly=app.dll -p:RilicaProfile=app.mibc \
     -o out -p:PublishAot=true
 ```
 
 With counts of the same input, which is the best case, the measured programs took 0.87 to 1.00 of their time on an x64
 PC and 0.89 to 1.00 on an Apple M4. Some paths became slower, by up to 6%
-([measurements](programs-benchmark.md#compiled-ahead-with-the-counts-of-a-run)).
+([measurements](programs-benchmark.md#compiled-ahead-with-a-profile)).
 
-- **Libraries:** the command is an application that uses the library, started by `dotnet App.dll`. (`dotnet run` is a
-  .NET process of its own, and the last process to end is the one that is counted.) Name the file in the project of the
-  application: `<MibcFile Include="zlib.mibc" />` in an `ItemGroup`. When only the counts have changed, delete the
-  application's `obj` directory before publishing: Native AOT does not notice that they have. (`Executable.csproj`
-  does.)
-- **Input:** choose a short one that is typical of the use. The command takes two to four times as long as without
-  counting. In the methods that the run reaches, Native AOT takes paths without counts for paths that are never taken.
-  For the other methods it guesses, as without a profile.
-- **Several runs,** such as one that compresses and one that decompresses: write a file for each, and name them by a
+- **The tools:** `dotnet-trace` is on nuget.org.
+  [`dotnet-pgo`](https://github.com/dotnet/runtime/blob/release/11.0/docs/design/features/dotnet-pgo.md) is not: build
+  it in dotnet/runtime, or install it from the feed of .NET's own builds (`dotnet11-transport` for .NET 11).
+- **The settings** have every method count from its first call and to the end of the run, long loops included.
+- **`-r`** names the assemblies that `app.dll` carries in it, as an executable does (`RILICA` is the directory of
+  `rilica.dll`). Without them, `dotnet-pgo` leaves out the methods that use them. It finds the files of an application
+  by itself.
+- **Libraries:** count a run of an application that uses the library. Name the profile in the project of the
+  application: `<MibcFile Include="app.mibc" />` in an `ItemGroup`. When only the profile has changed, delete the
+  application's `obj` directory before publishing: Native AOT does not notice that it has. (`Executable.csproj` does.)
+- **Input:** choose one that is typical of the use. In the methods that the run reaches, Native AOT takes paths without
+  counts for paths that are never taken. For the other methods it guesses, as without a profile.
+- **Several runs,** such as one that compresses and one that decompresses: make a profile of each, and name them by a
   pattern (`"-p:RilicaProfile=*.mibc"`, or `Include="*.mibc"`). Native AOT adds up their counts.
 - **Other systems and processors:** the assembly is the same everywhere, so counts made on x64 also serve Arm64.
 - **The counts belong to one build of the assembly.** Make them again when it changes: Native AOT does not warn about
   counts that are of another build. (The same version of `rilica` always compiles the same inputs and options to the
   same assembly.)
-- **The command must come to its end.** .NET writes the counts then, and none when the process is killed or crashes.
-  (Ctrl+C ends a server that handles it.) The exit code of `rilica profile` is that of the command, 1 if there are no
-  counts, or 127 if the command cannot start.
 
 ## WebAssembly programs (WASI)
 
@@ -1584,8 +1589,6 @@ Indexing supports regular archives containing only AArch64 Linux bitcode. Thin a
   [Building existing C projects](#building-existing-c-projects)).
 - [`rilica types`](#rilica-types) — Describe the C headers of a library for `rilica compile --types`.
 - `rilica sysroot` — Print [the directory of the sysroot](#where-the-sysroot-is-found).
-- `rilica profile ASSEMBLY -o FILE -- COMMAND` — Count a run of an assembly [for Native
-  AOT](#native-aot-with-the-counts-of-a-run).
 - `rilica index <archive>` — Write an [archive index](#archive-indexes) next to an AArch64 Linux bitcode archive.
 - `rilica inspect <inputs...>` — Summarize IR instruction and feature counts in bitcode/archives.
 - `rilica ld ...` — `wasm-ld`-compatible linker entry point (used by Kbuild for kernel builds; see [kernel.md](kernel.md)).

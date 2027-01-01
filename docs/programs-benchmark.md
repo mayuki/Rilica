@@ -1361,12 +1361,12 @@ glibc:
 | Reading a clock, on one thread | 52 ns | 27 ns |
 | Reading a clock, on each of four threads | 62 ns | 30 ns |
 
-### Compiled ahead with the counts of a run
+### Compiled ahead with a profile
 
-[`rilica profile`](usage.md#native-aot-with-the-counts-of-a-run) gives Native AOT the counts of an earlier run. The
-table has the time with them by the time without them, for the same assembly (medians of 9 rounds, in which the variants
-took turns). The counts are of one pass over the measured paths, which is the best case. They were made on x64, and used
-for both processors.
+A profile gives Native AOT [the counts of an earlier run](usage.md#native-aot-with-a-profile) on the JIT. The table has
+the time with one by the time without, for the same assembly (medians of 9 rounds, in which the variants took turns).
+The counts are of one pass over the measured paths, which is the best case. They were made on x64, and used for both
+processors.
 
 The assemblies were compiled with `--address-model host --whole-functions --widest-vector 128`, and published for the
 instruction set that Native AOT takes by default. These programs are not the script's: Zstandard 1.6.0, Brotli 1.1.0,
@@ -1386,12 +1386,11 @@ The path that loses on both is the decoding of xz (1.06 and 1.02). Against clang
 Zstandard with the counts compresses in 1.07 to 1.20 of the time on the Ryzen and in 1.03 to 1.20 on the M4, each time
 with level 9 as the slowest, and it decompresses in 1.09 to 1.10 and in 0.96 of the time.
 
-The counted run takes two to four times as long as an ordinary one: Zstandard's paths took 22 s instead of 8 s.
 `eng/bench/programs.sh` does not include these measurements.
 
-Earlier measurements of the script's programs with profiles made by `dotnet-pgo`: zlib ran 2 to 13% fewer instructions,
-SQLite 4 to 7%, and LZ4 4%. `bzip2.compress` ran 3% more, and the paths of `image` as many as without. On x64, SQLite
-took about 0.9 of its time, and zlib 0.97.
+Earlier measurements of the script's programs: zlib ran 2 to 13% fewer instructions, SQLite 4 to 7%, and LZ4 4%.
+`bzip2.compress` ran 3% more, and the paths of `image` as many as without. On x64, SQLite took about 0.9 of its time,
+and zlib 0.97.
 
 ## What is not measured
 

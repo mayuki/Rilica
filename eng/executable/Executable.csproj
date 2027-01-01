@@ -48,7 +48,7 @@
     <RuntimeHostConfigurationOption Include="Rilica.MachineCpu" Value="$(MachineCpu)" Condition="'$(MachineCpu)' != ''" />
   </ItemGroup>
 
-  <!-- How often each way through the program is taken, for Native AOT (what `rilica profile` writes). The counts of several files, as a
+  <!-- How often each way through the program is taken, for Native AOT (.mibc, which dotnet-pgo writes). The counts of several files, as a
        pattern names them, are added up by .NET's compiler. (A pattern is none any more once a function has returned it) -->
   <ItemGroup Condition="'$(RilicaProfile)' != ''">
     <_ProgramProfile Include="$([MSBuild]::Unescape($([MSBuild]::NormalizePath('$(MSBuildStartupDirectory)', '$(RilicaProfile)'))))" />

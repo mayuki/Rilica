@@ -1185,30 +1185,6 @@ For JIT-only runs, call-counting and OSR timing can also be tuned independently.
 [The measurements](../programs-benchmark.md#packed-subtraction-and-jit-timing) include a configuration that adjusts
 both without disabling dynamic PGO. These settings are process-wide.
 
-### Counts for Native AOT
-
-Native AOT has no tier that counts. It takes profiles of earlier runs (`.mibc`), and without one it guesses how often
-each block runs, which decides what stays in registers, what is inlined, and how the code is arranged. `rilica profile`
-(`ProfileCommand`, `MeasuredProfile`) makes such a profile of a run of the same assembly on the JIT.
-
-The JIT's first version of a method counts the edges between its blocks. (One without a choice of ways has nothing to
-count.) Some settings in the environment keep every method in this version and have .NET write the counts as text when
-the process ends. They are internal to .NET (`clrconfigvalues.h`, `pgo.cpp`), exist in the releases 10.0 and 11.0, and
-need neither a trace nor tools of .NET's own build. `DOTNET_OSR_HitLimit` matters most: on-stack replacement otherwise
-takes over a long loop after some 10,000 turns, and the rest is not counted.
-
-`ProfileWriter` writes the counts of the assembly's own methods in the format of `dotnet-pgo`: an assembly whose methods
-only list, for each counted method, its reference and its records. The offsets in the CIL identify the edges, so the
-counts fit no other build, and the CIL is written so that [Native AOT's compiler does not change
-them](#counts-of-a-profile-under-native-aot). Methods are matched by name and size of their code, since the text has
-signatures only in a notation of its own. Methods that only their signatures tell apart are left out. So are generic
-methods, and the types that the JIT counts for virtual calls, which compiled programs do not have.
-
-Counts that clang already has (`-fprofile-instr-use`) are not used. They belong to the functions of the source: in
-Zstandard, whose compressors are one function compiled for many parameters, every copy has the sum of all, and the
-optimizer changes loops after the weights are attached. A profile made of them for Zstandard differed from the JIT's
-counts of the same run by 39%: the differences over all edges, added up, by the sum of the JIT's counts.
-
 ## Where a `switch` goes
 
 An IR `switch` compiles to a CIL `switch` (jump table) starting at 10 runs of contiguous cases targeting the same block,
