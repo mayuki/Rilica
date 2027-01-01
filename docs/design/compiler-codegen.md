@@ -385,6 +385,14 @@ settings request them.
   Only these inputs may feed the accumulator, and no intermediate lane sum may be observed. 64-bit accumulators apply
   when four terms cannot overflow 32 bits. LLVM backends do the same (`X86PartialReduction`), and from clang 22 onward,
   targets with `udot` emit `llvm.vector.partial.reduce.add` directly, compiled the same way.
+- **Sums of rows of pixels** (`ElementSums.Rows.cs`). For the sum of absolute differences between two blocks of pixels,
+  as in motion search, LLVM turns each row of 4, 8, or 16 bytes into one vector, unrolls the loop over the rows, and
+  reduces each row to a scalar (`vector.reduce.add`) that it adds to the total. When at least two such scalars from rows
+  of the same width are added in one basic block, the rows accumulate in one vector, which is reduced once at the end.
+  Absolute differences accumulate in 16-bit lanes with `uabal` (and `uabal2` for 16 bytes) or with `psadbw` and `paddw`,
+  for at most 32 rows of up to 16 bytes, since one lane can receive all eight differences of a `psadbw` (2,040). A row
+  that is reduced alone uses `uabd` or `uabdl` with `uaddlv`, or `psadbw`. Rows of other inputs that the previous item
+  lists accumulate in 32-bit lanes if they have at least 8 elements.
 
 ### Other operations
 
@@ -807,13 +815,17 @@ in the block where the instruction ended up after sinking.
   Arm64, addresses (known only at load time), non-numeric data (whose bits need not be preserved), and variables with a
   custom section stay as loads. On Arm64, musl's `pow` runs 6 to 11% fewer instructions and `exp` 12% fewer.
 
-### Sharing control-flow analyses
+### Control-flow analyses and unreachable blocks
 
 `CompileBodies` gives the optimization passes for one function a `FunctionControlFlow` instance. A pass that needs
 dominance information checks the current block count and the ordered, distinct successor indices of every block
 against the last graph. This catches retargeted jumps, switch cases changed in place and renumbered blocks. Changes to
 ordinary instructions leave the graph valid. Loop membership is computed on demand once per graph. Analyses that
 depend on instruction contents, such as value liveness and block frequencies, stay local to each pass.
+
+`UnreachedBlocks` removes blocks that are unreachable from their function's entry before any other analysis of the
+program. In such a block a value can depend on itself without a phi (`%n = add i32 %n, 1`), so a pass following operands
+or uses might never end. Clang's optimized output has no such blocks; other IR can.
 
 ### In loops
 
