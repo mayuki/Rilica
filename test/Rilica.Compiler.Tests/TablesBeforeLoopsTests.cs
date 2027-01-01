@@ -1,3 +1,4 @@
+using System.Reflection.Emit;
 using System.Text;
 using Rilica.Linker;
 using Rilica.Llvm;
@@ -112,21 +113,31 @@ public unsafe class TablesBeforeLoopsTests
 
     /// <summary>
     /// Nothing else is added to such an address, so that the access scales an index that is some bits of a number: Arm64 takes the bits in one
-    /// instruction, and would shift and mask in two to have them where the size of an element puts them.
+    /// instruction, and would shift and mask in two to have them where the size of an element puts them. It is better to have them there if they
+    /// are already, or if less than an element is read, for which Arm64 does not scale.
     /// </summary>
     [Theory]
-    [InlineData("i16", 2, "internal constant")]
-    [InlineData("i32", 4, "internal constant")]
-    [InlineData("i64", 8, "internal constant")]
-    [InlineData("i32", 4, "")]
-    public void TheAccessScalesTheBitsOfANumber(string type, int align, string table)
+    [InlineData("i16", "i16", 7, true)]
+    [InlineData("i32", "i32", 7, true)]
+    [InlineData("i64", "i64", 7, true)]
+    [InlineData("i32", "i32", 7, true, false)]
+    [InlineData("i32", "i32", 1, true)]
+    [InlineData("i16", "i16", 1, false)]
+    [InlineData("i32", "i32", 2, false)]
+    [InlineData("i64", "i64", 3, false)]
+    [InlineData("i32", "i32", 2, false, false)]
+    [InlineData("{ i32, i32 }", "i32", 7, false)]
+    [InlineData("{ i32, i32 }", "i32", 7, false, false)]
+    public void TheAccessScalesTheBitsOfANumber(string type, string read, int by, bool isScaledByAccess, bool isConstant = true)
     {
+        string table = isConstant ? "@table" : "%table";
         string Function(string name, string index) => $$"""
             define i64 @{{name}}(ptr %numbers, i64 %n) {
-              {{(table.Length == 0 ? $"%table = alloca [64 x {type}], align 8\n  br label %fill" : "br label %fill")}}
+              {{(isConstant ? "" : $"%table = alloca [64 x {type}], align 8")}}
+              br label %fill
             fill:
               %f = phi i64 [ 0, %0 ], [ %g, %fill ]
-              {{(table.Length == 0 ? $"%o = mul i64 %f, 5\n  %e = trunc i64 %o to {type}\n  %to = getelementptr [64 x {type}], ptr %table, i64 0, i64 %f\n  store {type} %e, ptr %to, align {align}" : "")}}
+              {{(isConstant ? "" : $"%o = mul i64 %f, 5\n  %e = trunc i64 %o to i32\n  %to = getelementptr [64 x {type}], ptr %table, i64 0, i64 %f\n  store i32 %e, ptr %to, align 4")}}
               %g = add i64 %f, 1
               %filled = icmp eq i64 %g, 64
               br i1 %filled, label %loop, label %fill
@@ -136,9 +147,9 @@ public unsafe class TablesBeforeLoopsTests
               %from = getelementptr i64, ptr %numbers, i64 %i
               %x = load i64, ptr %from, align 8
               {{index}}
-              %p = getelementptr [64 x {{type}}], ptr {{(table.Length == 0 ? "%table" : "@table")}}, i64 0, i64 %index
-              %v = load {{type}}, ptr %p, align {{align}}
-              {{(type == "i64" ? "%w = add i64 %v, 0" : $"%w = zext {type} %v to i64")}}
+              %p = getelementptr [64 x {{type}}], ptr {{table}}, i64 0, i64 %index
+              %v = load {{read}}, ptr %p, align 2
+              {{(read == "i64" ? "%w = add i64 %v, 0" : $"%w = zext {read} %v to i64")}}
               %left = shl i64 %s, 1
               %t = xor i64 %left, %w
               %next = add i64 %i, 1
@@ -149,15 +160,18 @@ public unsafe class TablesBeforeLoopsTests
             }
 
             """;
+        string Element(int number) => type == read ? $"{type} {number}" : $"{type} {{ i32 {number}, i32 -1 }}";
         using var program = Build(
-            (table.Length == 0 ? "" : $"@table = {table} [64 x {type}] {Numbers(type, Enumerable.Range(0, 64).Select(static i => i * 5))}, align 8\n") +
-            Function("bits", "%h = lshr i64 %x, 7\n  %index = and i64 %h, 63") + Function("whole", "%index = add i64 %x, 0"));
-        static int Products(CompiledProgram program, string function) => MethodCode.Of(program, function).Count(static code => code == System.Reflection.Emit.OpCodes.Mul);
+            (isConstant ? $"@table = internal constant [64 x {type}] [{string.Join(", ", Enumerable.Range(0, 64).Select(static i => i * 5).Select(Element))}], align 8\n" : "") +
+            Function("bits", $"%h = lshr i64 %x, {by}\n  %index = and i64 %h, 63") + Function("whole", "%index = add i64 %x, 0"));
+        static int Products(CompiledProgram program, string function) => MethodCode.Of(program, function).Count(static code => code == OpCodes.Mul);
         Assert.InRange(Questions(program, "bits"), 3, 6);
-        Assert.Equal(Products(program, "whole"), Products(program, "bits"));
+        Assert.Equal(Products(program, "whole") - (isScaledByAccess ? 0 : 1), Products(program, "bits"));
+        int scale = type switch { "i16" => 1, "i32" => 2, _ => 3 };
+        Assert.Equal(by != scale, MethodCode.Of(program, "bits").Contains(OpCodes.Shr_Un));
 
         ulong[] numbers = [0, 127, 128, 63 << 7, 64 << 7, 0x0123_4567_89AB_CDEF, ulong.MaxValue, 1UL << 63];
-        long expected = numbers.Aggregate(0L, static (sum, x) => (sum << 1) ^ ((long)((x >> 7) & 63) * 5));
+        long expected = numbers.Aggregate(0L, (sum, x) => (sum << 1) ^ ((long)((x >> by) & 63) * 5));
         fixed (ulong* p = numbers)
         {
             Assert.Equal(expected, program.Call<long>("bits", (nint)p, (long)numbers.Length));

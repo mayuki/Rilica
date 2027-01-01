@@ -1083,7 +1083,9 @@ instead of 0.97 and 0.93 times.
   and a store), since otherwise the shift folds into the access. Low-bit extractions stay unchanged there because x64
   folds both shift and constant offset into the memory operand and would otherwise gain an instruction. The address of a
   table or array that is held through a loop on Arm64 ([In loops](#in-loops)) already includes the offset, so smaller
-  entries count as having none there: one `ubfx` extracts the index, and the access scales it.
+  entries count as having none there: one `ubfx` extracts the index, and the access scales it. This does not apply if
+  only a part of the entry is read, because Arm64 scales by the size of the access alone. Bits that are already in place
+  (`shorts[(x >> 1) & 63]`) are always only masked, which saves the shift.
 
 ### In locals
 
