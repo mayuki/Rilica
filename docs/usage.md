@@ -109,11 +109,16 @@ configuration files are needed.
 
 **On macOS:**
 
-- Install LLVM with `brew install llvm@22`. `rilica` finds it there without `PATH` or `RILICA_CLANG`, and does not use
-  Apple's clang. The command line tools of Xcode (`xcode-select --install`) contain `make`.
-- **Use the `ar` of LLVM,** as `rilica make` and `rilica env` do. The `ar` and the `libtool` of macOS leave out objects
-  that are not for macOS, and only warn about it. If a Makefile calls them by another name or path, pass `AR=ar`.
-- **Builds see Linux:** `uname` prints `Linux` and `aarch64` for programs that `rilica make` and `rilica env` start.
+- **Build `rilica` [in the repository](../README.md#building):** the .NET tool has no package for macOS yet.
+- **Install LLVM** with `brew install llvm@22`. `rilica` finds it there, and does not use Apple's clang. The scripts
+  that [build the sysroot](#building-the-sysroot-in-the-repository) do not look for it: set
+  `RILICA_CLANG=/opt/homebrew/opt/llvm@22/bin/clang` for them.
+- **Install the command line tools of Xcode** (`xcode-select --install`), which contain `make`.
+- **Use the `ar` of LLVM,** which `rilica make` and `rilica env` put into `PATH`. The `ar` and the `libtool` of macOS
+  leave out objects that are not for macOS, and only warn about it. If a Makefile sets `AR` to another program, such as
+  `/usr/bin/ar`, pass `AR=ar`.
+- **Builds see Linux:** `uname` prints `Linux` and `aarch64` for programs that `rilica make` and `rilica env` start, and
+  in a shell after `eval "$(rilica env)"`.
 
 ### The compiler
 
@@ -164,8 +169,8 @@ rilica env make -j4
   `app.runtimeconfig.json`. Copy them to the same directory yourself, or collect the assemblies with
   [`copyTo`](#settings-for-an-output-rilicajson).
 
-With `rilica env --shims`, the names `gcc`, `cc`, `g++`, `c++`, and `uname` in `PATH` are Rilica's too. Use it if a
-build:
+With `rilica env --shims`, the names `gcc`, `cc`, `g++`, `c++`, and `uname` in `PATH` are Rilica's too (on macOS,
+`uname` always is). Use it if a build:
 
 - needs the options in `CC = gcc -std=gnu99`, which `rilica make` replaces together with the name, or calls `gcc`
   itself: `rilica env --shims make -j4`.

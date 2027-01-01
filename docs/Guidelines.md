@@ -212,8 +212,8 @@ the packages as an artifact of the run. The Linux package is also tried with eac
   were skipped, which failed, and the reasons for skipping. It fails if a test failed, a job did not finish, a project
   ran no tests, or tests were skipped because a C library was missing. For a job that was run again it counts the last
   results and names the earlier failures. To read the results without a browser, run
-  `gh api repos/mayuki/Rilica/actions/jobs/ID/logs`. The Linux and macOS tests write theirs to the summary of the run. The result
-  files (`.trx`, `.md`, `.log`) are kept as artifacts of the run for 14 days.
+  `gh api repos/mayuki/Rilica/actions/jobs/ID/logs`. The Linux and macOS tests write theirs to the summary of the run.
+  The result files (`.trx`, `.md`, `.log`) are kept as artifacts of the run for 14 days.
 - **Slow tests:** the log names any test that takes longer than a minute, once a minute, so that a hanging test can be
   found when the job is stopped after 20 minutes.
 - **Toolchain:** clang is the one in GitHub's Windows image (20.1.8 in December 2026). For the Windows tests, musl and

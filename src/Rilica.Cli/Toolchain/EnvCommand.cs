@@ -53,7 +53,7 @@ internal static class EnvCommand
     {
         var toolchain = ToolchainDirectory.Find(Sysroot.Find(given: null, logger), logger);
         toolchain.AddTools(ToolchainDirectory.SearchPath);
-        if (toolchain.ToolsOnMacOS is { } tools && !File.Exists(Path.Combine(tools, "ar")))
+        if (toolchain.ToolsOnMacOS is { } tools && !ToolchainDirectory.IsToProgram(Path.Combine(tools, "ar")))
         {
             throw new ToolchainException($"there is no llvm-ar for {toolchain.Clang}, and the ar of macOS leaves out objects that are not for macOS: `{ClangLocator.HowToInstallOnMacOS}` installs both");
         }

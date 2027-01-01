@@ -124,6 +124,7 @@ public sealed class BuildCommandsTests : IDisposable
         Assert.Equal("Linux\n", AnswerOf("uname"));
         Assert.Equal("aarch64\n", AnswerOf("uname", "-m"));
         Assert.Equal("aarch64\n", AnswerOf("uname", "-p"));
+        Assert.Equal("Linux aarch64 aarch64\n", AnswerOf("uname", "-smp"));
         Assert.DoesNotMatch("Darwin|arm64", AnswerOf("uname", "-srvm"));
 
         // macOS's own ar makes an archive of nothing of such an object, and says that all is well
@@ -147,8 +148,17 @@ public sealed class BuildCommandsTests : IDisposable
     {
         Assert.SkipUnless(OperatingSystem.IsMacOS(), "Elsewhere the ar of the system does.");
         string clang = _commandLine.Script("clang", "echo clang version 20.1.8");
-        var result = _commandLine.RilicaWith([("RILICA_CLANG", clang), ("PATH", "/usr/bin:/bin")], "env", "true");
-        Assert.Equal((1, $"rilica env: error: there is no llvm-ar for {clang}, and the ar of macOS leaves out objects that are not for macOS: `brew install llvm@22` installs both\n"), (result.ExitCode, result.Error));
+        CommandLine.Result Env() => _commandLine.RilicaWith([("RILICA_CLANG", clang), ("PATH", "/usr/bin:/bin")], "env", "true");
+        void IsRefused() => Assert.Equal(
+            (1, $"rilica env: error: there is no llvm-ar for {clang}, and the ar of macOS leaves out objects that are not for macOS: `brew install llvm@22` installs both\n"),
+            (Env() is var result ? result.ExitCode : 0, result.Error));
+        IsRefused();
+
+        // (one that is installed later is found, and missed when it has gone)
+        string archiver = _commandLine.Script("llvm-ar", "echo LLVM version 20.1.8");
+        Env().Succeeded();
+        File.Delete(archiver);
+        IsRefused();
     }
 
     [Fact]
