@@ -916,10 +916,10 @@ instead of 0.97 and 0.93 times.
 
 ### In loops
 
-- **Table addresses before the loop.** Static table addresses indexed inside loops (`TablesBeforeLoops`, host-addressed
-  mode): `crc_table[k][byte]` sits at a constant distance from the program's data base register. x64 loads
-  `[data + 4 * index + distance]`, whereas Arm64 lacks that addressing mode and adds `distance` separately, which the
-  JIT fails to hoist because it places `distance` after the index (`fgMorphSmpOp`). The table address is therefore
+- **Table and array addresses before the loop.** Static table addresses indexed inside loops (`TablesBeforeLoops`,
+  host-addressed mode): `crc_table[k][byte]` sits at a constant distance from the program's data base register. x64
+  loads `[data + 4 * index + distance]`, whereas Arm64 lacks that addressing mode and adds `distance` separately, which
+  the JIT fails to hoist because it places `distance` after the index (`fgMorphSmpOp`). The table address is therefore
   hoisted to the end of the last block dominating all entries into the loop on Arm64 only (elsewhere it would waste a
   register). Because one assembly runs on all CPUs, each lookup computes `hoisted * AdvSimd.IsSupported + computed *
   !AdvSimd.IsSupported`; the JIT folds the constant during import and drops the zeroed term. Hoisting applies while loop
@@ -929,12 +929,12 @@ instead of 0.97 and 0.93 times.
   in a few methods. When the JIT does not optimize (tier 0, and methods past its limits), both products run on every
   lookup.
 
-  Arrays in the function's frame are handled the same way, since Arm64 computes `frame + distance` for each element
-  too. There the JIT itself undoes the hoisting: it knows the address of a local wherever that is the value of another
-  local, and computes it again at each use (`optVNBasedFoldConstExpr`). The hoisted address is therefore
-  `(frame & -2) + distance`, the same number because frames are aligned, which the JIT does not recognize. Since this
-  saves only one addition per element, it applies while six of those registers stay free: with 24 live values, holding
-  one more made libjpeg-turbo's decoder 2% slower on an Apple M4. Together with the shorter selects described below,
+  Arrays in the function's frame are handled the same way, since Arm64 computes `frame + distance` for each element too.
+  If a local simply held that address, the JIT would compute it again at each use, because it recognizes the address of
+  another local (`optVNBasedFoldConstExpr`). The hoisted address is therefore `(frame & -2) + distance`, the same number
+  because frames are aligned, which the JIT does not recognize. Since this saves only one addition per element, both
+  limits are six lower than for tables: 20 live-ins, and 4 for blocks with calls. With 24 live values, holding one more
+  made libjpeg-turbo's decoder 2 to 4% slower on an Apple M4. Together with the shorter selects described below,
   Zstandard's level 9 takes 0.98 of its time there.
 - **Pointer-chasing indices.** Pointer-chasing loops such as zlib's match search (`cur = prev[cur & mask]`) wait
   serially on each load. Arm64 folds 32-bit index extension and scaling into the load, and the JIT uses it when the
@@ -970,12 +970,14 @@ instead of 0.97 and 0.93 times.
 
   The mask is a sign bit spread by an arithmetic shift: of the operand for sign tests, of the operand shifted left for
   single-bit tests, of the 64-bit difference for ordered comparisons of up to 32 bits, and of `zext(a ^ b) - 1` for
-  equality. Numbers of up to 16 bits are compared in 32 bits when the result has at most 32, which saves extending the
-  mask. Two constants that are `2^n - 1` apart (`x == 1 ? 15 : 0`) need no mask: the sign bits are shifted down to the
-  lowest `n` bits, and Arm64 has that shift in the addition that follows. The mask is not made from the comparison's
-  value because x64's `setcc` writes only 8 bits of a register and the JIT zero-extends in place, which makes each
-  iteration wait for the previous one (a loop that applies signs took 0.75 ns per element instead of 0.32 ns); other
-  conditions, such as 64-bit comparisons, still use it.
+  equality. Numbers of up to 16 bits are compared in 32 bits when the result has at most 32, which saves Arm64 from
+  extending them to 64. These comparisons need no mask for two constants that are `2^n - 1` apart (`x == 1 ? 15 : 0`):
+  the highest bits of the difference all equal its sign, so they are shifted down to the lowest `n` bits, and Arm64 can
+  do that shift within a following addition. Single-bit tests, and sign tests of 32 or 64 bits, have only one such bit,
+  so there the constants must be 1 apart. The mask is not made from the comparison's value because x64's `setcc` writes
+  only 8 bits of a register and the JIT zero-extends in place, which makes each iteration wait for the previous one (a
+  loop that applies signs took 0.75 ns per element instead of 0.32 ns); other conditions, such as 64-bit comparisons,
+  still use it.
 
   A minimum or maximum alone stays a branch (making them branchless with 65535 slowed LZ4's best compression by 1.7%),
   as do two loop-varying pointers (0.8% slower there).

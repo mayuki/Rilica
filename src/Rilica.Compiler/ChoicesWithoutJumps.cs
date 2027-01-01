@@ -30,7 +30,9 @@ internal sealed class ChoicesWithoutJumps : FunctionRewriting
 
     // By the block, the loops that it is in, from the outermost, each with the last block before it on every way
     private readonly Dictionary<BasicBlock, List<(IReadOnlySet<int> Blocks, BasicBlock Before)>> _loops = new(ReferenceEqualityComparer.Instance);
-    private readonly Dictionary<(Opcode, Value, Value?, BasicBlock), Value> _before = [];
+
+    // What was computed before a loop, by the operation, how many bits the result has (one number may be extended to 32 and to 64), and the operands
+    private readonly Dictionary<(Opcode, int, Value, Value?, BasicBlock), Value> _before = [];
 
     // The choices between two pointers of which only the address of a place in what they lead to is taken, and by that address what they
     // were made of: the other pointer, and what is added to it where the condition holds
@@ -471,7 +473,7 @@ internal sealed class ChoicesWithoutJumps : FunctionRewriting
             return null;
         }
 
-        // (What two numbers up to 16 bits are apart is there in 32, which saves extending it. A mask of 64 bits would have to be extended from there)
+        // (What two numbers up to 16 bits are apart has room in 32, which saves extending them to 64. A mask of 64 bits would have to be extended from there)
         bool isShort = number.Bits <= 16 && type.Bits <= 32;
         var wider = isShort ? s_int : s_long;
         int signs = wider.Bits - (isShort ? 16 : 32);
@@ -540,7 +542,7 @@ internal sealed class ChoicesWithoutJumps : FunctionRewriting
     };
 
     /// <summary>Computes something of one or two values before the outermost loop that changes neither, or where it is needed if each loop does.</summary>
-    private Value Early(List<Instruction> code, BasicBlock block, Opcode operation, IRType type, Value first, Value? second = null)
+    private Value Early(List<Instruction> code, BasicBlock block, Opcode operation, IntType type, Value first, Value? second = null)
     {
         Value[] operands = second is null ? [first] : [first, second];
         if (_loops[block].Find(loop => Array.TrueForAll(operands, value => IsApart(value, loop))) is not { Before: { } before })
@@ -548,12 +550,12 @@ internal sealed class ChoicesWithoutJumps : FunctionRewriting
             return Make(code, operation, type, operands);
         }
 
-        if (!_before.TryGetValue((operation, first, second, before), out var made))
+        if (!_before.TryGetValue((operation, type.Bits, first, second, before), out var made))
         {
             var end = before.Instructions[^1];
             made = new Instruction { Type = type, Op = operation, Operands = operands, Parent = before, Location = end.Location };
             before.Instructions.Insert(before.Instructions.Count - 1, (Instruction)made);
-            _before[(operation, first, second, before)] = made;
+            _before[(operation, type.Bits, first, second, before)] = made;
         }
 
         return made;

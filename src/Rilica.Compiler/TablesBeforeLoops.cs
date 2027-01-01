@@ -43,7 +43,7 @@ internal sealed class TablesBeforeLoops
 
     /// <summary>
     /// How many of those registers the address of an array in the frame leaves free. To hold it saves one addition for each element, and a value that
-    /// has to go to the frame for it costs more: libjpeg-turbo's loop over the blocks of an image, which holds 24 values, took 2% longer with
+    /// has to go to the frame for it costs more: libjpeg-turbo's loop over the blocks of an image, which holds 24 values, took 2 to 4% longer with
     /// one such address on an Apple M4.
     /// </summary>
     private const int SparedByArrays = 6;

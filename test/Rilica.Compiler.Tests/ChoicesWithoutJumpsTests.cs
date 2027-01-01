@@ -332,6 +332,32 @@ public unsafe class ChoicesWithoutJumpsTests
     }
 
     /// <summary>
+    /// One comparison chooses between numbers of 64 bits and between such of 32, in either order, where the loop does not change one of the two that
+    /// are compared: what that is in more bits is computed before the loop, for each of the widths.
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(Conditions))]
+    public void OneComparisonChoosesNumbersOfTwoWidths(string predicate, int bits)
+    {
+        string type = $"i{bits}", narrow = bits < 32 ? $"%l = trunc i32 %a to {type}" : bits == 32 ? "%l = add i32 %a, 0" : "%l = sext i32 %a to i64";
+        string given = bits < 64 ? $"%r = trunc i64 %xi to {type}" : "%r = add i64 %xi, 0";
+        int[] left = s_numbers;
+        const string Long = "%s = select i1 %c, i64 100, i64 7", Short = "%t = select i1 %c, i32 20, i32 5", Masked = "%t = select i1 %c, i32 5, i32 21";
+        foreach (string choices in (string[])[$"{Long}\n{Short}", $"{Short}\n{Long}", $"{Long}\n{Masked}", $"{Masked}\n{Long}"])
+        {
+            string code = Loop($"{narrow}\n%c = icmp {predicate} {type} %l, %r\n{choices}\n%w = zext i32 %t to i64\n%m = mul i64 %s, 1000\n%v = add i64 %m, %w")
+                .Replace("%y = inttoptr i64 %yi to ptr", $"%y = inttoptr i64 %yi to ptr\n{given}");
+            using var program = Build(code);
+            Assert.Equal(0, Jumps(program));
+            foreach (int than in s_numbers)
+            {
+                Assert.Equal(left.Select(a => Holds(predicate, a, than, bits) ? 100_000L + (choices.Contains(Short) ? 20 : 5) : 7_000L + (choices.Contains(Short) ? 5 : 21)),
+                    Run(program, left, left, than));
+            }
+        }
+    }
+
+    /// <summary>
     /// An address in what a pointer leads to that was chosen: the place in the other is computed beside the choice, and the pointer
     /// itself only where something else takes it. A second choice by the same condition is in another block.
     /// </summary>

@@ -582,9 +582,10 @@ inline them; guarded exports add up to 1 ns.
 to bound recursion before overflowing the stack. In the `host` model it returns the address of a zero-initialized local,
 terminating frame-chain walks cleanly. Caller frames and return addresses are unavailable and return null.
 
-**Host-addressed stack frames** (`FunctionCompiler.Frame.cs`) live on the calling thread's stack, with no stack
-pointer. Each frame is a single method local of a size-only value type (`Frame48`), and addresses inside it are
-`ldloca` + `conv.u` + constant, which the JIT folds into a single memory operand. The local is left uninitialized
+**Host-addressed stack frames** (`FunctionCompiler.Frame.cs`) live on the calling thread's stack, with no stack pointer.
+Each frame is a single method local of a size-only value type (`Frame48`), and addresses inside it are `ldloca` +
+`conv.u` + constant, which the JIT folds into a single memory operand (on Arm64 not with a variable index, so [loops
+compute the address of an array beforehand](compiler-codegen.md#in-loops)). The local is left uninitialized
 (`InitLocals` is off), matching C.
 
 - **Why not `localloc`.** Although `localloc` would provide stack memory, the JIT never inlines methods with more than
