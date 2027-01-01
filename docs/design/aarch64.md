@@ -325,8 +325,11 @@ both or neither.
   they are [a pair of integers or
   pointers](compiler-memory-and-calls.md#aggregates-and-the-calling-convention-of-aarch64). Mbed TLS's bignum
   multiplication uses one block per word, each returning a carry and two pointers, so every word waited for three stores
-  and loads. An RSA signature takes 0.56 times as long as with calls on an Apple M4. These blocks stay functions:
-  - Blocks that branch, call another function, or have more than 200 IR instructions, and further blocks once their
+  and loads. An RSA signature takes 0.56 times as long as with calls on an Apple M4. A block that branches only forward
+  is placed with its basic blocks, and the rest of the calling block follows them. FFmpeg reads each CABAC bit of H.264
+  with such a block, which returns seven values; decoding takes 0.93 times as long on x64 with Native AOT. These blocks
+  stay functions:
+  - Blocks that loop, call another function, or have more than 200 IR instructions, and further blocks once their
     caller would exceed 3,000.
   - Blocks that load but do not store, unless all their loads are volatile, which `WaitingLoops` ensures only for up to
     four loads ([spin-wait loops](#other-threads-and-the-system-in-machine-code)). The JIT could hoist the loads out of
