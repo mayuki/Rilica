@@ -97,7 +97,8 @@ public sealed class ProgramOptions
 
     /// <summary>
     /// The environment variables of the process, as programs for Linux look for them: on Windows the directory of the user,
-    /// where they have their settings, is <c>USERPROFILE</c>, and <c>HOME</c> is there only if somebody has set it.
+    /// where they have their settings, is <c>USERPROFILE</c>, and the user's name <c>USERNAME</c>. <c>HOME</c>, <c>USER</c> and
+    /// <c>LOGNAME</c> are there only if somebody has set them.
     /// </summary>
     internal static Dictionary<string, string> VariablesOfProcess()
     {
@@ -107,13 +108,23 @@ public sealed class ProgramOptions
             variables[(string)variable.Key] = (string?)variable.Value ?? "";
         }
 
-        // (to Windows "Home" is the same name, which somebody may have set it by)
-        if (OperatingSystem.IsWindows() && (Find("HOME") ?? Find("USERPROFILE")) is { } directory)
+        if (OperatingSystem.IsWindows())
         {
-            variables.TryAdd("HOME", directory);
+            Supply("HOME", "USERPROFILE");
+            Supply("USER", "USERNAME");
+            Supply("LOGNAME", "USERNAME");
         }
 
         return variables;
+
+        void Supply(string name, string nameOnWindows)
+        {
+            // (to Windows "Home" is the same name, which somebody may have set it by)
+            if ((Find(name) ?? Find(nameOnWindows)) is { } value)
+            {
+                variables.TryAdd(name, value);
+            }
+        }
 
         string? Find(string name) => variables.FirstOrDefault(variable => variable.Key.Equals(name, StringComparison.OrdinalIgnoreCase)).Value;
     }

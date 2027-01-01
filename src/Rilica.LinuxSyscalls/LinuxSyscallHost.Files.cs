@@ -209,7 +209,7 @@ public sealed partial class LinuxSyscallHost
 
             // (what is mounted is in no drive of Windows', and need not have a name that is one there. A path of the program's is followed as it
             // is: Follow takes a link away with a ".." behind it, whatever that leads to)
-            if (_mounts is not null && (errno == LinuxErrno.None || value.StartsWith('/')))
+            if ((_mounts is not null || IsAmongSupplied(parts)) && (errno == LinuxErrno.None || value.StartsWith('/')))
             {
                 errno = Walk([], value.StartsWith('/') ? value : "/" + string.Join('/', parts), follows: true, out parts, ref end);
             }
@@ -280,7 +280,7 @@ public sealed partial class LinuxSyscallHost
         parts is [WindowsPaths.Devices, WindowsPaths.NamedMemory, ..] && (HasDrives || (HasOwnNamedMemory && _root == FileSystemRoot));
 
     /// <summary>Whether a directory is not the program's to remove or to rename: its root, and what Linux has mounted.</summary>
-    private bool IsMounted(string[] parts) => parts.Length == 0 || (parts.Length == 2 && IsOfNamedMemory(parts)) || _mounts?.IsOnWay(parts) == true;
+    private bool IsMounted(string[] parts) => parts.Length == 0 || (parts.Length == 2 && IsOfNamedMemory(parts)) || Places?.IsOnWay(parts) == true;
 
     private string HostPathOf(string[] parts) =>
         MountedPathOf(parts) is { } mounted ? mounted :
@@ -745,15 +745,30 @@ public sealed partial class LinuxSyscallHost
                 from = _currentDirectory;
             }
 
-            return _mounts is null ? Follow(from, path, out parts) : Walk(from, path, follows, out parts, ref end);
+            return Follow(from, path, follows, out parts, ref end);
         }
 
         return Find((int)directory) switch
         {
             null => LinuxErrno.BadDescriptor,
-            DirectoryDescriptor found => _mounts is null ? Follow(found.Parts, path, out parts) : Walk(found.Parts, path, follows, out parts, ref end),
+            DirectoryDescriptor found => Follow(found.Parts, path, follows, out parts, ref end),
             _ => LinuxErrno.NotDirectory,
         };
+    }
+
+    /// <summary>The same from a directory whose names are known.</summary>
+    private LinuxErrno Follow(string[] from, string path, bool follows, out string[] parts, ref PathEnd end)
+    {
+        if (_mounts is null)
+        {
+            var errno = Follow(from, path, out parts);
+            if (!IsAmongSupplied(parts))
+            {
+                return errno;
+            }
+        }
+
+        return Walk(from, path, follows, out parts, ref end);
     }
 
     /// <summary>
@@ -905,6 +920,12 @@ public sealed partial class LinuxSyscallHost
             return Error(errno);
         }
 
+        if (IsUsersOfMacOS(parts, flags) && OpenUsersOfMacOS(hostPath) is { } users)
+        {
+            opened = users;
+            return 0;
+        }
+
         if (IsElsewhere(hostPath, out var files, out string[] names))
         {
             return OpenElsewhere(files, names, parts, end, flags, permissions, followsLink, out opened);
@@ -1001,6 +1022,29 @@ public sealed partial class LinuxSyscallHost
             modeOfNew, IsCompleted: create && !exists && hasMask, TakesTerminal: IsTheProcess && (flags & OpenNoTerminal) == 0,
             Source: FindDescriptor(parts, out int source, out _) && Find(source) is { } open ? HandleOfTheSystem(open) : null, StaysAsItIs: staysAsItIs);
         return 0;
+    }
+
+    /// <summary>
+    /// Whether a program opens <c>/etc/passwd</c> to read who the users are, on macOS, whose file lacks the one that the program runs for
+    /// (<see cref="HostKernel.LineOfUserOfMacOS"/>).
+    /// </summary>
+    private bool IsUsersOfMacOS(string[] parts, long flags) =>
+        OperatingSystem.IsMacOS() && parts is ["etc", "passwd"] or ["private", "etc", "passwd"] && _root == FileSystemRoot && _mounts?.Find(parts) is null
+        && (flags & (OpenAccessMode | OpenCreate | OpenTruncate | OpenDirectory)) == 0;
+
+    /// <summary>The same file with that user behind the others, or null where there is nobody to add, or no room for it: the system's own does then.</summary>
+    private SystemFile? OpenUsersOfMacOS(string hostPath)
+    {
+        try
+        {
+            // (who is in both is found in the system's own)
+            return HostKernel.LineOfUserOfMacOS(_user.User) is { } user
+                ? new(HostKernel.OpenNameless([.. File.ReadAllBytes(hostPath), .. Encoding.UTF8.GetBytes(user + "\n")]), FileAccess.Read, "") : null;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
     }
 
     /// <summary>The name of the file in <c>/proc/self</c>.</summary>
@@ -2178,7 +2222,7 @@ public sealed partial class LinuxSyscallHost
         {
             // In an order that is the same wherever the program runs
             var entries = new List<(string, byte)> { (".", EntryDirectory), ("..", EntryDirectory) };
-            if (_mounts is not null && !AreDescriptors(directory.Parts))
+            if ((_mounts is not null || (Places is not null && (directory.Parts.Length == 0 || IsElsewhere(hostPath)))) && !AreDescriptors(directory.Parts))
             {
                 // (what is mounted in it as well, whether the directory is the system's or not)
                 long result = ListWithMounts(directory.Parts, hostPath, out var names);

@@ -516,6 +516,8 @@ public abstract partial class CustomFileSystem
 
         public override object Identity => node;
 
+        public override bool StaysAsItIs => files.FilesStayAsTheyAre;
+
         public override long OpenAgain(FileAccess asked, out OpenedFile? another)
         {
             another = null;
