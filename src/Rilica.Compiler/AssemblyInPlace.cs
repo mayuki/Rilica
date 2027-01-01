@@ -10,8 +10,9 @@ namespace Rilica.Compiler;
 /// than one here. A native compiler has it in registers. Numbers of many words are multiplied by a piece for each word (Mbed TLS's
 /// <c>MULADDC</c>), which hands the carry and two pointers on to the next: each word waited for the memory three times.
 /// <para>
-/// A piece that jumps forwards is put in place with its blocks. FFmpeg reads each bit of an H.264 stream's CABAC by such a piece, which
-/// takes the state of the reader from the structure and gives seven values: as a function it was a fifth of the time of the decoder.
+/// A piece that jumps forwards is put in place with its blocks. FFmpeg reads each bit of an H.264 stream's CABAC that has a context by
+/// such a piece, which takes the state of the reader from the structure and gives seven values: as a function it was a fifth of the time
+/// of the decoder.
 /// </para>
 /// </remarks>
 internal static class AssemblyInPlace
@@ -135,8 +136,9 @@ internal static class AssemblyInPlace
 
     /// <summary>Whether a piece that jumps is put in place with its blocks: one that jumps only forwards and has one end.</summary>
     /// <remarks>
-    /// What keeps a piece without jumps a function keeps this one as well (<see cref="BodyOf"/>). One with a loop stays a function: its time
-    /// is in the loop and not in the call. So does one with several ends, whose values nothing would take apart.
+    /// What keeps a piece without jumps a function keeps this one as well (<see cref="BodyOf"/>). One that jumps back stays a function: as a
+    /// rule that is a loop, whose time is in the loop and not in the call. So does one with several ends, as <c>asm goto</c> has one for
+    /// each label of C: nothing would take apart what they give.
     /// </remarks>
     private static bool IsGraphForPlace(Function piece)
     {

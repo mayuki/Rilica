@@ -617,9 +617,7 @@ public sealed class InlineAssemblyTests
 
     // ---- Jumps ----
 
-    [Theory]
-    [MemberData(nameof(Models))]
-    public void AssemblyCanGoOnAtALabel(AddressModel model) => Check(
+    private const string Labels =
         """
         static int sign(long v) {
             __asm__ goto("cbz %0, %l1\n\ttbnz %0, #63, %l2" : : "r"(v) : : zero, minus);
@@ -652,8 +650,19 @@ public sealed class InlineAssemblyTests
             CHECK(decrement(0, &left) == 5 && left == ~0ull);
             return 0;
         }
-        """,
-        model);
+        """;
+
+    [Theory]
+    [MemberData(nameof(Models))]
+    public void AssemblyCanGoOnAtALabel(AddressModel model) => Check(Labels, model);
+
+    /// <summary>It has an end for each label, and is not put in the place of its call as a piece that jumps to its one end is.</summary>
+    [Fact]
+    public void AssemblyThatGoesOnAtALabelIsAFunction()
+    {
+        using var program = Build([ReadC(Labels)]);
+        Assert.Equal(2, Functions(program).Count(static name => name.Contains(".asm", StringComparison.Ordinal)));
+    }
 
     // ---- Memory that others change ----
 
