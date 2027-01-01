@@ -84,6 +84,7 @@ internal sealed partial class FunctionCompiler
         _addressBase = new Value?[count];
         _displacement = new long[count];
         _omittedConstant = new long[count];
+        _accessed = new long[count];
         FindJumps();
         FindMachineStack();
     }
@@ -1201,6 +1202,9 @@ internal sealed partial class FunctionCompiler
     private readonly long[] _displacement;
     private readonly long[] _omittedConstant;
 
+    // By the number of a getelementptr: how many bytes are loaded from it or stored to it, by the last access there is
+    private readonly long[] _accessed;
+
     private static int PointerIndex(Instruction access) => access is StoreInst ? 1 : 0;
 
     /// <summary>
@@ -1257,6 +1261,7 @@ internal sealed partial class FunctionCompiler
                         if (instruction is LoadInst or StoreInst && i == PointerIndex(instruction))
                         {
                             asAddress[gep.Id]++;
+                            _accessed[gep.Id] = (instruction is StoreInst ? operands[0].Type : instruction.Type).Size;
                         }
                     }
                 }
