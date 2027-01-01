@@ -28,6 +28,13 @@ internal static class ProfileCommand
                 return 1;
             }
 
+            // (the command may take long, and its counts would be lost)
+            if (Path.GetDirectoryName(Path.GetFullPath(profilePath)) is { } target && !Directory.Exists(target))
+            {
+                Console.Error.WriteLine($"rilica: error: cannot write {profilePath}: there is no directory {target}");
+                return 1;
+            }
+
             string counts = Path.Combine(directory.FullName, "counts.txt");
             var start = new ProcessStartInfo(command[0], command[1..]) { UseShellExecute = false };
             foreach (var (name, value) in MeasuredProfile.VariablesOf(counts))
@@ -35,11 +42,19 @@ internal static class ProfileCommand
                 start.Environment[name] = value;
             }
 
+            // Ctrl+C ends a command such as a server, which has it from the terminal as well. Its counts are written then
+            ConsoleCancelEventHandler stays = static (_, pressed) => pressed.Cancel = true;
+            Console.CancelKeyPress += stays;
             int exitCode;
-            using (var process = Process.Start(start)!)
+            try
             {
+                using var process = Process.Start(start)!;
                 process.WaitForExit();
                 exitCode = process.ExitCode;
+            }
+            finally
+            {
+                Console.CancelKeyPress -= stays;
             }
 
             if (!File.Exists(counts))
@@ -59,7 +74,7 @@ internal static class ProfileCommand
             if (methods == 0)
             {
                 Console.Error.WriteLine(
-                    $"rilica: error: no method of {assemblyPath} was counted. Of several processes of .NET the counts are those of the last to end (`dotnet run` is one itself: run the application by `dotnet NAME.dll`), and the assembly that runs is to be this very file");
+                    $"rilica: error: no method of {assemblyPath} was counted. Of several processes of .NET the counts are those of the last to end (`dotnet run` is one itself: run the application by `dotnet NAME.dll`), and the assembly that runs is to be this very file. And .NET counts only methods in which there is a choice of ways");
                 return 1;
             }
 

@@ -1170,11 +1170,11 @@ Native AOT has no tier that counts. It takes profiles of earlier runs (`.mibc`),
 each block runs, which decides what stays in registers, what is inlined, and how the code is arranged. `rilica profile`
 (`ProfileCommand`, `MeasuredProfile`) makes such a profile of a run of the same assembly on the JIT.
 
-The JIT's first version of a method counts the edges between its blocks. Some settings in the environment keep every
-method in this version and have .NET write the counts as text when the process ends. They are internal to .NET
-(`clrconfigvalues.h`, `pgo.cpp`), exist in the releases 10.0 and 11.0, and need neither a trace nor tools of .NET's own
-build. `DOTNET_OSR_HitLimit` matters most: on-stack replacement otherwise takes over a long loop after some 10,000
-turns, and the rest is not counted.
+The JIT's first version of a method counts the edges between its blocks. (One without a choice of ways has nothing to
+count.) Some settings in the environment keep every method in this version and have .NET write the counts as text when
+the process ends. They are internal to .NET (`clrconfigvalues.h`, `pgo.cpp`), exist in the releases 10.0 and 11.0, and
+need neither a trace nor tools of .NET's own build. `DOTNET_OSR_HitLimit` matters most: on-stack replacement otherwise
+takes over a long loop after some 10,000 turns, and the rest is not counted.
 
 `ProfileWriter` writes the counts of the assembly's own methods in the format of `dotnet-pgo`: an assembly whose methods
 only list, for each counted method, its reference and its records. The offsets in the CIL identify the edges, so the

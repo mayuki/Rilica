@@ -86,11 +86,28 @@ public sealed partial class ExecutableTests
         Assert.Equal(1, exitCode);
         Assert.Contains("git wrote no counts (exit code 0)", error);
 
+        // (before the command is run)
+        (exitCode, _, error) = RunTool("profile", At("program.dll"), "-o", At("none/program.mibc"), "--", At("none"));
+        Assert.Equal(1, exitCode);
+        Assert.Contains($"there is no directory {At("none")}", error);
+
         File.WriteAllText(At("text.dll"), "text");
         (exitCode, _, error) = RunTool("profile", At("text.dll"), "-o", At("program.mibc"), "--", Dotnet, At("program.dll"));
         Assert.Equal(1, exitCode);
         Assert.Contains($"{At("text.dll")} is no assembly", error);
         Assert.False(File.Exists(At("program.mibc")));
+    }
+
+    /// <summary>A server ends by Ctrl+C, which the terminal sends to the tool as well.</summary>
+    [Fact]
+    public void HasTheCountsOfACommandThatAnInterruptEnds()
+    {
+        Assert.SkipWhen(OperatingSystem.IsWindows(), "A process sends itself no Ctrl+C there without a console.");
+        Assert.Equal(0, Compile(Library.Musl, WithLoop, "--executable"));
+        var (exitCode, output, error) = RunTool(
+            "profile", At("program.dll"), "-o", At("program.mibc"), "--", "/bin/sh", "-c", "kill -INT $PPID; sleep 1; exec \"$0\" \"$@\"", Dotnet, At("program.dll"), "0", "1");
+        Assert.Equal((1, 2), (exitCode, output.Count(static character => character == ';')));
+        Assert.Contains("has the counts of", error);
     }
 
     [Fact]

@@ -75,6 +75,17 @@ public class MeasuredProfileTests
         Assert.Equal(2, ways.Count);
     }
 
+    /// <summary>An application may load an assembly more than once, each time with methods of their own.</summary>
+    [Fact]
+    public void CountsOfAnAssemblyThatIsLoadedTwiceAreAddedUp()
+    {
+        string Counted(int one, int other) => Header(MethodOf("Method", typeof(int))) +
+            $"Schema InstrumentationKind 386 ILOffset 4 Count 1 Other 7\n{one} 0\nSchema InstrumentationKind 386 ILOffset 6 Count 1 Other 0\n{other} 0\n";
+        var (methods, profile) = Write(Counted(10, 1) + Counted(20, 2) + Counted(30, 4));
+        Assert.Equal(1, methods);
+        Assert.Equal([new(4, 7, 60), new(6, 0, 7)], Assert.Single(Read(profile)).Value);
+    }
+
     /// <summary>.NET counts the types of objects and the lengths of copies too, and the methods of all that the process has.</summary>
     [Fact]
     public void WhatIsNoWayOfAMethodOfTheAssemblyIsLeftOut()

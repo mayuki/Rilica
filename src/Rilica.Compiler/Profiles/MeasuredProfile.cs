@@ -57,12 +57,23 @@ public static class MeasuredProfile
             methods[key] = methods.ContainsKey(key) ? default : handle;
         }
 
-        var counted = new List<(MethodDefinitionHandle, CountedWay[])>();
+        var counted = new List<(MethodDefinitionHandle Method, CountedWay[] Ways)>();
+        var places = new Dictionary<MethodDefinitionHandle, int>();
         foreach (var (name, codeSize, ways) in Read(counts))
         {
-            if (ways.Length > 0 && methods.Remove((name, codeSize), out var method) && !method.IsNil)
+            if (ways.Length == 0 || !methods.TryGetValue((name, codeSize), out var method) || method.IsNil)
+            {
+                continue;
+            }
+
+            if (places.TryAdd(method, counted.Count))
             {
                 counted.Add((method, ways));
+            }
+            else if (counted[places[method]].Ways is var others && others.Select(static way => (way.From, way.To)).SequenceEqual(ways.Select(static way => (way.From, way.To))))
+            {
+                // (a process that has loaded the assembly several times has as many of each method)
+                counted[places[method]] = (method, [.. others.Zip(ways, static (one, other) => one with { Count = one.Count + other.Count })]);
             }
         }
 

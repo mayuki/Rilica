@@ -1386,7 +1386,7 @@ The path that loses on both is the decoding of xz (1.06 and 1.02). Against clang
 Zstandard with the counts compresses in 1.07 to 1.20 of the time on the Ryzen and in 1.03 to 1.20 on the M4, each time
 with level 9 as the slowest, and it decompresses in 1.09 to 1.10 and in 0.96 of the time.
 
-The counted run takes two to three times as long as an ordinary one: Zstandard's paths took 22 s instead of 8 s.
+The counted run takes two to four times as long as an ordinary one: Zstandard's paths took 22 s instead of 8 s.
 `eng/bench/programs.sh` does not include these measurements.
 
 Earlier measurements of the script's programs with profiles made by `dotnet-pgo`: zlib ran 2 to 13% fewer instructions,

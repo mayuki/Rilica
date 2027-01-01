@@ -1358,7 +1358,7 @@ PC and 0.89 to 1.00 on an Apple M4. Some paths became slower, by up to 6%
   application: `<MibcFile Include="zlib.mibc" />` in an `ItemGroup`. When only the counts have changed, delete the
   application's `obj` directory before publishing: Native AOT does not notice that they have. (`Executable.csproj`
   does.)
-- **Input:** choose a short one that is typical of the use. The command takes two to three times as long as without
+- **Input:** choose a short one that is typical of the use. The command takes two to four times as long as without
   counting. In the methods that the run reaches, Native AOT takes paths without counts for paths that are never taken.
   For the other methods it guesses, as without a profile.
 - **Several runs,** such as one that compresses and one that decompresses: write a file for each, and name them by a
@@ -1367,8 +1367,9 @@ PC and 0.89 to 1.00 on an Apple M4. Some paths became slower, by up to 6%
 - **The counts belong to one build of the assembly.** Make them again when it changes: Native AOT does not warn about
   counts that are of another build. (The same version of `rilica` always compiles the same inputs and options to the
   same assembly.)
-- **The command must come to its end.** .NET writes the counts then, and none when the process is killed or crashes. The
-  exit code of `rilica profile` is that of the command, 1 if there are no counts, or 127 if the command cannot start.
+- **The command must come to its end.** .NET writes the counts then, and none when the process is killed or crashes.
+  (Ctrl+C ends a server that handles it.) The exit code of `rilica profile` is that of the command, 1 if there are no
+  counts, or 127 if the command cannot start.
 
 ## WebAssembly programs (WASI)
 
