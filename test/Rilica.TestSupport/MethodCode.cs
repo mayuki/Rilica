@@ -15,21 +15,63 @@ public static class MethodCode
         .ToDictionary(static op => unchecked((ushort)op.Value));
 
     /// <summary>The instructions of a method, without their operands.</summary>
-    public static OpCode[] Of(MethodInfo method)
+    public static OpCode[] Of(MethodInfo method) => [.. InstructionsOf(method).Select(static instruction => instruction.Op)];
+
+    /// <summary>The instructions of a method, with the bytes of their operands.</summary>
+    public static (OpCode Op, byte[] Operand)[] InstructionsOf(MethodInfo method)
     {
         byte[] code = method.GetMethodBody()!.GetILAsByteArray()!;
-        var instructions = new List<OpCode>();
+        var instructions = new List<(OpCode, byte[])>();
         for (int at = 0; at < code.Length;)
         {
             // An instruction of two bytes begins with 0xFE, which is the high byte of its number
             ushort number = code[at] == 0xFE ? (ushort)(0xFE00 | code[at + 1]) : code[at];
             var op = s_opcodes[number];
             at += op.Size;
-            at += OperandSize(op, code, at);
-            instructions.Add(op);
+            int next = at + OperandSize(op, code, at);
+            instructions.Add((op, code[at..next]));
+            at = next;
         }
 
         return [.. instructions];
+    }
+
+    /// <summary>The offsets in a method's code of the instructions that nothing leads to, neither from its start nor from that of code for exceptions.</summary>
+    public static int[] LedToByNothing(MethodInfo method)
+    {
+        var body = method.GetMethodBody()!;
+        var after = new Dictionary<int, int[]>();
+        int at = 0;
+        foreach (var (op, operand) in InstructionsOf(method))
+        {
+            int next = at + op.Size + operand.Length;
+            int[] targets = op.OperandType switch
+            {
+                OperandType.ShortInlineBrTarget => [next + (sbyte)operand[0]],
+                OperandType.InlineBrTarget => [next + BitConverter.ToInt32(operand)],
+                OperandType.InlineSwitch => [.. Enumerable.Range(1, BitConverter.ToInt32(operand)).Select(i => next + BitConverter.ToInt32(operand, 4 * i))],
+                _ => [],
+            };
+            after[at] = op.FlowControl is FlowControl.Branch or FlowControl.Return or FlowControl.Throw ? targets : [next, .. targets];
+            at = next;
+        }
+
+        var found = new HashSet<int>();
+        var left = new Stack<int>([0, .. body.ExceptionHandlingClauses.Select(static clause => clause.HandlerOffset)]);
+        foreach (var clause in body.ExceptionHandlingClauses.Where(static clause => clause.Flags == ExceptionHandlingClauseOptions.Filter))
+        {
+            left.Push(clause.FilterOffset);
+        }
+
+        while (left.TryPop(out int offset))
+        {
+            if (found.Add(offset))
+            {
+                Array.ForEach(after[offset], left.Push);
+            }
+        }
+
+        return [.. after.Keys.Except(found).Order()];
     }
 
     /// <summary>The instructions of a function of a compiled program.</summary>

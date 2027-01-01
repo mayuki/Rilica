@@ -113,7 +113,7 @@ internal sealed partial class FunctionCompiler
 
     /// <summary>
     /// The sequence points of the assembled code: one at an offset (of several marks at one, for code that emitted
-    /// nothing between them, the last), and none that says what the one before it says.
+    /// nothing between them, the last), none that says what the one before it says, and none behind the code (of what is never reached).
     /// </summary>
     private SequencePoint[]? SequencePointsOf(ILBody body)
     {
@@ -126,6 +126,11 @@ internal sealed partial class FunctionCompiler
         bool any = false;
         foreach (var (offset, id) in body.Marks)
         {
+            if (offset == body.Code.Length)
+            {
+                break;
+            }
+
             var line = _marks[id];
             var point = line is null
                 ? new SequencePoint(offset, null, 0, 0)

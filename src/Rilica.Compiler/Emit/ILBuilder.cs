@@ -595,7 +595,7 @@ internal sealed partial class ILBuilder
             throw new InvalidOperationException("a region of the code is not ended");
         }
 
-        var instructions = System.Runtime.InteropServices.CollectionsMarshal.AsSpan(_instructions);
+        var instructions = Reached();
         var labelOffsets = new int[_labels];
         var isLong = new bool[instructions.Length];
         var offsets = new int[instructions.Length + 1];
@@ -607,7 +607,7 @@ internal sealed partial class ILBuilder
             for (int i = 0; i < instructions.Length; i++)
             {
                 offsets[i] = offset;
-                ref var instruction = ref instructions[i];
+                ref readonly var instruction = ref instructions[i];
                 if (instruction.Kind == Kind.Label)
                 {
                     labelOffsets[instruction.Operand] = offset;
@@ -644,7 +644,7 @@ internal sealed partial class ILBuilder
         int mark = 0;
         for (int i = 0; i < instructions.Length; i++)
         {
-            ref var instruction = ref instructions[i];
+            ref readonly var instruction = ref instructions[i];
             if (instruction.Kind == Kind.Label)
             {
                 continue;

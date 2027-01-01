@@ -300,6 +300,49 @@ public class DebugInformationTests
         return [.. pdb.GetMethodDebugInformation(handle.ToDebugInformationHandle()).GetSequencePoints()];
     }
 
+    /// <summary>At the end of this function is a place that is never reached, which has a line but no code: no line begins behind the method's code.</summary>
+    [Fact]
+    public void ALineWithoutCodeAtTheEndOfAMethodIsLeftOut()
+    {
+        const string Source = """
+            target datalayout = "e-m:e-p:64:64-p10:8:8-p20:8:8-i64:64-n32:64-S128-ni:1:10:20"
+            target triple = "wasm64-unknown-unknown"
+
+            define i64 @run(i64 %x) !dbg !4 {
+              switch i64 %x, label %never [ i64 0, label %a
+                                            i64 5, label %b ], !dbg !7
+            a:
+              ret i64 10, !dbg !8
+            b:
+              ret i64 20, !dbg !9
+            never:
+              unreachable, !dbg !10
+            }
+
+            !llvm.dbg.cu = !{!0}
+            !llvm.module.flags = !{!2}
+            !0 = distinct !DICompileUnit(language: DW_LANG_C11, file: !1, producer: "test", isOptimized: true, runtimeVersion: 0, emissionKind: FullDebug)
+            !1 = !DIFile(filename: "never.c", directory: "/src")
+            !2 = !{i32 2, !"Debug Info Version", i32 3}
+            !4 = distinct !DISubprogram(name: "run", scope: !1, file: !1, line: 5, type: !5, scopeLine: 5, spFlags: DISPFlagDefinition | DISPFlagOptimized, unit: !0)
+            !5 = !DISubroutineType(types: !6)
+            !6 = !{}
+            !7 = !DILocation(line: 10, column: 3, scope: !4)
+            !8 = !DILocation(line: 20, column: 3, scope: !4)
+            !9 = !DILocation(line: 30, column: 3, scope: !4)
+            !10 = !DILocation(line: 40, column: 3, scope: !4)
+            """;
+        using var program = CompiledProgram.Build(
+            [ModuleLoader.Load(Encoding.UTF8.GetBytes(Source), "never.ll")],
+            new CompiledProgram.Options { Compile = static options => Configure(options, DebugInformation.Portable) });
+        using var image = new PEReader(ImmutableArray.Create(program.Image));
+        using var provider = MetadataReaderProvider.FromPortablePdbImage(ImmutableArray.Create(program.Symbols!));
+        var points = PointsOf(image.GetMetadataReader(), provider.GetMetadataReader(), "run");
+        int size = program.Type("F0").GetMethod("run")!.GetMethodBody()!.GetILAsByteArray()!.Length;
+        Assert.Equal([10, 20, 30], points.Select(static point => point.StartLine).Where(static line => line != 5));
+        Assert.All(points, point => Assert.InRange(point.Offset, 0, size - 1));
+    }
+
     [Fact]
     public void ThePdbSaysForEveryMethodWhichLinesOfWhichFileItsCodeIsFrom()
     {

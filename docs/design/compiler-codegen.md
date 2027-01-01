@@ -501,20 +501,21 @@ settings request them.
   `AdvSimd.IsSupported`:
 
   ```
-  call AdvSimd.get_IsSupported; brtrue arm
+  call AdvSimd.get_IsSupported; ldc.i4.0; bgt.un arm
   ...the steps, as for any other processor...; stloc result; br end
   arm: ...the operands...; call AdvSimd.ShiftRightLogicalRoundedAdd; stloc result
   end:
   ```
 
-  Both the JIT and Native AOT know the constant result and compile only one branch. In IR this uses an internal
-  intrinsic (`llvm.rilica.vector.arm.u.ShiftRightLogicalRoundedAdd`) taking the .NET method's operands plus the fallback
-  value last; the method is resolved by name and operand types in `System.Runtime.Intrinsics.Arm`, avoiding a manual
-  list. Computations used only by the fallback are also moved into the fallback branch (`PlanSteps`): the JIT drops most
-  dead code on Arm64 automatically, but not non-inlined calls. Each guard adds three blocks, and the JIT stops
-  optimizing methods above 2,000 blocks, so an unsplittable block emits at most one sixth that many guards and uses the
-  fallback for the rest. Across all 3,512 vector-in/vector-out functions of `arm_neon.h` tested individually, Arm64 runs
-  7,423 instructions vs. 14,204 before (3,921 native).
+  Both the JIT and Native AOT know the constant result and compile only one branch. (The comparison rather than `brtrue`
+  keeps [a profile's counts](#control-flow-analyses-and-unreachable-blocks).) In IR this uses an internal intrinsic
+  (`llvm.rilica.vector.arm.u.ShiftRightLogicalRoundedAdd`) taking the .NET method's operands plus the fallback value
+  last; the method is resolved by name and operand types in `System.Runtime.Intrinsics.Arm`, avoiding a manual list.
+  Computations used only by the fallback are also moved into the fallback branch (`PlanSteps`): the JIT drops most dead
+  code on Arm64 automatically, but not non-inlined calls. Each guard adds three blocks, and the JIT stops optimizing
+  methods above 2,000 blocks, so an unsplittable block emits at most one sixth that many guards and uses the fallback
+  for the rest. Across all 3,512 vector-in/vector-out functions of `arm_neon.h` tested individually, Arm64 runs 7,423
+  instructions vs. 14,204 before (3,921 native).
 
 ### NEON intrinsics
 
@@ -858,6 +859,16 @@ depend on instruction contents, such as value liveness and block frequencies, st
 `UnreachedBlocks` removes blocks that are unreachable from their function's entry before any other analysis of the
 program. In such a block a value can depend on itself without a phi (`%n = add i32 %n, 1`), so a pass following operands
 or uses might never end. Clang's optimized output has no such blocks; other IR can.
+
+The CIL has no instruction that nothing leads to (`ILBuilder.Reached.cs`), such as the jump behind a `switch` with a
+case for every value or the place for an `unreachable`. The JIT would drop these by itself, but Native AOT's compiler
+rewrites every method that has one before the JIT sees it (`SubstitutedILProvider` in dotnet/runtime): a short loop
+takes the place of each, and short jumps become long. All offsets change, and the JIT then discards the method's counts
+from a profile, because they no longer match the CIL. The same happens to a method with a `brtrue`, `brfalse`, `beq`, or
+`bne` on a value which that compiler knows, such as `AdvSimd.IsSupported`, but not with a jump on an order (`bgt.un`),
+whose constant only the JIT looks at. Before, 7 to 13 methods each of Zstandard, Brotli, Lua, and xz lost their counts
+on Arm64. One was the main loop of Brotli's levels 5 to 9: on an Apple M4, a profile made levels 5 and 9 take 1.28 and
+1.34 times as long as without one, and now 0.97 and 0.93 times as long.
 
 ### In loops
 
