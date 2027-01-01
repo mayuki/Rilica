@@ -62,7 +62,10 @@ internal sealed partial class FunctionLifter
         }
     }
 
-    /// <summary>Whether what a <c>prfm</c> names is data of one of the three caches, and not instructions or something that Arm has not defined.</summary>
+    /// <summary>
+    /// Whether what a <c>prfm</c> names is data of one of the three caches: not instructions (<c>pli</c>), not the cache of the
+    /// whole system (<c>pldslc</c>, for which a host has no word), and no operation that Arm has kept for later.
+    /// </summary>
     private static bool IsOfData(uint operation) => operation >> 3 is 0 or 2 && ((operation >> 1) & 3) != 3;
 
     /// <summary>
@@ -73,9 +76,9 @@ internal sealed partial class FunctionLifter
     /// <remarks>
     /// Only the cache is told on, and not that the data is used once (<c>pldl1strm</c>). LLVM has one number for both, and
     /// its 0 is <c>prefetchnta</c> on x64, which leaves the data out of the second cache on Intel's processors: what is
-    /// fetched early is then gone again before it is read. An Arm processor fills its caches as for any other read.
-    /// FFmpeg asks for a picture's blocks so, four macroblocks ahead; <c>prefetchnta</c> took 2% off its H.264 decoder's
-    /// time and <c>prefetcht0</c> 10%. What is really read once is read soon, and that read fills the caches anyway.
+    /// fetched early can be gone again before it is read. FFmpeg asks for a picture's blocks so, four macroblocks ahead:
+    /// against no hint at all, <c>prefetchnta</c> took 2% off its H.264 decoder's time and <c>prefetcht0</c> 10%. What is
+    /// really read once is read soon, and that read fills the caches anyway.
     /// </remarks>
     /// <param name="operation">The instruction's operation: what for, which cache, and whether it is used once.</param>
     private void Prefetch(uint operation, Value pointer)

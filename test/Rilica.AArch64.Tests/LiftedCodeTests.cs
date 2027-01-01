@@ -100,12 +100,17 @@ public sealed class LiftedCodeTests
         Assert.Equal([(ulong)write, (ulong)locality, 1UL], call.Operands.Skip(1).Take(3).Select(static operand => Assert.IsType<ConstantInt>(operand).ZExtValue));
     }
 
-    /// <summary>A hint at instructions that run soon, or one that Arm has not defined, is nothing: what is translated has its code elsewhere.</summary>
+    /// <summary>
+    /// A hint at instructions that run soon is nothing, since what is translated has its code elsewhere; nor is one at the cache of
+    /// the whole system (<c>pldslckeep</c>, by its number for assemblers that do not know the name), nor an operation that Arm has
+    /// kept for later.
+    /// </summary>
     [Theory]
     [InlineData("prfm plil1keep, [x0]")]
     [InlineData("prfm plil2strm, [x0, x1]")]
-    [InlineData("prfm #0x18, [x0]")]
     [InlineData("prfm #0x06, [x0]")]
+    [InlineData("prfm #0x16, [x0, x1]")]
+    [InlineData("prfm #0x18, [x0]")]
     [InlineData("prfm plil1keep, table")]
     public void AHintAtInstructionsIsNothing(string hint) =>
         Assert.Equal(["Ret"], Opcodes(Lift($"{hint}\nret", "void f(char *, long)")));
