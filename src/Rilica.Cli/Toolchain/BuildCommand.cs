@@ -15,7 +15,7 @@ internal static class BuildCommand
         var logger = MessageLogger.ForBuild($"rilica {name}", error);
         try
         {
-            return Exec.IsSupported ? run(output, logger) : throw new ToolchainException("this command needs Linux");
+            return Exec.IsSupported ? run(output, logger) : throw new ToolchainException("this command needs Linux or macOS");
         }
         catch (Exception e) when (e is ToolchainException or IOException or UnauthorizedAccessException)
         {

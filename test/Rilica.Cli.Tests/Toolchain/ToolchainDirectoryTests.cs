@@ -151,11 +151,12 @@ public sealed class ToolchainDirectoryTests : IDisposable
     public void TakesTheFirstClangThatItCanUse()
     {
         string old = Clang("old/clang", "17.0.6"), @new = Clang("new/clang", "99.0.0"), good = Clang("good/clang", "22.1.0"), other = _commandLine.Script("other/clang", "echo gcc");
-        Assert.Equal(good, Find(old, @new, other, good).Clang);
+        string apple = _commandLine.Script("apple/clang", "echo 'Apple clang version 21.0.0 (clang-2100.1.1.101)'"), install = OperatingSystem.IsMacOS() ? "install one (brew install llvm@22)" : "install one";
+        Assert.Equal(good, Find(old, @new, other, apple, good).Clang);
         Assert.Equal(
-            $"there is no clang 18 to 22, but {old} of version 17.0.6 and {@new} of version 99.0.0 and {other}, which is no clang: install one, or name it with RILICA_CLANG",
-            Assert.Throws<ToolchainException>(() => Find(old, @new, other)).Message);
-        Assert.Equal("there is no clang 18 to 22: install one, or name it with RILICA_CLANG", Assert.Throws<ToolchainException>(() => Find()).Message);
+            $"there is no clang 18 to 22, but {old} of version 17.0.6 and {@new} of version 99.0.0 and {other}, which is no clang and {apple} of version Apple 21.0.0: {install}, or name it with RILICA_CLANG",
+            Assert.Throws<ToolchainException>(() => Find(old, @new, other, apple)).Message);
+        Assert.Equal($"there is no clang 18 to 22: {install}, or name it with RILICA_CLANG", Assert.Throws<ToolchainException>(() => Find()).Message);
     }
 
     [Fact]
@@ -166,10 +167,10 @@ public sealed class ToolchainDirectoryTests : IDisposable
         Clang("b/clang-17", "17.0.6");
         string path = $"{_commandLine.At("none")}:{_commandLine.At("a")}:{_commandLine.At("b")}";
 
-        Assert.Equal([clang, clang21, clang19], ClangLocator.Candidates(null, path));
+        Assert.Equal([clang, clang21, clang19], ClangLocatorTests.WithoutHomebrew(ClangLocator.Candidates(null, path)));
         Assert.Equal([clang19], ClangLocator.Candidates("clang-19", path));
         Assert.Equal([clang], ClangLocator.Candidates(clang, path));
         Assert.Equal("RILICA_CLANG names clang-20, which is no program", Assert.Throws<ToolchainException>(() => ClangLocator.Candidates("clang-20", path)).Message);
-        Assert.Empty(ClangLocator.Candidates(null, null));
+        Assert.Empty(ClangLocatorTests.WithoutHomebrew(ClangLocator.Candidates(null, null)));
     }
 }

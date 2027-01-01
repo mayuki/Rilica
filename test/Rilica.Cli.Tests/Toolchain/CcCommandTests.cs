@@ -12,7 +12,7 @@ public sealed class CcCommandTests : IDisposable
 
     public CcCommandTests()
     {
-        Assert.SkipUnless(OperatingSystem.IsLinux(), "rilica cc needs Linux.");
+        Assert.SkipWhen(OperatingSystem.IsWindows(), "rilica cc needs Linux or macOS.");
         Assert.SkipWhen(MuslSysroot.Path is null, CommandLine.NoSysroot);
         File.WriteAllText(At("hello.c"), Hello);
     }
@@ -232,7 +232,8 @@ public sealed class CcCommandTests : IDisposable
     [Fact]
     public void BecomesTheCompiler()
     {
-        string clang = _commandLine.Script("clang", "[ \"$1\" = --version ] && { echo clang version 20.1.8; exit; }; echo $$ $PPID; grep -E 'Sig(Blk|Ign)' /proc/self/status; echo \"[$CPATH]\"; exit 7");
+        string signals = OperatingSystem.IsMacOS() ? "ps -o sigmask=SigBlk:,sigignore=SigIgn: -p $$" : "grep -E 'Sig(Blk|Ign)' /proc/self/status";
+        string clang = _commandLine.Script("clang", $"[ \"$1\" = --version ] && {{ echo clang version 20.1.8; exit; }}; echo $$ $PPID; {signals}; echo \"[$CPATH]\"; exit 7");
         var result = _commandLine.Run(
             "/bin/sh", [("RILICA_CLANG", clang), ("RILICA_HOME", At("home")), ("RILICA_MUSL_SYSROOT", MuslSysroot.Path), ("CPATH", "/x")],
             "-c", $"echo $$; '{CommandLine.Dotnet}' '{CommandLine.Tool}' cc -c hello.c; echo $?");

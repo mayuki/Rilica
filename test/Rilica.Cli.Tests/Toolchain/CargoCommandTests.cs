@@ -24,7 +24,7 @@ public sealed class CargoCommandTests : IDisposable
 
     public CargoCommandTests()
     {
-        Assert.SkipUnless(OperatingSystem.IsLinux(), "rilica cargo needs Linux.");
+        Assert.SkipWhen(OperatingSystem.IsWindows(), "rilica cargo needs Linux or macOS.");
         Assert.SkipWhen(MuslSysroot.Path is null, CommandLine.NoSysroot);
         HasRust(ModuleLoader.LlvmVersion);
 

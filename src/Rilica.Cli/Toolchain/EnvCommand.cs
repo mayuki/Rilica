@@ -53,6 +53,11 @@ internal static class EnvCommand
     {
         var toolchain = ToolchainDirectory.Find(Sysroot.Find(given: null, logger), logger);
         toolchain.AddTools(ToolchainDirectory.SearchPath);
+        if (toolchain.ToolsOnMacOS is { } tools && !File.Exists(Path.Combine(tools, "ar")))
+        {
+            throw new ToolchainException($"there is no llvm-ar for {toolchain.Clang}, and the ar of macOS leaves out objects that are not for macOS: `{ClangLocator.HowToInstallOnMacOS}` installs both");
+        }
+
         return toolchain;
     }
 
@@ -62,7 +67,7 @@ internal static class EnvCommand
     {
         var variables = new List<(string, string?)>
         {
-            ("PATH", string.Join(':', [.. hasShims ? [toolchain.Shims] : (string[])[], toolchain.Tools, Environment.GetEnvironmentVariable("PATH") ?? "/usr/bin:/bin"])),
+            ("PATH", string.Join(':', [.. hasShims ? [toolchain.Shims] : (string[])[], toolchain.Tools, .. toolchain.ToolsOnMacOS is { } tools ? [tools] : (string[])[], Environment.GetEnvironmentVariable("PATH") ?? "/usr/bin:/bin"])),
             ("CC", CompilerOf(toolchain, logger)),
             ("CXX", PathOrNameOf(toolchain, ToolchainDirectory.CxxCompilerName)),
             ("STRIP", PathOrNameOf(toolchain, ToolchainDirectory.StripName)),

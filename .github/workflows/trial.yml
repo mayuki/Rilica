@@ -1,0 +1,40 @@
+# Temporary: real projects on macOS, while this branch is being written
+name: Trial
+on:
+  push:
+    branches: [claude/toolchain-on-macos]
+permissions:
+  contents: read
+env:
+  DOTNET_NOLOGO: 'true'
+  HOMEBREW_NO_AUTO_UPDATE: '1'
+  HOMEBREW_NO_INSTALL_CLEANUP: '1'
+  HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: '1'
+defaults:
+  run:
+    shell: bash
+jobs:
+  trial:
+    runs-on: macos-26
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [tests, c, autoconf, rust]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: 10.0.x
+      - run: |
+          sw_vers; uname -a; command -v clang cmake ninja meson cargo rustup autoconf; clang --version; ls /opt/homebrew/opt | grep llvm || true
+          brew install --quiet llvm@22 ninja
+          echo "RILICA_CLANG=/opt/homebrew/opt/llvm@22/bin/clang" >> "$GITHUB_ENV"
+      - run: eng/musl/build.sh && eng/libcxx/build.sh
+      - run: |
+          echo "RILICA_CLANG=" >> "$GITHUB_ENV"
+          dotnet build test/Rilica.Cli.Tests -c Release
+      - name: Trial
+        run: sh eng/trial.sh ${{ matrix.part }}
