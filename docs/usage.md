@@ -1335,7 +1335,7 @@ before the first call:
   `--whole-functions` for cryptography such as libsodium, whose long products
   [run faster in several methods](design/compiler-codegen.md#a-function-as-several-methods).
 - **Native AOT on x64:** publish with `-p:IlcInstructionSet=x86-64-v3` (or `x86-64-v3%2caes` for AES-heavy code), which
-  improves floating-point and cipher throughput.
+  improves floating-point, cipher, and compression throughput.
 - **Apple Silicon:** publish with `-p:IlcInstructionSet=apple-m1%2caes` for AES-heavy code, and pass `-mtune=apple-m1`
   to clang for longer vector loops.
 - **Native AOT with a profile:** [count a typical run](#native-aot-with-a-profile) first.

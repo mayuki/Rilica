@@ -359,6 +359,21 @@ internal sealed partial class FunctionCompiler
                 Ops(type == CilType.I8 ? "TrailingZeroCount64" : "TrailingZeroCount32", type, type);
                 break;
 
+            case LowestBits.Name:
+                EmitValue(arguments[0]);
+                EmitValue(arguments[1]);
+                EmitValue(arguments[2]);
+                Ops("LowestBits", type, type, type, type);
+                break;
+
+            case LowestBits.OfTable:
+                EmitValue(arguments[0]);
+                EmitValue(arguments[1]);
+                EmitPlaceOrTable(arguments[2]);
+                EmitValue(arguments[3]);
+                Ops("LowestBits", type, type, CilType.I8, CilType.Ptr, CilType.I4);
+                break;
+
             case BitsOfFoundBytes.Turned or BitsOfFoundBytes.OneBit or BitsOfFoundBytes.First:
                 EmitValue(arguments[0]);
                 EmitValue(arguments[1]);
