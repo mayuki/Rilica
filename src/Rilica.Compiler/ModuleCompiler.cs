@@ -841,6 +841,7 @@ internal sealed partial class ModuleCompiler
                     CountsOfShifts.Run(target.Function);
                     ShiftsByOneCount.Run(target.Function);
                     BlockTables.Run(target.Function);
+                    LowestBits.Run(target.Function, withTables: UsesHostAddresses);
                     var flow = new FunctionControlFlow(target.Function);
                     if (UsesHostAddresses)
                     {

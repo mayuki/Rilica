@@ -88,13 +88,13 @@ internal sealed class TablesBeforeLoops
     }
 
     private static bool IsOfTable(Instruction instruction) =>
-        instruction is GetElementPtrInst { Type: PointerType, Operands: [GlobalVariable or ConstantExpr, ..] } element && FunctionCompiler.OffsetOf(element).HasVariable;
+        instruction is GetElementPtrInst { Type: PointerType, Operands: [GlobalVariable or ConstantExpr, ..] } element ? FunctionCompiler.OffsetOf(element).HasVariable : LowestBits.IsOfTable(instruction);
 
     private void Run(Dominators dominators)
     {
         // The elements by their tables, those first that are looked up in the innermost loops
         FindLoops(dominators);
-        var elements = new Dictionary<(Value Table, long Distance), (double Weight, List<GetElementPtrInst> Elements)>();
+        var elements = new Dictionary<(Value Table, long Distance), (double Weight, List<Instruction> Elements)>();
         foreach (var block in _function.Blocks)
         {
             if (_loops[block.Index] is not { Count: > 0 and var depth })
@@ -104,11 +104,11 @@ internal sealed class TablesBeforeLoops
 
             foreach (var instruction in block.Instructions)
             {
-                if (IsOfTable(instruction) && (GetElementPtrInst)instruction is var element && DistanceOf(element) is { } distance)
+                if (IsOfTable(instruction) && DistanceOf(instruction) is { } distance)
                 {
-                    var key = (element.Operands[0], distance);
+                    var key = (TableOf(instruction), distance);
                     var (weight, others) = elements.GetValueOrDefault(key, (0, []));
-                    others.Add(element);
+                    others.Add(instruction);
                     elements[key] = (weight + Math.Pow(8, depth), others);
                 }
             }
@@ -146,7 +146,14 @@ internal sealed class TablesBeforeLoops
                     }
                 }
 
-                replaced[element] = From(address, element);
+                if (element is GetElementPtrInst looked)
+                {
+                    replaced[element] = From(address, looked);
+                }
+                else
+                {
+                    element.Operands[LowestBits.Table] = address;
+                }
             }
         }
 
@@ -204,14 +211,21 @@ internal sealed class TablesBeforeLoops
     /// How far the place that an index counts from is from the table's begin, or null for an element that is left as it is: one of
     /// several indices, or one that a constant is added to and whose size is no part of an instruction.
     /// </summary>
-    private long? DistanceOf(GetElementPtrInst element)
+    private long? DistanceOf(Instruction instruction)
     {
+        if (instruction is not GetElementPtrInst element)
+        {
+            return IsPlace(TableOf(instruction)) ? 0 : null;
+        }
+
         var indices = new List<(Value Index, long Size)>(1);
         long distance = FunctionCompiler.OffsetOf(element, indices).Constant;
-        return indices is [(_, var size)] && (distance == 0 || IsScale(size)) && _program.Evaluate((Constant)element.Operands[0]) is { IsAddress: true, IsThreadLocal: false }
-            ? distance
-            : null;
+        return indices is [(_, var size)] && (distance == 0 || IsScale(size)) && IsPlace(element.Operands[0]) ? distance : null;
     }
+
+    private bool IsPlace(Value table) => _program.Evaluate((Constant)table) is { IsAddress: true, IsThreadLocal: false };
+
+    private static Value TableOf(Instruction instruction) => instruction.Operands[instruction is GetElementPtrInst ? 0 : LowestBits.Table];
 
     private static bool IsScale(long size) => size is 1 or 2 or 4 or 8;
 

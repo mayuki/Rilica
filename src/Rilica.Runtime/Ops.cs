@@ -1186,6 +1186,33 @@ public static unsafe partial class Ops
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static long FactorOfCutProduct(long value, int bits) => ArmBase.Arm64.IsSupported ? value << (33 - bits) : value;
 
+    /// <summary>As many of the lowest bits of a number as another number says.</summary>
+    /// <param name="value">The number.</param>
+    /// <param name="count">How many bits, which is less than the number has.</param>
+    /// <param name="mask">The same as a mask, for a processor that has no instruction that takes the count.</param>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static int LowestBits(int value, int count, int mask) => Bmi2.IsSupported ? (int)Bmi2.ZeroHighBits((uint)value, (uint)count) : value & mask;
+
+    /// <inheritdoc cref="LowestBits(int, int, int)"/>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static long LowestBits(long value, long count, long mask) => Bmi2.X64.IsSupported ? (long)Bmi2.X64.ZeroHighBits((ulong)value, (ulong)count) : value & mask;
+
+    /// <summary>
+    /// The same of a program that has a table of the masks, up to one of 32 bits. The mask is read where the processor has no instruction that needs none.
+    /// </summary>
+    /// <param name="value">The number.</param>
+    /// <param name="count">How many bits, which is at most 32.</param>
+    /// <param name="masks">Where the table is.</param>
+    /// <param name="size">How many bytes a mask has there.</param>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static int LowestBits(int value, long count, nint masks, int size) =>
+        Bmi2.IsSupported ? (int)Bmi2.ZeroHighBits((uint)value, (uint)count) : value & *(int*)(masks + (nint)count * size);
+
+    /// <inheritdoc cref="LowestBits(int, long, nint, int)"/>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static long LowestBits(long value, long count, nint masks, int size) =>
+        Bmi2.X64.IsSupported ? (long)Bmi2.X64.ZeroHighBits((ulong)value, (ulong)count) : value & *(uint*)(masks + (nint)count * size);
+
     // ---- Floating point ----
 
     /// <summary>The number whose bits an integer has.</summary>

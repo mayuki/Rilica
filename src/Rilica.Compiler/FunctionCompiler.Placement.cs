@@ -241,7 +241,7 @@ internal sealed partial class FunctionCompiler
                     case Function { IsIntrinsic: true } intrinsic:
                         return BaseName(intrinsic.Name!) is "memcpy" or "memmove" or "memset" or "prefetch" or "bswap" or "ctlz" or "cttz" or "ctpop"
                             or "umin" or "umax" or "smin" or "smax" or "abs" or "fshl" or "fshr" or "ptrmask" or "expect" or "va_start"
-                            or FunctionLowering.OneTable or IntegersOfTwoWords.UnsignedProduct or IntegersOfTwoWords.SignedProduct
+                            or LowestBits.Name or LowestBits.OfTable or FunctionLowering.OneTable or IntegersOfTwoWords.UnsignedProduct or IntegersOfTwoWords.SignedProduct
                             or IntegersOfTwoWords.Joined or IntegersOfTwoWords.Apart
                             || (call.Type is VectorType && BaseName(intrinsic.Name!) is "sadd.sat" or "ssub.sat" or "uadd.sat" or "usub.sat")
                             || IsChecksum(intrinsic.Name!) || VectorIdioms.IsIdiom(BaseName(intrinsic.Name!));
@@ -377,7 +377,7 @@ internal sealed partial class FunctionCompiler
                 or "roundeven" or "minimum" or "maximum" or "minimumnum" or "maximumnum" or "fma" or "canonicalize" or "powi"
                 or "lrint" or "llrint" or "lround" or "llround" or "fptosi.sat" or "fptoui.sat" or "is.fpclass" or "scmp" or "ucmp"
                 or "wasm.memory.size" or "threadlocal.address" or "prefetch" => Effects.None,
-            ChecksumLoops.Turns or CutProducts.Product or CutProducts.Factor => Effects.None,
+            ChecksumLoops.Turns or CutProducts.Product or CutProducts.Factor or LowestBits.Name or LowestBits.OfTable => Effects.None,
             ChecksumLoops.Words or VectorIdioms.LoadPoints => Effects.Reads,
             VectorIdioms.StorePoints or VectorIdioms.StorePoint => Effects.Writes,
             FunctionLowering.OneTable or IntegersOfTwoWords.UnsignedProduct or IntegersOfTwoWords.SignedProduct or IntegersOfTwoWords.Joined or IntegersOfTwoWords.Apart => Effects.None,
