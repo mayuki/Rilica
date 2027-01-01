@@ -1018,9 +1018,61 @@ public static unsafe partial class Ops
         return exact >= range || exact < (signed != 0 ? -range : BigInteger.Zero) ? 1 : 0;
     }
 
-    public static UInt128 Divide128(UInt128 left, UInt128 right) => left / right;
+    /// <summary>
+    /// A quotient of numbers of 128 bits. Long numbers are divided by a digit so, with what the digit before has left above the next: then the quotient has
+    /// one word.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static UInt128 Divide128(UInt128 left, UInt128 right)
+    {
+        if ((ulong)(right >> 64) != 0)
+        {
+            return DivideAny128(left, right);
+        }
 
-    public static UInt128 Remainder128(UInt128 left, UInt128 right) => left % right;
+        ulong high = (ulong)(left >> 64), low = (ulong)left, divisor = (ulong)right, upper = 0;
+        if (high == 0)
+        {
+            // As by a small divisor where a number's digits have less than 64 bits. A processor that foresees this jump does not wait for the upper word,
+            // which is the last thing that the step before computes.
+            return low / divisor;
+        }
+
+        if (high >= divisor)
+        {
+            upper = high / divisor;
+            high -= upper * divisor;
+        }
+
+        return new UInt128(upper, WideDivision.Divide(high, low, divisor));
+    }
+
+    private static UInt128 DivideAny128(UInt128 left, UInt128 right) => left / right;
+
+    /// <inheritdoc cref="Divide128"/>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static UInt128 Remainder128(UInt128 left, UInt128 right)
+    {
+        if ((ulong)(right >> 64) != 0)
+        {
+            return RemainderOfAny128(left, right);
+        }
+
+        ulong high = (ulong)(left >> 64), low = (ulong)left, divisor = (ulong)right;
+        if (high == 0)
+        {
+            return low % divisor;
+        }
+
+        if (high >= divisor)
+        {
+            high %= divisor;
+        }
+
+        return low - (WideDivision.Divide(high, low, divisor) * divisor);
+    }
+
+    private static UInt128 RemainderOfAny128(UInt128 left, UInt128 right) => left % right;
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static UInt128 And128(UInt128 left, UInt128 right) => left & right;
