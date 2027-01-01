@@ -213,15 +213,15 @@ out/program ARGUMENTS
 ```
 
 All options of [any published .NET application](https://learn.microsoft.com/dotnet/core/deploying/) apply. For a program
-that prints its arguments (a 413 KB `program.dll`), results on Linux x64 with .NET 11:
+that prints its arguments (a 413 KB `program.dll`), results on an Intel Xeon with Linux and .NET 11:
 
 | Options | What is in `out` | Needs .NET | Time |
 |---|---|---|---|
-| none | `program` (78 KB), `program.dll`, `program.runtimeconfig.json` | yes | 79 ms |
-| `-p:PublishSingleFile=true --self-contained false` | 0.5 MB | yes | 79 ms |
+| none | `program` (78 KB), `program.dll`, `program.runtimeconfig.json` | yes | 77 ms |
+| `-p:PublishSingleFile=true --self-contained false` | 0.5 MB | yes | 77 ms |
 | the same and `-p:PublishReadyToRun=true` | 2.7 MB | yes | 42 ms |
-| `-p:PublishSingleFile=true` | 74 MB | no | 79 ms |
-| the same and `-p:PublishTrimmed=true -p:PublishReadyToRun=true` | 22 MB | no | 36 ms |
+| `-p:PublishSingleFile=true` | 74 MB | no | 82 ms |
+| the same and `-p:PublishTrimmed=true -p:PublishReadyToRun=true` | 22 MB | no | 37 ms |
 | `-p:PublishAot=true` | 3.7 MB | no | 5 ms |
 
 `-r RID` (`win-x64`, `osx-arm64`) targets another OS or architecture. Only Native AOT requires
@@ -335,12 +335,12 @@ API, and examples.
   (`RoslynCodeTaskFactory`). The results start as fast as those of a program compiled with `--static-link`. With Native
   AOT, they also have the same size. With ReadyToRun (a framework-dependent single file), they are 0.8 MB larger,
   because without trimming they contain all of the host and also the compressed copies.
-- **Cost** (Linux x64, .NET 11, a program that prints one line):
+- **Cost** (Intel Xeon, Linux, .NET 11, a program that prints its arguments):
 
   | | `--executable --static-link` | `--executable` | `--hosted` |
   |---|---|---|---|
   | Assembly | 661 KB | 413 KB (in an application, also the 904 KB) | 53 KB, and 904 KB for the two host assemblies |
-  | Start with `dotnet` | 65 ms | 76 ms (68 ms with the host assemblies beside it) | - |
+  | Start with `dotnet` | 66 ms | 76 ms (68 ms with the host assemblies beside it) | - |
 
   Across 35 benchmark cases of seven libraries, the instance state costs 0.4% under the JIT; QuickJS, the most affected,
   is 6% slower. Native AOT shows no difference.

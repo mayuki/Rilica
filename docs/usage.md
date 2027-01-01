@@ -566,7 +566,7 @@ dotnet Tools.App.dll arg1 arg2
   are left out. The program itself [can be published](#publishing-with-the-net-sdk) too.
 
 `--static-link` leaves the class out. The assembly then contains the used parts of `Rilica.LinuxSyscalls` instead of the
-compressed copies, and exposes only `Exports`. With `dotnet`, it starts sooner (by about 9 ms on Linux and 25 ms on
+compressed copies, and exposes only `Exports`. With `dotnet`, it starts sooner (by about 10 ms on Linux and 25 ms on
 Windows), and a few programs run faster (QuickJS by 6%). With the two DLLs beside the default form, the difference in
 start time is 1 to 3 ms. With Native AOT, there is no difference.
 
@@ -982,10 +982,11 @@ static unsafe int Compress(ReadOnlySpan<byte> input, Span<byte> output)
 - **Text:** a library that converts UTF-8 needs [`setlocale`](#text-that-is-not-ascii).
 - **Initialization:** `--start` makes the first call run `_initialize` automatically.
 - **The first calls are slow under the JIT,** because .NET compiles the code that they use. For Zstandard on an Intel
-  Xeon, the library's start takes 21 ms, the first compression 28 ms, and the first decompression 11 ms. To compile it
-  in advance, publish the application with
-  [`-p:PublishReadyToRun=true -r RID`](https://learn.microsoft.com/dotnet/core/deploying/ready-to-run) (8, 1, and 0.3
-  ms) or as Native AOT.
+  Xeon, the library's start takes 21 ms, the first compression 28 ms, and the first decompression 11 ms. Publishing the
+  application with [ReadyToRun](https://learn.microsoft.com/dotnet/core/deploying/ready-to-run)
+  (`-p:PublishReadyToRun=true -r RID`) compiles most of it in advance, and reduces these times to 8, 1, and 0.3 ms. With
+  .NET 10, functions that use 128-bit integers, `long double` (such as musl's `printf`), or 256-bit vectors are still
+  left to the JIT. Native AOT compiles everything in advance.
 - **Freestanding libraries** (no libc): `rilica compile sum.bc --export sum --address-model host -o Sum.dll`.
 - **Static link vs. shared host:** `--static-link` puts the used parts of `Rilica.Runtime` and `Rilica.LinuxSyscalls`
   into one self-contained DLL (Native AOT compatible). With `rilica compile`, omit it to share one copy of both across
