@@ -1160,15 +1160,15 @@ fixed (byte* sql = "select name from people\0"u8)
   parameters can change in a new version of a library, so prefer `new(&Method)` where it is possible.
 - **Nothing needs to be freed.** `new(&Method)` can be used for each call, because a method is registered only once.
   There is room for 256 methods (`--callback-slots`). Methods of an assembly that is unloaded (a collectible
-  `AssemblyLoadContext`) stay registered: use `Callbacks.Create` and `Free` for them.
+  `AssemblyLoadContext`) stay registered: for them, use `new(Callbacks.Create(&Method))`, and `Free` at the end.
 - **`null` is a null pointer.** `new(pointer)` takes a `void*` that C can use as a function pointer, such as
   `new((void*)-1)` for `SQLITE_TRANSIENT` or `new(FunctionPointers.sqlite3_free())` for a function of the library. Any
   other address is an error (`ArgumentException`), for example one of `Marshal.GetFunctionPointerForDelegate`.
 - **C# cannot call a function pointer that it gets from C.** It is not the address of code, but C# can pass it back to
   C.
 - **Some types do not accept methods:** those with variable arguments, with a structure by value, or with a type that C#
-  does not have ([list](design/typed-exports.md#types-of-functions)). `-v` names them. C# can only use pointers from C,
-  and `default` instead of `null`.
+  does not have ([list](design/typed-exports.md#types-of-functions)). `-v` names them. For these, C# can only use
+  pointers from C and `new(pointer)`, and `default` instead of `null`.
 
 Without headers, or for a pointer that has to be freed, `Library.Callbacks.Create` turns a method into a `void*`:
 
@@ -1185,11 +1185,14 @@ fixed (int* p = values)
 - **Error CS0121 (ambiguous call):** the library has callbacks whose types differ only in the size of integers. Name the
   type: `Library.Callbacks.Create((delegate*<void*, void*, int>)&Compare)`.
 - There are 256 slots by default (`--callback-slots`). `Library.Callbacks.Free(pointer)` releases one.
+
+With and without headers:
+
 - `Library.FunctionPointers.<name>()` returns the C pointer to an exported function, for example
-  `Library.FunctionPointers.sqlite3_free()` as an argument of `sqlite3_bind_text`.
-- [Callbacks](design/compiler-memory-and-calls.md#callbacks) describes state, small integer parameters, and exceptions.
+  `Library.FunctionPointers.sqlite3_free()` (with headers, in `new(…)`) as an argument of `sqlite3_bind_text`.
   [Pointers to exported functions](design/compiler-memory-and-calls.md#pointers-to-exported-functions) describes which
   functions are available.
+- [Callbacks](design/compiler-memory-and-calls.md#callbacks) describes state, small integer parameters, and exceptions.
 
 ### Text that is not ASCII
 

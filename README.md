@@ -59,7 +59,7 @@ Full support matrix and limitations: [docs/support-status.md](docs/support-statu
 - **C#-callable libraries.** With `--address-model host`, `--start`, and `--static-link`, a C library shares the process
   address space and .NET's `NativeMemory` heap
   ([docs/design/linux-syscalls.md](docs/design/linux-syscalls.md#a-malloc-that-is-nets)), supports multi-threaded calls
-  and `_Thread_local`, accepts C# static methods via `Callbacks`, and exposes exported function pointers via
+  and `_Thread_local`, accepts C# static methods as callbacks, and exposes exported function pointers via
   `FunctionPointers`. If you name the library's headers, its functions have the types of C, and C# can use its
   structures, enumerations, function types, and constants ([docs/usage.md](docs/usage.md#types-from-c-headers),
   [samples/ZlibFromCSharp](samples/ZlibFromCSharp)). *(Experimental; CLI/API may change.)*
