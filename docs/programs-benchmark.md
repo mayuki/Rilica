@@ -1366,7 +1366,7 @@ glibc:
 A profile gives Native AOT [the counts of an earlier run](usage.md#native-aot-with-a-profile) on the JIT. The table has
 the time with one by the time without, for the same assembly (medians of 9 rounds, in which the variants took turns).
 The counts are of one pass over the measured paths, which is the best case. They were made on x64, and used for both
-processors.
+processors. (They are the JIT's own counts, as those of `dotnet-pgo` are, but were written out by .NET as text.)
 
 The assemblies were compiled with `--address-model host --whole-functions --widest-vector 128`, and published for the
 instruction set that Native AOT takes by default. These programs are not the script's: Zstandard 1.6.0, Brotli 1.1.0,

@@ -412,8 +412,7 @@ out/app arg1 arg2
   [Files that the system starts](design/compiler-packaging.md#files-that-the-system-starts) compares their size, startup
   time, and requirements.
 - **Other platforms:** pass `-r RID` (`win-x64`, `osx-arm64`). Native AOT must run on the target OS.
-- **Options for Native AOT:** see [Performance options](#performance-options), and [Native AOT with a
-  profile](#native-aot-with-a-profile).
+- **Options for Native AOT:** see [Performance options](#performance-options).
 - **On Windows**, Native AOT requires Visual Studio's C++ tools. If linking exits with code 123 (MSB3073), add
   `%ProgramFiles(x86)%\Microsoft Visual Studio\Installer` to `PATH`, so that `vswhere.exe` is found.
 - **On macOS**, the SDK signs the binary for the local machine only. To distribute it,
@@ -1344,7 +1343,7 @@ Native AOT cannot know which paths of a program are taken often. It reads that f
 which the JIT counted them, made by .NET's own tools:
 
 ```sh
-DOTNET_TieredPGO_InstrumentOnlyHotCode=0 DOTNET_TC_OnStackReplacement=0 DOTNET_TC_CallCountThreshold=1000000 \
+DOTNET_TieredPGO_InstrumentOnlyHotCode=0 DOTNET_TC_OnStackReplacement=0 DOTNET_TC_CallCounting=0 \
     dotnet-trace collect --providers Microsoft-Windows-DotNETRuntime:0x1E000080018:5 -o app.nettrace \
     -- dotnet app.dll input.txt
 dotnet-pgo create-mibc --trace app.nettrace --output app.mibc \
@@ -1359,11 +1358,15 @@ PC and 0.89 to 1.00 on an Apple M4. Some paths became slower, by up to 6%
 
 - **The tools:** `dotnet-trace` is on nuget.org.
   [`dotnet-pgo`](https://github.com/dotnet/runtime/blob/release/11.0/docs/design/features/dotnet-pgo.md) is not: build
-  it in dotnet/runtime, or install it from the feed of .NET's own builds (`dotnet11-transport` for .NET 11).
+  it in dotnet/runtime, or install it from the feed of .NET's own builds, for .NET 11
+  `https://pkgs.dev.azure.com/dnceng/public/_packaging/dotnet11-transport/nuget/v3/index.json`.
 - **The settings** have every method count from its first call and to the end of the run, long loops included.
-- **`-r`** names the assemblies that `app.dll` carries in it, as an executable does (`RILICA` is the directory of
-  `rilica.dll`). Without them, `dotnet-pgo` leaves out the methods that use them. It finds the files of an application
-  by itself.
+- **The run must come to its end.** .NET writes the counts when the process ends: none when it is killed or crashes, or
+  when `dotnet-trace` stops first. Add `--show-child-io` to `dotnet-trace collect` for a program that reads its standard
+  input, or to see its output.
+- **`-r`** names the assemblies that `app.dll` carries in it, as an executable does. They are in the directory of
+  `rilica` (`RILICA`), which for a tool from NuGet is below `.store` in the directory of its command. Without them,
+  `dotnet-pgo` leaves out the methods that use them. It finds the files of an application by itself.
 - **Libraries:** count a run of an application that uses the library. Name the profile in the project of the
   application: `<MibcFile Include="app.mibc" />` in an `ItemGroup`. When only the profile has changed, delete the
   application's `obj` directory before publishing: Native AOT does not notice that it has. (`Executable.csproj` does.)
