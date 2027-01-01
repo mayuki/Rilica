@@ -164,23 +164,105 @@ public sealed class InlineAssemblyTests
         Assert.DoesNotContain(Functions(program), static name => name.Contains(".asm", StringComparison.Ordinal));
     }
 
+    private const string Bits =
+        """
+        typedef struct { u32 low, range; const unsigned char *at; } Reader;
+
+        // A bit of a reader, as a decoder of arithmetic codes has it: the piece jumps over what one case needs, changes a state in
+        // memory, and gives five values
+        #define BIT(low, range, at, state) ({ u32 bit_, state_; \
+            __asm__("ldrb %w4, [%5]\n\tcmp %w0, %w1\n\tb.lo 1f\n\tsub %w0, %w0, %w1\n\tadd %w4, %w4, #1\n\tmov %w3, #1\n\tb 2f\n" \
+                    "1:\tmov %w3, #0\n\tsub %w4, %w4, #1\n" \
+                    "2:\tstrb %w4, [%5]\n\ttbnz %w0, #0, 3f\n\tldrb %w4, [%2], #1\n\tadd %w0, %w4, %w0, lsl #1\n3:\tadd %w1, %w1, #3" \
+                    : "+&r"(low), "+&r"(range), "+&r"(at), "=&r"(bit_), "=&r"(state_) : "r"(state) : "cc", "memory"); bit_; })
+
+        static u32 bit(Reader *r, unsigned char *state) {
+            u32 bit;
+            if (r->low >= r->range) { r->low -= r->range; ++*state; bit = 1; } else { --*state; bit = 0; }
+            if (!(r->low & 1)) r->low = *r->at++ + (r->low << 1);
+            r->range += 3;
+            return bit;
+        }
+
+        // The reader is in registers over the turns of a loop; the second piece of a turn is behind a jump of C
+        __attribute__((noinline)) u64 bits(Reader *r, unsigned char *states, int n) {
+            u32 low = r->low, range = r->range;
+            const unsigned char *at = r->at;
+            u64 all = 0;
+            for (int i = 0; i < n; i++) {
+                u32 first = BIT(low, range, at, states + (i & 3));
+                all = all * 3 + first;
+                if (first) all += 2 * BIT(low, range, at, states + 4);
+            }
+            r->low = low; r->range = range; r->at = at;
+            return all;
+        }
+
+        // Two pieces in one block: the second takes what the first gave
+        __attribute__((noinline)) u32 two(Reader *r, unsigned char *states) {
+            u32 low = r->low, range = r->range;
+            const unsigned char *at = r->at;
+            u32 a = BIT(low, range, at, states), b = BIT(low, range, at, states + 1);
+            r->low = low; r->range = range; r->at = at;
+            return a * 2 + b;
+        }
+
+        int check(void) {
+            unsigned char bytes[64];
+            for (int i = 0; i < 64; i++) bytes[i] = (unsigned char)(i * 37 + 11);
+            for (u32 seed = 0; seed < 40; seed++) {
+                unsigned char states[5] = { 9, 200, 31, 77, 128 }, expected[5] = { 9, 200, 31, 77, 128 };
+                Reader r = { seed * 2654435761u >> 20, 100 + seed * 7, bytes }, e = r;
+                u64 all = 0;
+                for (int i = 0; i < 30; i++) {
+                    u32 first = bit(&e, expected + (i & 3));
+                    all = all * 3 + first;
+                    if (first) all += 2 * bit(&e, expected + 4);
+                }
+                CHECK(bits(&r, states, 30) == all);
+                u32 a = bit(&e, expected), b = bit(&e, expected + 1);
+                CHECK(two(&r, states) == a * 2 + b);
+                CHECK(r.low == e.low && r.range == e.range && r.at == e.at);
+                for (int i = 0; i < 5; i++) CHECK(states[i] == expected[i]);
+            }
+            return 0;
+        }
+        """;
+
+    /// <summary>Its blocks are blocks of the function then, and the rest of the call's block is one behind them.</summary>
+    [Theory]
+    [MemberData(nameof(Models))]
+    public void SoIsAPieceThatJumpsForwards(AddressModel model)
+    {
+        Check(Bits, model);
+        using var program = Build([ReadC(Bits)], model);
+        Assert.Contains("bits", Functions(program));
+        Assert.DoesNotContain(Functions(program), static name => name.Contains(".asm", StringComparison.Ordinal));
+        Assert.DoesNotContain(
+            program.Assembly.GetTypes().SelectMany(static type => type.GetMethods()).Where(static method => method.Name is "bits" or "two").SelectMany(static method => method.GetMethodBody()!.LocalVariables),
+            static local => local.LocalType.IsValueType && !local.LocalType.IsPrimitive);
+    }
+
     [Fact]
     public void APieceThatFollowsManyPointersIsAFunctionSinceALoopMayWaitByIt()
     {
         const string Source =
             """
             static u64 followed(u64 p) { __asm__ volatile("ldr %0, [%0]\n\tldr %0, [%0]\n\tldr %0, [%0]\n\tldr %0, [%0]\n\tldr %0, [%0]" : "+r"(p) : : "memory"); return p; }
+            static u64 followed_if(u64 p) { __asm__ volatile("cbz %0, 1f\n\tldr %0, [%0]\n\tldr %0, [%0]\n\tldr %0, [%0]\n\tldr %0, [%0]\n\tldr %0, [%0]\n1:" : "+r"(p) : : "memory"); return p; }
             static u64 flag(u64* p) { u64 v; __asm__ volatile("ldr %0, [%1]" : "=r"(v) : "r"(p) : "memory"); return v; }
             int check(void) {
                 u64 last = 42, d = (u64)&last, c = (u64)&d, b = (u64)&c, a = (u64)&b;
                 CHECK(followed((u64)&a) == 42);
+                CHECK(followed_if((u64)&a) == 42);
+                CHECK(followed_if(0) == 0);
                 CHECK(flag(&last) == 42);
                 return 0;
             }
             """;
         Check(Source);
         using var program = Build([ReadC(Source)]);
-        Assert.Single(Functions(program), static name => name.Contains(".asm", StringComparison.Ordinal));
+        Assert.Equal(2, Functions(program).Count(static name => name.Contains(".asm", StringComparison.Ordinal)));
     }
 
     [Fact]
@@ -189,18 +271,21 @@ public sealed class InlineAssemblyTests
         string source = $$"""
             u64 turns(u64 n) { u64 r = 0; __asm__("1: add %0, %0, %1\n\tsubs %1, %1, #1\n\tb.ne 1b" : "+r"(r), "+r"(n) : : "cc"); return r; }
             u64 many(u64 v) { __asm__("{{string.Concat(Enumerable.Repeat("add %0, %0, %0, lsl #1\\n\\t", 201))}}" : "+r"(v)); return v; }
+            u64 many_if(u64 v) { __asm__("tbz %0, #0, 1f\n\t{{string.Concat(Enumerable.Repeat("add %0, %0, %0, lsl #1\\n\\t", 201))}}\n1:" : "+r"(v)); return v; }
             void stay(void) { __asm__("1: b 1b"); }
             int check(void) {
                 CHECK(turns(5) == 15);
                 u64 e = 7;
                 for (int i = 0; i < 201; i++) e *= 3;
                 CHECK(many(7) == e);
+                CHECK(many_if(7) == e);
+                CHECK(many_if(8) == 8);
                 return 0;
             }
             """;
         Check(source);
         using var program = Build([ReadC(source)]);
-        Assert.Equal(3, Functions(program).Count(static name => name.Contains(".asm", StringComparison.Ordinal)));
+        Assert.Equal(4, Functions(program).Count(static name => name.Contains(".asm", StringComparison.Ordinal)));
     }
 
     [Fact]
@@ -214,6 +299,30 @@ public sealed class InlineAssemblyTests
                 u64 e = 9;
                 for (int i = 0; i < 3000; i++) { e ^= e >> 7; e += 3; }
                 CHECK(many(9) == e);
+                return 0;
+            }
+            """;
+        Check(source);
+        using var program = Build([ReadC(source)]);
+        Assert.Single(Functions(program), static name => name.Contains(".asm", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void NorByPiecesThatJump()
+    {
+        // Three hundred calls of a piece with twenty instructions and a jump: the first are in place, the others calls between their blocks
+        string source = $$"""
+            #define MIX(v) __asm__("tbz %0, #1, 1f\n\t{{string.Concat(Enumerable.Repeat("eor %0, %0, %0, lsr #7\\n\\tadd %0, %0, #3\\n\\t", 10))}}\n1:\tadd %0, %0, #1" : "+r"(v))
+            u64 many(u64 v) { {{string.Concat(Enumerable.Repeat("MIX(v); ", 300))}} return v; }
+            int check(void) {
+                for (u64 from = 9; from < 13; from++) {
+                    u64 e = from;
+                    for (int i = 0; i < 300; i++) {
+                        if (e & 2) for (int j = 0; j < 10; j++) { e ^= e >> 7; e += 3; }
+                        e++;
+                    }
+                    CHECK(many(from) == e);
+                }
                 return 0;
             }
             """;
@@ -508,9 +617,7 @@ public sealed class InlineAssemblyTests
 
     // ---- Jumps ----
 
-    [Theory]
-    [MemberData(nameof(Models))]
-    public void AssemblyCanGoOnAtALabel(AddressModel model) => Check(
+    private const string Labels =
         """
         static int sign(long v) {
             __asm__ goto("cbz %0, %l1\n\ttbnz %0, #63, %l2" : : "r"(v) : : zero, minus);
@@ -543,8 +650,19 @@ public sealed class InlineAssemblyTests
             CHECK(decrement(0, &left) == 5 && left == ~0ull);
             return 0;
         }
-        """,
-        model);
+        """;
+
+    [Theory]
+    [MemberData(nameof(Models))]
+    public void AssemblyCanGoOnAtALabel(AddressModel model) => Check(Labels, model);
+
+    /// <summary>It has an end for each label, and is not put in the place of its call as a piece that jumps to its one end is.</summary>
+    [Fact]
+    public void AssemblyThatGoesOnAtALabelIsAFunction()
+    {
+        using var program = Build([ReadC(Labels)]);
+        Assert.Equal(2, Functions(program).Count(static name => name.Contains(".asm", StringComparison.Ordinal)));
+    }
 
     // ---- Memory that others change ----
 

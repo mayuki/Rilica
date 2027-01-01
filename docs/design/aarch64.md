@@ -325,9 +325,13 @@ both or neither.
   they are [a pair of integers or
   pointers](compiler-memory-and-calls.md#aggregates-and-the-calling-convention-of-aarch64). Mbed TLS's bignum
   multiplication uses one block per word, each returning a carry and two pointers, so every word waited for three stores
-  and loads. An RSA signature takes 0.56 times as long as with calls on an Apple M4. These blocks stay functions:
-  - Blocks that branch, call another function, or have more than 200 IR instructions, and further blocks once their
-    caller would exceed 3,000.
+  and loads. An RSA signature takes 0.56 times as long as with calls on an Apple M4. Forward branches are allowed: the
+  assembly's basic blocks then split the caller's basic block at the call. FFmpeg reads each context-coded CABAC bit of
+  H.264 with such assembly, which returns seven values. Decoding with one thread under Native AOT takes 0.86 times as
+  long as with calls on an Apple M4, and 0.92–0.94 times on a Xeon with AVX-512. These blocks stay functions:
+  - Blocks that branch backward or to C labels (`asm goto`), call another function, or have more than 200 IR
+    instructions, and further blocks once their caller would exceed 3,000. Limits of 4,000 and 12,000 did not make
+    FFmpeg's decoder faster.
   - Blocks that load but do not store, unless all their loads are volatile, which `WaitingLoops` ensures only for up to
     four loads ([spin-wait loops](#other-threads-and-the-system-in-machine-code)). The JIT could hoist the loads out of
     a loop that waits for another thread.
@@ -336,8 +340,8 @@ both or neither.
   `switch`.
 - **A `"memory"` clobber** is kept as an empty template after the call, which is a [compiler
   barrier](compiler-codegen.md#thread-and-synchronization-instructions) where multiple threads can call the program.
-  Without it, `while (!*flag) asm("nop" ::: "memory")` would never end: the JIT inlines the outlined function, sees that
-  it stores nothing, and hoists the load out of the loop.
+  Without it, `while (!*flag) asm("nop" ::: "memory")` would never end: once the block is part of the loop, the JIT sees
+  that it stores nothing and hoists the load out of the loop.
 - **`naked` functions** (whose body is pure assembly) are compiled as-is, preserving their own returns.
 - **Module-level assembly** (top-level `asm`) defines symbols like a standalone assembly file and is linked the same way.
   `--machine-code skip` skips it, except for `.set` directives that the linker reads directly
