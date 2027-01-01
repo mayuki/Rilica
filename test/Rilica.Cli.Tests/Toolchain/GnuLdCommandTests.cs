@@ -280,6 +280,16 @@ public sealed class GnuLdCommandTests : IDisposable
         }
     }
 
+    /// <summary>Its own names are those by which the tests of other programs are known.</summary>
+    [Fact]
+    public void NamesAProgramOfCargoThatIsCalledTest()
+    {
+        _commandLine.Compile("hello.o", Hello);
+        _commandLine.Compile("own.o", "void _RNvCs7C833VON1nb_4test4main(void) { }");
+        LinksForCargo("test", "release/deps/test-0123456789abcdef", "hello.o own.o");
+        Assert.Equal(["Test.dll", "Test.runtimeconfig.json"], FilesIn("release"));
+    }
+
     /// <summary>Cargo sets the variable for the tests of a program too, which would take its place.</summary>
     [Theory]
     [InlineData("my-tool", "deps/my_tool-0123456789abcdef", "hello.o libtest-0123456789abcdef.rlib")]
