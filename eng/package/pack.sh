@@ -1,7 +1,8 @@
 #!/bin/sh
 # Makes the NuGet packages of the tool, in artifacts/packages: Rilica, which is what one installs, and the one that it names
 # for this system (Rilica.linux-x64 or, in Git Bash, Rilica.win-x64). That has the CLI compiled by Native AOT, libLLVM,
-# Rilica's assemblies that go into what the CLI writes, and the sysroot: musl and libc++. Nothing is published.
+# Rilica's assemblies that go into what the CLI writes, and the sysroot: musl and libc++. Two more are libraries for
+# applications that run what the CLI has compiled: Rilica.Runtime and Rilica.LinuxSyscalls. Nothing is published.
 #
 #   eng/package/pack.sh [--tag TAG] [--sysroot DIRECTORY] [option of dotnet pack...]        --version-suffix ci.7
 #
@@ -92,4 +93,8 @@ pack() {
 # latter alone.
 pack "$@"
 [ -n "$(find "$packages" -name "Rilica.$system.*.nupkg")" ] || pack -r "$system" "$@"
+
+for library in Rilica.Runtime Rilica.LinuxSyscalls; do
+    dotnet pack "src/$library" -c Release --artifacts-path artifacts/package -o "$packages" "$@"
+done
 ls -l "$packages"

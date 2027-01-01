@@ -291,5 +291,9 @@ system](https://learn.microsoft.com/dotnet/core/tools/rid-specific-tools): `Rili
   of the Linux package (`pack.sh --sysroot`), which contains nothing that depends on the system.
 - **No package for other systems:** build `rilica` from the repository there. There is no package for all systems
   either, because it would have to contain libLLVM for each of them.
-- **Ordinary builds are unaffected:** the project sets the properties of the package only with `-p:RilicaTool=true`,
-  which the script passes.
+- **`Rilica.LinuxSyscalls` and `Rilica.Runtime` are also packages of their own,** for applications that run a compiled
+  program but do not have the tool. Packages that each contained a copy of these DLLs would not work together: with the
+  same assembly version in all copies, a build takes one of them without a warning, and that can be the older one. As a
+  dependency, NuGet takes one version that is new enough for all.
+- **Ordinary builds are unaffected:** the project of the tool sets the properties of the package only with
+  `-p:RilicaTool=true`, which the script passes.

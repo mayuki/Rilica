@@ -8,9 +8,10 @@
 # a commit that the tag does not name any more at the origin of this repository, or that is not in main there.
 # NUGET_API_KEY is the key. NUGET_SOURCE names another feed than nuget.org, to try this script.
 #
-# The packages of the systems go first, and Rilica, which names them, once they can be downloaded: nuget.org examines a
-# package for some minutes before that, and until then Rilica could not be installed. Run again after a failure, the script
-# leaves out what is there already, and fails if that was made of another commit: a version has the packages of one commit.
+# The libraries and the packages of the systems go first, and Rilica, which names the latter, once they can be downloaded:
+# nuget.org examines a package for some minutes before that, and until then Rilica could not be installed. Run again
+# after a failure, the script leaves out what is there already, and fails if that was made of another commit: a version has
+# the packages of one commit.
 set -eu
 
 root="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -53,11 +54,12 @@ git -C "$root" fetch --quiet origin refs/heads/main
 git -C "$root" merge-base --is-ancestor "$commit" FETCH_HEAD || fail "the commit $commit is not in main"
 
 # Those of the systems are the ones that it names
-parts="$(unzip -p "$tool" '*/DotnetToolSettings.xml' | sed -n 's/.*<RuntimeIdentifierPackage [^>]*Id="\([^"]*\)".*/\1/p')"
-[ -n "$parts" ] || fail "$tool names no package of a system"
+systems="$(unzip -p "$tool" '*/DotnetToolSettings.xml' | sed -n 's/.*<RuntimeIdentifierPackage [^>]*Id="\([^"]*\)".*/\1/p')"
+[ -n "$systems" ] || fail "$tool names no package of a system"
+parts="Rilica.Runtime Rilica.LinuxSyscalls $systems"
 for name in $parts; do
     package="$packages/$name.$version.nupkg"
-    [ -f "$package" ] || fail "$tool names $name, and there is no $package"
+    [ -f "$package" ] || fail "there is no $package"
     [ "$(unzip -p "$package" "$name.nuspec" | commit_of)" = "$commit" ] || fail "$package is not of the commit $commit, as $tool is"
 done
 

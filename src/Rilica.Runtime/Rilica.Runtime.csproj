@@ -3,7 +3,18 @@
   <PropertyGroup>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <IsAotCompatible>true</IsAotCompatible>
+    <IsPackable>true</IsPackable>
+    <Description>What the .NET assemblies that Rilica compiles from C and other languages use at run time: memory, traps, and operations that .NET lacks. Rilica.LinuxSyscalls depends on it.</Description>
+    <PackageTags>llvm;cil;c;runtime</PackageTags>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <!-- (public members and parameters without a comment, most of which are for the code that the compiler writes, and a name of
+         several overloads in a comment) -->
+    <NoWarn>$(NoWarn);CS0419;CS1573;CS1591</NoWarn>
   </PropertyGroup>
+
+  <ItemGroup>
+    <None Include="../../eng/package/libraries/README.md;../../LICENSE" Pack="true" PackagePath="/" />
+  </ItemGroup>
 
   <ItemGroup>
     <InternalsVisibleTo Include="Rilica.LinuxSyscalls" />
