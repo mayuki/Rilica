@@ -573,7 +573,8 @@ and the lowest set bits ([Products, sums, and bit fields](#products-sums-and-bit
 1.103 times the time of native code instead of 1.133 on an Intel Xeon (Emerald Rapids), as Native AOT for `x86-64-v3`
 with a profile, and executes 1.16 times as many instructions instead of 1.21. Under the JIT without tiers, 43 paths of
 14 other programs take 0.86 to 1.07 times as long as before (0.991 on average). The slowest are QuickJS's `objects` and
-Speex's encoder; with .NET's default tiers, they take 1.01 and 1.00.
+Speex's encoder; with .NET's default tiers, they take 1.01 and 1.00. On an Apple M4, the times of ten programs did not
+change (1.00 on average).
 
 **Four-way byte dot products** map directly to the hardware instruction on Arm64. On x64 with AVX-VNNI, they use
 `vpdpbusd` (unsigned × signed bytes), synthesizing the other sign combinations by shifting one factor by 128 and
