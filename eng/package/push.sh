@@ -1,11 +1,12 @@
 #!/bin/sh
-# Publishes the packages in artifacts/packages to nuget.org, which .github/workflows/publish.yml does for a tag. What is
-# published can be hidden there, and neither deleted nor replaced.
+# Publishes the packages in artifacts/packages to nuget.org, which .github/workflows/publish.yml does. What is published
+# can be hidden there, and neither deleted nor replaced.
 #
-#   eng/package/push.sh TAG        v0.1.0-preview.1
+#   eng/package/push.sh VERSION        0.1.0-preview.1
 #
-# TAG is the tag that the packages were made for (pack.sh --tag). Packages of another version are not published, nor those of
-# a commit that the tag does not name any more at the origin of this repository, or that is not in main there.
+# VERSION is the version that the packages were made for (pack.sh --version). Packages of another version are not published,
+# nor those of a commit that is not in main at the origin of this repository, or of a version whose tag names another commit
+# there.
 # NUGET_API_KEY is the key. NUGET_SOURCE names another feed than nuget.org, to try this script.
 #
 # The libraries and the packages of the systems go first, and Rilica, which names the latter, once they can be downloaded:
@@ -17,7 +18,7 @@ set -eu
 root="$(cd "$(dirname "$0")/../.." && pwd)"
 packages="$root/artifacts/packages"
 source="${NUGET_SOURCE:-https://api.nuget.org/v3/index.json}"
-tag="${1:?the tag of the version is needed}"
+expected="${1:?the version is needed}"
 : "${NUGET_API_KEY:?is needed}"
 
 fail() {
@@ -39,17 +40,14 @@ tool="$(ls "$packages"/Rilica.[0-9]*.nupkg)"
 [ -f "$tool" ] || fail "one package Rilica is expected in $packages, and there is: $tool"
 version="$(basename "$tool" .nupkg)"
 version="${version#Rilica.}"
-[ "$tag" = "v$version" ] || fail "the packages are of the version $version, and the tag is $tag"
+[ "$version" = "$expected" ] || fail "the packages are of the version $version, not $expected"
 commit="$(unzip -p "$tool" Rilica.nuspec | commit_of)"
 [ -n "$commit" ] || fail "$tool does not say which commit it was made of"
 
-# A tag can be moved while a run waits for an approval, or for the packages. (Of one with a message the last line has the
-# commit)
-check_tag() {
-    tagged="$(git -C "$root" ls-remote origin "refs/tags/$tag" "refs/tags/$tag^{}" | tail -1 | cut -f1)"
-    [ "$tagged" = "$commit" ] || fail "the packages are of the commit $commit, and the tag $tag names ${tagged:-(none)}"
-}
-check_tag
+# The workflow makes the tag once all is published. (Of one with a message the last line has the commit)
+tags="$(git -C "$root" ls-remote origin "refs/tags/v$version" "refs/tags/v$version^{}")"
+tagged="$(echo "$tags" | tail -1 | cut -f1)"
+[ "${tagged:-$commit}" = "$commit" ] || fail "the packages are of the commit $commit, and the tag v$version names $tagged"
 git -C "$root" fetch --quiet origin refs/heads/main
 git -C "$root" merge-base --is-ancestor "$commit" FETCH_HEAD || fail "the commit $commit is not in main"
 
@@ -105,6 +103,5 @@ for name in $parts; do
     push "$name"
 done
 wait_for $parts
-check_tag
 push Rilica
 wait_for Rilica

@@ -4,10 +4,9 @@
 # Rilica's assemblies that go into what the CLI writes, and the sysroot: musl and libc++. Two more are libraries for
 # applications that run what the CLI has compiled: Rilica.Runtime and Rilica.LinuxSyscalls. Nothing is published.
 #
-#   eng/package/pack.sh [--tag TAG] [--sysroot DIRECTORY] [option of dotnet pack...]        --version-suffix ci.7
+#   eng/package/pack.sh [--version VERSION] [--sysroot DIRECTORY] [option of dotnet pack...]        --version 0.1.0-preview.1
 #
-# --tag makes the version that a tag of git names: v0.1.0, or v0.1.0-preview.1. Its number has to be the VersionPrefix of
-# Directory.Build.props, so that a tag on another commit than the intended one is not published.
+# Without --version, the packages have the one of Directory.Build.props.
 #
 # --sysroot names the sysroot to pack, as this script leaves one in artifacts/package/sysroot/aarch64: it is the same for all
 # systems, and need not be built on each. Otherwise RILICA_CLANG names the clang that compiles it, which must not be newer than
@@ -31,20 +30,13 @@ sysroot=
 version=
 while [ $# -gt 0 ]; do
     case "$1" in
-        --tag)
-            number="$(property VersionPrefix)"
-            case "${2:?--tag needs a tag}" in
-                "v$number") ;;
-                *[!0-9A-Za-z.-]* | "v$number-")
-                    echo "The tag $2 has a suffix that no version can have: letters, digits, . and - are expected" >&2
-                    exit 1
-                    ;;
-                "v$number-"*) version="${2#"v$number-"}" ;;
-                *)
-                    echo "The tag $2 is not of the version $number (VersionPrefix in Directory.Build.props): v$number or v$number-SUFFIX is expected" >&2
-                    exit 1
-                    ;;
-            esac
+        --version)
+            version="${2:?--version needs a version}"
+            if ! printf '%s\n' "$version" |
+                grep -Eqx '(0|[1-9][0-9]*)(\.(0|[1-9][0-9]*)){2}(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?'; then
+                echo "'$version' is not a version such as 0.1.0 or 0.1.0-preview.1" >&2
+                exit 1
+            fi
             shift 2
             ;;
         --sysroot)
@@ -54,7 +46,7 @@ while [ $# -gt 0 ]; do
         *) break ;;
     esac
 done
-[ -z "$version" ] || set -- --version-suffix "$version" "$@"
+[ -z "$version" ] || set -- "-p:Version=$version" "$@"
 
 mkdir -p "$packages"
 rm -f "$packages"/Rilica.*.nupkg

@@ -1,23 +1,28 @@
-# Publishes the NuGet packages of the tool to nuget.org when a tag of a version is pushed (docs/Guidelines.md, "Publishing
-# the tool"). Started by hand, it makes and tries the packages, and publishes nothing.
+# Publishes the NuGet packages of the tool to nuget.org as the version that one enters when starting it by hand, and tags the
+# commit (docs/Guidelines.md, "Publishing the tool"). Without a version it makes and tries the packages, and publishes nothing.
 name: Publish
+run-name: ${{ inputs.version && format('Publish {0}', inputs.version) || 'Rehearsal of publishing' }}
 
 on:
-  push:
-    tags: ['v[0-9]*']
   workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version to publish, such as 0.1.0-preview.1. Empty: a rehearsal, which publishes nothing'
+        type: string
 
 permissions:
   contents: read
 
 concurrency:
-  group: publish-${{ github.ref }}
+  group: publish-${{ inputs.version || github.run_id }}
   cancel-in-progress: false
 
 jobs:
   package:
     name: Package
     uses: ./.github/workflows/package.yml
+    with:
+      version: ${{ inputs.version }}
 
   # No code of a build runs in the job that can publish. nuget.org gives it a key for an hour, because its policy names this
   # repository, this file, and this environment (https://learn.microsoft.com/nuget/nuget-org/trusted-publishing): there is no
@@ -25,7 +30,7 @@ jobs:
   publish:
     name: nuget.org
     needs: package
-    if: ${{ github.event_name == 'push' && github.ref_type == 'tag' }}
+    if: ${{ inputs.version != '' }}
     runs-on: ubuntu-26.04
     timeout-minutes: 100
     environment:
@@ -62,4 +67,25 @@ jobs:
       - name: Push
         env:
           NUGET_API_KEY: ${{ steps.login.outputs.NUGET_API_KEY }}
-        run: eng/package/push.sh "$GITHUB_REF_NAME"
+          PACKAGE_VERSION: ${{ inputs.version }}
+        run: eng/package/push.sh "$PACKAGE_VERSION"
+
+  # GitHub can refuse a tag that the token of a workflow pushes, if main has got other workflows than the commit since
+  tag:
+    name: Tag
+    needs: publish
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Tag the commit
+        env:
+          TAG: v${{ inputs.version }}
+        run: |
+          git push origin "$GITHUB_SHA:refs/tags/$TAG" || {
+            echo "::error::The packages are published, and the tag is missing: git push origin $GITHUB_SHA:refs/tags/$TAG"
+            exit 1
+          }
