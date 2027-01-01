@@ -8,9 +8,9 @@ namespace Rilica.Compiler;
 /// </summary>
 /// <remarks>
 /// <para>
-/// How many bits a buffer holds, and where in it the next are, are often an <c>unsigned</c> in C that is widened again and again: to shift 64 bits by it, or to add
-/// it to an address. The instruction that computes it leaves zeros in the upper half of its register, which LLVM's back ends know. The JIT knows it of a
-/// load and of a mask, but not of a sum, a shift, or a number that a loop hands on, and writes <c>mov w, w</c> for each.
+/// How many bits a buffer holds, and where in it the next are, are often an <c>unsigned</c> in C that is widened again and again: to add it to an address, or to put
+/// it together with a number of 64 bits. The instruction that computes it leaves zeros in the upper half of its register, which LLVM's back ends know. The JIT knows it
+/// only right behind a load, and writes <c>mov w, w</c> for each other number whose widening is no part of an instruction on Arm64.
 /// </para>
 /// <para>
 /// So all numbers that are computed from each other are computed in 64 bits here, if none of them can get larger than one of 32 bits: their upper halves are zeros then
@@ -116,8 +116,14 @@ internal sealed class WideComputations
     }
 
     /// <summary>A number of 32 bits that is widened to 64.</summary>
-    private static bool IsWidening(Instruction instruction) =>
-        instruction is { Op: Opcode.ZExt, Type: IntType { Bits: 64 }, Operands: [Instruction { Type: IntType { Bits: 32 } }] };
+    private bool IsWidening(Instruction instruction) =>
+        instruction is { Op: Opcode.ZExt, Type: IntType { Bits: 64 }, Operands: [Instruction { Type: IntType { Bits: 32 } }] } && !IsForPointer(instruction);
+
+    /// <summary>
+    /// Whether a widening makes a pointer of a number. It is left as it is: a call of a function takes it as a sign that the address of the host has lost its upper half, and
+    /// puts that back (<c>EmitTableEntry</c>).
+    /// </summary>
+    private bool IsForPointer(Instruction widening) => UsersOf(widening).Exists(static user => user.Op == Opcode.IntToPtr);
 
     private List<Instruction> UsersOf(Value value) => _users.TryGetValue(value, out var users) ? users : [];
 
@@ -250,7 +256,7 @@ internal sealed class WideComputations
             return false;
         }
 
-        double saved = numbers.Where(number => !IsWidenedByJit(number)).SelectMany(UsersOf).Where(user => IsWidening(user) && IsInLoop(user) && CostsInstruction(user)).Sum(FrequencyOf);
+        double saved = numbers.SelectMany(UsersOf).Where(user => IsWidening(user) && IsInLoop(user) && CostsInstruction(user)).Sum(FrequencyOf);
         if (saved < Often)
         {
             return false;
@@ -266,9 +272,6 @@ internal sealed class WideComputations
 
         return saved > needed * LeastGain;
     }
-
-    /// <summary>Whether the JIT finds the zeros above a number itself: of a mask, if the number is not needed as it is.</summary>
-    private bool IsWidenedByJit(Instruction number) => number is { Op: Opcode.And, Operands: [_, ConstantInt { ZExtValue: <= int.MaxValue }] } && UsersOf(number).TrueForAll(IsWidening);
 
     /// <summary>Whether a widening is more than a part of what takes the number: the count of a shift, or a number that Arm64 widens as it adds or subtracts it.</summary>
     private bool CostsInstruction(Instruction widening) => UsersOf(widening).Exists(user => user switch
@@ -329,7 +332,8 @@ internal sealed class WideComputations
             var taken = new HashSet<Value>(OperandsOf(number), ReferenceEqualityComparer.Instance);
             ((Instruction)_wide[number]).Operands = Array.ConvertAll(number.Operands, operand => !taken.Contains(operand) ? operand : operand switch
             {
-                ConstantInt constant => new ConstantInt { Type = s_wide, Value = constant.ZExtValue },
+                // (x64 has instructions with constants of 32 bits that are widened with their sign, and a mask may have any upper half: there are zeros in the number)
+                ConstantInt constant => new ConstantInt { Type = s_wide, Value = number.Op == Opcode.And ? (ulong)(long)(int)constant.ZExtValue : constant.ZExtValue },
                 ConstantUndef => new ConstantInt { Type = s_wide, Value = 0 },
                 _ => _wide[operand],
             });
@@ -427,7 +431,7 @@ internal sealed class WideComputations
     {
         while (value is Instruction { Op: Opcode.ZExt, Type: IntType { Bits: 64 }, Operands: [Instruction number] } widening)
         {
-            if ((number.Type.IntegerBits == 32 ? _wide.GetValueOrDefault(number) : _small.GetValueOrDefault(number)) is not { } wide || wide == widening)
+            if ((number.Type.IntegerBits == 32 ? _wide.GetValueOrDefault(number) : _small.GetValueOrDefault(number)) is not { } wide || wide == widening || IsForPointer(widening))
             {
                 break;
             }

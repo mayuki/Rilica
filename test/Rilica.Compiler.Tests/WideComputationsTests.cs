@@ -102,6 +102,7 @@ public unsafe class WideComputationsTests
         { "%n = ashr i32 %x, 3", false, static (x, _, _, _) => (uint)((int)x >> 3) },
         { "%n = sub i32 %y, 3", false, static (_, y, _, _) => y - 3 },
         { "%n = and i32 %x, %y", true, static (x, y, _, _) => x & y },
+        { "%n = and i32 %x, 4095", true, static (x, _, _, _) => x & 4095 },
         { "%n = and i32 %x, -8", true, static (x, _, _, _) => x & ~7u },
         { "%n = or i32 %x, -2147483648", true, static (x, _, _, _) => x | 0x8000_0000 },
         { "%n = xor i32 %x, -1", true, static (x, _, _, _) => ~x },
@@ -165,6 +166,17 @@ public unsafe class WideComputationsTests
         Assert.Equal(MethodCode.Of(program, "whole"), MethodCode.Of(program, "run"));
     }
 
+    /// <summary>A mask that keeps the highest bits has ones above them: x64 has no constant of 32 bits for zeros there, and the number has them itself.</summary>
+    [Fact]
+    public void AMaskOfTheHighestBitsHasItsSign()
+    {
+        string narrow = Loop("%n = and i32 %x, -8", "0");
+        string wide = narrow.Replace("%n = and i32 %x, -8", "%x64 = zext i32 %x to i64", StringComparison.Ordinal).Replace("%wide = zext i32 %n to i64", "%wide = and i64 %x64, -8", StringComparison.Ordinal);
+        using var program = Build(narrow + "\n" + wide.Replace("@run", "@whole", StringComparison.Ordinal));
+        Check(program, static (x, _, _, _) => x & ~7u);
+        Assert.Equal(MethodCode.Of(program, "whole"), MethodCode.Of(program, "run"));
+    }
+
     /// <summary>A constant whose value the linker knows first has to be widened as any other number.</summary>
     [Fact]
     public void AnAddressIsNoNumberThatIsKnown()
@@ -172,6 +184,59 @@ public unsafe class WideComputationsTests
         using var program = Build(Loop("%n = or i32 %x, ptrtoint (ptr @place to i32)") + "\n@place = global i32 0\n");
         uint address = (uint)(program.Base + program.AddressOf("place"));
         Check(program, (x, _, _, _) => x | address);
+    }
+
+    /// <summary>
+    /// The number of a function in 32 bits, as <c>call_indirect</c> of WebAssembly with 64-bit addresses takes it, is the lower half of an address of the host: the other half is
+    /// put back where the number is widened for the call, so that is left there.
+    /// </summary>
+    [Fact]
+    public void TheLowerHalfOfAFunctionsAddressIsWidenedForTheCall()
+    {
+        static string Call(int i, string of) => $"""
+              %w{i} = zext i32 %f to i64
+              %p{i} = inttoptr i64 %w{i} to ptr
+              %r{i} = call i32 %p{i}(i32 {of})
+            """;
+        using var program = Build($$"""
+            define internal i32 @one(i32 %x) {
+              %y = add i32 %x, 1
+              ret i32 %y
+            }
+            define internal i32 @two(i32 %x) {
+              %y = mul i32 %x, 3
+              ret i32 %y
+            }
+            define i32 @run(i32 %count) {
+            entry:
+              br label %loop
+            loop:
+              %i = phi i32 [ 0, %entry ], [ %next, %last ]
+              %sum = phi i32 [ 0, %entry ], [ %r3, %last ]
+              %odd = and i32 %i, 1
+              %is = icmp eq i32 %odd, 0
+              br i1 %is, label %even, label %other
+            even:
+              %a = ptrtoint ptr @one to i64
+              %f1 = trunc i64 %a to i32
+              br label %last
+            other:
+              %b = ptrtoint ptr @two to i64
+              %f2 = trunc i64 %b to i32
+              br label %last
+            last:
+              %f = phi i32 [ %f1, %even ], [ %f2, %other ]
+            {{Call(1, "%sum")}}
+            {{Call(2, "%r1")}}
+            {{Call(3, "%r2")}}
+              %next = add i32 %i, 1
+              %ends = icmp eq i32 %next, %count
+              br i1 %ends, label %done, label %loop
+            done:
+              ret i32 %r3
+            }
+            """);
+        Assert.Equal(((3 * 27) + 3) * 27, program.Call<int>("run", 4));
     }
 
     /// <summary>Without a loop, nothing is gained that is worth other registers, however often the number is widened.</summary>
