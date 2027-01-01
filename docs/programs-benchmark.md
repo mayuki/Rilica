@@ -1365,16 +1365,22 @@ glibc:
 
 [`rilica profile`](usage.md#native-aot-with-the-counts-of-a-run) gives Native AOT the counts of an earlier run. The
 table has the time with them by the time without them, for the same assembly (medians of 9 rounds, in which the variants
-took turns). The counts are of one pass over the measured paths with the same input, which is the best case. They were
-made on x64, and used for both processors.
+took turns). The counts are of one pass over the measured paths, which is the best case. They were made on x64, and used
+for both processors.
+
+The assemblies were compiled with `--address-model host --whole-functions --widest-vector 128`, and published for the
+instruction set that Native AOT takes by default. These programs are not the script's: Zstandard 1.6.0, Brotli 1.1.0,
+liblzma of xz 5.6.4, and Lua 5.4.7, each called once over a whole block of memory. Zstandard's block is 16 MiB of the
+Silesia corpus (4 MiB at level 19). Brotli and xz take the first 2 MiB of [the script's input](#the-programs) (Brotli's
+level 11 takes 256 KiB).
 
 | Program | Ryzen 7 255 (x64, .NET 11.0.1) | Apple M4 (.NET 11.0.0) |
 |---|---|---|
-| Zstandard 1.6.0, compression at levels 1, 3, 9, and 19 | 0.95 (0.91 to 0.98) | 0.99 (0.97 to 1.00) |
+| Zstandard, compression at levels 1, 3, 9, and 19 | 0.95 (0.91 to 0.98) | 0.99 (0.97 to 1.00) |
 | Zstandard, decompression | 0.87 (0.85 to 0.90) | 0.99 (0.99 to 1.00) |
-| Lua, six scripts | 0.93 (0.86 to 1.03) | 0.89 (0.80 to 1.04) |
-| Brotli, four levels and decoding | 0.88 (0.76 to 1.00) | 0.98 (0.93 to 1.02) |
-| xz, two levels, decoding, and checksums | 1.00 (0.95 to 1.06) | 1.00 (0.99 to 1.02) |
+| Lua, six scripts (calls, loops, a sort, strings, tables of numbers, objects) | 0.93 (0.86 to 1.03) | 0.89 (0.80 to 1.04) |
+| Brotli, levels 1, 5, 9, and 11, and decoding | 0.88 (0.76 to 1.00) | 0.98 (0.93 to 1.02) |
+| xz, levels 1 and 6, decoding, CRC-32, and CRC-64 | 1.00 (0.95 to 1.06) | 1.00 (0.99 to 1.02) |
 
 The path that loses on both is the decoding of xz (1.06 and 1.02). Against clang's machine code for the same processor,
 Zstandard with the counts compresses in 1.07 to 1.20 of the time on the Ryzen and in 1.03 to 1.20 on the M4, each time
@@ -1382,6 +1388,10 @@ with level 9 as the slowest, and it decompresses in 1.09 to 1.10 and in 0.96 of 
 
 The counted run takes two to three times as long as an ordinary one: Zstandard's paths took 22 s instead of 8 s.
 `eng/bench/programs.sh` does not include these measurements.
+
+Earlier measurements of the script's programs with profiles made by `dotnet-pgo`: zlib ran 2 to 13% fewer instructions,
+SQLite 4 to 7%, and LZ4 4%. `bzip2.compress` ran 3% more, and the paths of `image` as many as without. On x64, SQLite
+took about 0.9 of its time, and zlib 0.97.
 
 ## What is not measured
 

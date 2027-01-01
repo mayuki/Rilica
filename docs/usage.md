@@ -1333,7 +1333,6 @@ before the first call:
   improves floating-point and cipher throughput.
 - **Apple Silicon:** publish with `-p:IlcInstructionSet=apple-m1%2caes` for AES-heavy code, and pass `-mtune=apple-m1`
   to clang for longer vector loops.
-
 - **Native AOT with a profile:** [count a typical run](#native-aot-with-the-counts-of-a-run) first.
 
 [Vector width](design/compiler-codegen.md#vector-width) explains the choice of width, and
@@ -1350,22 +1349,24 @@ dotnet publish eng/executable/Executable.csproj -p:RilicaAssembly=app.dll -p:Ril
     -o out -p:PublishAot=true
 ```
 
-How much that gives depends on the program and the processor. On an x64 PC, Brotli took 0.88 of the time on average,
-Zstandard 0.87 for decompression and 0.95 for compression, and Lua 0.93; on an Apple M4, Lua took 0.89, and the others
-0.98 to 1.00 ([measurements](programs-benchmark.md#compiled-ahead-with-the-counts-of-a-run)).
+With counts of the same input, which is the best case, the measured programs took 0.87 to 1.00 of their time on an x64
+PC and 0.89 to 1.00 on an Apple M4. Some paths became slower, by up to 6%
+([measurements](programs-benchmark.md#compiled-ahead-with-the-counts-of-a-run)).
 
 - **Libraries:** the command is an application that uses the library, started by `dotnet App.dll`. (`dotnet run` is a
   .NET process of its own, and the last process to end is the one that is counted.) Name the file in the project of the
   application: `<MibcFile Include="zlib.mibc" />` in an `ItemGroup`.
 - **Input:** choose a short one that is typical of the use. The command takes two to three times as long as without
-  counting. Native AOT takes the paths that the run does not reach for paths that are never taken.
+  counting. In the methods that the run reaches, Native AOT takes paths without counts for paths that are never taken.
+  For the other methods it guesses, as without a profile.
 - **Several runs,** such as one that compresses and one that decompresses: write a file for each, and name them by a
-  pattern (`-p:RilicaProfile=*.mibc`, or `Include="*.mibc"`). Native AOT adds up their counts.
+  pattern (`"-p:RilicaProfile=*.mibc"`, or `Include="*.mibc"`). Native AOT adds up their counts.
+- **Other systems and processors:** the assembly is the same everywhere, so counts made on x64 also serve Arm64.
 - **The counts belong to one build of the assembly.** Make them again when it changes: Native AOT does not warn about
   counts that are of another build. (The same version of `rilica` always compiles the same inputs and options to the
   same assembly.)
 - **The command must come to its end.** .NET writes the counts then, and none when the process is killed or crashes. The
-  exit code of `rilica profile` is that of the command.
+  exit code of `rilica profile` is that of the command, 1 if there are no counts, or 127 if the command cannot start.
 
 ## WebAssembly programs (WASI)
 

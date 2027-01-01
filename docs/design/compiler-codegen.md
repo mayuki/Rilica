@@ -1179,14 +1179,14 @@ turns, and the rest is not counted.
 `ProfileWriter` writes the counts of the assembly's own methods in the format of `dotnet-pgo`: an assembly whose methods
 only list, for each counted method, its reference and its records. The offsets in the CIL identify the edges, so the
 counts fit no other build, and the CIL is written so that [Native AOT's compiler does not change
-them](#control-flow-analyses-and-unreachable-blocks). Methods are matched by name and size of their code, since the text
-has signatures only in a notation of its own. Generic methods are left out, and so are the types that the JIT counts for
-virtual calls, which compiled programs do not have.
+them](#counts-of-a-profile-under-native-aot). Methods are matched by name and size of their code, since the text has
+signatures only in a notation of its own. Methods that only their signatures tell apart are left out. So are generic
+methods, and the types that the JIT counts for virtual calls, which compiled programs do not have.
 
 Counts that clang already has (`-fprofile-instr-use`) are not used. They belong to the functions of the source: in
 Zstandard, whose compressors are one function compiled for many parameters, every copy has the sum of all, and the
-optimizer changes loops after the weights are attached. Compared with the JIT's counts of the same run, 39% of what such
-a profile said of Zstandard's edges was wrong.
+optimizer changes loops after the weights are attached. A profile made of them for Zstandard differed from the JIT's
+counts of the same run by 39%: the differences over all edges, added up, by the sum of the JIT's counts.
 
 ## Where a `switch` goes
 
