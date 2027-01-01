@@ -40,7 +40,7 @@ warning: it always fails, since a program has no timers but the one of setitimer
 warning: it always fails, since the host does not change what a process may use
     sys/mman.h mlock mlock2 mlockall
 
-warning: it always fails, since the system alone chooses the processor that a thread runs on; most programs ask for one only to be faster
+warning: it always fails, since the system alone chooses the processor that a thread runs on; most programs call it only to be faster
     sched.h sched_setaffinity
     pthread.h pthread_setaffinity_np
 
