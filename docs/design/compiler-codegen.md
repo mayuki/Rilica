@@ -508,7 +508,7 @@ settings request them.
   ```
 
   Both the JIT and Native AOT know the constant result and compile only one branch. (The comparison rather than `brtrue`
-  keeps [a profile's counts](#control-flow-analyses-and-unreachable-blocks).) In IR this uses an internal intrinsic
+  keeps [a profile's counts](#counts-of-a-profile-under-native-aot).) In IR this uses an internal intrinsic
   (`llvm.rilica.vector.arm.u.ShiftRightLogicalRoundedAdd`) taking the .NET method's operands plus the fallback value
   last; the method is resolved by name and operand types in `System.Runtime.Intrinsics.Arm`, avoiding a manual list.
   Computations used only by the fallback are also moved into the fallback branch (`PlanSteps`): the JIT drops most dead
@@ -860,15 +860,25 @@ depend on instruction contents, such as value liveness and block frequencies, st
 program. In such a block a value can depend on itself without a phi (`%n = add i32 %n, 1`), so a pass following operands
 or uses might never end. Clang's optimized output has no such blocks; other IR can.
 
-The CIL has no instruction that nothing leads to (`ILBuilder.Reached.cs`), such as the jump behind a `switch` with a
-case for every value or the place for an `unreachable`. The JIT would drop these by itself, but Native AOT's compiler
-rewrites every method that has one before the JIT sees it (`SubstitutedILProvider` in dotnet/runtime): a short loop
-takes the place of each, and short jumps become long. All offsets change, and the JIT then discards the method's counts
-from a profile, because they no longer match the CIL. The same happens to a method with a `brtrue`, `brfalse`, `beq`, or
-`bne` on a value which that compiler knows, such as `AdvSimd.IsSupported`, but not with a jump on an order (`bgt.un`),
-whose constant only the JIT looks at. Before, 7 to 13 methods each of Zstandard, Brotli, Lua, and xz lost their counts
-on Arm64. One was the main loop of Brotli's levels 5 to 9: on an Apple M4, a profile made levels 5 and 9 take 1.28 and
-1.34 times as long as without one, and now 0.97 and 0.93 times as long.
+### Counts of a profile under Native AOT
+
+The JIT finds the counts of a profile (`.mibc`) by CIL offset. Native AOT's compiler rewrites some methods before the
+JIT sees them (`SubstitutedILProvider` in dotnet/runtime): a short loop replaces each stretch of code that nothing leads
+to, and short jumps become long. The JIT then discards all counts of the method, because they no longer match the CIL,
+and estimates them. Rilica avoids the two causes:
+
+- **Code that nothing leads to**, such as the jump behind a `switch` with a case for every value, or the place for an
+  `unreachable`. The JIT would drop it by itself, but `ILBuilder.Reached.cs` leaves it out.
+- **A jump whose way that compiler knows:** `brtrue`, `brfalse`, `beq`, or `bne.un` on a constant such as
+  `AdvSimd.IsSupported`. Only the JIT evaluates a jump on an order, so the code uses `bgt.un` there.
+
+Two cases remain, in code that seldom runs: a jump on a constant that the program keeps in a local just before, and one
+on the result of a function that always returns the same constant. They affect 4 of the 2,343 methods of Zstandard,
+Brotli, Lua, and xz.
+
+Without this, 7 to 13 methods of each of these programs lose their counts on Arm64. One is the main loop of Brotli's
+levels 5 to 9: on an Apple M4, a profile then makes levels 5 and 9 take 1.28 and 1.34 times as long as without one,
+instead of 0.97 and 0.93 times.
 
 ### In loops
 
