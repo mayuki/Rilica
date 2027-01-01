@@ -77,6 +77,9 @@ public sealed class RustTests : IDisposable
         File.WriteAllText(commandLine.At("digits/word.c"), C);
         File.WriteAllText(commandLine.At("digits/build.rs"), Build + "}");
 
+        // (a program, whose own tests are linked as one of its name)
+        File.WriteAllText(commandLine.At("src/main.rs"), "fn main() {}\n#[test]\nfn is_of_the_program() {}\n");
+
         // (one flag with a space, and a condition that does not hold)
         Directory.CreateDirectory(commandLine.At(".cargo"));
         File.WriteAllText(commandLine.At(".cargo/config.toml"), """
@@ -89,6 +92,8 @@ public sealed class RustTests : IDisposable
         string output = Cargo(commandLine, "test", offline).Succeeded().Output;
         Assert.Contains("test is_of_the_target ... ok", output);
         Assert.Contains("test fails - should panic ... ok", output);
+        Assert.Contains("test is_of_the_program ... ok", output);
+        Assert.False(File.Exists(Path.Combine(Path.GetDirectoryName(Rust.PathOf("with-tests", isLibrary: false))!, "../debug/WithTests.dll")));
         Assert.Contains("test has_the_flags_of_its_configuration ... ok", output);
         Assert.Contains("test src/lib.rs - digits (line 5) ... ok", output);
     }
@@ -221,6 +226,7 @@ public sealed class RustTests : IDisposable
         string program = Rust.PathOf("panics", isLibrary: false);
 
         Assert.Equal((0, Expected + "done\n", ""), Run(program));
+        Assert.Equal("Panics", AssemblyName.GetAssemblyName(Path.Combine(Path.GetDirectoryName(program)!, "Panics.dll")).Name);
 
         // One that nothing catches ends the program, and so does one that may not leave a function (and nothing is destroyed on the way there)
         var (code, output, error) = Run(program, "main");

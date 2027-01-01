@@ -17,7 +17,7 @@ internal sealed class HostedRequest(HostedClass hosted)
     /// </summary>
     public static HostedClass? DefaultClassOf(CompilerOptions options)
     {
-        string name = AssemblyNames.NamespaceOf(options.AssemblyName);
+        string name = AssemblyNames.ClassOf(options.AssemblyName);
         name = options.Namespace is { } @namespace ? $"{@namespace}.{name[(name.LastIndexOf('.') + 1)..]}" : name;
         return name.Split('.')[0] == "Rilica" ? null : new HostedClass(name);
     }

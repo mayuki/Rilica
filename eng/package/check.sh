@@ -209,7 +209,7 @@ cat > host/host.csproj << END
 END
 cat > host/Program.cs << 'END'
 using var output = new System.IO.MemoryStream();
-int code = await compiled.RunAsync(new Rilica.LinuxSyscalls.ProgramOptions { Arguments = ["it"], StandardOutput = output });
+int code = await Compiled.RunAsync(new Rilica.LinuxSyscalls.ProgramOptions { Arguments = ["it"], StandardOutput = output });
 System.Console.Write(System.Text.Encoding.UTF8.GetString(output.ToArray()));
 return code;
 END

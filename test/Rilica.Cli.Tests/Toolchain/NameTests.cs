@@ -38,6 +38,32 @@ public sealed class NameTests
     [InlineData("v[0-9")]
     public void RefusesAPatternWithoutItsEnd(string pattern) => Assert.Throws<ToolchainException>(() => new Glob(pattern));
 
+    [Theory]
+    [InlineData("app", "App")]
+    [InlineData("my-tool", "MyTool")]
+    [InlineData("my_tool", "MyTool")]
+    [InlineData("_my--tool_", "MyTool")]
+    [InlineData("MyTool", "MyTool")]
+    [InlineData("qjsC", "QjsC")]
+    [InlineData("Tools.App", "Tools.App")]
+    [InlineData("tools.my_app", "Tools.MyApp")]
+    [InlineData("tools.my-app", "ToolsMyApp")]
+    [InlineData("lua5.4", "Lua5_4")]
+    [InlineData("sqlite3", "Sqlite3")]
+    [InlineData("tool-2", "Tool2")]
+    [InlineData("tool2-3d", "Tool2_3d")]
+    [InlineData("7z", "_7z")]
+    [InlineData("true", "True")]
+    [InlineData("圧縮-tool", "圧縮Tool")]
+    [InlineData("élan", "Élan")]
+    [InlineData("क्\u200Dष", "क्ष")]
+    [InlineData("-", "_")]
+    public void MakesAClassOfTheNameOfAProgram(string assembly, string type)
+    {
+        Assert.Equal(type, AssemblyNames.ClassOf(assembly));
+        Assert.Equal(type, AssemblyNames.ReadNamespace(type));
+    }
+
     /// <summary>Not to be changed: programs of C# that use such libraries have these names in their source.</summary>
     [Theory]
     [InlineData("Foo", "Foo")]

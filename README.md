@@ -158,6 +158,8 @@ rustup toolchain install 1.98.0 --component rust-src
 rilica cargo +1.98.0 run --release
 ```
 
+For a program `my-tool`, this makes `target/aarch64-unknown-linux-musl/release/MyTool.dll`.
+
 `hello.dll` contains everything it needs from Rilica. It needs only `hello.runtimeconfig.json` beside it, and runs on
 Linux, Windows, and macOS with the host process's arguments, environment, streams, files, and exit code. Pointers
 default to the host address model (pass `--address-model isolated` for isolated linear memory). Use
@@ -244,7 +246,7 @@ pointers are host addresses, memory errors in the compiled program can still aff
 ([docs/design/linux-syscalls.md](docs/design/linux-syscalls.md#a-program-inside-of-an-application)).
 
 A program compiled with `--executable` has such a class too, so the same assembly runs in an application and starts by
-itself. The class has the name of the assembly, here `hello`:
+itself. The class has the name of the assembly in PascalCase, here `Hello`:
 
 ```sh
 rilica compile hello.bc "$MUSL/lib/crt1.o" "$MUSL/lib/libc.a" --executable -o hello.dll
@@ -252,7 +254,7 @@ dotnet hello.dll world
 ```
 
 ```csharp
-int exitCode = await hello.RunAsync(["world"]);
+int exitCode = await Hello.RunAsync(["world"]);
 ```
 
 Started by itself, it needs only `hello.dll` and `hello.runtimeconfig.json`. An application also references

@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text;
 
 namespace Rilica.Cli.Toolchain;
 
@@ -19,6 +20,39 @@ internal static class AssemblyNames
 
         string name = string.Concat(WithoutFormatting(assemblyName).Select(static c => IsPartOfName(c) ? c : '_'));
         return IsName(name) ? name : "_" + name;
+    }
+
+    /// <summary>
+    /// The class that runs a program, for the name of its assembly: as .NET writes names of types, each word with a capital letter and nothing
+    /// between them (<c>my-tool</c> is <c>MyTool</c>), and with the namespaces that the name has if C# can write it (<c>tools.app</c> is <c>Tools.App</c>).
+    /// </summary>
+    public static string ClassOf(string assemblyName) =>
+        ReadNamespace(assemblyName) is { } name ? string.Join('.', name.Split('.').Select(TypeOf)) : TypeOf(WithoutFormatting(assemblyName));
+
+    /// <summary>A name for a type, of a text whose words are separated by what is no letter and no digit.</summary>
+    private static string TypeOf(string text)
+    {
+        var name = new StringBuilder();
+        bool isNext = true;
+        foreach (char c in text)
+        {
+            if (!IsPartOfName(c) || char.GetUnicodeCategory(c) == UnicodeCategory.ConnectorPunctuation)
+            {
+                isNext = true;
+                continue;
+            }
+
+            // (two numbers stay two: lua5.4 is no Lua54)
+            if (isNext && name.Length > 0 && char.IsDigit(c) && char.IsDigit(name[^1]))
+            {
+                name.Append('_');
+            }
+
+            name.Append(isNext ? char.ToUpperInvariant(c) : c);
+            isNext = false;
+        }
+
+        return name.ToString() is var type && IsName(type) ? type : "_" + type;
     }
 
     /// <summary>Whether a text can be the name of an assembly, which is also that of its file.</summary>

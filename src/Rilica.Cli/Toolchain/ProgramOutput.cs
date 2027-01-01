@@ -6,11 +6,13 @@ namespace Rilica.Cli.Toolchain;
 /// The files of a program: the assembly, what the runtime reads beside it, and under the name that was asked for a script that
 /// starts it.
 /// </summary>
-internal sealed class ProgramOutput(string requested) : LinkOutput(requested)
+/// <param name="requested">The path that the command line has after <c>-o</c>.</param>
+/// <param name="name">The name of the assembly if it is not that of its file.</param>
+internal sealed class ProgramOutput(string requested, string? name = null) : LinkOutput(requested)
 {
     public override string Assembly => IsAssemblyRequested ? Requested : Requested + ".dll";
 
-    public override string Name => Path.GetFileNameWithoutExtension(Assembly);
+    public override string Name => name ?? Path.GetFileNameWithoutExtension(Assembly);
 
     protected override string RuntimeConfiguration => Path.ChangeExtension(Assembly, ".runtimeconfig.json");
 
@@ -53,7 +55,7 @@ internal sealed class ProgramOutput(string requested) : LinkOutput(requested)
     {
         if (!IsAssemblyRequested)
         {
-            Launcher.Write(Requested, Assembly);
+            Launcher.Write(Requested, Assembly, name);
         }
     }
 }

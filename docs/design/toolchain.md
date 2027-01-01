@@ -131,8 +131,15 @@ toolchain directory as its linker.
 - **rustdoc gets the same flags** (`RUSTDOCFLAGS`), because it compiles and links the tests in the documentation.
 - **The version of rustc is checked first** (`rustc -vV`) for Cargo's own commands that compile. With a newer LLVM, the
   build would fail only after minutes, with messages such as `duplicate lang item in crate core`.
-- **`deps`.** Cargo links `deps/NAME-<hash>` and then creates a hard link `NAME` above it. It does not know the `.dll`,
-  so the script also looks in `deps`.
+- **Names without Cargo's hash.** Cargo links `deps/my_tool-<hash>` and then creates a hard link `my-tool` above it. The
+  hash changes with the crate's version, among other things, and a .NET application finds an assembly only by the name
+  that it was built with. So the assembly and its class are named after the program (`MyTool`), and the link puts a copy
+  `MyTool.dll` beside the hard link (`CargoProgram`).
+  - **The linker recognizes a program of Cargo** by the variable `CARGO_BIN_NAME` and the form of the file name. Cargo
+    also sets the variable for the unit tests of a program, whose link contains `libtest-<hash>.rlib`.
+  - **The assembly in `deps` stays**, because Cargo switches between earlier builds by only replacing the hard link. The
+    script looks for both files and starts the one that it was linked with.
+  - **Cargo does not know the copy**: `cargo clean` with `-p` leaves it.
 
 ### CMake and Meson
 
@@ -254,7 +261,8 @@ for, and may run it.
 ### The script
 
 The script (`Launcher`) looks for the assembly beside itself, first under its own name and then under the name it was
-linked as. If it is a symbolic link, it looks beside the target too.
+linked as. For a program of Cargo, it also looks for the copy and in `deps`. If it is a symbolic link, it looks beside
+the target too.
 
 - **Two names:** Makefiles often link to a temporary name and rename the result (`cc -o app.tmp && mv app.tmp app`),
   which leaves `app` beside `app.tmp.dll`.

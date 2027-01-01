@@ -215,7 +215,7 @@ public sealed class GnuLdCommandTests : IDisposable
         Assert.Equal("hello\n", Run("my-app.dll").Succeeded().Output);
         using var image = new PEReader(File.OpenRead(At("my-app.dll")));
         Assert.Contains(image.ReadDebugDirectory(), static entry => entry.Type == DebugDirectoryEntryType.EmbeddedPortablePdb);
-        Assert.Contains("My.App.my_app", TypesOf(image.GetMetadataReader()));
+        Assert.Contains("My.App.MyApp", TypesOf(image.GetMetadataReader()));
         Assert.Equal(["my-app", "my-app.dll", "my-app.runtimeconfig.json"], _commandLine.Files.Where(static file => file.StartsWith("my-app", StringComparison.Ordinal)));
     }
 
@@ -230,7 +230,71 @@ public sealed class GnuLdCommandTests : IDisposable
 
         Assert.Equal(["hello.c", "hello.o", "my-app.dll", "my-app.runtimeconfig.json"], _commandLine.Files);
         using var image = new PEReader(File.OpenRead(At("my-app.dll")));
-        Assert.Contains(".my_app", TypesOf(image.GetMetadataReader()));
+        Assert.Contains(".MyApp", TypesOf(image.GetMetadataReader()));
+    }
+
+    /// <summary>Links as Cargo does, by way of rustc.</summary>
+    /// <param name="name">The name that Cargo has for the program.</param>
+    private void LinksForCargo(string name, string output, string inputs = "hello.o")
+    {
+        Assert.SkipWhen(MuslSysroot.Path is null, CommandLine.NoSysroot);
+        Directory.CreateDirectory(Path.GetDirectoryName(At(output))!);
+        _commandLine.RilicaWith([("CARGO_BIN_NAME", name)], ["ld.lld", $"--sysroot={MuslSysroot.Path}", "-o", output, "crt1.o", .. inputs.Split(' '), "-lc"]).Succeeded();
+    }
+
+    private string[] FilesIn(string directory) => [.. Directory.GetFiles(At(directory)).Select(static path => Path.GetFileName(path)).Order(StringComparer.Ordinal)];
+
+    /// <summary>
+    /// The name of the file that Cargo asks for changes with the crate's version and the flags. An application of .NET is built with the name of an
+    /// assembly, and finds it by that name.
+    /// </summary>
+    [Fact]
+    public void NamesAProgramOfCargoAfterTheProgram()
+    {
+        _commandLine.Compile("hello.o", Hello);
+        LinksForCargo("", "release/deps/my_tool-0123456789abcdef"); // (as a link that does not know Cargo has left it)
+        LinksForCargo("my-tool", "release/deps/my_tool-0123456789abcdef");
+        Assert.Equal(["MyTool.dll", "MyTool.runtimeconfig.json"], FilesIn("release"));
+        Assert.Equal(["my_tool-0123456789abcdef", "my_tool-0123456789abcdef.dll", "my_tool-0123456789abcdef.runtimeconfig.json"], FilesIn("release/deps"));
+        Assert.All(["release/MyTool.dll", "release/deps/my_tool-0123456789abcdef.dll"], file => Assert.Equal("hello\n", Run(file).Succeeded().Output));
+        using (var image = new PEReader(File.OpenRead(At("release/MyTool.dll"))))
+        {
+            var metadata = image.GetMetadataReader();
+            Assert.Equal("MyTool", metadata.GetString(metadata.GetAssemblyDefinition().Name));
+            Assert.Contains(".MyTool", TypesOf(metadata));
+        }
+
+        // (an example stays where it is linked, and is no program of the same name)
+        LinksForCargo("my-tool", "release/examples/my_tool-0123456789abcdef");
+        Assert.Equal(["MyTool.dll", "MyTool.runtimeconfig.json"], FilesIn("release/examples").Where(static file => file.StartsWith('M')));
+
+        // The next version has the name, and the earlier file starts what it was linked with
+        _commandLine.Compile("hello.o", Hello.Replace("hello", "next"));
+        LinksForCargo("my-tool", "release/deps/my_tool-fedcba9876543210");
+        Assert.Equal("next\n", Run("release/MyTool.dll").Succeeded().Output);
+        Assert.SkipWhen(OperatingSystem.IsWindows(), "There is no sh.");
+        foreach (var (hash, output) in (ReadOnlySpan<(string, string)>)[("fedcba9876543210", "next\n"), ("0123456789abcdef", "hello\n")])
+        {
+            File.Copy(At($"release/deps/my_tool-{hash}"), At("release/my-tool"), overwrite: true);
+            Assert.Equal(output, _commandLine.Run(At("release/my-tool"), []).Succeeded().Output);
+        }
+    }
+
+    /// <summary>Cargo sets the variable for the tests of a program too, which would take its place.</summary>
+    [Theory]
+    [InlineData("my-tool", "deps/my_tool-0123456789abcdef", "hello.o libtest-0123456789abcdef.rlib")]
+    [InlineData("my-tool", "deps/other-0123456789abcdef", "hello.o")]
+    [InlineData("my-tool", "deps/my_tool", "hello.o")]
+    [InlineData("", "deps/my_tool-0123456789abcdef", "hello.o")]
+    public void LeavesOtherNamesOfABuildByCargoAlone(string program, string output, string inputs)
+    {
+        _commandLine.Compile("hello.o", Hello);
+        _commandLine.Archive("libtest-0123456789abcdef.rlib", _commandLine.Compile("other.o", "int other;"));
+        LinksForCargo(program, output, inputs);
+        Assert.DoesNotContain("MyTool.dll", FilesIn("."));
+        using var image = new PEReader(File.OpenRead(At($"{output}.dll")));
+        var metadata = image.GetMetadataReader();
+        Assert.Equal(Path.GetFileName(output), metadata.GetString(metadata.GetAssemblyDefinition().Name));
     }
 
     /// <summary>Writes an assembly with nothing in it.</summary>

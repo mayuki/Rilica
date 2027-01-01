@@ -125,9 +125,9 @@ public sealed partial class ExecutableTests
 
     /// <summary>What a program that starts by itself shows: the class by which an application runs it, or what it exports.</summary>
     [Theory]
-    [InlineData("program")]
+    [InlineData("Program")]
     [InlineData("Tools.Program", "--assembly-name", "Tools.Program")]
-    [InlineData("Tools.lua5_4", "--assembly-name", "lua5.4", "--namespace", "Tools")]
+    [InlineData("Tools.Lua5_4", "--assembly-name", "lua5.4", "--namespace", "Tools")]
     [InlineData("My.Tool", "--hosted", "My.Tool")]
     [InlineData("program.Exports", "--static-link")]
     [InlineData("program.Exports", "--state", "static")]

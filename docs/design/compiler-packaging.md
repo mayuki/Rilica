@@ -304,9 +304,10 @@ API, and examples.
 - **It is the default** because the class costs little where it is not needed (below), while a program without it must
   be linked again before an application can run it, which is laborious for a program that a Makefile links.
   `rilica ld.lld` always makes this form. `--static-link` of `rilica compile` selects the other one.
-- **Name of the class.** Without `--hosted`, `HostedRequest.DefaultClassOf` derives it from the assembly's name, by the
-  same rule as the namespace of a library. A program named `Rilica`, or `Rilica.` with anything after it, has no class,
-  because the class would hide Rilica's own namespaces.
+- **Name of the class.** Without `--hosted`, `HostedRequest.DefaultClassOf` derives it from the assembly's name, in the
+  PascalCase of .NET's types (`AssemblyNames.ClassOf`), because programs have names such as `my-tool` or `true`. The
+  namespace of a library keeps the spelling of its file name. A program named `rilica`, or `rilica.` with anything after
+  it, has no class, because the class would hide Rilica's own namespaces.
 - **Only an explicit `--hosted` writes the DLLs of the host beside the assembly.** A project that refers to the class
   needs them, but a program that only starts does not. Without this distinction, every directory in which a build links
   a program would contain them, and a program would use the DLLs of an older Rilica that it finds there.
