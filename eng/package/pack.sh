@@ -32,8 +32,12 @@ while [ $# -gt 0 ]; do
     case "$1" in
         --version)
             version="${2:?--version needs a version}"
-            if ! printf '%s\n' "$version" |
-                grep -Eqx '(0|[1-9][0-9]*)(\.(0|[1-9][0-9]*)){2}(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?'; then
+            # (grep looks at each line, and git has no tag that ends in .lock)
+            case "$version" in
+                *[!0-9A-Za-z.-]* | *.lock) valid= ;;
+                *) valid="$(echo "$version" | grep -Ex '(0|[1-9][0-9]*)(\.(0|[1-9][0-9]*)){2}(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?')" || true ;;
+            esac
+            if [ -z "$valid" ]; then
                 echo "'$version' is not a version such as 0.1.0 or 0.1.0-preview.1" >&2
                 exit 1
             fi

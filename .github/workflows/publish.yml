@@ -18,8 +18,22 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # The environment below refuses other branches too, but only after the packages are made, and only if it is set up
+  branch:
+    name: Branch
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Refuse to publish from another branch than main
+        if: ${{ inputs.version != '' && github.ref != 'refs/heads/main' }}
+        run: |
+          echo "::error::A version is published from main only, and this run is of $GITHUB_REF. A rehearsal has no version"
+          exit 1
+
   package:
     name: Package
+    needs: branch
     uses: ./.github/workflows/package.yml
     with:
       version: ${{ inputs.version }}
