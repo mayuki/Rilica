@@ -203,6 +203,7 @@ example, has callbacks that are only passed as variable arguments.
 | In C | In the description |
 |---|---|
 | `long double`, `__int128`, `_BitInt`, `_Float16`, vectors, complex numbers, and `_Atomic` as a value | The function is in `skipped`, and the field in `omitted`. A pointer to such a type is `void*` |
+| An enumeration of `__int128` (`enum e : __int128`) as a value | The same. The type itself is opaque |
 | `va_list` | A parameter is `void*`, because the function receives a pointer. A field is in `omitted` |
 | `int f()` without a prototype | `skipped`, except in C23, where it means `int f(void)` |
 | Types of functions that would be in `skipped` if they were functions | `problem` instead of the result and the parameters. Pointers to them have a type all the same |
@@ -282,9 +283,10 @@ public readonly struct alloc_func
 - **.NET does not promise one address for a method.** Native AOT has two for a method of a generic class that shares its
   code. Such a method gets two entries, which both work but are not equal (`==`).
 - **The constructor for `void*` checks the pointer** (`FunctionTable.CheckPointer`). C# converts every pointer to
-  `void*` without a cast, also one to .NET or native code, which the program cannot call. Only addresses of entries are
-  valid, and numbers from −4095 to 4095, to which C can give a meaning. A wrong type is found only when C calls the
-  function: C itself may keep a function pointer as another type. Pointers that C returns are not checked.
+  `void*` without a cast, also one to .NET or native code, which the program cannot call. Only addresses of entries that
+  contain a function are valid, and numbers from −4095 to 4095, to which C can give a meaning. A wrong type is found
+  only when C calls the function: C itself may keep a function pointer as another type. Pointers that C returns are not
+  checked, nor is the pointer of a callback that was freed if another callback has its entry now.
 - **The type in the entry is the one that clang gives a call in C** (`SignatureInProgram`). It comes from the
   description, so the constructor exists even if the program never calls such a function: otherwise, a macro of the
   build would decide whether C# code compiles. `-v` names these types, because such a callback may never be called.

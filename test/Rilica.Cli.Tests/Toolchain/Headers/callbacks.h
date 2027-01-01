@@ -59,3 +59,13 @@ typedef void (*same)(struct same *);
 struct owner { void (*same)(void); };
 typedef void owner_same(int);
 void same_names(same a, void (*b)(void));
+typedef void (*first)(void (*)(short));
+typedef void (*first_arg1)(long);
+
+/* An enumeration can have more bits than an integer of C# */
+enum wide : __int128 { WIDE = 1 };
+struct with_wide { int before; enum wide value, values[2], *pointer; int after; };
+typedef void (*takes_wide)(int, enum wide);
+typedef enum wide (*returns_wide)(enum wide *);
+enum wide wide_value(struct with_wide *s, takes_wide a, returns_wide b);
+extern enum wide wides;

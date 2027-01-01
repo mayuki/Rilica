@@ -170,7 +170,8 @@ callers. Address-taken functions retain all registers.
   address-taken C function therefore records a call-shape ID—capturing its type and parameter attributes—in its table
   entry (`Function.CallShape`), and one program-wide dispatcher invokes the target using a typed call for each C shape
   or the register-block ABI for machine code. Assembly functions declared in C get the call shape of that declaration,
-  so values returned in other registers are lost.
+  so values returned in other registers are lost. Callbacks from C# have no call shape, so a call from machine code to
+  one traps; calls from C reach them.
 - **Indirect C calls to undeclared machine-code functions**: OpenSSL's assembly selects a CPU-specific function and stores
   its address in a C struct. Hardware relies solely on the caller's signature, so each such call signature gets an adapter
   (`CallInst.ForMachineCode`) that marshals arguments into registers and onto the stack. It runs when the table entry's

@@ -29,6 +29,12 @@
         { "name": "b", "type": "wide_ones", "c": "wide_ones" },
         { "name": "c", "type": "tiny*", "c": "tiny *" }
       ]
+    },
+    "is": {
+      "returns": "truth",
+      "parameters": [
+        { "name": "value", "type": "truth", "c": "enum truth" }
+      ]
     }
   },
   "variables": {},
@@ -299,6 +305,15 @@
       "type": "u8",
       "members": {
         "TINY": 200
+      }
+    },
+    "truth": {
+      "kind": "enum",
+      "tag": "truth",
+      "type": "u8",
+      "members": {
+        "NO": 0,
+        "YES": 1
       }
     },
     "arrays_handlers": {

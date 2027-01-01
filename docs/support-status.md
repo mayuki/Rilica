@@ -28,7 +28,7 @@ this was found](#how-this-was-found) describes how to repeat that.
 | [Archive indexes](usage.md#archive-indexes) | Regular AArch64 Linux bitcode archives | Thin and mixed archives use the ordinary reader. |
 | Vectors | Yes | Scalable vectors in the IR (SVE), and masked operations |
 | `arm_neon.h` | Yes | Four small extensions and three kinds of ciphers ([AArch64](#aarch64)) |
-| AArch64 assembly | Yes | 16-byte atomic operations; instructions that [the reported processor](design/aarch64.md#the-processor-that-a-program-finds) lacks |
+| AArch64 assembly | Yes | 16-byte atomic operations; instructions that [the reported processor](design/aarch64.md#the-processor-that-a-program-finds) lacks; calls from assembly to callbacks from C# |
 | Precompiled static C libraries | Partly | Libraries with `setjmp`, constructors, or thread-local variables; more is not planned. 26 of 39 tested libraries compile ([Objects of other compilers](#objects-of-other-compilers)) |
 | Threads | Partly | Only in host-addressed programs |
 | Files, memory, sockets, `epoll`, signals | Yes | Small things ([System calls](#system-calls)) |

@@ -166,6 +166,25 @@
         { "name": "same", "offset": 0, "type": "owner_same_function*" }
       ]
     },
+    "wide": {
+      "kind": "opaque",
+      "tag": "wide"
+    },
+    "with_wide": {
+      "kind": "struct",
+      "tag": "with_wide",
+      "size": 80,
+      "align": 16,
+      "fields": [
+        { "name": "before", "offset": 0, "type": "i32" },
+        { "name": "pointer", "offset": 64, "type": "wide*" },
+        { "name": "after", "offset": 72, "type": "i32" }
+      ],
+      "omitted": {
+        "value": "an enumeration of more than 64 bits",
+        "values": "an enumeration of more than 64 bits"
+      }
+    },
     "compare": {
       "kind": "function",
       "typedef": "compare",
@@ -190,11 +209,6 @@
       "typedef": "all_types",
       "returns": "level",
       "parameters": ["bool", "i8", "u16", "level", "f64", "point", "void*", "unseen*", "i32*", "all_types_arg10*", "compare*"]
-    },
-    "all_types_arg10": {
-      "kind": "function",
-      "returns": "point",
-      "parameters": ["level"]
     },
     "without_prototype": {
       "kind": "function",
@@ -247,6 +261,38 @@
       "typedef": "owner_same",
       "returns": "void",
       "parameters": ["i32"]
+    },
+    "first": {
+      "kind": "function",
+      "typedef": "first",
+      "returns": "void",
+      "parameters": ["first_arg1_function*"]
+    },
+    "first_arg1": {
+      "kind": "function",
+      "typedef": "first_arg1",
+      "returns": "void",
+      "parameters": ["i64"]
+    },
+    "takes_wide": {
+      "kind": "function",
+      "typedef": "takes_wide",
+      "problem": "parameter 2 is an enumeration of more than 64 bits"
+    },
+    "returns_wide": {
+      "kind": "function",
+      "typedef": "returns_wide",
+      "problem": "the result is an enumeration of more than 64 bits"
+    },
+    "all_types_arg10": {
+      "kind": "function",
+      "returns": "point",
+      "parameters": ["level"]
+    },
+    "first_arg1_function": {
+      "kind": "function",
+      "returns": "void",
+      "parameters": ["i16"]
     },
     "open_stream_arg2": {
       "kind": "function",
@@ -332,6 +378,7 @@
   },
   "constants": {},
   "skipped": {
-    "skipped": "parameter 1 'value' is long double"
+    "skipped": "parameter 1 'value' is long double",
+    "wide_value": "the result is an enumeration of more than 64 bits"
   }
 }

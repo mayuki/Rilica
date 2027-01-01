@@ -254,6 +254,7 @@ public sealed class TypeDescriptionTests
     [InlineData(""" "types": { "c": { "kind": "function", "returns": "void", "parameters": ["c"] } } """, "types: c: parameter 1: there is no value of 'c', which is a function: a pointer to it is 'c*'")]
     [InlineData(""" "types": { "c": { "kind": "function", "returns": "u8[2]", "parameters": [] } } """, "types: c: returns: 'u8[2]' is an array, which C passes as a pointer")]
     [InlineData(""" "types": { "c": { "kind": "function", "returns": "void", "parameters": [] }, "s": { "kind": "struct", "size": 8, "align": 8, "fields": [{ "name": "c", "offset": 0, "type": "c" }] } } """, "types: s: field 'c': there is no value of 'c', which is a function: a pointer to it is 'c*'")]
+    [InlineData(""" "types": { "c": { "kind": "function", "returns": "void", "parameters": ["c[2]*"] } } """, "types: c: parameter 1: there is no value of 'c', which is a function: a pointer to it is 'c*'")]
     [InlineData(""" "types": { "o": { "kind": "opaque" } }, "functions": { "f": { "returns": "o", "parameters": [] } } """, "functions: f: returns: there is no value of 'o', which has no definition")]
     [InlineData(""" "types": { "i32": { "kind": "opaque" } } """, "types: i32: the name is that of a type which needs no description")]
     [InlineData(""" "types": { "a.b": { "kind": "opaque" } } """, "types: a.b: this is no name of a type")]

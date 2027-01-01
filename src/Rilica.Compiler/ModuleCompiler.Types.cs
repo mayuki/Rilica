@@ -489,6 +489,7 @@ internal sealed partial class ModuleCompiler
         {
             BasicType.Void => compiled is VoidType,
             BasicType.Bool => compiled is IntType { Bits: 1 },
+            BasicType.U8 when type is CType.Named && compiled is IntType { Bits: 1 } => true, // (enum truth : _Bool)
             BasicType.I8 or BasicType.U8 => compiled is IntType { Bits: 8 },
             BasicType.I16 or BasicType.U16 => compiled is IntType { Bits: 16 },
             BasicType.I32 or BasicType.U32 => compiled is IntType { Bits: 32 },
@@ -538,9 +539,9 @@ internal sealed partial class ModuleCompiler
 
     /// <summary>Makes of what the program's function returned, which is on the stack, a value of the type: the upper bits of a narrow integer are any.</summary>
     /// <param name="addLocal">Gives the method a local.</param>
-    private void EmitResult(ILBuilder il, CType type, Func<SigType, int> addLocal)
+    private void EmitResult(ILBuilder il, CType type, IRType compiled, Func<SigType, int> addLocal)
     {
-        if (type is CType.Basic { Type: BasicType.Bool })
+        if (compiled is IntType { Bits: 1 })
         {
             // (of a bool, only this bit has a value inside of the program)
             il.LoadConstant(1);

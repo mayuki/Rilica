@@ -181,7 +181,7 @@ public sealed partial record TypeDescription
             CType.Named { Name: var name } when Types.TryGetValue(name, out var described) => described switch
             {
                 DescribedOpaque => $"there is no value of '{name}', which has no definition",
-                DescribedFunctionType => $"there is no value of '{name}', which is a function: a pointer to it is '{name}*'",
+                DescribedFunctionType => ThereIsNoFunction(name),
                 _ => null,
             },
             _ => null,
@@ -203,6 +203,8 @@ public sealed partial record TypeDescription
                     throw WithoutLength(type, where);
                 case CType.Array { Element: CType.Basic { Type: BasicType.Void } and var element }:
                     throw Wrong(where, $"there is no value of '{element}'");
+                case CType.Array { Element: CType.Named { Name: var name } } when Types.GetValueOrDefault(name) is DescribedFunctionType:
+                    throw Wrong(where, ThereIsNoFunction(name));
                 case CType.Array array:
                     pointed = array.Element;
                     break;
@@ -215,6 +217,8 @@ public sealed partial record TypeDescription
                     return;
             }
         }
+
+        static string ThereIsNoFunction(string name) => $"there is no value of '{name}', which is a function: a pointer to it is '{name}*'";
     }
 
     /// <summary>Looks for structures that are in themselves, which only a pointer can lead back to.</summary>
