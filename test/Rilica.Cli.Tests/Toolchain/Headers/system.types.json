@@ -194,7 +194,7 @@
         { "name": "__sa_handler", "offset": 0, "type": "sigaction___sa_handler" },
         { "name": "sa_mask", "offset": 8, "type": "sigset_t" },
         { "name": "sa_flags", "offset": 136, "type": "i32" },
-        { "name": "sa_restorer", "offset": 144, "type": "func*" }
+        { "name": "sa_restorer", "offset": 144, "type": "sigaction_sa_restorer*" }
       ]
     },
     "sigaction___sa_handler": {
@@ -202,8 +202,8 @@
       "size": 8,
       "align": 8,
       "fields": [
-        { "name": "sa_handler", "offset": 0, "type": "func*" },
-        { "name": "sa_sigaction", "offset": 0, "type": "func*" }
+        { "name": "sa_handler", "offset": 0, "type": "sigaction___sa_handler_sa_handler*" },
+        { "name": "sa_sigaction", "offset": 0, "type": "sigaction___sa_handler_sa_sigaction*" }
       ]
     },
     "FILE": {
@@ -239,6 +239,21 @@
         { "name": "due", "offset": 0, "type": "timespec" },
         { "name": "files", "offset": 16, "type": "fd_set" }
       ]
+    },
+    "sigaction_sa_restorer": {
+      "kind": "function",
+      "returns": "void",
+      "parameters": []
+    },
+    "sigaction___sa_handler_sa_handler": {
+      "kind": "function",
+      "returns": "void",
+      "parameters": ["i32"]
+    },
+    "sigaction___sa_handler_sa_sigaction": {
+      "kind": "function",
+      "returns": "void",
+      "parameters": ["i32", "siginfo_t*", "void*"]
     }
   },
   "constants": {},

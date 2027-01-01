@@ -417,6 +417,53 @@ public sealed class LibraryTypesTests : IDisposable
         Assert.Equal("433 255", _commandLine.Use("Point.dll", Call));
     }
 
+    /// <summary>C# gives its methods to C as the types of functions that the headers have, wherever those are.</summary>
+    [Fact]
+    public void AreThoseOfCallbacks()
+    {
+        Write("each.h", """
+            typedef struct { const char *name; short weight; } item;
+            typedef _Bool (*keeps)(const item *of, void *user);
+            typedef struct { keeps keep; void (*free)(void *user); } rule;
+            void *by_option(int option, ...);
+            int each(const item *items, int count, rule by, signed char (*weigh)(short weight, unsigned char of));
+            int each_kept(const item *items, int count, const rule *by, void *user);
+            keeps heavy(void);
+            """);
+        _commandLine.Compile("each.o", """
+            #include <stdarg.h>
+            #include "each.h"
+            static keeps s_keep;
+            void *by_option(int option, ...) { va_list list; va_start(list, option); if (option == 1) s_keep = va_arg(list, keeps); va_end(list); return (void *)s_keep; }
+            int each(const item *items, int count, rule by, signed char (*weigh)(short, unsigned char)) {
+                int sum = 0; for (int i = 0; i < count; i++) if ((by.keep ? by.keep : s_keep)(items + i, 0)) sum += weigh(items[i].weight, 200 + i); return sum; }
+            int each_kept(const item *items, int count, const rule *by, void *user) { int n = 0; for (int i = 0; i < count; i++) n += by->keep(items + i, user); if (by->free) by->free(user); return n; }
+            static _Bool is_heavy(const item *of, void *user) { return of->weight >= (user ? *(int *)user : 100); }
+            keeps heavy(void) { return is_heavy; }
+            """, "-I.");
+
+        var made = _commandLine.Rilica("library", "each.o", "--header", "each.h", "-v", "-o", "Each.dll").Succeeded();
+
+        Assert.Contains("C# can give its methods to 3 of the 3 types of functions of each.h\n", made.Error.ReplaceLineEndings("\n"));
+        Assert.Equal("True -56 0 -189 | 1 2 True 1", _commandLine.Use("Each.dll", """
+            item* items = stackalloc item[3] { new() { weight = 50 }, new() { weight = 150 }, new() { weight = 250 } };
+            bool isFirst = Exports.by_option(1, new keeps(&Light)) == (void*)new keeps(&Light);
+            int light = Exports.each(items, 3, default, new(&Weigh)), none = Exports.each(items, 0, default, null);
+            rule heavy = new() { keep = Exports.heavy(), free = new(&Free) };
+            int weights = Exports.each(items, 3, heavy, new(&Weigh));
+            int freed = 0;
+            rule counted = new() { keep = new(&Light), free = new(&Free) };
+            int kept = Exports.each_kept(items, 3, &counted, &freed);
+            return $"{isFirst} {light} {none} {weights} | {kept} {Exports.each_kept(items, 3, &heavy, null)} {counted.keep != heavy.keep} {freed}";
+
+            static bool Light(item* of, void* user) => of->weight < 100;
+
+            // (200 + 0 is -56, and of 201 + 3 * 150 and 202 + 3 * 250 the lowest bytes are -117 and -72)
+            static sbyte Weigh(short weight, byte of) => (sbyte)(weight == 50 ? of : of + 3 * weight);
+            static void Free(void* user) { if (user != null) ++*(int*)user; }
+            """));
+    }
+
     /// <summary>C# takes the first name of a namespace for that, wherever a type has the name too.</summary>
     [Fact]
     public void AreToldWhereTheNamespaceHasTheNameOfOne()

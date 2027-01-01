@@ -91,7 +91,9 @@ internal sealed class Probe(string headers)
         {
             if (inner is { Kind: "ConstantExpr", Value: { } text })
             {
-                return Int128.TryParse(text, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var value) ? value : null;
+                return
+                    text is "true" or "false" ? text == "true" ? 1 : 0 :
+                    Int128.TryParse(text, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var value) ? value : null;
             }
 
             if (ValueOf(inner) is { } found)

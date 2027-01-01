@@ -22,6 +22,7 @@ public sealed class HeaderReaderTests : IDisposable
     [InlineData("functions")]
     [InlineData("types")]
     [InlineData("names")]
+    [InlineData("callbacks")]
     [InlineData("system")]
     [InlineData("lines")]
     [InlineData("macros")]

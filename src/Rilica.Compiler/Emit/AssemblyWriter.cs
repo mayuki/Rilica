@@ -22,8 +22,8 @@ internal sealed class TypeDef
     /// </summary>
     public int LayoutPack { get; init; } = 1;
 
-    /// <summary>The constructor of an attribute that the type has, and the number that is its one argument; or null.</summary>
-    public (EntityHandle Constructor, int Argument)? Attribute { get; set; }
+    /// <summary>The constructor of an attribute that the type has, and the number that is its one argument, or null for none; or null.</summary>
+    public (EntityHandle Constructor, int? Argument)? Attribute { get; set; }
 
     public List<FieldDef> Fields { get; } = [];
     public List<MethodDef> Methods { get; } = [];
@@ -251,6 +251,15 @@ internal sealed class AssemblyWriter
         type.Attribute = (MetadataTokens.EntityHandle(GetMemberReference(attribute, ".ctor", Signature.Method(SigType.Void, [SigType.Int32], hasThis: true))), count);
     }
 
+    /// <summary>Makes a structure one that C# has as <c>readonly struct</c>.</summary>
+    /// <param name="framework">The reference to the assembly that has the attribute (<c>System.Runtime</c>).</param>
+    /// <param name="type">The structure.</param>
+    public void MakeReadOnly(AssemblyReferenceHandle framework, TypeDef type)
+    {
+        var attribute = GetTypeReference(framework, "System.Runtime.CompilerServices", "IsReadOnlyAttribute");
+        type.Attribute = (MetadataTokens.EntityHandle(GetMemberReference(attribute, ".ctor", Signature.Method(SigType.Void, [], hasThis: true))), null);
+    }
+
     /// <summary>Makes a static field one that each thread has for itself, zero at first (<see cref="ThreadStaticAttribute"/>).</summary>
     /// <param name="framework">The reference to the assembly that has the attribute (<c>System.Runtime</c>).</param>
     /// <param name="field">The field.</param>
@@ -424,7 +433,11 @@ internal sealed class AssemblyWriter
                 // A prolog, the number, and no named arguments
                 var blob = new BlobBuilder();
                 blob.WriteUInt16(1);
-                blob.WriteInt32(argument);
+                if (argument is { } number)
+                {
+                    blob.WriteInt32(number);
+                }
+
                 blob.WriteUInt16(0);
                 _metadata.AddCustomAttribute(handle, typeAttribute, _metadata.GetOrAddBlob(blob));
             }
