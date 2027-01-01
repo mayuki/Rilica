@@ -1,8 +1,8 @@
 #!/bin/sh
 # Installs the tool from the packages that eng/package/pack.sh made, and uses it as somebody would who has no repository:
 # a library of C called from C#, and programs of C and C++, linked by hand and, on Linux, by `rilica cc` and `rilica c++`.
-# That the packages can be made does not say that the tool finds libLLVM, the sysroot and Rilica's assemblies where it is
-# installed.
+# An application runs one of them with the packages of the libraries. That the packages can be made does not say that the tool
+# finds libLLVM, the sysroot and Rilica's assemblies where it is installed.
 #
 #   eng/package/check.sh [DIRECTORY]
 #
@@ -186,6 +186,35 @@ expect 7 "it has 2 arguments" dotnet compiled.dll it
 "$rilica" compile words.o "$sysroot/lib/crt1.o" "$sysroot/lib/libc++.a" "$sysroot/lib/libc++abi.a" "$sysroot/lib/libc.a" --executable -o words.dll
 expect 7 "2 of 2
 no c" dotnet words.dll "a b a"
+
+# An application has the assembly of a program from elsewhere, and what runs it from the packages. (Not in the user's cache of
+# packages, which would keep those of this version when they are made again)
+source="$packages"
+! command -v cygpath > /dev/null || source="$(cygpath --mixed "$packages")"
+mkdir host
+cat > host/host.csproj << END
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <RollForward>LatestMajor</RollForward>
+    <RestoreAdditionalProjectSources>$source</RestoreAdditionalProjectSources>
+    <RestorePackagesPath>packages</RestorePackagesPath>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Rilica.LinuxSyscalls" Version="[$version]" />
+    <Reference Include="../compiled.dll" />
+  </ItemGroup>
+</Project>
+END
+cat > host/Program.cs << 'END'
+using var output = new System.IO.MemoryStream();
+int code = await compiled.RunAsync(new Rilica.LinuxSyscalls.ProgramOptions { Arguments = ["it"], StandardOutput = output });
+System.Console.Write(System.Text.Encoding.UTF8.GetString(output.ToArray()));
+return code;
+END
+dotnet build host -o hosted
+expect 7 "it has 2 arguments" dotnet hosted/host.dll
 
 # As a build has it: the tool becomes clang, which starts the tool again as its linker
 if [ "$system" = linux-x64 ]; then

@@ -116,6 +116,7 @@ public sealed partial class LinuxSyscallHost : IDisposable
     /// <param name="hasProcessOutput">Whether it writes where the process does.</param>
     private LinuxSyscallHost(ProgramMemory memory, bool readsProcessInput = true, bool hasProcessOutput = true)
     {
+        RuntimeBuild.Check(RuntimeBuild.Version);
         _memory = memory;
         _threadsOfLibraries = new ThreadGroup(this);
         _signalsOfOnlyThread = new ThreadSignals(this, null);
