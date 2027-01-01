@@ -640,7 +640,7 @@ Unsupported and reported as errors (complete tables: [support-status.md](../supp
 - Masked loads, stores, and gathers (`llvm.masked.*`).
 - Loads and stores of vectors whose elements are not whole bytes (`<8 x i1>`, `<2 x i12>`).
 - Bitcasts from other types to `i1` vectors, except to extract single bits at constant indices, and from `i1` vectors to
-  other vectors.
+  other vectors, `float`, or `double`.
 - `llvm.vector.splice` and, on vectors, `llvm.sadd.with.overflow` and similar intrinsics.
 - Scalable vectors (`<vscale x 4 x i32>`, SVE). Because querying their size aborts LLVM, the reader rejects them by type
   kind beforehand (`UnsupportedType.IsScalable`).
