@@ -185,8 +185,8 @@ internal sealed class ChoicesWithoutJumps : FunctionRewriting
             First(choice.Operands[1]), First(choice.Operands[2]));
         return Make(code, Opcode.ExtractElement, choice.Type, chosen, Of(0, s_long));
 
-        // (What two numbers are to each other they are in a type with more digits as well)
-        Value Widened(Value number) => number.Type.Equals(choice.Type) ? number
+        // (What two numbers are to each other they are in a type with more digits as well. Two types of one size need not be one object)
+        Value Widened(Value number) => ((FloatType)number.Type).Bits == ((FloatType)choice.Type).Bits ? number
             : number is ConstantFloat constant ? new ConstantFloat { Type = choice.Type, Value = constant.Value }
             : Make(code, Opcode.FPExt, choice.Type, number);
 

@@ -55,8 +55,8 @@
         { "name": "names", "type": "u8**", "c": "const char *const *" },
         { "name": "rows", "type": "i32[3]*", "c": "int (*)[3]" },
         { "name": "row", "type": "i32[3]*", "c": "int (*)[3]" },
-        { "name": "callback", "type": "func*", "c": "int (*)(void *)" },
-        { "name": "callbacks", "type": "func**", "c": "void (*const *)(int)" }
+        { "name": "callback", "type": "arrays_callback*", "c": "int (*)(void *)" },
+        { "name": "callbacks", "type": "arrays_callbacks**", "c": "void (*const *)(int)" }
       ]
     },
     "unnamed": {
@@ -186,6 +186,16 @@
     "hidden": {
       "kind": "opaque",
       "tag": "hidden"
+    },
+    "arrays_callback": {
+      "kind": "function",
+      "returns": "i32",
+      "parameters": ["void*"]
+    },
+    "arrays_callbacks": {
+      "kind": "function",
+      "returns": "void",
+      "parameters": ["i32"]
     }
   },
   "constants": {},

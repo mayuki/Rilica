@@ -56,12 +56,25 @@ internal sealed partial class FunctionCompiler
                 EmitCallByRegisters(call);
                 break;
 
-            case Function { IsMemoryComparison: true }:
-                EmitAddress(call.Operands[0]);
-                EmitAddress(call.Operands[1]);
-                EmitValue(call.Operands[2], Extension.Zero);
-                EmitConvert(CilTypes.Of(call.Operands[2].Type), CilType.I8, signed: false);
-                _il.EmitToken(ILOpCode.Call, _module.MemoryCompareToken, 3, 1);
+            case Function { IsMemoryFunction: true } function:
+                // (the third is always how many bytes there are, in the program's own size of addresses)
+                for (int i = 0; i < call.Operands.Length; i++)
+                {
+                    if (call.Operands[i].Type is PointerType)
+                    {
+                        EmitAddress(call.Operands[i]);
+                    }
+                    else
+                    {
+                        EmitValue(call.Operands[i], Extension.Zero);
+                        if (i == 2)
+                        {
+                            EmitConvert(CilTypes.Of(call.Operands[i].Type), CilType.I8, signed: false);
+                        }
+                    }
+                }
+
+                _il.EmitToken(ILOpCode.Call, _module.MemoryFunctionToken(function.Name!), call.Operands.Length, 1);
                 StoreResult(call);
                 break;
 
@@ -183,7 +196,7 @@ internal sealed partial class FunctionCompiler
         }
 
         int typeId = _module.TypeId(signature);
-        EmitArguments(call, _module.Lowered(call.FunctionType));
+        EmitArguments(call, _module.Lowered(call.FunctionType), mayBeForeign: true);
         EmitStateArgument();
         ILLabel? machineCode = call.ForMachineCode is null ? null : _il.DefineLabel();
         EmitTableEntry(call.Callee, typeId, machineCode);
@@ -497,7 +510,8 @@ internal sealed partial class FunctionCompiler
     /// Pushes the arguments of a call as the callee's type takes them. Where the call's own type is another, an
     /// argument too many is dropped, one too few is zero, and an integer of another width is converted.
     /// </summary>
-    private void EmitArguments(CallInst call, FunctionType calleeType)
+    /// <param name="mayBeForeign">Whether the callee may be a method of the program's caller.</param>
+    private void EmitArguments(CallInst call, FunctionType calleeType, bool mayBeForeign = false)
     {
         int fixedCount = calleeType.Params.Length;
         long copies = AlignUp(VariadicSize(call, calleeType), 16);
@@ -506,7 +520,7 @@ internal sealed partial class FunctionCompiler
             var target = CilTypes.Of(calleeType.Params[i]);
             if (i < call.Operands.Length)
             {
-                EmitArgument(call, i, target, ref copies);
+                EmitArgument(call, i, target, ref copies, mayBeForeign);
             }
             else
             {
@@ -580,7 +594,7 @@ internal sealed partial class FunctionCompiler
         EmitFrame();
     }
 
-    private void EmitArgument(CallInst call, int index, CilType target, ref long copies)
+    private void EmitArgument(CallInst call, int index, CilType target, ref long copies, bool mayBeForeign = false)
     {
         var value = call.Operands[index];
         var attributes = index < call.ArgumentAttributes.Length ? call.ArgumentAttributes[index] : default;
@@ -606,7 +620,10 @@ internal sealed partial class FunctionCompiler
             return;
         }
 
-        var extension = attributes.ZeroExtend ? Extension.Zero : attributes.SignExtend ? Extension.Sign : Extension.Any;
+        // (the calling convention has a truth value as a byte of 0 or 1, by which a bool of .NET goes. The program's own functions look at
+        // its one bit, as they do at the bits of every narrow integer)
+        bool isTruth = mayBeForeign && value.Type is IntType { Bits: 1 };
+        var extension = attributes.ZeroExtend || isTruth ? Extension.Zero : attributes.SignExtend ? Extension.Sign : Extension.Any;
         var from = CilTypes.Of(value.Type);
         if (from == target)
         {

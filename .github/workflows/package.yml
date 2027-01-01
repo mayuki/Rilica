@@ -1,9 +1,14 @@
 # Makes the NuGet packages of the tool, installs them, and builds C with what was installed. Other workflows call it: the
-# tests for every pull request, and publish.yml for a tag, so that what is published has been made and tried in the same way.
+# tests for every pull request, and publish.yml for a version. Thus what is published has been made and tried in the same way.
 name: Package
 
 on:
   workflow_call:
+    inputs:
+      version:
+        description: The version of the packages. Without one it is 0.0.0-ci. and the number of the run
+        type: string
+        default: ''
 
 permissions:
   contents: read
@@ -11,8 +16,8 @@ permissions:
 env:
   DOTNET_NOLOGO: 'true'
   DOTNET_CLI_TELEMETRY_OPTOUT: 'true'
-  # A tag names the version. All other runs are of a pull request or of main
-  PACK_VERSION: ${{ github.ref_type == 'tag' && format('--tag {0}', github.ref_name) || format('--version-suffix ci.{0}', github.run_number) }}
+  # (not named VERSION, which MSBuild would take as its property)
+  PACK_VERSION: ${{ inputs.version || format('0.0.0-ci.{0}', github.run_number) }}
 
 # Named, bash has `-o pipefail`: a script that fails before a `| tee` fails the step
 defaults:
@@ -42,7 +47,7 @@ jobs:
         run: sudo apt-get update -qq && sudo apt-get install -qq -y libz3-4
 
       - name: Pack
-        run: eng/package/pack.sh $PACK_VERSION
+        run: eng/package/pack.sh --version "$PACK_VERSION"
 
       - name: Install and use it
         run: eng/package/check.sh "$RUNNER_TEMP/tool" | tee -a "$GITHUB_STEP_SUMMARY"
@@ -90,9 +95,10 @@ jobs:
           path: artifacts/package/sysroot/aarch64
 
       - name: Pack
-        run: eng/package/pack.sh --sysroot artifacts/package/sysroot/aarch64 $PACK_VERSION
+        run: eng/package/pack.sh --sysroot artifacts/package/sysroot/aarch64 --version "$PACK_VERSION"
 
-      # The package that names those of the systems is published as the other job made it, and tried as that one here
+      # The package that names those of the systems, and the libraries, are published as the other job made them, and tried
+      # as those here
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: packages-linux-x64
@@ -100,7 +106,8 @@ jobs:
 
       - name: Install and use it
         run: |
-          mv artifacts/packages-linux-x64/Rilica.[0-9]*.nupkg artifacts/packages
+          rm artifacts/packages-linux-x64/Rilica.linux-x64.*.nupkg
+          mv artifacts/packages-linux-x64/*.nupkg artifacts/packages
           eng/package/check.sh "$RUNNER_TEMP/tool" | tee -a "$GITHUB_STEP_SUMMARY"
 
       # (check.sh starts the program by its path. This is what one types, and what eng/package/README.md says of Windows)

@@ -58,6 +58,8 @@ typedef enum __attribute__((packed)) { TINY = 200 } tiny;
 enum { ALONE = 7, NEGATIVE = -7, OF_64_BITS = 1ll << 40, WITHOUT_SIGN = 0xFFFFFFFFu };
 enum { ALL = 0xFFFFFFFFFFFFFFFFull };
 enum signed_ones turn(unsigned_ones a, wide_ones b, tiny *c);
+enum truth : _Bool { NO, YES };
+enum truth is(enum truth value);
 
 /* A macro of the same name says nothing of the enumerator or the field */
 #define SECOND 100

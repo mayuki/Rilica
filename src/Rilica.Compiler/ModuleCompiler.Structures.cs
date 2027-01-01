@@ -177,7 +177,7 @@ internal sealed partial class ModuleCompiler
         il.EmitToken(ILOpCode.Call, token, pushed, signature.Return == CilType.Void ? 0 : 1);
         if (!isStructure)
         {
-            EmitResult(il, function.Returns);
+            EmitResult(il, function.Returns, type.Return, AddLocal);
         }
 
         if (guard is { } begun)
@@ -243,12 +243,20 @@ internal sealed partial class ModuleCompiler
     {
         if (!IsStructure(type))
         {
+            if (CallbackTypeOf(type) is { } callback)
+            {
+                il.LoadArgumentAddress(index);
+                il.EmitToken(ILOpCode.Ldfld, _describedTypes[callback].Fields[0].Token, 1, 1);
+                il.Emit(ILOpCode.Conv_u8);
+                return 1;
+            }
+
             il.LoadArgument(index);
             if (type is CType.Pointer)
             {
                 il.Emit(ILOpCode.Conv_u8);
             }
-            else if (type is CType.Basic { Type: BasicType.Bool })
+            else if (compiled is IntType { Bits: 1 })
             {
                 // (a truth value of .NET may be any byte)
                 il.LoadConstant(0);

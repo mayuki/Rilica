@@ -11,4 +11,14 @@
     <IsPackable>false</IsPackable>
     <VersionPrefix>0.1.0</VersionPrefix>
   </PropertyGroup>
+
+  <!-- What the NuGet packages say (eng/package/pack.sh) -->
+  <PropertyGroup>
+    <Authors>Mayuki Sawatari</Authors>
+    <Copyright>Copyright (c) 2026 Mayuki Sawatari</Copyright>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <PackageProjectUrl>https://github.com/mayuki/Rilica</PackageProjectUrl>
+    <RepositoryUrl>https://github.com/mayuki/Rilica</RepositoryUrl>
+  </PropertyGroup>
 </Project>

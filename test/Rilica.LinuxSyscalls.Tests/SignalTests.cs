@@ -284,19 +284,21 @@ public sealed class SignalTests : IDisposable
             close(epoll);
 
             // Those that go on with SA_RESTART
+            // (Without the flag the first signal ends the call. Where that fails, the 50th does, after a second. Were it the third,
+            // a busy machine could have that one come before the call is over, and what it gave would end the next call)
             writes = 1;
-            timer(20, 20); writeAt = 3;
+            writeAt = flags ? 3 : 50; timer(20, 20);
             long result = read(ends[0], &byte, 1);
             int seen = count;
             printf("read %s %d\n", end(result), flags ? seen >= 3 : seen >= 1);
             if (!flags) { write(ends[1], "x", 1); read(ends[0], &byte, 1); }
-            timer(20, 20); writeAt = 3;
+            writeAt = flags ? 3 : 50; timer(20, 20);
             result = recv(ends[0], &byte, 1, 0);
             seen = count;
             printf("recv %s %d\n", end(result), flags ? seen >= 3 : seen >= 1);
             if (!flags) { write(ends[1], "x", 1); read(ends[0], &byte, 1); }
             struct mmsghdr message = { { .msg_iov = &(struct iovec) { &byte, 1 }, .msg_iovlen = 1 } };
-            timer(20, 20); writeAt = 3;
+            writeAt = flags ? 3 : 50; timer(20, 20);
             result = recvmmsg(ends[0], &message, 1, 0, 0);
             seen = count;
             printf("recvmmsg %s %d\n", end(result), flags ? seen >= 3 : seen >= 1);
@@ -304,7 +306,7 @@ public sealed class SignalTests : IDisposable
             writes = 0;
 
             // (musl's sem_wait ends by a handler without the flag; one that posts it is as good)
-            timer(20, 20); writeAt = 3;
+            writeAt = flags ? 3 : 50; timer(20, 20);
             result = sem_wait(&semaphore);
             seen = count;
             printf("sem_wait %s %d\n", end(result), flags ? seen >= 3 : seen >= 1);

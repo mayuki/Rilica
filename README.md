@@ -59,9 +59,9 @@ Full support matrix and limitations: [docs/support-status.md](docs/support-statu
 - **C#-callable libraries.** With `--address-model host`, `--start`, and `--static-link`, a C library shares the process
   address space and .NET's `NativeMemory` heap
   ([docs/design/linux-syscalls.md](docs/design/linux-syscalls.md#a-malloc-that-is-nets)), supports multi-threaded calls
-  and `_Thread_local`, accepts C# static methods via `Callbacks`, and exposes exported function pointers via
+  and `_Thread_local`, accepts C# static methods as callbacks, and exposes exported function pointers via
   `FunctionPointers`. If you name the library's headers, its functions have the types of C, and C# can use its
-  structures, enumerations, and constants ([docs/usage.md](docs/usage.md#types-from-c-headers),
+  structures, enumerations, function types, and constants ([docs/usage.md](docs/usage.md#types-from-c-headers),
   [samples/ZlibFromCSharp](samples/ZlibFromCSharp)). *(Experimental; CLI/API may change.)*
 - **AArch64 assembly and prebuilt static libraries.** `.S` files, inline `asm`/`asm goto`, and prebuilt AArch64 `.a`
   archives from gcc or clang are lifted to IR automatically—covering scalar, FP, NEON vector, CRC32, and AES/SHA cipher
@@ -326,8 +326,10 @@ Complete example wrapping zlib 1.3.1 behind safe `Span` and `Stream` APIs, with 
 [samples/ZlibFromCSharp](samples/ZlibFromCSharp).
 
 - **Freestanding libraries** (no C library): `rilica compile sum.bc --export sum --address-model host -o Sum.dll`.
-- **C# callbacks.** Wrap a C# static method as a C function pointer with `Callbacks.Create` (256 slots by default;
-  configure with `--callback-slots`,
+- **C# callbacks.** With the library's headers, pass a C# static method where C takes a function pointer:
+  `sqlite3_exec(db, sql, new(&OnRow), null, null)`
+  ([docs/usage.md](docs/usage.md#callbacks-and-function-pointers)). Without headers, wrap it as a C function pointer
+  with `Callbacks.Create` (256 slots by default; configure with `--callback-slots`,
   [docs/design/compiler-memory-and-calls.md](docs/design/compiler-memory-and-calls.md#callbacks)):
 
   ```csharp

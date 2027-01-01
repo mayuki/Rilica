@@ -8,8 +8,8 @@ LLVM IR does not contain the types that a C header declares: every pointer is `p
 parameters have no names. The exports of a library are therefore `int compress2(void*, void*, void*, long, int)`
 unless the compiler is told more. A *type description* tells it: with `CompilerOptions.Types`
 (`rilica compile --types`), the same export is
-`int compress2(byte* dest, ulong* destLen, byte* source, ulong sourceLen, int level)`, the structures and enumerations
-of the header are types of the assembly, and its macros are constants.
+`int compress2(byte* dest, ulong* destLen, byte* source, ulong sourceLen, int level)`, the structures, enumerations,
+and types of functions of the header are types of the assembly, and its macros are constants.
 
 - **The compiler does not know C.** It reads only the description, which contains facts: names, types, sizes, and
   offsets. How they were obtained does not matter to it, so its tests need no headers, and a description can be
@@ -43,13 +43,21 @@ A JSON file with this content (comments and trailing commas are allowed):
   "types": {
     "z_stream": {
       "kind": "struct", "tag": "z_stream_s", "typedef": "z_stream", "size": 112, "align": 8,
-      "fields": [{ "name": "next_in", "offset": 0, "type": "u8*" }, { "name": "avail_in", "offset": 8, "type": "u32" }]
+      "fields": [
+        { "name": "next_in", "offset": 0, "type": "u8*" }, { "name": "avail_in", "offset": 8, "type": "u32" },
+        { "name": "zalloc", "offset": 64, "type": "alloc_func*" }
+      ]
     },
     "header": {
       "kind": "struct", "tag": "header", "size": 24, "align": 8,
       "fields": [{ "name": "name", "offset": 8, "type": "u8[16]" }], "omitted": { "flags": "a bit-field" }
     },
     "gzFile_s": { "kind": "opaque" },
+    "alloc_func": {
+      "kind": "function", "typedef": "alloc_func", "returns": "void*", "parameters": ["void*", "u32", "u32"]
+    },
+    "log_func": { "kind": "function", "returns": "void", "parameters": ["u8*"], "variadic": true },
+    "scale_func": { "kind": "function", "problem": "the result is long double" },
     "shape_kind": { "kind": "enum", "type": "u32", "members": { "SHAPE_CIRCLE": 0, "SHAPE_SQUARE": 1 } }
   },
   "constants": { "Z_DATA_ERROR": { "type": "i32", "value": -3 } },
@@ -65,20 +73,22 @@ A JSON file with this content (comments and trailing commas are allowed):
 | `source` | How the description was made: `headers`, `flags`, the version of `clang`, and the hashes of the library's `files`. `library` marks a file that [a link writes and replaces](toolchain.md#the-files-of-a-library). The compiler ignores all of it |
 | `functions` | By symbol name. `c` is the type as the header writes it, for messages |
 | `variables` | By symbol name |
-| `types` | By name. `kind` is `struct`, `union`, `enum`, or `opaque` (declared but not defined). `tag` and `typedef` are the names in C. `omitted` names fields that cannot be described, with the reason: the size and the other offsets are correct without them |
+| `types` | By name. `kind` is `struct`, `union`, `enum`, `function`, or `opaque` (declared but not defined). `tag` and `typedef` are the names in C. `omitted` names fields that cannot be described, with the reason: the size and the other offsets are correct without them. A type of function that cannot be described has only the reason (`problem`) |
 | `constants` | `type` is `i32`, `u32`, `i64`, `u64`, `f64`, or `string` |
 | `skipped` | Functions whose types cannot be described, with the reason |
 
 `schema`, `target`, and `abi` (with all three items) are required. So are `returns` and `parameters` of a function,
-`name` and `type` of a parameter, and everything that the example shows for a type except `tag`, `typedef`, and
-`omitted`.
+`name` and `type` of a parameter, and everything that the example shows for a type except `tag`, `typedef`, `omitted`,
+and `variadic`.
 
-**A type** is `void`, `bool`, `i8`, `u8`, `i16`, `u16`, `i32`, `u32`, `i64`, `u64`, `f32`, `f64`, `func` (a function,
-only as `func*`), or a name from `types`, followed by any number of `*` and `[N]`. Arrays of arrays are written from
-the inside: `int m[3][4]` is `i32[4][3]`. `void` is only a result or the target of a pointer, and arrays are only
-fields, variables, and targets of pointers. `[]` is an array of unknown length, which only a variable can be
-(`extern const char version[];`). `const`, `volatile`, and `restrict` are left out: a type that contains them is an
-error.
+**A type** is `void`, `bool`, `i8`, `u8`, `i16`, `u16`, `i32`, `u32`, `i64`, `u64`, `f32`, `f64`, or a name from
+`types`, followed by any number of `*` and `[N]`. Arrays of arrays are written from the inside: `int m[3][4]` is
+`i32[4][3]`. `void` is only a result or the target of a pointer, and arrays are only fields, variables, and targets of
+pointers. `[]` is an array of unknown length, which only a variable can be (`extern const char version[];`). `const`,
+`volatile`, and `restrict` are left out: a type that contains them is an error.
+
+**A function pointer** is a pointer to a type of the kind `function`: `alloc_func*`. In C, a typedef can name the
+function or a pointer to it (`typedef voidpf (*alloc_func)(…)`), but the name in `types` is always the function.
 
 **Everything is checked before the program is compiled** (`TypeDescription.Read` and `Check`), because the file may
 have been written by hand and a mistake would otherwise appear as a `TypeLoadException` in the user's program. Unknown
@@ -102,7 +112,8 @@ Rilica contains no C parser and does not use libclang: the types come from clang
    `enum { rilica_probe_size_0 = (sizeof(struct s)) };`. The layout of each structure is asked for in this way too:
    its size, its alignment, and the type and offset of each field.
 4. **Further syntax trees** are only needed if an answer leads to types that were not known before, such as
-   `struct timeval` of the C library or a structure without a name. They ask until nothing new appears.
+   `struct timeval` of the C library or a structure without a name. They ask until nothing new appears. Types of
+   functions need no questions: every syntax tree that leads to one contains all of it.
 5. **One syntax tree has the values of [the macros](#macros).** It is made at the same time as the others.
 
 - **In a build, the clang is the one that compiles:** the scripts of [the toolchain
@@ -178,17 +189,24 @@ The first row that applies gives the name:
 | No name, type of a field | `<structure>_<field>`, also through arrays and pointers |
 | An enumeration without any of these | No type: its members are constants |
 | No name, in the parameters of a function | No type: a pointer to it is `void*` |
+| A function, with a typedef of it or of a pointer to it | The typedef that is nearest to the function: after `typedef compare order;`, both are `compare` |
+| A function without a typedef | `<function>_<parameter>`, `<structure>_<field>`, or `<function>_result`, or the name of the variable. A parameter without a name is `arg<number>` |
 
-If the name is already taken, or is a type of the description itself (`struct u8`), `_struct`, `_union`, or `_enum` is
-added.
+If the name is already taken, or is a type of the description itself (`struct u8`), `_struct`, `_union`, `_enum`, or
+`_function` is added.
+
+All typedefs of functions in the library's own files are described, also those that no function takes. libcurl, for
+example, has callbacks that are only passed as variable arguments.
 
 ### What has no description
 
 | In C | In the description |
 |---|---|
 | `long double`, `__int128`, `_BitInt`, `_Float16`, vectors, complex numbers, and `_Atomic` as a value | The function is in `skipped`, and the field in `omitted`. A pointer to such a type is `void*` |
+| An enumeration of `__int128` (`enum e : __int128`) as a value | The same. The type itself is opaque |
 | `va_list` | A parameter is `void*`, because the function receives a pointer. A field is in `omitted` |
 | `int f()` without a prototype | `skipped`, except in C23, where it means `int f(void)` |
+| Types of functions that would be in `skipped` if they were functions | `problem` instead of the result and the parameters. Pointers to them have a type all the same |
 | Functions that take a transparent union, or take or return a structure without members, by value | `skipped` ([why](#structures-by-value)) |
 | Bit-fields, `T data[]`, `T data[0]`, and fields whose type is an empty structure | `omitted` |
 | Fields that are larger than 128 MiB or end after the first 128 MiB of a structure | `omitted`: the runtime loads no such type |
@@ -198,8 +216,8 @@ A variable of such a type is not in the description at all. Only `-v` names it, 
 
 ## The types in the assembly
 
-Structures, unions, and enumerations are defined directly in the library's namespace under their C names
-(`Zlib.z_stream`), so `using Zlib;` is enough to write them as in C.
+Structures, unions, enumerations, and types of functions are defined directly in the library's namespace under their C
+names (`Zlib.z_stream`), so `using Zlib;` is enough to write them as in C.
 
 [The usage guide](../usage.md#types-from-c-headers) lists which C# type each C type becomes. These have a reason that
 the guide does not give:
@@ -236,6 +254,59 @@ the guide does not give:
   while functions are compiled. The same goes for an enumerator called `value__`, the name of the value in every .NET
   enumeration.
 
+### Types of functions
+
+A C function pointer is the address of an entry of the [function table](compiler-memory-and-calls.md#callbacks), which
+contains a method and the type by which C may call it. Each type of function in the description is a structure that
+contains such an address (`ModuleCompiler.CallbackTypes.cs`):
+
+```csharp
+public readonly struct alloc_func
+{
+    public alloc_func(delegate*<void*, uint, uint, void*> method);
+    public alloc_func(void* pointer);
+    public static implicit operator alloc_func(delegate*<void*, uint, uint, void*> method);
+    public static implicit operator void*(alloc_func callback);
+    public static implicit operator VariableArgument(alloc_func callback);
+    // and the operators == and !=
+}
+```
+
+- **It is not a function pointer of C#** (`delegate* unmanaged<…>`), because C# could call that, and the address is not
+  code.
+- **A constructor takes the method** (`new(&Method)`), because C# converts `&Method` only to function pointers, and not
+  from there to a structure. The implicit conversion exists for `null`.
+- **Each use of a method shares one entry** (`FunctionTable.ShareCallback`). The expression `new(&Method)` does not look
+  like a registration. If each call took an entry of its own, a program that uses it in a loop would fill the table. An
+  entry is found without a lock (2 to 7 ns), and `Callbacks.Free` throws an exception for it, because others may use it
+  too.
+- **.NET does not promise one address for a method.** Native AOT has two for a method of a generic class that shares its
+  code. Such a method gets two entries, which both work but are not equal (`==`).
+- **The constructor for `void*` checks the pointer** (`FunctionTable.CheckPointer`). C# converts every pointer to
+  `void*` without a cast, also one to .NET or native code, which the program cannot call. Only addresses of entries that
+  contain a function are valid, and numbers from −4095 to 4095, to which C can give a meaning. A wrong type is found
+  only when C calls the function: C itself may keep a function pointer as another type. Pointers that C returns are not
+  checked, nor is the pointer of a callback that was freed if another callback has its entry now.
+- **The type in the entry is the one that clang gives a call in C** (`SignatureInProgram`). It comes from the
+  description, so the constructor exists even if the program never calls such a function: otherwise, a macro of the
+  build would decide whether C# code compiles. `-v` names these types, because such a callback may never be called.
+- **Methods take `byte`, `short`, or `bool`,** although the compiled code passes 32 bits with undefined upper bits. The
+  .NET runtime expects this from callers on x64 and Arm64 ([small
+  arguments](https://github.com/dotnet/runtime/blob/main/docs/design/coreclr/botr/clr-abi.md#small-primitive-arguments)).
+  On RISC-V, it expects extended values, so such a method could get a wrong value there (not tested). `bool` is the
+  exception: any bit of the byte makes it `true`, but the value in C has only one. The compiled code therefore converts
+  it to 0 or 1 in calls through pointers.
+
+These types have only the constructor from `void*`, and no conversion from `null`:
+
+| Type of function | Reason |
+|---|---|
+| With a `problem` in the description | Its parameters are unknown |
+| With variable arguments | A C# method would receive only [the address of the area](#variable-arguments) |
+| With a structure by value | The compiled code passes [a form of it](#structures-by-value) that differs from that of .NET |
+| With an integer of less than 32 bits after eight integers or pointers | Such a parameter is in memory. There, .NET on macOS has 1 or 2 bytes for it, but the compiled code passes 4 |
+| All, with `--callback-slots 0` | There are no entries for methods |
+
 ## The exports
 
 A described export has only the typed method. With an additional untyped overload, C# would reject calls such as
@@ -264,9 +335,9 @@ public static CURLcode curl_easy_setopt(void* curl, CURLoption option, params Re
 - **`VariableArgument` is a structure of 8 bytes** in the library's namespace. It exists only if a described export has
   variable arguments, but its name is always one of the compiler's own.
 - **Its implicit conversions decide what C# can pass:** `void*`, `bool`, every integer type, `double`, and each
-  enumeration of the description. Every integer type has its own conversion. Otherwise, a `byte` would be ambiguous,
-  because C# can convert it to both `int` and `uint`. Integers are widened to 8 bytes, so C can read a `long` where C#
-  passes an `int`.
+  enumeration and [type of function](#types-of-functions) of the description. Every integer type has its own conversion.
+  Otherwise, a `byte` would be ambiguous, because C# can convert it to both `int` and `uint`. Integers are widened to 8
+  bytes, so C can read a `long` where C# passes an `int`.
 - **No overload takes the address of an area.** With a `void*` overload, C# would choose it for every argument that is a
   pointer, and C would read its arguments from the wrong memory. With a pointer to a type of its own, `null` would be
   ambiguous. Neither is needed: the area consists of 8-byte slots, so the span can describe every area, also one with
@@ -342,8 +413,8 @@ an error too: the header belongs to another library, or its declarations depend 
 
 A name in `CompilerOptions.Untyped` is not compared. A function or variable then has the types of the program, and a
 structure has no fields, like one that the header only declares. A function that takes or returns such a structure by
-value has the types of the program too, and a field of such a type is omitted. The name of an enumeration is an error,
-because enumerations are not compared.
+value has the types of the program too, and a field of such a type is omitted. The name of an enumeration or of a type
+of function is an error, because these are not compared.
 
 ### Structures in the debug information
 

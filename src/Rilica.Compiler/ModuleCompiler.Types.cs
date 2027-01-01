@@ -1,5 +1,6 @@
 using System.Reflection;
 using System.Reflection.Metadata;
+using System.Reflection.Metadata.Ecma335;
 using System.Security.Cryptography;
 using System.Text;
 using Microsoft.Extensions.Logging;
@@ -176,6 +177,11 @@ internal sealed partial class ModuleCompiler
         // (a type without fields is as large as one of C#, which has a size of 1 there. It is only pointed to)
         var valueType = Writer.GetTypeReference(_systemRuntime, "System", "ValueType");
         const TypeAttributes Attributes = TypeAttributes.Public | TypeAttributes.Sealed | TypeAttributes.BeforeFieldInit;
+        if (type is DescribedFunctionType)
+        {
+            return Writer.DefineType(_namespace, name, Attributes | TypeAttributes.SequentialLayout, valueType);
+        }
+
         return type is DescribedRecord { Size: > 0 } record
             ? Writer.DefineType(_namespace, name, Attributes | TypeAttributes.ExplicitLayout, valueType, (int)record.Size, (int)Math.Min(record.Align, 128))
             : Writer.DefineType(_namespace, name, Attributes | TypeAttributes.SequentialLayout, valueType, layoutSize: 1, layoutPack: 0);
@@ -207,6 +213,7 @@ internal sealed partial class ModuleCompiler
 
             // (of a pointer to an array that has no type, as Sig has it)
             CType.Pointer { Element: CType.Array inner } when !HasType(inner) => "void_ptr",
+            CType.Pointer { Element: var function } when CallbackTypeOf(type) is not null => NameOf(function),
             CType.Pointer pointer => $"{NameOf(pointer.Element)}_ptr",
             _ => throw new ArgumentOutOfRangeException(nameof(type)),
         };
@@ -215,7 +222,6 @@ internal sealed partial class ModuleCompiler
     private static readonly Dictionary<BasicType, string> s_namesInCSharp = new()
     {
         [BasicType.Void] = "void",
-        [BasicType.Func] = "void",
         [BasicType.Bool] = "bool",
         [BasicType.I8] = "sbyte",
         [BasicType.U8] = "byte",
@@ -262,8 +268,6 @@ internal sealed partial class ModuleCompiler
         BasicType.U64 => SigType.UInt64,
         BasicType.F32 => SigType.Single,
         BasicType.F64 => SigType.Double,
-
-        // (a function has no type of its own yet: what points to one is a void*)
         _ => SigType.Void,
     };
 
@@ -274,6 +278,7 @@ internal sealed partial class ModuleCompiler
         CType.Named named => SigType.ValueType(_describedTypes[named.Name].Handle),
         CType.Array array => SigType.ValueType(ArrayTypeOf(array).Handle),
         CType.Pointer { Element: CType.Array array } when !HasType(array) => s_pointer,
+        CType.Pointer { Element: CType.Named named } when CallbackTypeOf(type) is not null => Sig(named),
         CType.Pointer pointer => SigType.Pointer(Sig(pointer.Element)),
         _ => throw new ArgumentOutOfRangeException(nameof(type)),
     };
@@ -484,6 +489,7 @@ internal sealed partial class ModuleCompiler
         {
             BasicType.Void => compiled is VoidType,
             BasicType.Bool => compiled is IntType { Bits: 1 },
+            BasicType.U8 when type is CType.Named && compiled is IntType { Bits: 1 } => true, // (enum truth : _Bool)
             BasicType.I8 or BasicType.U8 => compiled is IntType { Bits: 8 },
             BasicType.I16 or BasicType.U16 => compiled is IntType { Bits: 16 },
             BasicType.I32 or BasicType.U32 => compiled is IntType { Bits: 32 },
@@ -532,9 +538,10 @@ internal sealed partial class ModuleCompiler
     }
 
     /// <summary>Makes of what the program's function returned, which is on the stack, a value of the type: the upper bits of a narrow integer are any.</summary>
-    private void EmitResult(ILBuilder il, CType type)
+    /// <param name="addLocal">Gives the method a local.</param>
+    private void EmitResult(ILBuilder il, CType type, IRType compiled, Func<SigType, int> addLocal)
     {
-        if (type is CType.Basic { Type: BasicType.Bool })
+        if (compiled is IntType { Bits: 1 })
         {
             // (of a bool, only this bit has a value inside of the program)
             il.LoadConstant(1);
@@ -553,6 +560,15 @@ internal sealed partial class ModuleCompiler
         if (conversion is { } narrow)
         {
             il.Emit(narrow);
+        }
+
+        if (CallbackTypeOf(type) is { } callback)
+        {
+            // (what the program returns is what it is: the structure is its pointer, and not one that its constructor looks at)
+            int pointer = addLocal(s_pointer);
+            il.StoreLocal(pointer);
+            il.LoadLocalAddress(pointer);
+            il.EmitToken(ILOpCode.Ldobj, MetadataTokens.GetToken(_describedTypes[callback].Handle), 1, 1);
         }
     }
 }

@@ -3,7 +3,18 @@
   <PropertyGroup>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <IsAotCompatible>true</IsAotCompatible>
+    <IsPackable>true</IsPackable>
+    <Description>Runs programs and libraries that Rilica has compiled for Arm64 Linux inside of a .NET application, on Linux, Windows, and macOS: files, streams, sockets, threads, and signals.</Description>
+    <PackageTags>llvm;cil;c;musl;arm64;linux;syscalls</PackageTags>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <!-- (public members and parameters without a comment, most of which are for the code that the compiler writes, and a name of
+         several overloads in a comment) -->
+    <NoWarn>$(NoWarn);CS0419;CS1573;CS1591</NoWarn>
   </PropertyGroup>
+
+  <ItemGroup>
+    <None Include="../../eng/package/libraries/README.md;../../LICENSE" Pack="true" PackagePath="/" />
+  </ItemGroup>
 
   <ItemGroup>
     <InternalsVisibleTo Include="Rilica.LinuxSyscalls.Tests" />

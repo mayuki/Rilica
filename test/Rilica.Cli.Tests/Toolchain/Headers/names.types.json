@@ -47,7 +47,7 @@
         { "name": "u", "offset": 40, "type": "owner_u_union" },
         { "name": "state", "offset": 44, "type": "owner_state" },
         { "name": "nested", "offset": 48, "type": "owner_nested" },
-        { "name": "callback", "offset": 56, "type": "func*" }
+        { "name": "callback", "offset": 56, "type": "owner_callback*" }
       ]
     },
     "owner_item": {
@@ -195,7 +195,7 @@
         { "name": "a", "offset": 0, "type": "i32" }
       ]
     },
-    "func_union": {
+    "func": {
       "kind": "union",
       "tag": "func",
       "size": 4,
@@ -207,6 +207,11 @@
     "only_here": {
       "kind": "opaque",
       "tag": "only_here"
+    },
+    "owner_callback": {
+      "kind": "function",
+      "returns": "i32",
+      "parameters": ["void*"]
     }
   },
   "constants": {},

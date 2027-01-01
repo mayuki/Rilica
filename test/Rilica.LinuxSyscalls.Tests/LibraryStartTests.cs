@@ -353,12 +353,27 @@ public sealed class LibraryStartTests : IDisposable
                     int* numbers = stackalloc int[] { 5, -3, 9, 0 };
                     Exports.sort(numbers, 4, Callbacks.Create(&Compare));
                     Console.WriteLine($"{numbers[0]} {numbers[1]} {numbers[2]} {numbers[3]}");
+
+                    // (a method whose code several types share: what Native AOT has for its address is not one of code)
+                    Exports.sort(numbers, 4, Callbacks.Create(&Order<string>.Descending));
+                    Console.WriteLine($"{numbers[0]} {numbers[1]} {numbers[2]} {numbers[3]} {Order<string>.Type}");
                     long length = Exports.copy_variable(name, to, value.Length);
                     int saved = Exports.save(path, text), shared = Exports.share(path);
                     Console.WriteLine($"{results.Sum()} {Exports.constructed()} {System.Text.Encoding.UTF8.GetString(to, (int)length)} {saved} {shared}");
                 }
 
                 static int Compare(void* a, void* b) => (*(int*)a).CompareTo(*(int*)b);
+            }
+
+            static unsafe class Order<T>
+            {
+                public static Type Type;
+
+                public static int Descending(void* a, void* b)
+                {
+                    Type = typeof(T);
+                    return (*(int*)b).CompareTo(*(int*)a);
+                }
             }
             """);
 
@@ -372,7 +387,7 @@ public sealed class LibraryStartTests : IDisposable
         }
 
         Assert.True(code == 0, output);
-        Assert.Equal((0, "-3 0 5 9\n0 1 a value 0 0"), Run(Path.Combine(_directory, "out", "app"), [], ("RILICA_START_TEST", "a value")));
+        Assert.Equal((0, "-3 0 5 9\n9 5 0 -3 System.String\n0 1 a value 0 0"), Run(Path.Combine(_directory, "out", "app"), [], ("RILICA_START_TEST", "a value")));
         Assert.Equal("Saved", File.ReadAllText(Path.Combine(_directory, "saved.txt")));
     }
 

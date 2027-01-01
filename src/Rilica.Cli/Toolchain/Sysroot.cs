@@ -9,7 +9,8 @@ namespace Rilica.Cli.Toolchain;
 /// <summary>What <c>eng/musl/build.sh</c> says of the sysroot that it built (<c>sysroot.json</c>).</summary>
 /// <param name="Format">The version of the form of the file.</param>
 /// <param name="Interface">
-/// The version of what the C library and Rilica.LinuxSyscalls agree on (<c>eng/musl/INTERFACE</c>).
+/// The version of what the C library and Rilica agree on (<c>eng/musl/INTERFACE</c>): Rilica.LinuxSyscalls, and the names that the compiler
+/// gives a meaning to.
 /// </param>
 /// <param name="Libc">The C library, for whoever reads it.</param>
 /// <param name="Clang">The version of the clang that compiled the library.</param>

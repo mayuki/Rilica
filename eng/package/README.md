@@ -52,6 +52,19 @@ rilica compile hello.o "$sysroot/lib/crt1.o" "$sysroot/lib/libc.a" --executable 
 dotnet hello.dll world
 ```
 
+## Run a program inside a .NET application
+
+The DLL of a program also contains a class with the name of the DLL, which runs the program in your process. Add a
+reference to `hello.dll` and the package [Rilica.LinuxSyscalls](https://www.nuget.org/packages/Rilica.LinuxSyscalls):
+
+```sh
+dotnet add package Rilica.LinuxSyscalls --prerelease
+```
+
+```csharp
+int exitCode = await hello.RunAsync(["world"]);
+```
+
 ## Call a C library from C#
 
 Name a header, and the functions that it declares become public, with the types of C. In the source directory of zlib on
