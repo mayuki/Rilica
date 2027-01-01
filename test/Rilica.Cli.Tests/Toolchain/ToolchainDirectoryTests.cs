@@ -69,7 +69,8 @@ public sealed class ToolchainDirectoryTests : IDisposable
 
         // (it is not looked at again, and nothing is written)
         Assert.Equal(first, Find(clang));
-        Assert.Equal(["bin", "libexec", "mark", "share", "shims", "toolchain.json"], Directory.GetFileSystemEntries(first.Path).Select(Path.GetFileName).Order(StringComparer.Ordinal));
+        string[] macOS = OperatingSystem.IsMacOS() ? ["macos"] : [];
+        Assert.Equal(["bin", "libexec", .. macOS, "mark", "share", "shims", "toolchain.json"], Directory.GetFileSystemEntries(first.Path).Select(Path.GetFileName).Order(StringComparer.Ordinal));
 
         // Another clang, one that was installed over it, another sysroot, and another tool are each another toolchain
         var paths = new List<string> { first.Path, Find(Clang("clang-20", "20.1.8")).Path };

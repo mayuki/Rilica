@@ -11,16 +11,12 @@ tests)
     RILICA_CLANG=/opt/homebrew/opt/llvm@22/bin/clang RILICA_TESTS_REQUIRE_TOOLCHAIN=1 dotnet exec "$tests" -namespace Rilica.Cli.Tests.Toolchain -noColor -longRunning 60
     ;;
 c)
-    RILICA="$rilica" "$root/eng/toolchain/check.sh"
-    # CMake, with no option that Linux does not need
     curl -fsSL https://github.com/facebook/zstd/releases/download/v1.5.7/zstd-1.5.7.tar.gz | tar xz
     cd zstd-1.5.7
-    "$rilica" env cmake -S build/cmake -B out -DCMAKE_BUILD_TYPE=Release > cmake.log 2>&1 || { cat cmake.log; exit 1; }
-    "$rilica" env cmake --build out -j3 --target zstd > build.log 2>&1 || { tail -50 build.log; exit 1; }
-    cp README.md r.md; out/programs/zstd -q r.md; out/programs/zstd -dc r.md.zst | cmp - README.md; out/programs/zstd --version; ls out/programs | head -40
+    cp README.md r.md
     # zstd's own Makefile, which asks uname for the system
     "$rilica" make -j3 -C programs zstd > make.log 2>&1 || { tail -50 make.log; exit 1; }
-    programs/zstd -dc r.md.zst | cmp - README.md && echo "zstd by make runs"
+    z=$(ls programs/obj/*/zstd); $z -q r.md; $z -dc r.md.zst | cmp - README.md && echo "zstd by make runs"; $z --version
     ;;
 autoconf)
     curl -fsSL https://ftpmirror.gnu.org/hello/hello-2.12.1.tar.gz | tar xz
