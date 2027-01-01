@@ -116,10 +116,10 @@ public unsafe class OpsTests
             for (int count = 0; count < 64; count++)
             {
                 ulong mask = (1UL << count) - 1;
-                Assert.Equal((long)((ulong)value & mask), Ops.LowestBits(value, (long)count));
+                Assert.Equal((long)((ulong)value & mask), Ops.LowestBits(value, count, (long)mask));
                 if (count < 32)
                 {
-                    Assert.Equal((int)((uint)value & (uint)mask), Ops.LowestBits((int)value, count));
+                    Assert.Equal((int)((uint)value & (uint)mask), Ops.LowestBits((int)value, count, (int)mask));
                 }
 
                 if (count <= Most)

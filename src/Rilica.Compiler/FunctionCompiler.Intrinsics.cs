@@ -362,7 +362,8 @@ internal sealed partial class FunctionCompiler
             case LowestBits.Name:
                 EmitValue(arguments[0]);
                 EmitValue(arguments[1]);
-                Ops("LowestBits", type, type, type);
+                EmitValue(arguments[2]);
+                Ops("LowestBits", type, type, type, type);
                 break;
 
             case LowestBits.OfTable:

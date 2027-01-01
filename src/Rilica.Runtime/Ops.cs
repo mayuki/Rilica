@@ -1186,19 +1186,19 @@ public static unsafe partial class Ops
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static long FactorOfCutProduct(long value, int bits) => ArmBase.Arm64.IsSupported ? value << (33 - bits) : value;
 
-    /// <summary>
-    /// As many of the lowest bits of a number as <paramref name="count"/> says, which is less than the number has: <c>value &amp; ~(-1 &lt;&lt; count)</c>.
-    /// </summary>
+    /// <summary>As many of the lowest bits of a number as another number says.</summary>
+    /// <param name="value">The number.</param>
+    /// <param name="count">How many bits, which is less than the number has.</param>
+    /// <param name="mask">The same as a mask, for a processor that has no instruction that takes the count.</param>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public static int LowestBits(int value, int count) => Bmi2.IsSupported ? (int)Bmi2.ZeroHighBits((uint)value, (uint)count) : value & ~(-1 << count);
+    public static int LowestBits(int value, int count, int mask) => Bmi2.IsSupported ? (int)Bmi2.ZeroHighBits((uint)value, (uint)count) : value & mask;
 
-    /// <inheritdoc cref="LowestBits(int, int)"/>
+    /// <inheritdoc cref="LowestBits(int, int, int)"/>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public static long LowestBits(long value, long count) => Bmi2.X64.IsSupported ? (long)Bmi2.X64.ZeroHighBits((ulong)value, (ulong)count) : value & ~(-1L << (int)count);
+    public static long LowestBits(long value, long count, long mask) => Bmi2.X64.IsSupported ? (long)Bmi2.X64.ZeroHighBits((ulong)value, (ulong)count) : value & mask;
 
     /// <summary>
-    /// The same of a program that has a table of the masks, up to one of 32 bits. The mask is read where the processor has no instruction that needs none: that
-    /// takes fewer instructions than computing it.
+    /// The same of a program that has a table of the masks, up to one of 32 bits. The mask is read where the processor has no instruction that needs none.
     /// </summary>
     /// <param name="value">The number.</param>
     /// <param name="count">How many bits, which is at most 32.</param>

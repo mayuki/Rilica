@@ -17,15 +17,17 @@ namespace Rilica.Compiler;
 /// The form that the JIT knows is <c>x &amp; ((1 &lt;&lt; n) - 1)</c> (<c>Lowering::TryLowerAndOpToZeroHighBits</c>), which LLVM leaves in few programs.
 /// </para>
 /// <para>
-/// Where a processor has no such instruction, the mask is computed or looked up as the program says.
+/// The operation takes the program's own mask too, for processors without the instruction. The JIT leaves out the one or the other, so that no mask is
+/// computed anew in a loop that has it from before (zlib's <c>inflate_fast</c>). Only a mask that is looked up right there is given by its table: of a load
+/// that nothing needs, a test of the address is left.
 /// </para>
 /// </remarks>
 internal sealed class LowestBits : FunctionRewriting
 {
-    /// <summary>Takes a number and how many bits.</summary>
+    /// <summary>Takes a number, how many bits, and the mask of these.</summary>
     internal const string Name = "rilica.bits.lowest";
 
-    /// <summary>Takes the address of the program's table of masks as well, and how many bytes each has.</summary>
+    /// <summary>Takes a number, how many bits, the address of the program's table of masks, and how many bytes each has.</summary>
     internal const string OfTable = "rilica.bits.lowest.table";
 
     /// <summary>A mask of no bits up to one of 32: what the lower 4 bytes of an entry can hold.</summary>
@@ -55,8 +57,10 @@ internal sealed class LowestBits : FunctionRewriting
             return null;
         }
 
-        var (number, mask) = MaskOf(cut.Operands[1]) is { } second ? (cut.Operands[0], second) : (cut.Operands[1], MaskOf(cut.Operands[0]));
-        if (mask is not var (count, table))
+        var (number, mask, found) = MaskOf(cut.Operands[1], cut.Parent) is { } second
+            ? (cut.Operands[0], cut.Operands[1], second)
+            : (cut.Operands[1], cut.Operands[0], MaskOf(cut.Operands[0], cut.Parent));
+        if (found is not var (count, table))
         {
             return null;
         }
@@ -72,11 +76,14 @@ internal sealed class LowestBits : FunctionRewriting
 
         return table is var (masks, size)
             ? CallNamed(code, $"llvm.{OfTable}.i{type.IntegerBits}", type, number, count, masks, new ConstantInt { Type = FunctionLowering.IntegerOf(32), Value = (uint)size })
-            : CallNamed(code, $"llvm.{Name}.i{type.IntegerBits}", type, number, count);
+            : CallNamed(code, $"llvm.{Name}.i{type.IntegerBits}", type, number, count, mask);
     }
 
-    /// <summary>How many of the lowest bits a mask has, and the table that the program has it in, with the size of an entry, or null if it is no such mask.</summary>
-    private (Value Count, (GlobalVariable Masks, int Size)? Table)? MaskOf(Value mask) => mask switch
+    /// <summary>
+    /// How many of the lowest bits a mask has, and the table that the program looks it up in, with the size of an entry, if it does so in <paramref name="block"/>.
+    /// Null if it is no such mask.
+    /// </summary>
+    private (Value Count, (GlobalVariable Masks, int Size)? Table)? MaskOf(Value mask, BasicBlock block) => mask switch
     {
         // ~(-1 << n)
         Instruction { Op: Opcode.Xor, Operands: [Instruction { Op: Opcode.Shl, Operands: [ConstantInt ones, var count] }, ConstantInt all] } when HasAllBits(ones) && HasAllBits(all) => (count, null),
@@ -84,17 +91,17 @@ internal sealed class LowestBits : FunctionRewriting
         // (1 << n) - 1
         Instruction { Op: Opcode.Add, Operands: [Instruction { Op: Opcode.Shl, Operands: [ConstantInt { ZExtValue: 1 }, var count] }, ConstantInt less] } when HasAllBits(less) => (count, null),
 
-        LoadInst load when _withTables => TableOf(load),
+        LoadInst load when _withTables && TableOf(load) is var (count, table) => (count, load.Parent == block ? table : null),
 
         // (a mask of 32 bits has no more of them as one of 64)
-        Instruction { Op: Opcode.ZExt, Operands: [{ Type: IntType { Bits: 32 } } narrow] } => MaskOf(narrow),
+        Instruction { Op: Opcode.ZExt, Operands: [{ Type: IntType { Bits: 32 } } narrow] } => MaskOf(narrow, block),
         _ => null,
     };
 
     private static bool HasAllBits(ConstantInt number) => number.Bits is 32 or 64 && number.SExtValue == -1;
 
     /// <summary>The index of what is loaded, and the table, if each entry there has as many of the lowest bits as its index says.</summary>
-    private static (Value Count, (GlobalVariable Masks, int Size)? Table)? TableOf(LoadInst load)
+    private static (Value Count, (GlobalVariable Masks, int Size) Table)? TableOf(LoadInst load)
     {
         if (load is not { IsVolatile: false, Ordering: AtomicOrdering.NotAtomic, Type: IntType { Bits: (32 or 64) and var bits }, Operands: [GetElementPtrInst { Type: PointerType, Operands: [GlobalVariable named, ..] } entry] } ||
             (named.Resolved ?? named) is not GlobalVariable { IsConstant: true, IsThreadLocal: false, Initializer: ConstantBytes { Data: var masks } } variable ||

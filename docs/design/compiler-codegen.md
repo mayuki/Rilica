@@ -1053,10 +1053,12 @@ instead of 0.97 and 0.93 times.
   number for each code, with a mask that it computes or reads from a table (Zstandard's has 32 masks). x64 does this in
   one instruction (`bzhi`, part of BMI2). The JIT uses it only for `x & ((1 << n) - 1)`, and only since .NET 11
   (`Lowering::TryLowerAndOpToZeroHighBits`), while LLVM IR usually has the mask as `~(-1 << n)`. `LowestBits` recognizes
-  both, and in host-addressed mode also constant tables of the masks for 0 to at most 32 bits. `Ops.LowestBits` uses the
-  instruction where the CPU has it, and otherwise (as on Arm64) computes or reads the mask. On an Intel Xeon (Emerald
-  Rapids), as Native AOT for `x86-64-v3` with a profile, Zstandard takes 0.94 of its previous time at level -1 and 0.96
-  at level 3. Without `IlcInstructionSet`, Native AOT compiles for older CPUs and does not use the instruction.
+  both, and in host-addressed mode also constant tables of the masks for 0 to at most 32 bits. `Ops.LowestBits` takes
+  both `n` and the program's mask (or its table): it uses the instruction where the CPU has it, and the mask otherwise
+  (as on Arm64). The JIT removes the other one. So a mask that the program computes once before a loop, as zlib's
+  `inflate_fast` does, is never computed again inside it. On an Intel Xeon (Emerald Rapids), as Native AOT for
+  `x86-64-v3` with a profile, Zstandard takes 0.94 of its previous time at level -1 and 0.96 at level 3. Without
+  `IlcInstructionSet`, Native AOT compiles for older CPUs and does not use the instruction.
 - **Shifted bit fields.** LLVM shifts before masking: `(x << 1) & 0x1fffffffe` is twice the low half of `x`. The JIT
   emits Arm64's single `ubfiz` only when truncation precedes the shift via a conversion, so `EmitCutAndShift` truncates
   to 8, 16, or 32 bits before shifting (Argon2 runs 0.91x instructions). Bitfield-indexed lookups

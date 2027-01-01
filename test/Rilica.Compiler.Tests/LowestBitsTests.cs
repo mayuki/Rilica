@@ -61,6 +61,43 @@ public class LowestBitsTests
         }
     }
 
+    /// <summary>Where there is no such instruction, it would be computed or looked up in each round otherwise (zlib's <c>inflate_fast</c>).</summary>
+    [Theory]
+    [InlineData("%ones = shl nsw i64 -1, %count\n%mask = xor i64 %ones, -1", "")]
+    [InlineData("%place = getelementptr inbounds nuw i64, ptr @masks, i64 %count\n%mask = load i64, ptr %place, align 8", "")]
+    [InlineData("%place = getelementptr inbounds nuw i32, ptr @narrow, i64 %count\n%half = load i32, ptr %place, align 4", "%mask = zext i32 %half to i64")]
+    public void AMaskFromBeforeALoopIsNotMadeAnew(string before, string within)
+    {
+        using var program = Build($$"""
+            @masks = constant {{Masks(64, 33)}}, align 8
+            @narrow = constant {{Masks(32, 33)}}, align 4
+
+            define i64 @run(i64 %number, i64 %count) {
+            entry:
+              {{before}}
+              br label %loop
+            loop:
+              %i = phi i64 [ 0, %entry ], [ %next, %loop ]
+              %rest = phi i64 [ %number, %entry ], [ %less, %loop ]
+              %sum = phi i64 [ 0, %entry ], [ %more, %loop ]
+              {{within}}
+              %bits = and i64 %rest, %mask
+              %more = add i64 %sum, %bits
+              %less = lshr i64 %rest, 1
+              %next = add nuw nsw i64 %i, 1
+              %end = icmp eq i64 %next, 3
+              br i1 %end, label %done, label %loop
+            done:
+              ret i64 %more
+            }
+            """);
+
+        // (the number, how many bits, and the mask, not the table of the masks)
+        var operation = Assert.Single(MethodCode.MethodsOf(program, "run"), static called => called.Name == "LowestBits");
+        Assert.Equal([typeof(long), typeof(long), typeof(long)], operation.GetParameters().Select(static parameter => parameter.ParameterType));
+        Assert.Equal(0x78 + 0x3C + 0x1E, program.Call<long>("run", 0x12345678L, 7L));
+    }
+
     [Theory]
     [InlineData(32, 32, "getelementptr inbounds nuw i32, ptr @masks, i64 %count")]
     [InlineData(32, 33, "getelementptr inbounds nuw [4 x i8], ptr @masks, i64 %count")]
