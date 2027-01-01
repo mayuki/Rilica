@@ -177,7 +177,7 @@ internal sealed partial class ModuleCompiler
         il.EmitToken(ILOpCode.Call, token, pushed, signature.Return == CilType.Void ? 0 : 1);
         if (!isStructure)
         {
-            EmitResult(il, function.Returns);
+            EmitResult(il, function.Returns, AddLocal);
         }
 
         if (guard is { } begun)

@@ -1156,11 +1156,14 @@ fixed (byte* sql = "select name from people\0"u8)
 
 - **Write the name of the type** where C# does not know it, as in [variable arguments](#variable-arguments) or after
   `var`. It is the name of the typedef (`curl_write_callback`). If there is none, it comes from the place:
-  `<function>_<parameter>` (`sqlite3_exec_callback`) or `<structure>_<field>` (`sqlite3_module_xOpen`).
-- **Nothing needs to be freed.** The same method always gives the same pointer, so `new(&Method)` can be used for each
-  call. There is room for 256 different methods (`--callback-slots`).
+  `<function>_<parameter>` (`sqlite3_exec_callback`) or `<structure>_<field>` (`sqlite3_module_xOpen`). Names of
+  parameters can change in a new version of a library, so prefer `new(&Method)` where it is possible.
+- **Nothing needs to be freed.** `new(&Method)` can be used for each call, because a method is registered only once.
+  There is room for 256 methods (`--callback-slots`). Methods of an assembly that is unloaded (a collectible
+  `AssemblyLoadContext`) stay registered: use `Callbacks.Create` and `Free` for them.
 - **`null` is a null pointer.** `new(pointer)` takes a `void*` that C can use as a function pointer, such as
-  `new((void*)-1)` for `SQLITE_TRANSIENT` or `new(FunctionPointers.sqlite3_free())` for a function of the library.
+  `new((void*)-1)` for `SQLITE_TRANSIENT` or `new(FunctionPointers.sqlite3_free())` for a function of the library. Any
+  other address is an error (`ArgumentException`), for example one of `Marshal.GetFunctionPointerForDelegate`.
 - **C# cannot call a function pointer that it gets from C.** It is not the address of code, but C# can pass it back to
   C.
 - **Some types do not accept methods:** those with variable arguments, with a structure by value, or with a type that C#

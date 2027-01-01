@@ -275,19 +275,24 @@ public readonly struct alloc_func
   code.
 - **A constructor takes the method** (`new(&Method)`), because C# converts `&Method` only to function pointers, and not
   from there to a structure. The implicit conversion exists for `null`.
-- **The same method gives the same entry** (`FunctionTable.ShareCallback`). The expression `new(&Method)` does not look
-  like a registration. If each call took an entry of its own, a program that uses it in a loop would fill the table.
-  Entries are therefore never freed: `Callbacks.Free` throws an exception for them.
-- **The conversion from `void*` is explicit.** C# cannot check what such a pointer is, and a wrong one is only found
-  when C calls it.
+- **Each use of a method shares one entry** (`FunctionTable.ShareCallback`). The expression `new(&Method)` does not look
+  like a registration. If each call took an entry of its own, a program that uses it in a loop would fill the table. An
+  entry is found without a lock (4 to 7 ns), and `Callbacks.Free` throws an exception for it, because others may use it
+  too.
+- **.NET does not promise one address for a method.** Native AOT has two for a method of a generic class that shares its
+  code. Such a method gets two entries, which both work but are not equal (`==`).
+- **The constructor for `void*` checks the pointer** (`FunctionTable.CheckPointer`). C# converts every pointer to
+  `void*` without a cast, also one to .NET or native code, which the program cannot call. Only addresses of entries are
+  valid, and numbers below 4096 or above −4096, to which C can give a meaning. A wrong type is found only when C calls
+  the function: C itself may keep a function pointer as another type. Pointers that C returns are not checked.
 - **The type in the entry is the one that clang gives a call in C** (`SignatureInProgram`). It comes from the
   description, so the constructor exists even if the program never calls such a function: otherwise, a macro of the
   build would decide whether C# code compiles. `-v` names these types, because such a callback may never be called.
 - **Methods take `byte`, `short`, or `bool`,** although the compiled code passes 32 bits with undefined upper bits. The
-  .NET runtime expects this from callers ([small
-  arguments](https://github.com/dotnet/runtime/blob/main/docs/design/coreclr/botr/clr-abi.md)). `bool` is the exception:
-  any bit of the byte makes it `true`, but the value in C has only one. The compiled code therefore converts it to 0 or
-  1 in calls through pointers.
+  .NET runtime expects this from callers on x64 and Arm64 ([small
+  arguments](https://github.com/dotnet/runtime/blob/main/docs/design/coreclr/botr/clr-abi.md)), but not on RISC-V, where
+  these types are not tested. `bool` is the exception: any bit of the byte makes it `true`, but the value in C has only
+  one. The compiled code therefore converts it to 0 or 1 in calls through pointers.
 
 These types have only the constructor from `void*`, and no conversion from `null`:
 

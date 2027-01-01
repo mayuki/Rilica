@@ -1,5 +1,6 @@
 using System.Reflection;
 using System.Reflection.Metadata;
+using System.Reflection.Metadata.Ecma335;
 using System.Security.Cryptography;
 using System.Text;
 using Microsoft.Extensions.Logging;
@@ -536,7 +537,8 @@ internal sealed partial class ModuleCompiler
     }
 
     /// <summary>Makes of what the program's function returned, which is on the stack, a value of the type: the upper bits of a narrow integer are any.</summary>
-    private void EmitResult(ILBuilder il, CType type)
+    /// <param name="addLocal">Gives the method a local.</param>
+    private void EmitResult(ILBuilder il, CType type, Func<SigType, int> addLocal)
     {
         if (type is CType.Basic { Type: BasicType.Bool })
         {
@@ -561,7 +563,11 @@ internal sealed partial class ModuleCompiler
 
         if (CallbackTypeOf(type) is { } callback)
         {
-            il.EmitToken(ILOpCode.Newobj, _pointerConstructors[callback].Token, 1, 1);
+            // (what the program returns is what it is: the structure is its pointer, and not one that its constructor looks at)
+            int pointer = addLocal(s_pointer);
+            il.StoreLocal(pointer);
+            il.LoadLocalAddress(pointer);
+            il.EmitToken(ILOpCode.Ldobj, MetadataTokens.GetToken(_describedTypes[callback].Handle), 1, 1);
         }
     }
 }

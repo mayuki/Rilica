@@ -161,6 +161,34 @@ public sealed class TypedCallbackTests
                 Methods));
     }
 
+    /// <summary>
+    /// C# takes every pointer for a <c>void*</c>, also one to code of its own, which the program cannot call. It is an error where it is given,
+    /// and not where the program calls it. What C itself returns is as it is.
+    /// </summary>
+    [Fact]
+    public void APointerThatCCannotCallIsAnError()
+    {
+        using var program = Build(
+            [Source + "row_func odd(void) { return (row_func)0x123456789; }\n"],
+            Items.Replace("\"functions\": {", "\"functions\": { \"odd\": { \"returns\": \"row_func*\", \"parameters\": [] },", StringComparison.Ordinal));
+        Assert.Equal(
+            "no no no -1 4095 True",
+            Use(
+                program,
+                """
+                delegate*<void*, void*, int> method = &Wrong;
+                int local = 0;
+                return $"{Of(method)} {Of(&local)} {Of((void*)0x123456789)} {Of((void*)-1)} {Of((void*)4095)} {(void*)Exports.odd() == (void*)0x123456789}";
+
+                static string Of(void* pointer)
+                {
+                    try { return $"{(nint)(void*)new row_func(pointer)}"; }
+                    catch (System.ArgumentException e) when (e.Message.Contains("new(&Method)")) { return "no"; }
+                }
+                """,
+                "static int Wrong(void* a, void* b) => 0;"));
+    }
+
     [Fact]
     public void VariableArgumentsTakeThem()
     {

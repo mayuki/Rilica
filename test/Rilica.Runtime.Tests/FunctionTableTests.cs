@@ -80,6 +80,28 @@ public unsafe class FunctionTableTests
         Assert.Equal(all[0][0], table.ShareCallback(2000, type: 5));
     }
 
+    /// <summary>What is given as a pointer to a function is one of the table's, or a small number, for which a library can have a meaning.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void APointerThatIsNoneIsRefused(bool isBeforeData)
+    {
+        nint data = isBeforeData ? Ops.CreateImage(0, 0, 0, 0, DataSize, alignment: 64, before: 16 * 4) : 0;
+        using var table = isBeforeData ? new FunctionTable(data, functions: 2, callbacks: 2) : new FunctionTable(functions: 2, callbacks: 2);
+        long callback = table.CreateCallback(1001, type: 5), method = (nint)(delegate*<int>)&One;
+        foreach (long pointer in (long[])[callback, 0, 1, -1, 4095, -4095])
+        {
+            Assert.Equal(pointer, table.CheckPointer(pointer));
+        }
+
+        foreach (long pointer in (long[])[method, 4096, -4096, long.MaxValue, long.MinValue, .. isBeforeData ? (long[])[callback + 1, data, table.Address - (16 * 4)] : []])
+        {
+            Assert.Contains("new(&Method)", Assert.Throws<ArgumentException>("pointer", () => table.CheckPointer(pointer)).Message);
+        }
+
+        static int One() => 1;
+    }
+
     [Fact]
     public void ACallThatCannotBeMadeSaysWhy()
     {

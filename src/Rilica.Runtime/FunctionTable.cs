@@ -154,7 +154,7 @@ public sealed unsafe class FunctionTable : IDisposable
                 : _freed.TryDequeue(out int freed)
                     ? freed
                     : throw new InvalidOperationException(
-                        $"The program has no room for another callback: all {Size - _firstCallback} are in use. Free those that are not called any more, or compile it with more (rilica compile --callback-slots).");
+                        $"The program has no room for another callback: all {Size - _firstCallback} are in use. Free those of Callbacks.Create that are not called any more (those of new(&Method) stay), or compile it with more (rilica compile --callback-slots).");
             Set(index, function, type);
             return index;
         }
@@ -192,6 +192,24 @@ public sealed unsafe class FunctionTable : IDisposable
 
             return PointerTo(shared[place]);
         }
+    }
+
+    /// <summary>
+    /// Takes a pointer of which the program is told that it is one to a function, or does not take it: an address of code of .NET or of a native
+    /// library would otherwise be found out where the program calls it, if it does so at all.
+    /// </summary>
+    /// <param name="pointer">
+    /// The pointer, which can also be a number that C gives a meaning of its own (<c>(sqlite3_destructor_type)-1</c>): the operating systems have
+    /// no memory at the first and the last of all addresses.
+    /// </param>
+    /// <returns>The same pointer.</returns>
+    /// <exception cref="ArgumentException">It is none of the program's.</exception>
+    public long CheckPointer(long pointer)
+    {
+        const int WithoutMemory = 4096;
+        return NumberOf(pointer) >= 0 || pointer is > -WithoutMemory and < WithoutMemory
+            ? pointer
+            : throw new ArgumentException($"0x{pointer:x} is not the pointer to a function that the library can call: for a method of C#, write new(&Method).", nameof(pointer));
     }
 
     /// <summary>Where the entry of a method is in <see cref="_shared"/>, or the free place where it would be.</summary>

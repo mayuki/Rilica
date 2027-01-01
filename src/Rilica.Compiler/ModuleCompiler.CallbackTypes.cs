@@ -12,14 +12,8 @@ namespace Rilica.Compiler;
 // address is that of an entry of the function table, and not that of code.
 internal sealed partial class ModuleCompiler
 {
-    /// <summary>The constructors that take a method, with the field that they write and the type that the program calls the method by.</summary>
-    private readonly List<(MethodDef Constructor, FieldDef Pointer, FunctionSignature Signature)> _methodConstructors = [];
-
-    /// <summary>The other members of the types, whose code is made when all of them have their tokens.</summary>
-    private readonly List<(MethodDef Method, Action<ILBuilder> Emit)> _membersOfCallbackTypes = [];
-
-    /// <summary>The constructors that take a pointer, by the names of the types in the description.</summary>
-    private readonly Dictionary<string, MethodDef> _pointerConstructors = new(StringComparer.Ordinal);
+    /// <summary>The members of the types, whose code is made when all of them have their tokens, and with the method that makes the program ready.</summary>
+    private readonly List<(MethodDef Method, Action<ILBuilder, MethodDef> Emit)> _membersOfCallbackTypes = [];
 
     /// <summary>The name of the type of functions that a type is a pointer to, or null.</summary>
     private string? CallbackTypeOf(CType type) =>
@@ -81,8 +75,15 @@ internal sealed partial class ModuleCompiler
         if (signature is not null)
         {
             var method = SigType.FunctionPointer(Signature.Method(Sig(function.Returns!), [.. function.Parameters.Select(Sig)]));
-            var fromMethod = Constructor(method, "method");
-            _methodConstructors.Add((fromMethod, pointer, signature));
+            var fromMethod = Constructor(method, "method", il =>
+            {
+                il.LoadConstant(TypeIdInTable(signature));
+                il.EmitToken(
+                    ILOpCode.Callvirt,
+                    Writer.GetMemberReference(TableType, "ShareCallback", Signature.Method(SigType.Int64, [SigType.NativeInt, SigType.Int32], hasThis: true)),
+                    3,
+                    1);
+            });
 
             // (`null` is a function pointer of C# as well as a pointer, and converts by this one, which is the more specific)
             Operator("op_Implicit", self, [(method, "method")], il =>
@@ -92,13 +93,11 @@ internal sealed partial class ModuleCompiler
             });
         }
 
-        var fromPointer = _pointerConstructors[name] = Constructor(s_pointer, "pointer");
-        _membersOfCallbackTypes.Add((fromPointer, il =>
+        Constructor(s_pointer, "pointer", il =>
         {
-            il.LoadArgument(0);
-            il.LoadArgument(1);
-            il.EmitToken(ILOpCode.Stfld, pointer.Token, 2, 0);
-        }));
+            il.Emit(ILOpCode.Conv_u8);
+            il.EmitToken(ILOpCode.Callvirt, Writer.GetMemberReference(TableType, "CheckPointer", Signature.Method(SigType.Int64, [SigType.Int64], hasThis: true)), 2, 1);
+        });
         Operator("op_Implicit", s_pointer, [(self, "callback")], il => LoadPointer(il, 0));
         if (_variableArgument is not null)
         {
@@ -132,7 +131,8 @@ internal sealed partial class ModuleCompiler
             il.Emit(ILOpCode.Ceq);
         }
 
-        MethodDef Constructor(SigType from, string parameter)
+        // (what is called is a method of the function table, which takes the argument and returns the pointer)
+        MethodDef Constructor(SigType from, string parameter, Action<ILBuilder> callTable)
         {
             var constructor = new MethodDef
             {
@@ -142,6 +142,27 @@ internal sealed partial class ModuleCompiler
                 Parameters = [new ParameterDef(parameter)],
             };
             type.Methods.Add(constructor);
+            _membersOfCallbackTypes.Add((constructor, (il, initialize) =>
+            {
+                // (a null pointer needs neither the program nor its table)
+                var end = il.DefineLabel();
+                il.LoadArgument(0);
+                il.LoadArgument(1);
+                il.Emit(ILOpCode.Dup);
+                il.Branch(ILOpCode.Brfalse, end);
+                il.Emit(ILOpCode.Pop);
+                if (InitializesItself)
+                {
+                    il.EmitToken(ILOpCode.Call, initialize.Token, 0, 0);
+                }
+
+                LoadState(il, FunctionsField, arguments: 0);
+                il.LoadArgument(1);
+                callTable(il);
+                il.Emit(ILOpCode.Conv_u);
+                il.MarkLabel(end);
+                il.EmitToken(ILOpCode.Stfld, pointer.Token, 2, 0);
+            }));
             return constructor;
         }
 
@@ -155,7 +176,7 @@ internal sealed partial class ModuleCompiler
                 Parameters = [.. parameters.Select(static parameter => new ParameterDef(parameter.Name))],
             };
             type.Methods.Add(method);
-            _membersOfCallbackTypes.Add((method, emit));
+            _membersOfCallbackTypes.Add((method, (il, _) => emit(il)));
         }
     }
 
@@ -221,39 +242,9 @@ internal sealed partial class ModuleCompiler
         foreach (var (method, emit) in _membersOfCallbackTypes)
         {
             var il = new ILBuilder();
-            emit(il);
+            emit(il, initialize);
             il.Emit(ILOpCode.Ret);
             method.Body = il.Assemble();
-        }
-
-        foreach (var (constructor, pointer, signature) in _methodConstructors)
-        {
-            // (a null pointer needs neither the program nor its table)
-            var il = new ILBuilder();
-            var end = il.DefineLabel();
-            il.LoadArgument(0);
-            il.LoadArgument(1);
-            il.Emit(ILOpCode.Dup);
-            il.Branch(ILOpCode.Brfalse, end);
-            il.Emit(ILOpCode.Pop);
-            if (InitializesItself)
-            {
-                il.EmitToken(ILOpCode.Call, initialize.Token, 0, 0);
-            }
-
-            LoadState(il, FunctionsField, arguments: 0);
-            il.LoadArgument(1);
-            il.LoadConstant(TypeIdInTable(signature));
-            il.EmitToken(
-                ILOpCode.Callvirt,
-                Writer.GetMemberReference(TableType, "ShareCallback", Signature.Method(SigType.Int64, [SigType.NativeInt, SigType.Int32], hasThis: true)),
-                3,
-                1);
-            il.Emit(ILOpCode.Conv_u);
-            il.MarkLabel(end);
-            il.EmitToken(ILOpCode.Stfld, pointer.Token, 2, 0);
-            il.Emit(ILOpCode.Ret);
-            constructor.Body = il.Assemble();
         }
     }
 }
