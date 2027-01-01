@@ -1,3 +1,4 @@
+using System.Text;
 using System.Text.RegularExpressions;
 
 namespace Rilica.Cli.Toolchain;
@@ -13,6 +14,9 @@ internal sealed partial record CargoProgram(string Name, string Assembly)
     /// <summary>The variable that Cargo sets for rustc, and so for its linker, where it compiles a program.</summary>
     internal const string Variable = "CARGO_BIN_NAME";
 
+    /// <summary>The assemblies of .NET's without a dot in their names. It loads those for any others of these names, and finds no start in them.</summary>
+    private static readonly HashSet<string> s_namesOfDotNet = new(["System", "mscorlib", "netstandard", "WindowsBase"], StringComparer.OrdinalIgnoreCase);
+
     /// <summary>The names for a link, or null if it is none of a program of Cargo's.</summary>
     public static CargoProgram? Of(GnuLdArguments arguments)
     {
@@ -23,15 +27,46 @@ internal sealed partial record CargoProgram(string Name, string Assembly)
         }
 
         // The tests of the program are linked with the same variable and such a name, and would take its place
-        if (arguments.Inputs.Exists(static input => LibraryOfTests.IsMatch(input.Name)))
+        if (arguments.Inputs.Exists(static input => LibraryOfTests.IsMatch(input.Name)) ||
+            arguments.Inputs.Exists(static input => input.Name.EndsWith(".o", StringComparison.Ordinal) && File.Exists(input.Name) && HasTests(File.ReadAllBytes(input.Name))))
+        {
+            return null;
+        }
+
+        string type = AssemblyNames.ClassOf(name);
+        if (s_namesOfDotNet.Contains(type))
         {
             return null;
         }
 
         // (examples are linked where they stay)
-        string directory = Path.GetDirectoryName(Path.GetFullPath(arguments.Output))!, type = AssemblyNames.ClassOf(name);
+        string directory = Path.GetDirectoryName(Path.GetFullPath(arguments.Output))!;
         return new CargoProgram(type, Path.Combine(Path.GetFileName(directory) == "deps" ? Path.GetDirectoryName(directory)! : directory, $"{type}.dll"));
     }
+
+    /// <summary>Whether an object has names of the crate <c>test</c>: <c>_ZN4test…</c>, or as of Rust 1.97 <c>…Cs7C833VON1nb_4test…</c>.</summary>
+    /// <remarks>With <c>lto = "fat"</c>, rustc has put all crates into its one object, and gives the linker none of their libraries.</remarks>
+    private static bool HasTests(ReadOnlySpan<byte> data)
+    {
+        if (data.IndexOf("_ZN4test"u8) >= 0)
+        {
+            return true;
+        }
+
+        const int mostOfHash = 13;
+        for (int at; (at = data.IndexOf("_4test"u8)) >= 0; data = data[(at + 1)..])
+        {
+            if (HashOfCrate.IsMatch(Encoding.Latin1.GetString(data[Math.Max(0, at - mostOfHash)..at])))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    [GeneratedRegex("Cs[0-9A-Za-z]+\\z")]
+    private static partial Regex HashOfCrate { get; }
 
     [GeneratedRegex("^(.+)-[0-9a-f]{16}$")]
     private static partial Regex FileOfCargo { get; }

@@ -98,6 +98,19 @@ public sealed class RustTests : IDisposable
         Assert.Contains("test src/lib.rs - digits (line 5) ... ok", output);
     }
 
+    /// <summary>They are linked as programs of their program's name, here without the library that tells them from it.</summary>
+    [Fact]
+    public void TestsOptimizedAsAWholeLeaveTheirProgramAlone()
+    {
+        SkipWithoutRust();
+        using var commandLine = new CommandLine();
+        string[] arguments =
+            ["--release", .. Rust.Write(commandLine.Directory, "is-whole", "fn main() { println!(\"the program\") }\n#[test]\nfn is_of_the_program() {}\n", isLibrary: false, "[profile.release]\nlto = \"fat\"")];
+        Cargo(commandLine, "build", arguments).Succeeded();
+        Assert.Contains("test is_of_the_program ... ok", Cargo(commandLine, "test", arguments).Succeeded().Output);
+        Assert.Equal((0, "the program\n", ""), Run("dotnet", Path.Combine(Path.GetDirectoryName(Rust.PathOf("is-whole", isLibrary: false))!, "IsWhole.dll")));
+    }
+
     /// <summary>What it writes is what it writes natively.</summary>
     [Fact]
     public void APanicUnwindsAProgram()
