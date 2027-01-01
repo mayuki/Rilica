@@ -27,8 +27,9 @@ internal sealed partial record CargoProgram(string Name, string Assembly)
         }
 
         // The tests of the program are linked with the same variable and such a name, and would take its place
+        // (one that is called test has names of a crate test itself)
         if (arguments.Inputs.Exists(static input => LibraryOfTests.IsMatch(input.Name)) ||
-            arguments.Inputs.Exists(static input => input.Name.EndsWith(".o", StringComparison.Ordinal) && File.Exists(input.Name) && HasTests(File.ReadAllBytes(input.Name))))
+            (name != "test" && arguments.Inputs.Exists(static input => input.Name.EndsWith(".o", StringComparison.Ordinal) && File.Exists(input.Name) && HasTests(File.ReadAllBytes(input.Name)))))
         {
             return null;
         }
