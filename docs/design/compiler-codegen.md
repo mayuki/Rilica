@@ -105,12 +105,14 @@ and produced no net gain: well-predicted selects cost more than unpredictable on
 **Floating-point selects.** The JIT compiles every choice between floating-point values to a branch, even outside loops
 (`optIfConversion`, "SELECT of type float"), while LLVM's backends use `fcsel`. In host-addressed mode,
 `ChoicesWithoutJumps` therefore turns a `select` between two `float` or two `double` values into a vector `select` if
-its condition is an `fcmp` of the same type. Scalars are in vector registers anyway, so `x > y ? a : b` takes two
-instructions on Arm64 (`fcmgt` and `bsl`), as many as in native code (`fcmp` and `fcsel`). If one of the values is +0.0,
-the mask alone gives the result (`and` or `bic`), as it does for every vector `select` with zeros. On an Apple M4,
-Vorbis encodes in 0.88 of its previous time and LAME in 0.95. With any other condition, the `select` remains a branch:
-the mask of an integer comparison would have to be moved into a vector register, and that of the other floating-point
-type has another width.
+its condition is an `fcmp` of the same or a narrower type, whose operands are then widened. Scalars are in vector
+registers anyway, so without widening `x > y ? a : b` takes two instructions on Arm64 (`fcmgt` and `bsl`), as many as in
+native code (`fcmp` and `fcsel`). If one of the values is +0.0, the mask alone gives the result (`and` or `bic`), as it
+does for every vector `select` with zeros. On an Apple M4, Vorbis encodes in 0.88 of its previous time and LAME in 0.95.
+With any other condition, the `select` remains a branch: the mask of a wider comparison has another width, and that of
+an integer comparison would have to be moved into a vector register. The exception is a `select` in a loop between a
+value and its negation (`bit ? -x : x`, as decoders apply sign bits): the condition is computed as a sign bit (as in
+"Branchless selects in loops" under [Where values are held](#in-loops)), moved, and combined by `xor`.
 
 **Unsigned saturating subtraction** (`llvm.usub.sat`, generated from `a > b ? a - b : 0`) for widths under 64 bits
 computes the 64-bit difference masked by its inverted sign (`d & ~(d >> 63)`); for 64 bits, it masks with a comparison
@@ -193,6 +195,17 @@ LLVM places all products in such functions before the first sum, relying on its 
 input order, spilling 24 words of the 25 products to memory. Moving each product to its first sum use brings Arm64
 signatures and key exchange to 1.20 to 1.26x native instructions, in 0.90 to 0.92 of the previous time on an Apple M4.
 
+Unsigned divisions call `Ops.Divide128` and `Ops.Remainder128`. C mostly uses them for long division by a single word,
+where the upper word of the dividend is the remainder of the previous step and therefore less than the divisor. The
+quotient then fits in one word, and `WideDivision` computes it with x64's `div` instruction or, on Arm64, which has no
+such instruction, with two 64-bit divisions. If the upper word is not less than a one-word divisor, it is divided first;
+if it is 0, one 64-bit division is enough. .NET marks `X86Base.X64.DivRem` as experimental, so `WideDivision` tries it
+once and uses 64-bit divisions if a later version no longer has it. Divisions by two words and signed divisions use the
+operators of `UInt128` and `Int128`. `UInt128`'s operator uses `div` too, but .NET 11 inlines it only with profile data
+and otherwise, as with Native AOT, returns the quotient and the remainder through memory. Without profile data, on an
+x64 cloud machine with .NET 11, LibTomMath writes decimal numbers in 0.43 of its previous time, and mpdecimal computes
+pi in 0.83. With profile data, or with .NET 10, there is little difference.
+
 **Integers wider than 128 bits.** Neither WebAssembly nor AArch64 C supports them directly (clang caps `_BitInt` at 128
 bits), but LLVM creates them from vectors: after `--lto` inlining, extracting part of a `<32 x i32>` becomes bitcasting
 to `i1024`, shifting by 928, and truncating to `i64`, or slicing four `i256` values (Zstandard at `-O3`). LLVM also
@@ -210,9 +223,9 @@ errors; none have been observed.
 128 raw bits and every operation calls the runtime (`SoftFloat`). It implements full IEEE 754 arithmetic: the four basic
 operations, remainder, square root, `fma`, integer roundings, comparisons, and conversions to and from every other
 numeric type. The significand sits in two 64-bit integers with the leading bit at the MSB and lower bits ORed into the
-LSB, ensuring single rounding to nearest. Addition takes 10 ns and division 40 ns, compared to 1 ns for `double`. Nothing
-allocates except `fma` and square root, which use arbitrary-precision integers (rarely used; when all operations did so,
-the others were 100x slower). musl uses `long double` in every double-to-string and string-to-double conversion
+LSB, ensuring single rounding to nearest. Addition takes 10 ns and division 20 ns on x64, compared to 1 ns for `double`.
+Nothing allocates except `fma` and square root, which use arbitrary-precision integers (rarely used; when all operations
+did so, the others were 100x slower). musl uses `long double` in every double-to-string and string-to-double conversion
 (`printf`, `strtod`), so this governs AArch64 numeric I/O speed; wasi-libc converts and prints doubles without it.
 
 Each format is a type (`IBinaryFormat`, exposing significand digits and exponent bit count as static members), and the
@@ -387,6 +400,14 @@ settings request them.
 - **Integer reductions** (`llvm.vector.reduce.*`) on power-of-two lane counts fold the upper half onto the lower half
   until one lane remains; sums use `Vector128.Sum`. Floating-point min and max fold the same way using runtime vector
   operations; any remaining lanes for non-power-of-two lengths fold one by one.
+- **Minimum and maximum of values that are in vectors** (`ExtremesOfVectors`, before lowering). LLVM keeps a chain of
+  scalar `smin`, `smax`, `umin`, or `umax` calls even where the same block inserts these values into vectors for another
+  computation: AV1's CDEF filter weights the 12 pixels around each pixel in vectors, and also needs the minimum and
+  maximum of all 13. In a loop, each call becomes a data-dependent branch ([Conditional selects](#values)). In any
+  block, in a loop or not, the pass takes the vectors of two or four 32-bit lanes that the block has already built and
+  that contain only operands of the chain. If they hold at least four operands together, it combines them and reduces
+  the result once. Any other operand is compared with that result. The pass never builds a vector for this, since
+  inserting a value costs as much as a comparison whose branch is predicted.
 - **Whole-vector tests** (`Ops.VectorTests.cs`): testing whether every lane is non-zero, testing shared set bits
   (`cmtst`), and finding horizontal min/max (`umaxv`) map to single Arm64 instructions.
 - **First true lane** (`llvm.experimental.cttz.elts`, emitted by LLVM 22's vectorizer—and thus by `--lto` regardless of
@@ -838,13 +859,25 @@ depend on instruction contents, such as value liveness and block frequencies, st
 - **Branchless selects in loops.** The JIT emits conditional select instructions (`csel`, `cmov`) only outside loops
   ([Conditional selects](#values)), skipping every block that can reach itself. Every in-loop `select` thus remained a
   branch, costing up to ~50 instructions on data-dependent mispredictions. In host-addressed mode, `ChoicesWithoutJumps`
-  computes `b + ((a - b) & mask)` instead (for integers up to 32 bits, `mask` is the sign of their 64-bit difference).
-  Because this adds two or three instructions over a well-predicted branch, it applies only to cheap, data-dependent
-  cases: absolute value (`llvm.abs`), value-or-zero, two constants, and two pointers where one is loop-invariant (e.g.,
-  compressors searching either half of a window). The difference is hoisted before loops invariant in both operands;
-  when only an offset into the chosen pointer is accessed, that offset is applied to the base and the masked delta
-  added. Min and max stay branches (making them branchless with 65535 slowed LZ4's best compression by 1.7%), as do two
-  loop-varying pointers (0.8% slower there).
+  computes `b + ((a - b) & mask)` instead. Because this adds two or three instructions over a well-predicted branch, it
+  applies only to cheap, data-dependent cases:
+  - absolute value (`llvm.abs`), value-or-zero, and two constants;
+  - a number or its negation, computed as `(x ^ mask) - mask` for `-x` beside `x`, and as
+    `(x ^ mask) + (mask & (C + 1))` for `C - x` (`~x` is `-1 - x`);
+  - two 32-bit numbers put in order, that is, both the minimum and the maximum of one pair in one block, and other
+    selects by a comparison of that pair (PNG's Paeth predictor);
+  - two pointers where one is loop-invariant (e.g., compressors searching either half of a window). The difference is
+    hoisted before loops invariant in both operands; when only an offset into the chosen pointer is accessed, that
+    offset is applied to the base and the masked delta added.
+
+  The mask is a sign bit spread by an arithmetic shift: of the operand for sign tests, of the operand shifted left for
+  single-bit tests, of the 64-bit difference for ordered comparisons of up to 32 bits, and of `zext(a ^ b) - 1` for
+  equality. It is not made from the comparison's value because x64's `setcc` writes only 8 bits of a register and the
+  JIT zero-extends in place, which makes each iteration wait for the previous one (a loop that applies signs took 0.75
+  ns per element instead of 0.32 ns); other conditions, such as 64-bit comparisons, still use it.
+
+  A minimum or maximum alone stays a branch (making them branchless with 65535 slowed LZ4's best compression by 1.7%),
+  as do two loop-varying pointers (0.8% slower there).
 - **Branchless range decoding.** LZMA's range decoder takes one of two branches for each bit, on `code < bound`: one
   sets `range = bound`, the other subtracts `bound` from `range` and `code`, and both update the bit's probability and
   the symbol. The better the compression, the less predictable the branch. LLVM's backends compute both sides and select
