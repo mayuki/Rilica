@@ -40,7 +40,9 @@ internal sealed unsafe class HostProgramMemory : ProgramMemory
         public bool IsCopy { get; init; }
 
         /// <summary>The ranges that are still the program's, by address.</summary>
-        public List<(long Start, long End)> Mapped { get; } = [(start, end)];
+        public List<(long Start, long End)> Mapped => _mapped ??= [(start, end)];
+
+        private List<(long Start, long End)>? _mapped;
 
         /// <summary>Gives all of it back to the operating system.</summary>
         public void Release()

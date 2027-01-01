@@ -78,6 +78,31 @@ public sealed class DeviceTests
         Assert.Equal((0, "0 0 1 1\n0 0 1 1\n"), (program.Run(), program.Output));
     }
 
+    /// <summary>The system gives at most 32 MiB at once, and fewer where a signal comes meanwhile.</summary>
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(257)]
+    [InlineData((32 << 20) + 100)]
+    public void AllBytesThatAreAskedForAreRandom(int count)
+    {
+        byte[] first = new byte[count], second = new byte[count];
+        HostKernel.FillWithRandom(first);
+        HostKernel.FillWithRandom(second);
+
+        // (that 64 bytes in a row are 0, or the same twice, happens to nobody)
+        for (int i = 0; i + 64 <= count; i += 64)
+        {
+            Assert.True(first.AsSpan(i, 64).ContainsAnyExcept((byte)0));
+        }
+
+        if (count >= 64)
+        {
+            Assert.False(first.AsSpan()[^64..].SequenceEqual(second.AsSpan()[^64..]));
+            Assert.True(first.AsSpan()[^64..].ContainsAnyExcept((byte)0));
+        }
+    }
+
     /// <summary>An application that sets where random bytes come from has them come from there, by whichever way the program asks.</summary>
     [Fact]
     public void RandomBytesAreThoseOfTheApplication()

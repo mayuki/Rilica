@@ -48,8 +48,9 @@ Full support matrix and limitations: [docs/support-status.md](docs/support-statu
   quiche, which includes BoringSSL. Unsupported IR and missing symbols are reported upfront per function rather than
   silently miscompiled.
 - **Standalone executables and Native AOT.** `rilica compile --executable` emits a single assembly runnable with
-  `dotnet program.dll` (e.g., busybox with 36 applets in 682 KB). Published via `eng/executable/Executable.csproj` with
-  Native AOT, it becomes a standalone native binary with no .NET runtime (4.0 MB, ~6 ms startup for `echo`).
+  `dotnet program.dll` (e.g., 413 KB for a program that prints its arguments). Published via
+  `eng/executable/Executable.csproj` with Native AOT, it becomes a standalone native binary with no .NET runtime (3.7
+  MB, ~5 ms startup).
   *(Experimental; CLI/API may change.)*
 - **In-process hosted execution.** `rilica compile --hosted` emits a .NET class (`RunAsync` / `Start`) accepting any
   `Stream` for stdin/stdout/stderr, with cancellation and concurrent instances in one process. Servers such as nginx can
