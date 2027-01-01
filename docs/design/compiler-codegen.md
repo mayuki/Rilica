@@ -1079,10 +1079,11 @@ instead of 0.97 and 0.93 times.
   truncate, extend, and shift: `&base[(code >> 16) & 0xff]` with 16-byte elements becomes
   `base + ((code >> 12) & 0xff0)`. Otherwise the JIT emits two shifts, and its Arm64 additions cannot fold element
   scaling like LLVM's. This is used for entries larger than 8 bytes (such as interpreter variables) and smaller entries
-  when the address also has a constant offset (e.g., the second of several tables), since without an offset the shift
-  folds into the access. A table address held through a loop ([In loops](#in-loops)) already contains its
-  offset, so a shifted and masked index stays one `ubfx` there. Low-bit extractions stay unchanged there because x64
-  folds both shift and constant offset into the memory operand and would otherwise gain an instruction.
+  when the address also has a constant offset (e.g., the second of several tables) or is used more than once (a load
+  and a store), since otherwise the shift folds into the access. Low-bit extractions stay unchanged there because x64
+  folds both shift and constant offset into the memory operand and would otherwise gain an instruction. The address of a
+  table or array that is held through a loop on Arm64 ([In loops](#in-loops)) already includes the offset, so smaller
+  entries count as having none there: one `ubfx` extracts the index, and the access scales it.
 
 ### In locals
 
