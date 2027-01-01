@@ -969,9 +969,10 @@ instead of 0.97 and 0.93 times.
   single-bit tests, of the 64-bit difference for ordered comparisons of up to 32 bits, and of `zext(a ^ b) - 1` for
   equality. Numbers of up to 16 bits are compared in 32 bits when the result has at most 32, which saves extending the
   mask. Two constants that are `2^n - 1` apart (`x == 1 ? 15 : 0`) need no mask: the sign bits are shifted down to the
-  lowest `n` bits, and Arm64 has that shift in the addition that follows. The mask is not made from the comparison's value because x64's `setcc` writes only 8 bits of a register and the
-  JIT zero-extends in place, which makes each iteration wait for the previous one (a loop that applies signs took 0.75
-  ns per element instead of 0.32 ns); other conditions, such as 64-bit comparisons, still use it.
+  lowest `n` bits, and Arm64 has that shift in the addition that follows. The mask is not made from the comparison's
+  value because x64's `setcc` writes only 8 bits of a register and the JIT zero-extends in place, which makes each
+  iteration wait for the previous one (a loop that applies signs took 0.75 ns per element instead of 0.32 ns); other
+  conditions, such as 64-bit comparisons, still use it.
 
   A minimum or maximum alone stays a branch (making them branchless with 65535 slowed LZ4's best compression by 1.7%),
   as do two loop-varying pointers (0.8% slower there).
