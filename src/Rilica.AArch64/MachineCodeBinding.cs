@@ -656,7 +656,7 @@ internal sealed partial class MachineCodeBinding(MachineCodeRequest request, Mis
         foreach (var (requirement, functions) in _lacking)
         {
             request.Logger.LogWarning(
-                "{Count} function(s) in machine code need {Requirement}, which Rilica does not support ({Functions}{More}). Most programs check for it first (getauxval) and call other functions instead; one that does not check ends with SIGILL",
+                "{Count} function(s) in machine code need {Requirement}, which Rilica does not support ({Functions}{More}). Most programs check for it first (getauxval) and call other functions instead; one that does not check ends with an error",
                 functions.Count, requirement, string.Join(", ", functions.Take(FunctionsNamed)), functions.Count > FunctionsNamed ? ", ..." : "");
         }
     }

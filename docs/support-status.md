@@ -156,7 +156,7 @@ encodings.
 | Unprivileged instructions of that processor | Yes, except the next row | |
 | Atomic operations on 16 bytes (`casp` and `ldxp`/`stxp` of two `x` registers) | No | Error: .NET has no equivalent. An object for Armv8.4 or later uses plain `ldp` and `stp` instead, which are [two accesses](#different-without-a-word) |
 | Privileged instructions (`hvc`, `smc`, `eret`, `msr` of a system register) | No | Error |
-| Instructions of missing features (SVE, SME, SHA-512, SHA-3, SM3, SM4, BF16, FHM, FCMA, JSCVT, FRINTTS, LRCPC, pointer authentication other than hints, MTE, MOPS, CSSC, `rndr`) | No | Warning, and `SIGILL` when executed, as on such a processor. Code that checks `getauxval` never reaches them |
+| Instructions of missing features (SVE, SME, SHA-512, SHA-3, SM3, SM4, BF16, FHM, FCMA, JSCVT, FRINTTS, LRCPC, pointer authentication other than hints, MTE, MOPS, CSSC, `rndr`) | No | Warning. When executed, they call the program's handler for `SIGILL`, as on such a processor. Without a handler, the program ends with an exception. Code that checks `getauxval` never reaches them |
 | Rounding mode and flush-to-zero (`msr fpcr`) | No | Error for a constant, otherwise a trap |
 | Floating-point status flags (`mrs fpsr`) | No | **Silent**: always 0 |
 | `stxr` without a preceding `ldxr`, `msr tpidr_el0` | No | Error |
