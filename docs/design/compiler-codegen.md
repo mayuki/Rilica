@@ -66,6 +66,28 @@ saves no register but alters which values the JIT keeps in the stack frame, on A
 values) had 94 loads from the stack frame instead of 77, and took 3% to 4% longer on an Apple M4 although it executed
 1.3% fewer instructions.
 
+**32-bit numbers computed with 64 bits.** A compressor's loops keep the number of bits in their buffer, or a position,
+in an `unsigned`, compute it from other such numbers, and widen it. Unless the number comes directly from a load, the
+JIT does not know that its upper half is zero already, and adds a `mov w, w` on Arm64 for each widening that no other
+instruction includes. In host-addressed mode, `WideComputations` computes such numbers with 64 bits from the start. It
+takes all phis, logical operations, selects, shifts by constants, sums, and products that are computed from each other,
+and includes a sum, a product, or a left shift only if its largest possible value (`MostOf`) fits in 32 bits, so that
+the upper halves stay zero. Where 32 bits are needed, uses truncate, which costs nothing except for a phi outside the
+group, which then needs a copy. A widening that makes a pointer stays, because a call recognizes the lower half of a
+function's address by it ("WebAssembly objects" under
+[Pointers to functions](compiler-memory-and-calls.md#pointers-to-functions)).
+
+A group is changed only if its loops widen numbers at least once per call of the function, and if this removes more than
+1.5 times as many widenings as it adds widenings and copies, by estimated block frequency. A group that takes a
+parameter of the function stays unchanged. Widenings that cost nothing are not counted: shift counts, which have 32 bits
+in CIL, and operands that Arm64's additions, subtractions, and byte addresses widen themselves. Neither are indices that
+only one load or store of a whole array element uses: the access usually widens them, but not if the JIT evaluates the
+index first ("Pointer-chasing indices" under [In loops](#in-loops)). Without these limits, functions that gain nothing
+get other registers, which can cost time (QuickJS's sort took 1.27 times as long on an Apple M4). The same pass widens a
+byte or 16-bit number in a loop directly after its load if it is needed with both 32 and 64 bits, or with 64 bits in
+another block. Zstandard's `ZSTD_encodeSequences` executes 0.86 of its previous instructions on Arm64 with this, and
+compression at levels 1 and 3 executes 0.967.
+
 **Shift counts.** Decoders keep several fields in one table entry, with a code's bit length in the lowest byte, and
 consume the bits with `bits >>= (uint8_t)entry`. Processors use only the lower 5 or 6 bits of a count, and in IR a shift
 by a count that is not less than the width has no defined result. `CountsOfShifts` therefore replaces a zero extension

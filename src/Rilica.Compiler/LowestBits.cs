@@ -58,6 +58,21 @@ internal sealed class LowestBits : FunctionRewriting
     internal static bool IsOfTable(Instruction instruction) =>
         instruction is CallInst { Callee: Function { Name: { } name }, Operands: [_, _, GlobalVariable, _] } && name.StartsWith($"llvm.{OfTable}.", StringComparison.Ordinal);
 
+    /// <summary>The same operation on a number of 64 bits, for one that takes the mask from a table. The operands are as yet those of the one of 32.</summary>
+    internal static CallInst Widened(CallInst call)
+    {
+        var wide = FunctionLowering.IntegerOf(64);
+        var signature = new FunctionType { Return = wide, Params = [wide, .. call.FunctionType.Params[1..]] };
+        return new CallInst
+        {
+            Type = wide,
+            Op = Opcode.Call,
+            FunctionType = signature,
+            Callee = new Function { Type = call.Callee.Type, Name = $"llvm.{OfTable}.i64", FunctionType = signature, Linkage = Linkage.External },
+            Operands = call.Operands,
+        };
+    }
+
     private static bool IsCut(Instruction instruction) => instruction is { Op: Opcode.And, Type: IntType { Bits: 32 or 64 }, Operands: [not ConstantInt, not ConstantInt] };
 
     private CallInst? Replace(Instruction cut, List<Instruction> code)
