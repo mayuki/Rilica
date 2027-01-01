@@ -257,6 +257,18 @@ same conversions.
 runtimes. Without a C library, they fall back to .NET's `Math` (host-dependent last digit). For `fp128`, only the C
 library is available; without it, the intrinsic is reported as unsupported.
 
+**Scalar conversions, roots, and roundings on x64.** `cvtss2sd`, `cvtsd2ss`, `sqrtss`, `sqrtsd`, `roundss`, and
+`roundsd` copy the upper part of their result from an extra operand. For this operand the JIT names the destination
+register (`genFloatToFloatCast`, `genIntrinsic`, and `genIntrinsicRoundOp` in `codegenxarch.cpp`), so the instruction
+can wait for that register's previous value: in a loop often for the previous iteration, including its divisions. Which
+of them wait depends on the CPU: all six do on an Intel Xeon (Emerald Rapids), and only `cvtsd2ss` and `sqrtss` on a
+Ryzen 7 255. The runtime (`Ops.ScalarFloats.cs`) passes a zeroed vector for this operand, and rounds a whole vector
+(`roundpd`), which has no extra operand. Clang names the source register instead. In C#, this uses the value twice and
+costs the JIT one more local per call, so it stops inlining the helpers earlier in functions with hundreds of them. On
+that Xeon, encoding LogLuv in libtiff takes 0.56 of its previous time, Little CMS's `float` transform 0.70, and Opus
+speech encoding 0.90. Conversions from integers are not affected, since the JIT clears the register first. Arm64's
+instructions have no such operand.
+
 ## Vectors
 
 An LLVM vector (`<4 x i32>`, a clang-vectorized loop, or a `vector_size` type) maps to a single CIL value:
