@@ -25,10 +25,11 @@ public sealed class LibraryTypesTests : IDisposable
 
     private const string Source =
         """
+        #include <stdarg.h>
         #include <stddef.h>
         #include "point.h"
         coordinate point_sum(const struct point *p) { return p ? p->x + p->y + point_sum(p->next) : 0; }
-        uint8_t point_flags(int first, ...) { return first; }
+        uint8_t point_flags(int first, ...) { va_list list; va_start(list, first); int second = va_arg(list, int); va_end(list); return first + second; }
         void point_move(struct point *point, coordinate by) { point->x += by; }
         void *undeclared(void) { return NULL; }
         """;
@@ -38,7 +39,7 @@ public sealed class LibraryTypesTests : IDisposable
         """
         point last = new() { x = 1, y = 2 }, first = new() { x = 30, next = &last };
         Exports.point_move(&first, Constants.POINT_STEP);
-        return $"{Exports.point_sum(&first)} {Exports.point_flags(255, null)}" + (Constants.POINT_VERSION == "1.0" ? "" : " another version");
+        return $"{Exports.point_sum(&first)} {Exports.point_flags(250, 5)}" + (Constants.POINT_VERSION == "1.0" ? "" : " another version");
         """;
 
     private readonly CommandLine _commandLine = new();
