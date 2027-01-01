@@ -36,6 +36,44 @@ public static class MethodCode
         return [.. instructions];
     }
 
+    /// <summary>The offsets in a method's code of the instructions that nothing leads to, neither from its start nor from that of code for exceptions.</summary>
+    public static int[] LedToByNothing(MethodInfo method)
+    {
+        var body = method.GetMethodBody()!;
+        var after = new Dictionary<int, int[]>();
+        int at = 0;
+        foreach (var (op, operand) in InstructionsOf(method))
+        {
+            int next = at + op.Size + operand.Length;
+            int[] targets = op.OperandType switch
+            {
+                OperandType.ShortInlineBrTarget => [next + (sbyte)operand[0]],
+                OperandType.InlineBrTarget => [next + BitConverter.ToInt32(operand)],
+                OperandType.InlineSwitch => [.. Enumerable.Range(1, BitConverter.ToInt32(operand)).Select(i => next + BitConverter.ToInt32(operand, 4 * i))],
+                _ => [],
+            };
+            after[at] = op.FlowControl is FlowControl.Branch or FlowControl.Return or FlowControl.Throw ? targets : [next, .. targets];
+            at = next;
+        }
+
+        var found = new HashSet<int>();
+        var left = new Stack<int>([0, .. body.ExceptionHandlingClauses.Select(static clause => clause.HandlerOffset)]);
+        foreach (var clause in body.ExceptionHandlingClauses.Where(static clause => clause.Flags == ExceptionHandlingClauseOptions.Filter))
+        {
+            left.Push(clause.FilterOffset);
+        }
+
+        while (left.TryPop(out int offset))
+        {
+            if (found.Add(offset))
+            {
+                Array.ForEach(after[offset], left.Push);
+            }
+        }
+
+        return [.. after.Keys.Except(found).Order()];
+    }
+
     /// <summary>The instructions of a function of a compiled program.</summary>
     public static OpCode[] Of(CompiledProgram program, string function) => Of(program.Type("F0").GetMethod(function)!);
 
