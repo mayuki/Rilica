@@ -41,6 +41,13 @@ internal sealed class TablesBeforeLoops
     /// </summary>
     private const int MostHeld = 26;
 
+    /// <summary>
+    /// How many of those registers the address of an array in the frame leaves free. To hold it saves one addition for each element, and a value that
+    /// has to go to the frame for it costs more: libjpeg-turbo's loop over the blocks of an image, which holds 24 values, took 2% longer with
+    /// one such address on an Apple M4.
+    /// </summary>
+    private const int SparedByArrays = 6;
+
     /// <summary>The same for a block with a call, in a loop that makes calls often: a call keeps ten registers.</summary>
     internal const int MostOverCalls = 10;
 
@@ -133,9 +140,10 @@ internal sealed class TablesBeforeLoops
         var replaced = new Dictionary<Value, GetElementPtrInst>(ReferenceEqualityComparer.Instance);
         foreach (var (key, (_, others)) in elements.OrderByDescending(static pair => pair.Value.Weight))
         {
+            int spared = key.Table is AllocaInst ? SparedByArrays : 0;
             foreach (var element in others)
             {
-                if (_loops[element.Parent.Index].Find(loop => loop.Tables.ContainsKey(key) || (loop.Room > 0 && loop.Before is not null)) is not { } around)
+                if (_loops[element.Parent.Index].Find(loop => loop.Tables.ContainsKey(key) || (loop.Room > spared && loop.Before is not null)) is not { } around)
                 {
                     continue;
                 }

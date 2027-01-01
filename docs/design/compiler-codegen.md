@@ -932,7 +932,10 @@ instead of 0.97 and 0.93 times.
   Arrays in the function's frame are handled the same way, since Arm64 computes `frame + distance` for each element
   too. There the JIT itself undoes the hoisting: it knows the address of a local wherever that is the value of another
   local, and computes it again at each use (`optVNBasedFoldConstExpr`). The hoisted address is therefore
-  `(frame & -2) + distance`, the same number because frames are aligned, which the JIT does not recognize.
+  `(frame & -2) + distance`, the same number because frames are aligned, which the JIT does not recognize. Since this
+  saves only one addition per element, it applies while six of those registers stay free: with 24 live values, holding
+  one more made libjpeg-turbo's decoder 2% slower on an Apple M4. Together with the shorter selects described below,
+  Zstandard's level 9 takes 0.98 of its time there.
 - **Pointer-chasing indices.** Pointer-chasing loops such as zlib's match search (`cur = prev[cur & mask]`) wait
   serially on each load. Arm64 folds 32-bit index extension and scaling into the load, and the JIT uses it when the
   index is the second operand of the addition—but the JIT swaps operands to evaluate the more register-heavy side first,
