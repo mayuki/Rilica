@@ -244,7 +244,7 @@ internal sealed partial class FusedOperations : FunctionRewriting
             { Op: Opcode.Sub, Operands: [var left, var right] } =>
                 HighWithValue(code, type, left, right, isAdded: false) ??
                 WithProduct(code, type, left, right, "mls") ?? BothWidened(code, type, instruction, "subl"),
-            { Op: Opcode.Shl, Operands: [var value, var by] } => WidenedAndShifted(code, type, instruction, value, by),
+            { Op: Opcode.Shl, Operands: [var value, var by] } => WidenedAndShifted(code, type, instruction, value, by) ?? WidenedToUpperHalves(code, type, instruction, value, by),
             { Op: Opcode.Mul } => ProductOf(code, instruction) is (var name, var factors) ? Call(code, name, type, factors) : null,
             CallInst or ShuffleVectorInst => WholeRound(code, type, instruction) ?? HighByConstant(code, type, instruction) ?? HighOfNoMoreThanFour(code, type, instruction) ?? ShiftedAndCut(code, type, instruction),
             _ => null,
@@ -346,6 +346,28 @@ internal sealed partial class FusedOperations : FunctionRewriting
         WidenedFrom(value, shift) is { } widened
             ? Call(code, widened.Named("shll"), type, Halves(code, widened, type), CountOf((int)places))
             : null;
+
+    /// <summary>Elements that are widened and shifted to the left by all the bits that they had: they are the upper halves then, between zeros.</summary>
+    private Instruction? WidenedToUpperHalves(List<Instruction> code, VectorType type, Instruction shift, Value value, Value by)
+    {
+        int bits = FunctionCompiler.ElementBits(type.Element) / 2;
+        if (SizeOf(type) != 16 || FunctionCompiler.SplatConstant(by) != (ulong)bits || WidenedFrom(value, shift) is not { } widened)
+        {
+            return null;
+        }
+
+        var halves = Halves(code, widened, type);
+        var from = (VectorType)halves.Type;
+        int first = widened.Part == OfUpper ? from.Count / 2 : 0;
+        var between = Append(code, new ShuffleVectorInst
+        {
+            Type = Aggregates.VectorOf(from.Element, 2 * type.Count),
+            Op = Opcode.ShuffleVector,
+            Mask = [.. Enumerable.Range(0, 2 * type.Count).Select(place => (place / 2) + first + (place % 2 == 0 ? from.Count : 0))],
+            Operands = [halves, new ConstantZero { Type = from }],
+        });
+        return Append(code, new Instruction { Type = type, Op = Opcode.BitCast, Operands = [between] });
+    }
 
     // ---- Products ----
 
