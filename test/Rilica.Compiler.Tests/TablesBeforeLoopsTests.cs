@@ -6,7 +6,7 @@ using Rilica.TestSupport;
 namespace Rilica.Compiler.Tests;
 
 /// <summary>
-/// The address of a table that a loop looks numbers up in is computed before the loop (<c>TablesBeforeLoops</c>), for Arm64 alone: how
+/// The address of a table or of an array in the frame that a loop looks numbers up in is computed before the loop (<c>TablesBeforeLoops</c>), for Arm64 alone: how
 /// often the code asks for the processor, once where the address is computed and twice at each element, and that the functions compute
 /// what the IR says.
 /// </summary>
@@ -318,6 +318,91 @@ public unsafe class TablesBeforeLoopsTests
 
         Assert.Equal(0, Questions(program, "once"));
         Assert.Equal(33, program.Call<int>("once", 3L));
+    }
+
+    /// <summary>
+    /// Arrays of the function's frame, one of which begins where the frame does and one behind it, filled in one loop and read in another: the
+    /// address is computed before each, and for an element behind a constant number of others too.
+    /// </summary>
+    [Theory]
+    [InlineData("i8", 1)]
+    [InlineData("i16", 2)]
+    [InlineData("i32", 4)]
+    [InlineData("i64", 8)]
+    public void TheAddressOfAnArrayInTheFrameIsComputedBeforeTheLoop(string type, int align)
+    {
+        string wide = type == "i64" ? "%w = add i64 %i, 3\n  %x = mul i64 %w, %w" : $"%w = add i64 %i, 3\n  %y = mul i64 %w, %w\n  %x = trunc i64 %y to {type}";
+        string back = type == "i64" ? "%u = add i64 %a, 0\n  %v = add i64 %b, 0" : $"%u = zext {type} %a to i64\n  %v = zext {type} %b to i64";
+        using var program = Build($$"""
+            define i64 @run(i64 %n) {
+              %first = alloca [40 x {{type}}], align {{align}}
+              %second = alloca [41 x {{type}}], align {{align}}
+              br label %fill
+            fill:
+              %i = phi i64 [ 0, %0 ], [ %j, %fill ]
+              {{wide}}
+              %p = getelementptr inbounds [40 x {{type}}], ptr %first, i64 0, i64 %i
+              store {{type}} %x, ptr %p, align {{align}}
+              %j = add i64 %i, 1
+              %q = getelementptr inbounds [41 x {{type}}], ptr %second, i64 0, i64 %j
+              store {{type}} %x, ptr %q, align {{align}}
+              %again = icmp ult i64 %j, %n
+              br i1 %again, label %fill, label %read
+            read:
+              %k = phi i64 [ 0, %fill ], [ %l, %read ]
+              %s = phi i64 [ 0, %fill ], [ %t, %read ]
+              %f = getelementptr inbounds [40 x {{type}}], ptr %first, i64 0, i64 %k
+              %a = load {{type}}, ptr %f, align {{align}}
+              %l = add i64 %k, 1
+              %e = getelementptr inbounds [41 x {{type}}], ptr %second, i64 0, i64 %k
+              %g = getelementptr inbounds {{type}}, ptr %e, i64 1
+              %b = load {{type}}, ptr %g, align {{align}}
+              {{back}}
+              %m = mul i64 %s, 5
+              %o = add i64 %m, %u
+              %r = mul i64 %v, 3
+              %t = add i64 %o, %r
+              %more = icmp ult i64 %l, %n
+              br i1 %more, label %read, label %done
+            done:
+              ret i64 %t
+            }
+            """);
+        Assert.InRange(Questions(program, "run"), 3 * 4, 3 * 5);
+        long expected = 0;
+        for (long i = 0; i < 40; i++)
+        {
+            long number = (i + 3) * (i + 3);
+            number = type switch { "i8" => (byte)number, "i16" => (ushort)number, _ => number };
+            expected = unchecked((expected * 5) + number + (3 * number));
+        }
+
+        Assert.Equal(expected, program.Call<long>("run", 40L));
+    }
+
+    /// <summary>A variable whose size only the function's run tells has no place in the frame, and its address is a value already.</summary>
+    [Fact]
+    public void AnArrayOfAnyLengthIsAsBefore()
+    {
+        using var program = Build("""
+            define i64 @run(i64 %n) {
+              %array = alloca i64, i64 %n, align 8
+              br label %fill
+            fill:
+              %i = phi i64 [ 0, %0 ], [ %j, %fill ]
+              %p = getelementptr inbounds i64, ptr %array, i64 %i
+              store i64 %i, ptr %p, align 8
+              %j = add i64 %i, 1
+              %again = icmp ult i64 %j, %n
+              br i1 %again, label %fill, label %done
+            done:
+              %q = getelementptr inbounds i64, ptr %array, i64 7
+              %v = load i64, ptr %q, align 8
+              ret i64 %v
+            }
+            """);
+        Assert.Equal(0, Questions(program, "run"));
+        Assert.Equal(7, program.Call<long>("run", 20L));
     }
 
     /// <summary>Thousands of loops, each with tables of its own.</summary>

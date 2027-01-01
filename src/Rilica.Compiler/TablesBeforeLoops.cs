@@ -4,12 +4,12 @@ using Rilica.Linker;
 namespace Rilica.Compiler;
 
 /// <summary>
-/// The address of a table in the program's data, or of a place in it, for the elements that a loop looks up. It is one on Arm64
-/// alone, and zero elsewhere (<see cref="TablesBeforeLoops"/>).
+/// The address of a table in the program's data or of an array in the function's frame, or of a place in it, for the elements that a loop
+/// looks up. It is one on Arm64 alone, and zero elsewhere (<see cref="TablesBeforeLoops"/>).
 /// </summary>
 internal sealed class TableAddress : Instruction
 {
-    /// <summary>Where the place is from the begin of the program's data.</summary>
+    /// <summary>Where the place is from the begin of the program's data, or of the array.</summary>
     public required long Offset { get; init; }
 }
 
@@ -23,6 +23,9 @@ internal sealed class TableAddress : Instruction
 /// first, and loads <c>[sum, index, lsl #2]</c> then. The JIT does not take the sum out of a loop. It puts the distance last
 /// (<c>data + 4 * index + distance</c>, <c>fgMorphSmpOp</c>), so that a loop that looks up in eight tables, as zlib's CRC-32,
 /// computes sixteen sums each time round.</para>
+/// <para>An array in the function's frame is at a constant distance from the stack pointer, and the same holds: Arm64 computes its address
+/// for each element, where x64 has it in the address of the access. The search for a match in Zstandard writes the candidates that
+/// it finds to such an array and reads each of them from it.</para>
 /// <para>So the sum is a value here, computed at the end of the last block that every way into the loop leads through. The elements
 /// are looked up from it on Arm64, and as before on other processors, where it would only take a register: the code that is
 /// emitted asks which it is, and the JIT leaves out the other (<c>FunctionCompiler.EmitBaseOfElement</c>).</para>
@@ -37,6 +40,13 @@ internal sealed class TablesBeforeLoops
     /// registers of Arm64 for them. With 29 xz's search for a match took 4% more instructions, with 23 zstd's gained nothing.
     /// </summary>
     private const int MostHeld = 26;
+
+    /// <summary>
+    /// How many of those registers the address of an array in the frame leaves free. To hold it saves one addition for each element, and a value that
+    /// has to go to the frame for it costs more: libjpeg-turbo's loop over the blocks of an image, which holds 24 values, took 2 to 4% longer with
+    /// one such address on an Apple M4.
+    /// </summary>
+    private const int SparedByArrays = 6;
 
     /// <summary>The same for a block with a call, in a loop that makes calls often: a call keeps ten registers.</summary>
     internal const int MostOverCalls = 10;
@@ -87,8 +97,9 @@ internal sealed class TablesBeforeLoops
         }
     }
 
-    private static bool IsOfTable(Instruction instruction) =>
-        instruction is GetElementPtrInst { Type: PointerType, Operands: [GlobalVariable or ConstantExpr, ..] } element ? FunctionCompiler.OffsetOf(element).HasVariable : LowestBits.IsOfTable(instruction);
+    private static bool IsOfTable(Instruction instruction) => instruction is GetElementPtrInst { Type: PointerType, Operands: [GlobalVariable or ConstantExpr or AllocaInst, ..] } element
+        ? FunctionCompiler.OffsetOf(element).HasVariable
+        : LowestBits.IsOfTable(instruction);
 
     private void Run(Dominators dominators)
     {
@@ -129,9 +140,10 @@ internal sealed class TablesBeforeLoops
         var replaced = new Dictionary<Value, GetElementPtrInst>(ReferenceEqualityComparer.Instance);
         foreach (var (key, (_, others)) in elements.OrderByDescending(static pair => pair.Value.Weight))
         {
+            int spared = key.Table is AllocaInst ? SparedByArrays : 0;
             foreach (var element in others)
             {
-                if (_loops[element.Parent.Index].Find(loop => loop.Tables.ContainsKey(key) || (loop.Room > 0 && loop.Before is not null)) is not { } around)
+                if (_loops[element.Parent.Index].Find(loop => loop.Tables.ContainsKey(key) || (loop.Room > spared && loop.Before is not null)) is not { } around)
                 {
                     continue;
                 }
@@ -223,7 +235,7 @@ internal sealed class TablesBeforeLoops
         return indices is [(_, var size)] && (distance == 0 || IsScale(size)) && IsPlace(element.Operands[0]) ? distance : null;
     }
 
-    private bool IsPlace(Value table) => _program.Evaluate((Constant)table) is { IsAddress: true, IsThreadLocal: false };
+    private bool IsPlace(Value table) => table is AllocaInst array ? FunctionCompiler.IsStatic(array) : _program.Evaluate((Constant)table) is { IsAddress: true, IsThreadLocal: false };
 
     private static Value TableOf(Instruction instruction) => instruction.Operands[instruction is GetElementPtrInst ? 0 : LowestBits.Table];
 
@@ -238,7 +250,7 @@ internal sealed class TablesBeforeLoops
             Type = table.Type,
             Op = Opcode.Freeze,
             Operands = [table],
-            Offset = (long)(ulong)_program.Evaluate((Constant)table).Number + distance,
+            Offset = (table is Constant constant ? (long)(ulong)_program.Evaluate(constant).Number : 0) + distance,
             Parent = before,
             Location = instructions[^1].Location,
         };

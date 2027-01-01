@@ -113,7 +113,7 @@ internal sealed partial class FunctionCompiler
                 break;
 
             case Opcode.Freeze when instruction is TableAddress table:
-                EmitPlaceOfTable(table);
+                EmitPlaceOfTable(table, isHeld: true);
                 EmitWhere(isArm: true);
                 _il.Emit(ILOpCode.Conv_u8);
                 break;
@@ -977,17 +977,36 @@ internal sealed partial class FunctionCompiler
         {
             _il.Emit(ILOpCode.Conv_u);
             EmitWhere(isArm: true);
-            EmitPlaceOfTable(table);
+            EmitPlaceOfTable(table, isHeld: false);
             EmitWhere(isArm: false);
             _il.Emit(ILOpCode.Add);
             _il.Emit(ILOpCode.Conv_u8);
         }
     }
 
-    private void EmitPlaceOfTable(TableAddress table)
+    /// <summary>Computes the address of a table or of an array in the frame, for a loop that holds it, or where an element is looked up.</summary>
+    private void EmitPlaceOfTable(TableAddress table, bool isHeld)
     {
-        _il.LoadLocal(MemoryLocal);
-        EmitAddToAddress(table.Offset);
+        if (table.Operands[0] is AllocaInst array)
+        {
+            EmitFrameAddress();
+            if (isHeld)
+            {
+                // The JIT knows the address of a local wherever it is the value of another, and computes it there again ("propagate VNF_PtrToLoc",
+                // optVNBasedFoldConstExpr). This is the same number, since a frame is aligned, and nothing that it knows.
+                _il.LoadConstant(-2);
+                _il.Emit(ILOpCode.Conv_i);
+                _il.Emit(ILOpCode.And);
+            }
+
+            EmitAddToAddress(_frameOffsets[array] + table.Offset);
+        }
+        else
+        {
+            _il.LoadLocal(MemoryLocal);
+            EmitAddToAddress(table.Offset);
+        }
+
         _il.Emit(ILOpCode.Conv_u);
     }
 
