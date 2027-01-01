@@ -60,6 +60,13 @@ rm -f "$packages"/Rilica.*.nupkg
 cd "$root"
 
 system="$(property NETCoreSdkRuntimeIdentifier)"
+if [ "$system" = osx-arm64 ]; then
+    # (Apple's clang is not of the version that it says)
+    major="$(sed -n 's/.*Include="libLLVM" Version="\([0-9]*\)\..*/\1/p' Directory.Packages.props)"
+    llvm="$(brew --prefix "llvm@$major")"
+    RILICA_CLANG="${RILICA_CLANG:-$llvm/bin/clang}"
+    export RILICA_CLANG
+fi
 if [ -z "$sysroot" ]; then
     # The sysroot has an index of libc.a in it, which the CLI writes. It is not the one of the tests, whose libc++ is of the
     # version of the clang that is there. This one is for all of clang 18 to 22, which take the headers of libc++ 20
@@ -86,8 +93,6 @@ fi
 # The libLLVM of NuGet for macOS needs z3 and zstd of Homebrew, and a z3 that Homebrew has no more. Homebrew's own needs zstd
 # alone, which goes with it: whoever installs the tool need not have either. (A changed file needs a new signature)
 if [ "$system" = osx-arm64 ]; then
-    major="$(sed -n 's/.*Include="libLLVM" Version="\([0-9]*\)\..*/\1/p' Directory.Packages.props)"
-    llvm="$(brew --prefix "llvm@$major")"
     zstd="$(brew --prefix zstd)"
     libraries="$root/artifacts/package/macos"
     rm -rf "$libraries"

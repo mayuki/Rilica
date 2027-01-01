@@ -109,7 +109,6 @@ configuration files are needed.
 
 **On macOS:**
 
-- **Build `rilica` [in the repository](../README.md#building):** the .NET tool has no package for macOS yet.
 - **Install LLVM** with `brew install llvm@22`. `rilica` finds it there, and does not use Apple's clang. The scripts
   that [build the sysroot](#building-the-sysroot-in-the-repository) do not look for it: set
   `RILICA_CLANG=/opt/homebrew/opt/llvm@22/bin/clang` for them.
