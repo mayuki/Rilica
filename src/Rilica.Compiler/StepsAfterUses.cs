@@ -31,20 +31,24 @@ internal static class StepsAfterUses
         // What is taken by anything but phis has to be where it is
         var taken = new HashSet<Value>(ReferenceEqualityComparer.Instance);
         var handedOn = new HashSet<Value>(ReferenceEqualityComparer.Instance);
+        var usedElsewhere = new HashSet<Value>(ReferenceEqualityComparer.Instance);
         foreach (var instruction in function.Blocks.SelectMany(static block => block.Instructions))
         {
             (instruction is PhiInst ? handedOn : taken).UnionWith(instruction.Operands);
+            usedElsewhere.UnionWith(instruction.Operands.Where(operand => operand is Instruction { Parent: var block } && (block != instruction.Parent || instruction is PhiInst)));
         }
 
-        steps.RemoveAll(step => taken.Contains(step.Step) || !handedOn.Contains(step.Step));
+        // (and the present number is there behind the block anyway if another block needs it)
+        steps.RemoveAll(step => taken.Contains(step.Step) || !handedOn.Contains(step.Step) || (step.From.Parent == step.Step.Parent && usedElsewhere.Contains(step.From)));
         foreach (var inBlock in steps.GroupBy(static step => step.Step.Parent))
         {
             var instructions = inBlock.Key.Instructions;
             foreach (var (step, from) in inBlock)
             {
-                // (to the block's end: what is computed of the present number may itself be left to an instruction further down that uses it)
+                // (to the block's end: what is computed of the present number may itself be left to an instruction further down that uses it. A comparison is left to the
+                // jump so, behind which there is no place)
                 int at = instructions.IndexOf(step), last = instructions.FindLastIndex(user => Array.IndexOf(user.Operands, from) >= 0);
-                if (last > at && last < instructions.Count - 1)
+                if (last > at && last < instructions.Count - 1 && !(instructions[last] is ICmpInst && instructions[^1].Operands.Contains(instructions[last])))
                 {
                     instructions.RemoveAt(at);
                     instructions.Insert(instructions.Count - 1, step);

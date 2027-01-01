@@ -58,24 +58,31 @@ internal sealed class BitsOfFoundBytes : FunctionRewriting
     }
 
     /// <summary>The comparison's result of which an instruction makes the integer: 16 bytes, each all ones or 0.</summary>
-    private static Value? ComparedOf(Instruction instruction) => instruction is
+    private static Value? ComparedOf(Instruction instruction) => BytesOf(instruction) is Instruction
     {
-        Op: Opcode.BitCast,
-        Type: IntType { Bits: 64 },
+        Op: Opcode.Trunc,
+        Type: VectorType { Count: 8, Element: IntType { Bits: 8 } },
         Operands: [Instruction
         {
-            Op: Opcode.Trunc,
-            Type: VectorType { Count: 8, Element: IntType { Bits: 8 } },
-            Operands: [Instruction
-            {
-                Op: Opcode.LShr,
-                Type: VectorType { Element: IntType { Bits: 16 } },
-                Operands: [Instruction { Op: Opcode.BitCast, Operands: [Instruction { Op: Opcode.SExt, Type: VectorType { Count: 16 } } compared] }, var by],
-            }],
+            Op: Opcode.LShr,
+            Type: VectorType { Element: IntType { Bits: 16 } },
+            Operands: [Instruction { Op: Opcode.BitCast, Operands: [Instruction { Op: Opcode.SExt, Type: VectorType { Count: 16 } } compared] }, var by],
         }],
     } && compared.Operands[0].Type is VectorType { Element: IntType { Bits: 1 } } && FunctionCompiler.SplatConstant(by) is BitsOfAByte
         ? compared
         : null;
+
+    /// <summary>The vector whose bytes an instruction takes as one integer of 64 bits: at once, or as the only element of another vector, as clang 18 has it.</summary>
+    private static Value? BytesOf(Instruction instruction) => instruction switch
+    {
+        { Op: Opcode.BitCast, Type: IntType { Bits: 64 }, Operands: [var bytes] } => bytes,
+        {
+            Op: Opcode.ExtractElement,
+            Type: IntType { Bits: 64 },
+            Operands: [Instruction { Op: Opcode.BitCast, Type: VectorType { Count: 1 }, Operands: [var bytes] }, ConstantInt { IsZero: true }],
+        } => bytes,
+        _ => null,
+    };
 
     /// <summary>Takes up what is computed of a comparison's integer, unless the program needs the bits themselves of any of it.</summary>
     private void Follow(Instruction found)
@@ -171,8 +178,7 @@ internal sealed class BitsOfFoundBytes : FunctionRewriting
             {
                 CallInst => CallNamed(code, $"llvm.{Turned}.i64", number, instruction.Operands[0], instruction.Operands[2]),
                 { Op: Opcode.And, Operands: [_, ConstantInt] } => CallNamed(code, $"llvm.{OneBit}.i64", number, instruction.Operands),
-                { Op: Opcode.BitCast } => CallNamed(code, $"llvm.{Found}.v16i8", number, ComparedOf(instruction)!),
-                _ => null,
+                _ => ComparedOf(instruction) is { } compared ? CallNamed(code, $"llvm.{Found}.v16i8", number, compared) : null,
             };
         }
 

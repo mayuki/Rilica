@@ -858,7 +858,7 @@ internal sealed partial class ModuleCompiler
                     {
                         EndsOfLoops.Run(flow);
                         NumbersHeldWide.Run(flow);
-                        WidenedWhereMade.Run(flow);
+                        WidenedWhereMade.Run(target.Function);
                     }
 
                     ValuesAtUses.Run(this, flow);

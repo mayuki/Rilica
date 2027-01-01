@@ -112,13 +112,15 @@ public unsafe class BitsOfFoundBytesTests
         }
     }
 
-    /// <summary>Whether there is one, and the first: a search in memory.</summary>
-    [Fact]
-    public void FindsTheFirst()
+    /// <summary>Whether there is one, and the first: a search in memory. clang 18 takes the integer out of a vector of one.</summary>
+    [Theory]
+    [InlineData("%bits = bitcast <8 x i8> %cut to i64")]
+    [InlineData("%only = bitcast <8 x i8> %cut to <1 x i64>\n%bits = extractelement <1 x i64> %only, i64 0")]
+    public void FindsTheFirst(string taken)
     {
         using var program = Build($$"""
             define i64 @run(ptr %bytes, i8 %byte) {
-              {{Compared}}
+              {{Compared.Replace("%bits = bitcast <8 x i8> %cut to i64", taken, StringComparison.Ordinal)}}
               %at = tail call i64 @llvm.cttz.i64(i64 %bits, i1 true)
               %place = lshr i64 %at, 2
               %none = icmp eq i64 %bits, 0

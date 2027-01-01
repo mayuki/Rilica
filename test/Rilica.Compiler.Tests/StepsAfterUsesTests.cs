@@ -1,3 +1,4 @@
+using System.Reflection.Emit;
 using System.Text;
 using Rilica.Linker;
 using Rilica.Llvm;
@@ -107,5 +108,36 @@ public unsafe class StepsAfterUsesTests
         long* to = stackalloc long[2];
         Assert.Equal(6, program.Call<long>("run", 5L, (nint)to));
         Assert.Equal((4, 10), (to[0], to[1]));
+    }
+
+    /// <summary>Nothing is won where the present value is needed up to the block's jump, or behind it: both have a local then.</summary>
+    [Theory]
+    [InlineData("%after", "%other", true)]
+    [InlineData("%n", "%other", false)]
+    [InlineData("%after", "%n", false)]
+    public void AStepIsLeftWhereThePresentValueIsNeededUpToTheEnd(string compared, string returned, bool isMoved)
+    {
+        using var program = Build(
+            $$"""
+            define i64 @run(i64 %count, ptr %to) {
+            entry:
+              br label %loop
+            loop:
+              %n = phi i64 [ 0, %entry ], [ %more, %loop ]
+              %other = phi i64 [ 1, %entry ], [ %after, %loop ]
+              %more = add i64 %n, 1
+              store i64 %n, ptr %to, align 8
+              %after = mul i64 %other, 3
+              %again = icmp ult i64 {{compared}}, %count
+              br i1 %again, label %loop, label %done
+            done:
+              ret i64 {{returned}}
+            }
+            """);
+        var code = MethodCode.Of(program, "run").ToList();
+        Assert.Equal(isMoved, code.IndexOf(OpCodes.Add) > code.IndexOf(OpCodes.Stind_I8));
+        long to;
+        program.Call<long>("run", 9L, (nint)(&to));
+        Assert.Equal(compared == "%n" ? 9 : 1, to);
     }
 }

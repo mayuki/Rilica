@@ -50,16 +50,20 @@ On an Apple M4, holding the numbers with 64 bits took libdeflate at level 9 to 0
 0.97, and LAME's decoder to 0.98. With 32 bits instead of 64, libdeflate takes 0.88 of the time at level 9 and 0.95 at
 level 6. On x64, the time changes by at most 3%.
 
-**Unsigned 32-bit numbers that are widened later.** Match finders load a position with 32 bits, compare it, and add it
-to an address with 64 bits only if it is in range. The load already leaves zeros in the upper half of its register, but
-the JIT does not know this after a jump, or if the number is used again later. x64 then needs another instruction
-(`mov ecx, ecx`), and sometimes another register. In host-addressed mode, `WidenedWhereMade` therefore widens such
-numbers directly after the instruction that makes them, and other uses truncate, which costs nothing. It applies only to
-loads and to masks with a nonnegative constant, and not to numbers that a phi takes, which would need a copy. The JIT
-does not know that sums and shifts leave zeros too, and adds a `mov w, w` on Arm64, where addresses accept a 32-bit
-index anyway: with those included, Zstandard's `ZSTD_encodeSequences` executed 2.8% more instructions. The extensions
-must also run at least half as often as the number is made, by estimated block frequency. Interpreters load operands
-that they widen only for rare types, and without this rule QuickJS's loops took 1.17 times as long on x64.
+**Unsigned 32-bit numbers that are also widened.** Match finders load a position with 32 bits, add it to an address with
+64 bits, and compare it later. The load already leaves zeros in the upper half of its register, but the JIT does not
+know this if the number is used again later. x64 then needs another instruction (`mov ecx, ecx`) and another register.
+In host-addressed mode, `WidenedWhereMade` therefore widens such numbers directly after the instruction that makes them,
+and other uses truncate, which costs nothing. It applies only to loads and to masks with a nonnegative constant, and not
+to numbers that a phi takes, which would need a copy. The JIT does not know that sums and shifts leave zeros too, and
+adds a `mov w, w` on Arm64, where addresses accept a 32-bit index anyway: with those included, Zstandard's
+`ZSTD_encodeSequences` executed 2.8% more instructions.
+
+The number must be widened in the block that makes it; other extensions gave nothing. The block must also be entered
+with at most 16 integers and pointers, so that x64 has registers for them. Otherwise the change saves no register but
+alters which values the JIT keeps in the stack frame, on Arm64 too: Zstandard's decoder (21 values) had 17 more loads
+from the stack frame (94 instead of 77), and took 3% to 4% longer on an Apple M4 although it executed 1.3% fewer
+instructions.
 
 **Shift counts.** Decoders keep several fields in one table entry, with a code's bit length in the lowest byte, and
 consume the bits with `bits >>= (uint8_t)entry`. Processors use only the lower 5 or 6 bits of a count, and in IR a shift
@@ -560,15 +564,15 @@ but needs several for the 4-bit form. `BitsOfFoundBytes` therefore lets each CPU
 bits on Arm64, 1 bit elsewhere). This works only if the program does nothing with the integer but rotate it by a
 multiple of 4 bits, keep one bit per byte, clear the lowest of these, compare it with 0, and ask for the position of its
 lowest bit; otherwise the code stays as written. Comparisons with 0 use the integer before it is rotated, so that the
-CPU notices a mispredicted branch sooner.
+CPU notices a mispredicted branch sooner. clang 18 takes the integer out of a one-element vector and clang 22 directly;
+both forms are recognized.
 
 Together with the numbers widened where they are made ([Values](#values)), the steps after uses ([In loops](#in-loops)),
 and the lowest set bits ([Products, sums, and bit fields](#products-sums-and-bit-fields)), Zstandard at level 9 takes
-1.110 times the time of native code instead of 1.138 on an Intel Xeon (Emerald Rapids), as Native AOT for `x86-64-v3`
-with a profile, and executes 1.15 times as many instructions instead of 1.21. Under the JIT without tiers, 46 paths of
-14 other programs take 0.87 to 1.05 times as long as before (0.994 on average). The slowest are QuickJS's `objects` and
-PCRE's `calls`; with .NET's default tiers, they take 0.97 and 1.00. On Arm64, Zstandard, Brotli, Lua, and xz execute
-0.988x to 1.002x as many instructions as before.
+1.103 times the time of native code instead of 1.133 on an Intel Xeon (Emerald Rapids), as Native AOT for `x86-64-v3`
+with a profile, and executes 1.16 times as many instructions instead of 1.21. Under the JIT without tiers, 43 paths of
+14 other programs take 0.86 to 1.07 times as long as before (0.991 on average). The slowest are QuickJS's `objects` and
+Speex's encoder; with .NET's default tiers, they take 1.01 and 1.00.
 
 **Four-way byte dot products** map directly to the hardware instruction on Arm64. On x64 with AVX-VNNI, they use
 `vpdpbusd` (unsigned × signed bytes), synthesizing the other sign combinations by shifting one factor by 128 and
@@ -997,7 +1001,9 @@ instead of 0.97 and 0.93 times.
 - **Steps after uses.** For `found[n++] = x`, LLVM places the addition before the store. The old and the new number then
   overlap, and take two locals, two registers, and a copy for the next iteration. `StepsAfterUses` moves an addition of
   a constant that only feeds phis to the end of its block if the block uses the old number after it, so that the phi and
-  its step share one local (see phi coalescing in [In locals](#in-locals)) and the step is one instruction on it.
+  its step share one local (see phi coalescing in [In locals](#in-locals)) and the step is one instruction on it. An
+  addition stays in place if this gains nothing, because the old number is needed up to the end anyway: by another
+  block, by a phi, or by the comparison for the block's branch.
 - **Loop-latch duplication.** LLVM loops share one latch (step and compare) targeted by every `continue`. Native
   compilers place the latch before the loop header so each iteration takes one jump (to the latch or back to the
   header). The JIT assumes 50/50 branch probability (`ThreeOptLayout`), placing the latch after one predecessor and
