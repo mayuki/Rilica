@@ -69,7 +69,8 @@ One function was compiled for each instruction, type, and intrinsic. Whatever is
 | Scalable vectors (`<vscale x 4 x i32>`) | No | Error | `arm_sve.h`, `-march=...+sve` |
 | `target("aarch64.svcount")` | No | The compiler ends with `LLVM ERROR` without naming a function | `arm_sve.h` with SVE2.1 |
 | `x86_fp80`, `ppc_fp128`, `x86_amx` | No | Error | Unsupported targets |
-| Vectors in memory whose elements are not whole bytes (`<8 x i1>`, `<4 x i4>`, `<3 x i7>`, `<2 x i12>`) | No | Error | Hardly any C: clang stores all bits as one integer. An exception is a `_Bool` vector (`ext_vector_type(16)`) that takes the result of `__builtin_convertvector` |
+| Vectors in memory whose elements are not whole bytes (`<8 x i1>`, `<4 x i4>`, `<3 x i7>`, `<2 x i12>`) | No | Error | Hardly any C: clang stores all bits as one integer. Exceptions are a `_Bool` vector (`ext_vector_type(16)`) that takes the result of `__builtin_convertvector` or, in optimized code, is read from memory. LLVM also creates such a load for a vector of `bool`s that is read only to test single elements |
+| Bitcasts from other types to `i1` vectors (`<8 x i8>` to `<64 x i1>`, `i8` to `<8 x i1>`), and from `i1` vectors to other vectors (`<16 x i1>` to `<2 x i8>`), `float`, or `double` | Only to extract single bits at constant indices | Error | Single bits: LLVM creates them from tests of several `bool` fields in Rust programs. Whole vectors: a `_Bool` vector (`ext_vector_type(8)`) in C that is read from memory |
 | `ifunc` | No | Error | `__attribute__((ifunc))`, `target_clones` |
 
 Also supported: integers up to 128 bits (including division), `half`, `fp128`, vectors of any other element type and
