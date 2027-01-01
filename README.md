@@ -504,7 +504,7 @@ with musl and libc++ inside:
 
 ```sh
 eng/package/pack.sh
-dotnet tool install Rilica --source artifacts/packages --tool-path "$HOME/rilica"
+dotnet tool install Rilica --source artifacts/packages --framework net10.0 --tool-path "$HOME/rilica"
 ```
 
 ## License

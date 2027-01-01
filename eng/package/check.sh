@@ -50,7 +50,9 @@ else
     trap 'rm -rf "$directory"' EXIT
 fi
 
-dotnet tool install Rilica --version "$version" --source "$packages" --tool-path "$directory/bin"
+# (on macOS on Arm64, the SDK takes a tool that names no framework, as one for a runtime does not, for one from before .NET 6, and
+# looks for a host for x64 in the source. It makes no use of that)
+dotnet tool install Rilica --version "$version" --source "$packages" --framework net10.0 --tool-path "$directory/bin"
 if [ "$system" != win-x64 ]; then
     rilica="$directory/bin/rilica"
     tool="$(dirname "$(readlink -f "$rilica")")"

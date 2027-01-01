@@ -43,12 +43,12 @@ The first time, it downloads LLVM's sources (150 MB).
 
 ```sh
 eng/package/pack.sh
-dotnet tool install Rilica --source artifacts/packages --tool-path "$HOME/rilica"
+dotnet tool install Rilica --source artifacts/packages --framework net10.0 --tool-path "$HOME/rilica"
 export PATH="$HOME/rilica:$PATH"
 ```
 
 On macOS, `pack.sh` needs `brew install llvm@22`, and the package runs on the version of macOS that made it and on later
-ones. On Windows, `pack.sh` runs in Git Bash and needs Visual Studio's C++ tools for Native AOT. The rest is for
+ones. Without `--framework`, `dotnet` needs a second package there, which is only on nuget.org. On Windows, `pack.sh` runs in Git Bash and needs Visual Studio's C++ tools for Native AOT. The rest is for
 PowerShell, with `$env:PATH = "$HOME\rilica;$env:PATH"` as the last line.
 
 ### Building the sysroot in the repository

@@ -327,7 +327,7 @@ For `-shared -o libfoo.so.1.2`, `LibraryOutput` writes the assembly under that n
 
 `eng/package/pack.sh` makes [a tool with one package per
 system](https://learn.microsoft.com/dotnet/core/tools/rid-specific-tools): `Rilica`, which only names the others, and
-`Rilica.linux-x64` (67 MB), `Rilica.osx-arm64` (XX MB), and `Rilica.win-x64` (42 MB), which contain:
+`Rilica.linux-x64` (67 MB), `Rilica.osx-arm64` (50 MB), and `Rilica.win-x64` (42 MB), which contain:
 
 | Files | Size in the package | Purpose |
 |---|---|---|
