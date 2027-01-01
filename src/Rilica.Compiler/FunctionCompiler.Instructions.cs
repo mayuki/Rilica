@@ -967,10 +967,13 @@ internal sealed partial class FunctionCompiler
     /// Pushes what a getelementptr adds its indices to. Of a table whose address was computed before the loop, that is this address
     /// on Arm64, and elsewhere it is computed here as without it (<see cref="TablesBeforeLoops"/>).
     /// </summary>
-    private void EmitBaseOfElement(GetElementPtrInst gep)
+    private void EmitBaseOfElement(GetElementPtrInst gep) => EmitPlaceOrTable(gep.Operands[0]);
+
+    /// <summary>Pushes an address, which may be that of a table from before a loop.</summary>
+    private void EmitPlaceOrTable(Value address)
     {
-        EmitValue(gep.Operands[0]);
-        if (gep.Operands[0] is TableAddress table)
+        EmitValue(address);
+        if (address is TableAddress table)
         {
             _il.Emit(ILOpCode.Conv_u);
             EmitWhere(isArm: true);

@@ -1057,7 +1057,7 @@ instead of 0.97 and 0.93 times.
   both `n` and the program's mask (or its table): it uses the instruction where the CPU has it, and the mask otherwise
   (as on Arm64). The JIT removes the other one. So a mask that the program computes once before a loop, as zlib's
   `inflate_fast` does, is never computed again inside it. On an Intel Xeon (Emerald Rapids), as Native AOT for
-  `x86-64-v3` with a profile, Zstandard takes 0.94 of its previous time at level -1 and 0.96 at level 3. Without
+  `x86-64-v3` with a profile, Zstandard takes 0.94 of its previous time at level 1 and 0.96 at level 3. Without
   `IlcInstructionSet`, Native AOT compiles for older CPUs and does not use the instruction.
 - **Shifted bit fields.** LLVM shifts before masking: `(x << 1) & 0x1fffffffe` is twice the low half of `x`. The JIT
   emits Arm64's single `ubfiz` only when truncation precedes the shift via a conversion, so `EmitCutAndShift` truncates

@@ -1,3 +1,4 @@
+using System.Reflection.Emit;
 using System.Text;
 using Rilica.Linker;
 using Rilica.Llvm;
@@ -129,6 +130,79 @@ public class LowestBitsTests
             Assert.Equal(1, Operations(program));
             Check(program, 64, masks - 1);
         }
+    }
+
+    /// <summary>The JIT leaves out what cuts the count of a shift, but .NET 10's only if it is in no local.</summary>
+    [Theory]
+    [InlineData("%n = and i64 %count, 63\n%ones = shl nsw i64 -1, %n")]
+    [InlineData("%half = trunc i64 %count to i32\n%cut = and i32 %half, 63\n%n = zext nneg i32 %cut to i64\n%ones = shl nsw i64 -1, %n")]
+    [InlineData("%byte = trunc i64 %count to i8\n%n = zext i8 %byte to i64\n%ones = shl nsw i64 -1, %n")]
+    public void ACountThatIsCutIsInNoLocal(string code)
+    {
+        using var program = Build($$"""
+            define i64 @run(i64 %number, i64 %count) {
+              {{code}}
+              %mask = xor i64 %ones, -1
+              %r = and i64 %number, %mask
+              ret i64 %r
+            }
+            """);
+        Assert.Equal(1, Operations(program));
+        Assert.Empty(MethodCode.LocalsOf(program, "run").Written);
+        Check(program, 64, 63);
+        if (!code.Contains("i8", StringComparison.Ordinal))
+        {
+            Assert.Equal(0x78, program.Call<long>("run", 0x12345678L, 64L + 7));
+        }
+    }
+
+    [Fact]
+    public void ACountWithOtherUsesIsNotComputedTwice()
+    {
+        using var program = Build("""
+            define i64 @run(i64 %number, i64 %count) {
+              %n = and i64 %count, 63
+              %ones = shl nsw i64 -1, %n
+              %mask = xor i64 %ones, -1
+              %cut = and i64 %number, %mask
+              %r = add i64 %cut, %n
+              ret i64 %r
+            }
+            """);
+        Assert.Equal(1, Operations(program));
+        Assert.Single(MethodCode.Of(program, "run"), static op => op == OpCodes.And);
+        Assert.Equal(0x78 + 7, program.Call<long>("run", 0x12345678L, 64L + 7));
+    }
+
+    /// <summary>A table that masks are looked up in by each round of a loop has its address from before the loop, as other tables have (<see cref="TablesBeforeLoopsTests"/>).</summary>
+    [Fact]
+    public void TheTableOfALoopIsFoundBeforeIt()
+    {
+        using var program = Build($$"""
+            @masks = constant {{Masks(64, 33)}}, align 8
+
+            define i64 @run(i64 %number, i64 %count) {
+            entry:
+              br label %loop
+            loop:
+              %n = phi i64 [ %count, %entry ], [ %next, %loop ]
+              %sum = phi i64 [ 0, %entry ], [ %more, %loop ]
+              %place = getelementptr inbounds nuw i64, ptr @masks, i64 %n
+              %mask = load i64, ptr %place, align 8
+              %bits = and i64 %number, %mask
+              %more = add i64 %sum, %bits
+              %next = add nsw i64 %n, -1
+              %end = icmp eq i64 %n, 0
+              br i1 %end, label %done, label %loop
+            done:
+              ret i64 %more
+            }
+            """);
+        Assert.Equal(1, Operations(program));
+
+        // (the code asks for the processor where the address is computed, and twice where it is used)
+        Assert.Equal(3, MethodCode.CallsOf(program, "run").Count(static name => name == "get_IsSupported"));
+        Assert.Equal(0x78 + 0x38 + 0x18 + 8, program.Call<long>("run", 0x12345678L, 7L));
     }
 
     [Fact]

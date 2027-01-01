@@ -30,10 +30,16 @@ internal sealed class LowestBits : FunctionRewriting
     /// <summary>Takes a number, how many bits, the address of the program's table of masks, and how many bytes each has.</summary>
     internal const string OfTable = "rilica.bits.lowest.table";
 
+    /// <summary>Which operand of that the table is.</summary>
+    internal const int Table = 2;
+
     /// <summary>A mask of no bits up to one of 32: what the lower 4 bytes of an entry can hold.</summary>
     private const int MostMasks = 33;
 
     private readonly bool _withTables;
+
+    // How often each number is used, once a copy of one is thought of
+    private Dictionary<Value, int>? _uses;
 
     private LowestBits(Function function, bool withTables) : base(function) => _withTables = withTables;
 
@@ -47,6 +53,10 @@ internal sealed class LowestBits : FunctionRewriting
             bits.ReplaceEach(bits.Replace);
         }
     }
+
+    /// <summary>Whether an instruction takes as many of the lowest bits as a table of the program has a mask for.</summary>
+    internal static bool IsOfTable(Instruction instruction) =>
+        instruction is CallInst { Callee: Function { Name: { } name }, Operands: [_, _, GlobalVariable, _] } && name.StartsWith($"llvm.{OfTable}.", StringComparison.Ordinal);
 
     private static bool IsCut(Instruction instruction) => instruction is { Op: Opcode.And, Type: IntType { Bits: 32 or 64 }, Operands: [not ConstantInt, not ConstantInt] };
 
@@ -65,9 +75,15 @@ internal sealed class LowestBits : FunctionRewriting
             return null;
         }
 
-        // (the count is less than 64, whatever type it has: an index has that of an address, which the code needs for the table)
         var type = cut.Type;
-        int bits = table is null ? type.IntegerBits : 64;
+        int bits = 64;
+        if (table is null)
+        {
+            bits = type.IntegerBits;
+            count = CopyOf(count, cut, code);
+        }
+
+        // (the count is less than 64, whatever type it has: an index has that of an address, which the code needs for the table)
         if (count.Type.IntegerBits != bits)
         {
             code.Add(new Instruction { Type = FunctionLowering.IntegerOf(bits), Op = count.Type.IntegerBits > bits ? Opcode.Trunc : Opcode.ZExt, Operands = [Now(count)] });
@@ -77,6 +93,47 @@ internal sealed class LowestBits : FunctionRewriting
         return table is var (masks, size)
             ? CallNamed(code, $"llvm.{OfTable}.i{type.IntegerBits}", type, number, count, masks, new ConstantInt { Type = FunctionLowering.IntegerOf(32), Value = (uint)size })
             : CallNamed(code, $"llvm.{Name}.i{type.IntegerBits}", type, number, count, mask);
+    }
+
+    /// <summary>
+    /// The same number of bits, computed once more if the program cuts it to a width for the mask alone. The JIT leaves that out in front of a shift, which takes the
+    /// lowest bits of its count only, but .NET 10's does so only if nothing else uses it. A copy that is not needed costs nothing.
+    /// </summary>
+    private Value CopyOf(Value count, Instruction cut, List<Instruction> code)
+    {
+        if (count is not Instruction { Op: Opcode.ZExt or Opcode.Trunc or Opcode.And, Operands: [var number, ..] } cutting || (cutting.Op == Opcode.And && cutting.Operands[1] is not ConstantInt) || UsesOf(cutting) != 1)
+        {
+            return Now(count);
+        }
+
+        var copy = new Instruction { Type = cutting.Type, Op = cutting.Op, Operands = [CopyOf(number, cut, code), .. cutting.Operands[1..]], Parent = cutting.Parent, Location = cutting.Location };
+        if (cutting.Parent == cut.Parent)
+        {
+            code.Add(copy);
+        }
+        else
+        {
+            // (where the number is made, so that a loop that the mask is from before has it from there too)
+            var made = cutting.Parent.Instructions;
+            made.Insert(made.IndexOf(cutting) + 1, copy);
+        }
+
+        return copy;
+    }
+
+    /// <summary>How often the program uses a number.</summary>
+    private int UsesOf(Instruction number)
+    {
+        if (_uses is null)
+        {
+            _uses = new Dictionary<Value, int>(ReferenceEqualityComparer.Instance);
+            foreach (var operand in Instructions.SelectMany(static instruction => instruction.Operands).OfType<Instruction>())
+            {
+                _uses[operand] = _uses.GetValueOrDefault(operand) + 1;
+            }
+        }
+
+        return _uses.GetValueOrDefault(number);
     }
 
     /// <summary>
