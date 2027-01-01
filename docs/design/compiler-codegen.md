@@ -1080,8 +1080,9 @@ instead of 0.97 and 0.93 times.
   `base + ((code >> 12) & 0xff0)`. Otherwise the JIT emits two shifts, and its Arm64 additions cannot fold element
   scaling like LLVM's. This is used for entries larger than 8 bytes (such as interpreter variables) and smaller entries
   when the address also has a constant offset (e.g., the second of several tables), since without an offset the shift
-  folds into the access. Low-bit extractions stay unchanged there because x64 folds both shift and constant offset into
-  the memory operand and would otherwise gain an instruction.
+  folds into the access. A table address held through a loop ([In loops](#in-loops)) already contains its
+  offset, so a shifted and masked index stays one `ubfx` there. Low-bit extractions stay unchanged there because x64
+  folds both shift and constant offset into the memory operand and would otherwise gain an instruction.
 
 ### In locals
 

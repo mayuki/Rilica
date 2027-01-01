@@ -911,7 +911,7 @@ internal sealed partial class FunctionCompiler
     {
         // The constant indices add up to one offset; an index that is a value is multiplied by its element's size
         EmitBaseOfElement(gep);
-        bool hasConstant = OffsetOf(gep).Constant != 0 || gep.Operands[0] is Constant or TableAddress || (gep.Operands[0] is GetElementPtrInst from && IsInlined(from) && OffsetOf(from) is (not 0, false));
+        bool hasConstant = OffsetOf(gep).Constant != 0 || gep.Operands[0] is Constant || (gep.Operands[0] is GetElementPtrInst from && IsInlined(from) && OffsetOf(from) is (not 0, false));
         IRType type = gep.SourceElementType;
         for (int i = 1; i < gep.Operands.Length; i++)
         {
