@@ -160,6 +160,32 @@ internal sealed partial class FunctionCompiler
     }
 
     /// <summary>
+    /// Pushes the state for a call of a method of the program under the value that is on top of the stack: the address to
+    /// call, which is found by branches. The state is pushed after them, and not before with the arguments, because it is
+    /// an object: what is on the stack at a branch becomes a local of the JIT's own, and one that holds an object is
+    /// zeroed when the method is entered. Where a method has more locals than the JIT tracks, it zeroes all of the frame
+    /// between the first and the last of them, at every call, whichever way the method goes: FFmpeg's
+    /// <c>ff_h264_filter_mb_fast</c>, which calls through pointers in 22 places, zeroed 14 KiB for each macroblock.
+    /// </summary>
+    /// <param name="top">The type of the value on top.</param>
+    private void EmitStateArgumentBelow(CilType top)
+    {
+        if (!_module.HasStateArgument)
+        {
+            return;
+        }
+
+        if (!_stateTemporaries.TryGetValue(top, out int temporary))
+        {
+            _stateTemporaries[top] = temporary = NewScratch(top);
+        }
+
+        _il.StoreLocal(temporary);
+        _il.LoadArgument(StateArgument);
+        _il.LoadLocal(temporary);
+    }
+
+    /// <summary>
     /// Compiles the function to the method's code. What the function has that is not compiled is reported to the
     /// module (<see cref="ModuleCompiler.Report"/>), all of it as far as it can be told, and the method is then left
     /// without code.

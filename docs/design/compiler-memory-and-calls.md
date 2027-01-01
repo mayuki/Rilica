@@ -360,6 +360,14 @@ pixel, executes 0.92–0.96× as many instructions.
   (`ModuleCompiler.TypeId`) — neither small integers nor round sizes — which Arm64 compares in one instruction.
   Signature-agnostic calls ([whatever the function's type is](#threads-that-the-program-starts)) first check that the
   pointer lies inside the table.
+- **The state goes on the stack after the lookup.** Where the state is an object, it is the last argument of every
+  call. An indirect call pushes it only once the entry has been checked, not together with the other arguments before
+  the lookup. The lookup branches, and whatever is on the evaluation stack at a branch becomes a temporary of the JIT.
+  The JIT zeroes temporaries that hold object references on method entry, and in a method with more locals than it
+  tracks (1,024) it zeroes the whole stack range from the first such temporary to the last, on every call. FFmpeg's
+  `ff_h264_filter_mb_fast`, inlined to 22 indirect calls, zeroed 14 KiB per macroblock this way, which was 12% of the
+  decoder's time. The conformance tests check that no compiled method has an object on the stack at a branch
+  (`MethodCode.ObjectsAtJumps`).
 - **WebAssembly objects.** `call_indirect` takes a 32-bit operand regardless of address width, so clang truncates the
   pointer beforehand. `Ops.PointerOfLowerHalf` reconstructs the full pointer from the table's address range, since all
   entries span less than 4 GiB.

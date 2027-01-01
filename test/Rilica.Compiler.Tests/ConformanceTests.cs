@@ -109,6 +109,10 @@ public class ConformanceTests
         compiled.Call("run");
         long[] actual = [.. ConformanceHost.Take()];
         Assert.Equal(expected, actual);
+
+        // The state is the only object that a function has. Where it calls through a pointer it first looks the pointer up, by
+        // jumps, and the state is pushed after them
+        Assert.Empty(MethodCode.ObjectsAtJumps(compiled));
     }
 
     /// <summary>
@@ -162,6 +166,7 @@ public class ConformanceTests
         compiled.Call("run");
         long[] actual = [.. ConformanceHost.Take()];
         Assert.Equal(expected, actual);
+        Assert.Empty(MethodCode.ObjectsAtJumps(compiled));
     }
 
     public static TheoryData<string, string, string, StateMode> ProgramsWithHostAddresses()

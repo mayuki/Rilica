@@ -197,10 +197,10 @@ internal sealed partial class FunctionCompiler
 
         int typeId = _module.TypeId(signature);
         EmitArguments(call, _module.Lowered(call.FunctionType), mayBeForeign: true);
-        EmitStateArgument();
         ILLabel? machineCode = call.ForMachineCode is null ? null : _il.DefineLabel();
         EmitTableEntry(call.Callee, typeId, machineCode);
         _il.Emit(ILOpCode.Ldind_i);
+        EmitStateArgumentBelow(CilType.Ptr);
         int calli = _module.CalliToken(signature), pops = _module.ArgumentCount(signature) + 1, pushes = signature.Return == CilType.Void ? 0 : 1;
         if (IsTailCall(call))
         {
@@ -228,7 +228,7 @@ internal sealed partial class FunctionCompiler
 
     /// <summary>
     /// The way of a call whose pointer is of machine code, which has no type: calls what gives it the arguments in registers.
-    /// On the stack are those of the call, and the entry of the table.
+    /// On the stack are those of the call, and the entry of the table (and not the state: <see cref="EmitStateArgumentBelow"/>).
     /// </summary>
     /// <param name="isTailCall">Whether the call is the last that the function does (<see cref="EmitTailCall"/>).</param>
     private void EmitCallOfMachineCode(Function function, ILLabel way, bool isTailCall = false)
@@ -237,12 +237,6 @@ internal sealed partial class FunctionCompiler
         var signature = _module.LowerStrictly(target.Type);
         _il.MarkLabel(way);
         _il.Emit(ILOpCode.Pop);
-        if (_module.HasStateArgument)
-        {
-            // (the state is after the number)
-            _il.Emit(ILOpCode.Pop);
-        }
-
         _il.LoadLocal(_indexLocal);
         EmitStateArgument();
         int token = _module.MethodToken(target), pops = _module.ArgumentCount(signature), pushes = signature.Return == CilType.Void ? 0 : 1;
@@ -338,7 +332,6 @@ internal sealed partial class FunctionCompiler
         var end = _il.DefineLabel();
         int arguments = _module.ArgumentCount(signature), results = signature.Return == CilType.Void ? 0 : 1;
         EmitArguments(call, _module.Lowered(call.FunctionType));
-        EmitStateArgument();
         EmitValue(call.Callee);
         if (_module.UsesHostAddresses)
         {
@@ -352,10 +345,13 @@ internal sealed partial class FunctionCompiler
 
         _il.Branch(ILOpCode.Beq, isOne);
 
+        // (the state is pushed on each way, so that it is not on the stack at the branch: EmitStateArgumentBelow)
+        EmitStateArgument();
         _il.EmitToken(ILOpCode.Call, _module.MethodToken(other), arguments, results);
         _il.Branch(ILOpCode.Br, end);
 
         _il.MarkLabel(isOne);
+        EmitStateArgument();
         _il.EmitToken(ILOpCode.Call, _module.MethodToken(one), arguments, results);
         NoteIfCompared(one, other);
 

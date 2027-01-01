@@ -153,9 +153,9 @@ internal sealed partial class FunctionCompiler
             {
                 var signature = _module.RegistersSignature;
                 EmitValue(call.Operands[0]);
-                EmitStateArgument();
                 EmitTableEntry(call.Operands[1], _module.TypeId(signature));
                 _il.Emit(ILOpCode.Ldind_i);
+                EmitStateArgumentBelow(CilType.Ptr);
                 _il.EmitToken(ILOpCode.Calli, _module.CalliToken(signature), _module.ArgumentCount(signature) + 1, 0);
                 break;
             }
