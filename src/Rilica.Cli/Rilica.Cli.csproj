@@ -8,7 +8,7 @@
     <PackAsTool>true</PackAsTool>
     <PackageId>Rilica</PackageId>
     <ToolCommandName>rilica</ToolCommandName>
-    <ToolPackageRuntimeIdentifiers>linux-x64;win-x64</ToolPackageRuntimeIdentifiers>
+    <ToolPackageRuntimeIdentifiers>linux-x64;win-x64;osx-arm64</ToolPackageRuntimeIdentifiers>
     <RuntimeIdentifiers>$(ToolPackageRuntimeIdentifiers)</RuntimeIdentifiers>
     <Description>Compiles LLVM IR to .NET assemblies: programs and libraries of C and other languages of LLVM, built by clang, run on .NET without native code.</Description>
     <PackageTags>llvm;llvm-ir;cil;msil;compiler;clang;c;musl;arm64;linux</PackageTags>
@@ -97,6 +97,19 @@
     </ItemGroup>
     <Error Condition="!Exists('%(LicensedPackage.Identity)/LICENSE.TXT') and !Exists('%(LicensedPackage.Identity)/LICENSE.md') and !Exists('%(LicensedPackage.Identity)/THIRD-PARTY-NOTICES.TXT')"
            Text="%(LicensedPackage.Identity) has no license to pack" />
+  </Target>
+  <!-- NuGet's libLLVM for macOS cannot be loaded (LlvmLibrary.cs). eng/package/pack.sh makes one that can, with its licenses. (Of
+       libLLVMSharp, the tool has what it uses compiled in) -->
+  <Target Name="TakeLibrariesOfMacOS" AfterTargets="ComputeResolvedFilesToPublishList" Condition="'$(RilicaTool)' == 'true' and $(RuntimeIdentifier.StartsWith('osx-'))">
+    <PropertyGroup>
+      <LibrariesToPack>$(MSBuildThisFileDirectory)../../artifacts/package/macos/</LibrariesToPack>
+    </PropertyGroup>
+    <ItemGroup>
+      <LibraryToPack Include="$(LibrariesToPack)**/*" />
+      <ResolvedFileToPublish Remove="@(NativeCopyLocalItems)" />
+      <ResolvedFileToPublish Include="@(LibraryToPack)" RelativePath="%(RecursiveDir)%(Filename)%(Extension)" CopyToPublishDirectory="PreserveNewest" />
+    </ItemGroup>
+    <Error Condition="!Exists('$(LibrariesToPack)libLLVM.dylib')" Text="The package has a libLLVM in it that eng/package/pack.sh makes: use that script" />
   </Target>
   <Target Name="CheckSysroot" BeforeTargets="PrepareForBuild" Condition="'$(RilicaTool)' == 'true'">
     <Error Condition="!Exists('$(SysrootToPack)sysroot.json') or !Exists('$(SysrootToPack)lib/libc++.a')" Text="The package has the libraries of C and C++ in it, which eng/package/pack.sh builds: use that script" />

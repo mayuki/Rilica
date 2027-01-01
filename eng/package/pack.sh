@@ -1,6 +1,6 @@
 #!/bin/sh
 # Makes the NuGet packages of the tool, in artifacts/packages: Rilica, which is what one installs, and the one that it names
-# for this system (Rilica.linux-x64 or, in Git Bash, Rilica.win-x64). That has the CLI compiled by Native AOT, libLLVM,
+# for this system (Rilica.linux-x64, Rilica.osx-arm64 or, in Git Bash, Rilica.win-x64). That has the CLI compiled by Native AOT, libLLVM,
 # Rilica's assemblies that go into what the CLI writes, and the sysroot: musl and libc++. Two more are libraries for
 # applications that run what the CLI has compiled: Rilica.Runtime and Rilica.LinuxSyscalls. Nothing is published.
 #
@@ -14,6 +14,9 @@
 #
 # Native AOT writes a program that runs on Linux as old as the one it was made on, or newer. libLLVM needs glibc 2.38,
 # so a system with a glibc no later than about that is the one to run this on (Ubuntu 24.04).
+#
+# On macOS, libLLVM is Homebrew's (brew install llvm@22), which is of the version of the system too: what is made on macOS 15
+# runs there and on later ones.
 set -eu
 
 root="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -79,6 +82,25 @@ fi
 
 # (MSBuild does not know the paths of Git Bash)
 ! command -v cygpath > /dev/null || sysroot="$(cygpath --mixed "$sysroot")"
+
+# The libLLVM of NuGet for macOS needs z3 and zstd of Homebrew, and a z3 that Homebrew has no more. Homebrew's own needs zstd
+# alone, which goes with it: whoever installs the tool need not have either. (A changed file needs a new signature)
+if [ "$system" = osx-arm64 ]; then
+    major="$(sed -n 's/.*Include="libLLVM" Version="\([0-9]*\)\..*/\1/p' Directory.Packages.props)"
+    llvm="$(brew --prefix "llvm@$major")"
+    zstd="$(brew --prefix zstd)"
+    libraries="$root/artifacts/package/macos"
+    rm -rf "$libraries"
+    mkdir -p "$libraries/licenses/zstd"
+    cp "$zstd/LICENSE" "$libraries/licenses/zstd/"
+    cp "$llvm/lib/libLLVM.dylib" "$zstd/lib/libzstd.1.dylib" "$libraries/"
+    for library in libLLVM libzstd.1; do
+        chmod u+w "$libraries/$library.dylib"
+        install_name_tool -id "@rpath/$library.dylib" -change "$zstd/lib/libzstd.1.dylib" @loader_path/libzstd.1.dylib \
+            "$libraries/$library.dylib"
+        codesign --force --sign - "$libraries/$library.dylib"
+    done
+fi
 
 # (in a directory of its own, so that ordinary builds and this one do not find each other's files)
 pack() {

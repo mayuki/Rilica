@@ -1,6 +1,6 @@
 #!/bin/sh
 # Installs the tool from the packages that eng/package/pack.sh made, and uses it as somebody would who has no repository:
-# a library of C called from C#, and programs of C and C++, linked by hand and, on Linux, by `rilica cc` and `rilica c++`.
+# a library of C called from C#, and programs of C and C++, linked by hand and, but for Windows, by `rilica cc` and `rilica c++`.
 # An application runs one of them with the packages of the libraries. That the packages can be made does not say that the tool
 # finds libLLVM, the sysroot and Rilica's assemblies where it is installed.
 #
@@ -15,6 +15,7 @@ packages="$root/artifacts/packages"
 clang="${RILICA_CLANG:-clang}"
 case "$(uname -s)" in
     Linux) system=linux-x64 ;;
+    Darwin) system=osx-arm64 ;;
     *) system=win-x64 ;;
 esac
 package="$(ls "$packages/Rilica.$system".*.nupkg)"
@@ -50,16 +51,26 @@ else
 fi
 
 dotnet tool install Rilica --version "$version" --source "$packages" --tool-path "$directory/bin"
-if [ "$system" = linux-x64 ]; then
+if [ "$system" != win-x64 ]; then
     rilica="$directory/bin/rilica"
     tool="$(dirname "$(readlink -f "$rilica")")"
-
+fi
+if [ "$system" = linux-x64 ]; then
     # libLLVM needs glibc 2.38, and the tool must not need a later one: it does if it is made on too new a system
     command -v objdump > /dev/null || fail "objdump is needed (binutils)"
     needed="$(objdump -T "$tool/rilica" | grep -o 'GLIBC_[0-9.]*' | sed 's/GLIBC_//' | sort -uV | tail -1)"
     [ -n "$needed" ] || fail "objdump does not say which glibc rilica needs"
     [ "$(printf '%s\n' "$needed" 2.38 | sort -V | tail -1)" = 2.38 ] || fail "rilica needs glibc $needed"
     needs="glibc $needed"
+elif [ "$system" = osx-arm64 ]; then
+    # Nothing that Homebrew installs is needed, and no later macOS than 15
+    others="$(for file in "$tool/rilica" "$tool"/*.dylib; do otool -L "$file" | tail -n +2; done | awk '{ print $1 }' |
+        grep -Ev '^(/usr/lib/|/System/Library/|@rpath/|@loader_path/)')" || true
+    [ -z "$others" ] || fail "the tool needs $others"
+    needed="$(for file in "$tool/rilica" "$tool"/*.dylib; do otool -l "$file"; done | awk '$1 == "minos" { print $2 }' | sort -uV | tail -1)"
+    [ -n "$needed" ] || fail "otool does not say which macOS the tool needs"
+    [ "$(printf '%s\n' "$needed" 15.0 | sort -V | tail -1)" = 15.0 ] || fail "the tool needs macOS $needed"
+    needs="macOS $needed"
 else
     # What a shell of Windows starts is a script, which Git Bash does not find by the name without its extension
     tool="$(dirname "$directory"/bin/.store/rilica/*/rilica.win-x64/*/tools/any/win-x64/rilica.exe)"
@@ -74,7 +85,7 @@ sysroot="$("$rilica" sysroot | text)"
 
 for file in LICENSE THIRD-PARTY-NOTICES.md sysroot/aarch64-linux-musl/COPYRIGHT sysroot/aarch64-linux-musl/LICENSE.libcxx \
     sysroot/aarch64-linux-musl/NOTICES.musl licenses/dotnet/THIRD-PARTY-NOTICES.TXT licenses/libLLVM/LICENSE.TXT \
-    licenses/libLLVMSharp/LICENSE.md licenses/libLLVMSharp/NOTICE.md; do
+    licenses/libLLVMSharp/LICENSE.md licenses/libLLVMSharp/NOTICE.md $([ "$system" != osx-arm64 ] || echo licenses/zstd/LICENSE); do
     [ -f "$tool/$file" ] || fail "the package has no $file"
 done
 
@@ -216,8 +227,14 @@ END
 dotnet build host -o hosted
 expect 7 "it has 2 arguments" dotnet hosted/host.dll
 
+# (where the tool cannot load its own libLLVM on macOS, it takes Homebrew's)
+if [ "$system" = osx-arm64 ]; then
+    DYLD_PRINT_LIBRARIES=1 "$rilica" library library.o --export twice -o Loaded.dll 2> loaded
+    grep -qF "$tool/libLLVM.dylib" loaded || fail "the tool has another libLLVM than its own: $(grep LLVM loaded)"
+fi
+
 # As a build has it: the tool becomes clang, which starts the tool again as its linker
-if [ "$system" = linux-x64 ]; then
+if [ "$system" != win-x64 ]; then
     export RILICA_CLANG="$clang" RILICA_HOME="$work/home"
     "$rilica" cc -O2 program.c -o program
     expect 7 "it has 2 arguments" ./program it

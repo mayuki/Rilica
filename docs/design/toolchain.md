@@ -327,12 +327,12 @@ For `-shared -o libfoo.so.1.2`, `LibraryOutput` writes the assembly under that n
 
 `eng/package/pack.sh` makes [a tool with one package per
 system](https://learn.microsoft.com/dotnet/core/tools/rid-specific-tools): `Rilica`, which only names the others, and
-`Rilica.linux-x64` (67 MB) and `Rilica.win-x64` (42 MB), which contain:
+`Rilica.linux-x64` (67 MB), `Rilica.osx-arm64` (XX MB), and `Rilica.win-x64` (42 MB), which contain:
 
 | Files | Size in the package | Purpose |
 |---|---|---|
 | `rilica` (`rilica.exe`) | 8 MB | The CLI, compiled by Native AOT: linking a small program takes 0.1 s instead of 1 s, and a build links often |
-| `libLLVM.so`, `libLLVMSharp.so` (`LLVM-C.dll`, `libLLVMSharp.dll`) | 54 MB (29 MB) | Read the bitcode |
+| `libLLVM.so`, `libLLVMSharp.so` (`LLVM-C.dll`, `libLLVMSharp.dll`; `libLLVM.dylib`, `libzstd.1.dylib`) | 54 MB (29 MB; XX MB) | Read the bitcode |
 | `Rilica.Runtime.dll`, `Rilica.LinuxSyscalls.dll`, `Rilica.Wasi.dll` | 0.3 MB | Merged into or embedded in the assemblies that `rilica` writes. With `--hosted`, copied beside them |
 | `sysroot/aarch64-linux-musl` | 4.6 MB | The sysroot: musl with an [index](../usage.md#archive-indexes) of `libc.a` (1.4 MB), and libc++ (3.2 MB) |
 | `LICENSE`, `THIRD-PARTY-NOTICES.md`, `licenses` | | |
@@ -346,8 +346,13 @@ system](https://learn.microsoft.com/dotnet/core/tools/rid-specific-tools): `Rili
   [and newer ones](https://learn.microsoft.com/dotnet/core/deploying/native-aot/#publish-native-aot-using-the-cli).
   `libLLVM.so` from NuGet needs glibc 2.38, so `rilica` itself must not need a newer one. `eng/package/check.sh` checks
   this.
-- **The Windows package is made on Windows,** because Native AOT cannot compile for another system. It takes the sysroot
-  of the Linux package (`pack.sh --sysroot`), which contains nothing that depends on the system.
+- **Each package is made on its own system,** because Native AOT cannot compile for another one. Those for Windows and
+  macOS take the sysroot of the Linux package (`pack.sh --sysroot`), which contains nothing that depends on the system.
+- **On macOS, libLLVM is Homebrew's.** NuGet's [cannot be loaded](ir-and-linker.md) and needs macOS 26, and LLVM
+  publishes only static libraries of bitcode. Homebrew's needs only macOS's own libraries and Zstandard. `pack.sh` puts
+  that beside it, makes libLLVM look for it there, and signs both again. Homebrew builds LLVM for each version of macOS,
+  so the package is made on macOS 15, the oldest that GitHub has, and runs from there on. `eng/package/check.sh` checks
+  both. `libLLVMSharp.dylib` is left out: `rilica` has what it uses compiled in.
 - **No package for other systems:** build `rilica` from the repository there. There is no package for all systems
   either, because it would have to contain libLLVM for each of them.
 - **`Rilica.LinuxSyscalls` and `Rilica.Runtime` are also packages of their own,** for applications that run a compiled

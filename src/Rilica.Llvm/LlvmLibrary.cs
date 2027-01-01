@@ -7,7 +7,8 @@ namespace Rilica.Llvm;
 /// <summary>Finds libLLVM where the one that comes from NuGet cannot be loaded, or says why it cannot.</summary>
 /// <remarks>
 /// It is found on macOS: the library was built against Homebrew's z3 of its day (4.16), which it names by a path with that
-/// version in it, and Homebrew has only a later one. Homebrew's own LLVM of the same version needs no z3.
+/// version in it, and Homebrew has only a later one. Homebrew's own LLVM of the same version needs no z3. (The tool from NuGet has
+/// that one beside it, where it is found like any other.)
 /// </remarks>
 internal static partial class LlvmLibrary
 {
