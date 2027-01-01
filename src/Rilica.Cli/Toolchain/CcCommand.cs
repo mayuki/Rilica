@@ -75,7 +75,8 @@ internal static class CcCommand
         {
             foreach (string option in arguments.OtherLinkTimeOptimization.Distinct())
             {
-                logger.Note($"{option} is compiled as -flto=full");
+                // (no note: the crate cc, which passes on rustc's, takes an option with one for not supported, and warns of each file)
+                logger.LogInformation("{Option} is compiled as -flto=full", option);
             }
 
             foreach (string option in arguments.MachineCode.Distinct())

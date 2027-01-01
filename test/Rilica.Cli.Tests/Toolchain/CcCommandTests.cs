@@ -46,6 +46,9 @@ public sealed class CcCommandTests : IDisposable
         result = _commandLine.Run(At("hello"), [], "x");
         Assert.Equal((1, "hello 2\n"), (result.ExitCode, result.Output));
         Assert.Equal("hello 1\n", _commandLine.Run(CommandLine.Dotnet, [], "hello.dll").Succeeded().Output);
+
+        // (as rustc links; clang 18 says of the last one that it is not used)
+        Assert.Equal("", _commandLine.Rilica("cc", "hello.c", "-o", "static", "-static", "-no-pie").Succeeded().Error);
     }
 
     [Fact]
@@ -69,7 +72,8 @@ public sealed class CcCommandTests : IDisposable
         Assert.Equal("BC", KindOf("hello.o"));
         Assert.StartsWith("hello.o: hello.c", File.ReadAllText(At("hello.d")));
 
-        Assert.Equal("rilica cc: note: -flto=thin is compiled as -flto=full\n", Compile("-c", "-flto=thin", "hello.c", "-o", "thin.o").Error);
+        // (the crate cc takes an option for not supported if there is a word about it)
+        Assert.Equal("", Compile("-c", "-flto=thin", "hello.c", "-o", "thin.o").Error);
         Assert.Equal("BC", KindOf("thin.o"));
         File.WriteAllText(At("arguments"), "-c -fno-lto -ffat-lto-objects hello.c -o fat.o");
         Assert.Equal(

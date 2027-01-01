@@ -731,7 +731,7 @@ public sealed class MachineCodeTests
         Assert.Equal(0L, program.Call<long>("run", 0L));
         Assert.ThrowsAny<Exception>(() => program.Call<long>("run", 1L));
         Assert.ThrowsAny<Exception>(() => program.Call("end"));
-        Assert.StartsWith("1 function(s) in machine code need SVE or SME, which the processor that the program finds does not have", Assert.Single(log.Messages));
+        Assert.StartsWith("1 function(s) in machine code need SVE or SME, which a program does not find here. One that asks for it first, as most do, ", Assert.Single(log.Messages));
         Assert.EndsWith("(guarded)", log.Messages[0]);
     }
 

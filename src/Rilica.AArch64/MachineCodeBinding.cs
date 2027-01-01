@@ -656,7 +656,7 @@ internal sealed partial class MachineCodeBinding(MachineCodeRequest request, Mis
         foreach (var (requirement, functions) in _lacking)
         {
             request.Logger.LogWarning(
-                "{Count} function(s) in machine code need {Requirement}, which the processor that the program finds does not have: the program ends if it comes to such an instruction ({Functions}{More})",
+                "{Count} function(s) in machine code need {Requirement}, which a program does not find here. One that asks for it first, as most do, calls other functions instead; one that does not ask ends at such an instruction ({Functions}{More})",
                 functions.Count, requirement, string.Join(", ", functions.Take(FunctionsNamed)), functions.Count > FunctionsNamed ? ", ..." : "");
         }
     }

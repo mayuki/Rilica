@@ -56,6 +56,9 @@ public sealed class CcArgumentsTests : IDisposable
     }
 
     [Fact]
+    public void SaysNothingOfPositions() => Assert.Equal(["-static", "-Wl,-no-pie", "-Xlinker", "-no-pie", "a.o"], Parse("-static", "-no-pie", "-Wl,-no-pie", "-Xlinker", "-no-pie", "a.o").Arguments);
+
+    [Fact]
     public void TakesNoOtherLinker() => Assert.Equal(["a.o"], Parse("-fuse-ld=lld", "--ld-path=/usr/bin/ld.lld", "a.o").Arguments);
 
     [Theory]

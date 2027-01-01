@@ -352,7 +352,8 @@ All options go to clang unchanged, except these:
 
 | Option | Effect |
 |---|---|
-| `-flto=thin`, `-flto=auto`, `-flto=jobserver` | Compiled as `-flto=full`, with a note |
+| `-flto=thin`, `-flto=auto`, `-flto=jobserver` | Compiled as `-flto=full` |
+| `-no-pie` | Ignored: an assembly is the same with and without it |
 | `-fno-lto`, `-ffat-lto-objects` | Ignored with a warning: objects compiled from C are always LLVM bitcode |
 | `--target=...`, `-mbig-endian`, `-EB` | An error, except `--target` for AArch64 Linux with musl |
 | `-fuse-ld=...`, `--ld-path=...` | Ignored |
