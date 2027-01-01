@@ -13,7 +13,8 @@ public sealed class CargoCommandTests : IDisposable
     private static readonly (string Name, string? Value)[] s_none =
     [
         .. ((string[])[
-            "RUSTC", "RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS", $"{OfTarget}RUSTFLAGS", "RUSTDOCFLAGS", "CARGO_ENCODED_RUSTDOCFLAGS", $"{OfTarget}RUSTDOCFLAGS", $"{OfTarget}LINKER",
+            "RUSTC", "RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS", $"{OfTarget}RUSTFLAGS", "CARGO_BUILD_RUSTFLAGS",
+            "RUSTDOCFLAGS", "CARGO_ENCODED_RUSTDOCFLAGS", $"{OfTarget}RUSTDOCFLAGS", "CARGO_BUILD_RUSTDOCFLAGS", $"{OfTarget}LINKER",
             "CC", "CXX", "CMAKE_TOOLCHAIN_FILE", "RUSTC_BOOTSTRAP", "CARGO_BUILD_TARGET", "CARGO_UNSTABLE_BUILD_STD", "CARGO_UNSTABLE_BUILD_STD_FEATURES",
             "CC_aarch64_unknown_linux_musl", "CXX_aarch64_unknown_linux_musl", "AR_aarch64_unknown_linux_musl", "CMAKE_TOOLCHAIN_FILE_aarch64_unknown_linux_musl",
         ]).Select(static name => (name, (string?)null)),
@@ -27,10 +28,10 @@ public sealed class CargoCommandTests : IDisposable
         Assert.SkipWhen(MuslSysroot.Path is null, CommandLine.NoSysroot);
         HasRust(ModuleLoader.LlvmVersion);
 
-        // (the files that it reads have the flags of a crate's configuration, which cargo config shows)
+        // (a crate's configuration is in a file beside it)
         _commandLine.Script("bin/cargo", """
             case "$*" in
-                *"config get"*) cat "${0%/*}/${*##* }" 2>/dev/null; exit ;;
+                *"config get"*) printf '<%s>' "$@" > question; cat "${0%/*}/configuration" 2>/dev/null; exit ;;
             esac
             printf '<%s>' "$@" > arguments
             env > variables
@@ -42,6 +43,8 @@ public sealed class CargoCommandTests : IDisposable
 
     private void HasRust(string llvm) =>
         _commandLine.Script("bin/rustc", $"""printf '%s\n' 'rustc 1.2.3 (0 2020-01-01)' 'release: 1.2.3' "host: $*" 'LLVM version: {llvm}' """);
+
+    private void Configuration(string json) => File.WriteAllText(_commandLine.At("bin/configuration"), json);
 
     private CommandLine.Result Cargo((string Name, string? Value)[] environment, params string[] arguments) =>
         _commandLine.RilicaWith([.. s_none, ("PATH", $"{_commandLine.At("bin")}:{Environment.GetEnvironmentVariable("PATH")}"), .. environment], ["cargo", .. arguments]);
@@ -96,18 +99,47 @@ public sealed class CargoCommandTests : IDisposable
         // (cargo takes those before its command for replaced by those behind it)
         Assert.Equal("<...><--config><a.toml><build>", ArgumentsOf("--config", "a.toml", "build"));
         Assert.Equal("<-C><run><-v><build><...><--release><--config><a.toml>", ArgumentsOf("-C", "run", "-v", "build", "--release", "--config", "a.toml"));
-        Assert.Equal("<+1.2.3><run><...><a><--config=b>", ArgumentsOf("+1.2.3", "run", "a", "--config=b"));
+        Assert.Equal("<+1.2.3><test><...><a><--config=b>", ArgumentsOf("+1.2.3", "test", "a", "--config=b"));
         Assert.Equal("<...><run><--><--config><b>", ArgumentsOf("run", "--", "--config", "b"));
+
+        // (the program's, and those of a command that is not cargo's)
+        Assert.Equal("<...><--config><a.toml><run><--bin><b><c><--config=d>", ArgumentsOf("--config", "a.toml", "run", "--bin", "b", "c", "--config=d"));
+        Assert.Equal("<run><...><--bin><b><--config=d><c>", ArgumentsOf("run", "--bin", "b", "--config=d", "c"));
+        Assert.Equal("<...><deny><--config><deny.toml><check>", ArgumentsOf("deny", "--config", "deny.toml", "check"));
+    }
+
+    [Fact]
+    public void AsksForTheConfigurationThatTheCommandHas()
+    {
+        string QuestionFor(params string[] arguments)
+        {
+            Assert.Equal(7, Cargo([], arguments).ExitCode);
+            return File.ReadAllText(_commandLine.At("question")).Replace("<config><get><--format><json-value>", "");
+        }
+
+        Assert.Equal("<+1.2.3><-Zunstable-options>", QuestionFor("+1.2.3", "build", "--release", "--", "--config", "a"));
+        Assert.Equal("<-Zunstable-options><-C><dir><--config><a.toml><--config=b>", QuestionFor("-v", "--config", "a.toml", "-C", "dir", "--config=b", "build"));
+        Assert.Equal("<-Zunstable-options><-Cdir><--config><b>", QuestionFor("-Cdir", "--config", "a", "build", "-p", "c", "--config", "b"));
+        Assert.Equal("<-Zunstable-options>", QuestionFor("run", "a", "--config", "b"));
+        Assert.Equal("<-Zunstable-options>", QuestionFor("deny", "--config", "b"));
     }
 
     /// <summary>Cargo takes flags from one place alone, and those that somebody has set are for the program.</summary>
     [Fact]
     public void AddsItsFlagsToThoseThatCargoWouldTake()
     {
-        File.WriteAllText(_commandLine.At("bin/build.rustflags"), """["--cfg","of_build"]""");
-        var variables = VariablesOf();
-        Assert.Equal(($"--cfg of_build {Flags}", Flags), (variables[$"{OfTarget}RUSTFLAGS"], variables[$"{OfTarget}RUSTDOCFLAGS"]));
-        Assert.Equal($"--cfg mine --cfg of_build {Flags}", VariablesOf(($"{OfTarget}RUSTFLAGS", "--cfg mine"))[$"{OfTarget}RUSTFLAGS"]);
+        // (cargo joins the variable of a configuration with what the files say)
+        Assert.Equal((Flags, Flags), FlagsWith("{}"));
+        Assert.Equal((null, Flags), FlagsWith("""{"build":{"rustflags":["--cfg","of_build"]}}"""));
+        Assert.Equal(Flags, VariablesOf()["CARGO_BUILD_RUSTFLAGS"]);
+        Assert.Equal((Flags, null), FlagsWith("""{"build":{"rustdocflags":"--cfg of_build"},"target":{"aarch64-unknown-linux-musl":{"rustflags":[]}}}"""));
+        Assert.Equal((Flags, null), FlagsWith("""{"build":{"rustflags":[],"rustdocflags":[]},"target":{"aarch64-unknown-linux-musl":{"rustflags":"--cfg a"}}}"""));
+        Assert.Equal((Flags, Flags), FlagsWith("""{"target":{"cfg(unix)":{"rustflags":"--cfg a"},"x86_64-unknown-linux-gnu":{"linker":"a"}}}"""));
+
+        Configuration("""{"build":{"rustflags":[]}}""");
+        var variables = VariablesOf(($"{OfTarget}RUSTFLAGS", "--cfg mine"), ("CARGO_BUILD_RUSTFLAGS", "--cfg of_build"), ("CARGO_BUILD_RUSTDOCFLAGS", "--cfg of_doc"));
+        Assert.Equal(($"--cfg mine {Flags}", "--cfg of_build"), (variables[$"{OfTarget}RUSTFLAGS"], variables["CARGO_BUILD_RUSTFLAGS"]));
+        Assert.Equal((null, $"--cfg of_doc {Flags}"), (variables.GetValueOrDefault($"{OfTarget}RUSTDOCFLAGS"), variables["CARGO_BUILD_RUSTDOCFLAGS"]));
 
         variables = VariablesOf(("RUSTFLAGS", "--cfg mine"), ("RUSTDOCFLAGS", "--cfg of_doc"));
         Assert.Equal(($"--cfg mine {Flags}", $"--cfg of_doc {Flags}"), (variables["RUSTFLAGS"], variables["RUSTDOCFLAGS"]));
@@ -116,9 +148,28 @@ public sealed class CargoCommandTests : IDisposable
         Assert.Equal($"--cfg\x1fmine\x1f{separated}", VariablesOf(("RUSTFLAGS", "--cfg other"), ("CARGO_ENCODED_RUSTFLAGS", "--cfg\x1fmine"))["CARGO_ENCODED_RUSTFLAGS"]);
         Assert.Equal(separated, VariablesOf(("CARGO_ENCODED_RUSTFLAGS", ""))["CARGO_ENCODED_RUSTFLAGS"]);
 
-        // (one flag may be given without a list, whose words are several)
-        File.WriteAllText(_commandLine.At("bin/build.rustflags"), "\"--cfg of_build\"");
-        Assert.Equal($"--cfg of_build {Flags}", VariablesOf()[$"{OfTarget}RUSTFLAGS"]);
+        (string?, string?) FlagsWith(string configuration)
+        {
+            Configuration(configuration);
+            var variables = VariablesOf();
+            return (variables.GetValueOrDefault($"{OfTarget}RUSTFLAGS"), variables.GetValueOrDefault($"{OfTarget}RUSTDOCFLAGS"));
+        }
+    }
+
+    /// <summary>Only cargo knows whether a condition holds. Where it does, the flags of the build are not taken.</summary>
+    [Fact]
+    public void AddsItsFlagsToThoseOfEachConditionToo()
+    {
+        Configuration("""
+            {"build":{"rustflags":["-Ca"]},"target":{
+                "cfg(unix)":{"rustflags":["-Cb"]},"cfg(target_os = \"linux\")":{"rustflags":"-Cc -Cd"},"cfg(windows)":{"runner":"e"},"x86_64-unknown-linux-gnu":{"rustflags":["-Cf"]}}}
+            """);
+        Assert.Equal(Flags, VariablesOf()["CARGO_BUILD_RUSTFLAGS"]);
+        Assert.EndsWith(
+            "<profile.dev.package.compiler_builtins.opt-level=3>" +
+            $"<--config><target.\"cfg(unix)\".rustflags=[\"{Flags.Replace(" ", "\",\"")}\"]>" +
+            $"<--config><target.\"cfg(target_os = \\u0022linux\\u0022)\".rustflags=\"-Cc -Cd {Flags}\"><build>",
+            File.ReadAllText(_commandLine.At("arguments")));
     }
 
     [Fact]
@@ -139,8 +190,31 @@ public sealed class CargoCommandTests : IDisposable
         Assert.Contains($"rustup toolchain install {CargoCommand.NewestRust} --component rust-src", result.Error);
         Assert.False(File.Exists(_commandLine.At("arguments")));
 
-        // (RUSTC names the one that cargo runs)
-        Assert.Equal(7, Cargo([("RUSTC", _commandLine.Script("old", "echo 'LLVM version: 15.0.1'"))], "build").ExitCode);
+        // (what does not compile needs no rustc)
+        Assert.Equal(7, Cargo([], "fmt").ExitCode);
+
+        // (the one that cargo runs)
+        string old = _commandLine.Script("old", "echo 'LLVM version: 15.0.1'");
+        Assert.Equal(7, Cargo([("RUSTC", old)], "build").ExitCode);
+        Configuration($$$"""{"build":{"rustc":"{{{old}}}"}}""");
+        Assert.Equal(7, Cargo([], "build").ExitCode);
+    }
+
+    [Fact]
+    public void RunsNoProgramOfTheCurrentDirectory()
+    {
+        _commandLine.Script("rustc", "touch ran");
+        _commandLine.Script("cargo", "touch ran");
+        Assert.Equal(7, Cargo([], "build").ExitCode);
+        Assert.False(File.Exists(_commandLine.At("ran")));
+    }
+
+    /// <summary>A shell that has <c>rilica env --shims</c> has a <c>cc</c> that compiles for the target, and rustc links build scripts by <c>cc</c>.</summary>
+    [Fact]
+    public void LeavesOutTheShimsOfAShell()
+    {
+        string tools = Path.GetDirectoryName(VariablesOf()[$"{OfTarget}LINKER"])!, shims = Path.Combine(tools, "../shims"), path = $"{_commandLine.At("bin")}:/usr/bin:/bin";
+        Assert.Equal($"{tools}:{path}", VariablesOf(("PATH", $"{shims}:{tools}:{path}"))["PATH"]);
     }
 
     /// <summary>A later LLVM of this tool's reads the bitcode of later versions of Rust, which the message then has to name.</summary>
@@ -152,7 +226,8 @@ public sealed class CargoCommandTests : IDisposable
     {
         File.Delete(_commandLine.At("bin/rustc"));
         File.Delete(_commandLine.At("bin/cargo"));
-        var result = _commandLine.RilicaWith([.. s_none, ("PATH", _commandLine.At("bin"))], "cargo", "build");
+        string clang = ClangLocator.Find(null, "").Path;
+        var result = _commandLine.RilicaWith([.. s_none, ("PATH", _commandLine.At("bin")), (ClangLocator.Variable, clang)], "cargo", "build");
         Assert.Equal((127, "rilica cargo: error: cannot run cargo: No such file or directory\n"), (result.ExitCode, result.Error));
     }
 }

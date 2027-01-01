@@ -29,22 +29,91 @@ internal static class CargoCommand
     private static readonly string[] s_optimized =
         [.. ((string[])["core", "alloc", "std", "compiler_builtins"]).SelectMany(static name => (string[])["--config", $"profile.dev.package.{name}.opt-level=3"])];
 
+    /// <summary>The commands of cargo that compile, by the names that it has for them.</summary>
+    private static readonly string[] s_compiling =
+        ["build", "b", "check", "c", "test", "t", "run", "r", "bench", "rustc", "doc", "d", "rustdoc", "fix", "install", "package", "publish"];
+
+    /// <summary>The options whose value is the next argument: those before the command, and those of <c>cargo run</c>.</summary>
+    private static readonly string[] s_withValue =
+    [
+        "--config", "--color", "--explain", "-C", "-Z", "-p", "--package", "--bin", "--example", "-F", "--features", "-j", "--jobs", "--profile", "--target", "--target-dir",
+        "-m", "--manifest-path", "--message-format", "--lockfile-path", "--artifact-dir",
+    ];
+
     private const string VariableOfTarget = "aarch64_unknown_linux_musl", CargoOfTarget = "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_";
 
     public static int Run(IReadOnlyList<string> commandLine) => BuildCommand.Run(Name, (_, logger) =>
     {
         // (rustup's: another version than the directory's)
         string[] version = commandLine is [['+', ..] given, ..] ? [given] : [];
-        ThrowIfTooNew(version);
-        return BuildCommand.Become("cargo", [.. version, .. WithOptimized([.. commandLine.Skip(version.Length)])], VariablesOf(EnvCommand.Find(logger), version), logger);
+        var arguments = Arguments.Of([.. commandLine.Skip(version.Length)]);
+
+        // (all of it, for cargo ends with an error for a key that is not there; what it cannot read, it reports itself when it runs)
+        string? json = Ask("cargo", [.. version, "-Zunstable-options", .. arguments.Configuration, "config", "get", "--format", "json-value"], ("RUSTC_BOOTSTRAP", "1"));
+        using var configuration = JsonDocument.Parse(json is ['{', ..] ? json : "{}");
+        if (arguments.Compiles)
+        {
+            ThrowIfTooNew(ValueOf("RUSTC") ?? ItemOf(configuration.RootElement, "build", "rustc")?.ToString(), version);
+        }
+
+        List<string> options = [.. s_optimized];
+        var variables = VariablesOf(EnvCommand.Find(logger), configuration.RootElement, options);
+        return BuildCommand.Become("cargo", [.. version, .. arguments.With(options)], variables, logger);
     });
 
-    /// <remarks>rustc would say that the standard library's crates do not fit together, or the linker that it cannot read them, after minutes.</remarks>
-    private static void ThrowIfTooNew(string[] version)
+    /// <param name="Given">All of them.</param>
+    /// <param name="Compiles">Whether the command is one that compiles.</param>
+    /// <param name="Place">Where options for the configuration have an effect.</param>
+    /// <param name="Configuration">The options that say what cargo's configuration is.</param>
+    private sealed record Arguments(string[] Given, bool Compiles, int Place, string[] Configuration)
     {
-        string compiler = ValueOf("RUSTC") is { Length: > 0 } given ? given : "rustc";
-        string[] lines = Ask(compiler, [.. compiler == "rustc" ? version : [], "-vV"])?.Split('\n', StringSplitOptions.TrimEntries) ?? [];
-        string? release = ItemOf("release: "), llvm = ItemOf("LLVM version: ");
+        /// <remarks>
+        /// Cargo takes <c>--config</c> before its command or behind it, and forgets those before it if there is one behind it. Arguments of a
+        /// command that is not cargo's own are left alone.
+        /// </remarks>
+        public static Arguments Of(string[] given)
+        {
+            List<string> directory = [], before = [], behind = [];
+            int command = -1;
+            bool compiles = false;
+            for (int i = 0; i < given.Length && given[i] != "--"; i++)
+            {
+                if (given[i].StartsWith('-'))
+                {
+                    int length = s_withValue.Contains(given[i]) && i + 1 < given.Length ? 2 : 1;
+                    var kind = given[i].StartsWith("-C", StringComparison.Ordinal) ? directory : command < 0 ? before : behind;
+                    if (kind == directory || given[i].StartsWith("--config", StringComparison.Ordinal))
+                    {
+                        kind.AddRange(given.AsSpan(i, length));
+                    }
+
+                    i += length - 1;
+                }
+                else if (command < 0)
+                {
+                    command = i;
+                    if (!(compiles = s_compiling.Contains(given[i])))
+                    {
+                        break;
+                    }
+                }
+                else if (given[command] is "run" or "r")
+                {
+                    break; // (the rest is the program's)
+                }
+            }
+
+            return new Arguments(given, compiles, behind is [] ? 0 : command + 1, [.. directory, .. behind is [] ? before : behind]);
+        }
+
+        public string[] With(List<string> options) => [.. Given[..Place], .. options, .. Given[Place..]];
+    }
+
+    /// <remarks>rustc would say that the standard library's crates do not fit together, or the linker that it cannot read them, after minutes.</remarks>
+    private static void ThrowIfTooNew(string? compiler, string[] version)
+    {
+        string[] lines = (compiler is null or "" ? Ask("rustc", [.. version, "-vV"]) : Ask(compiler, ["-vV"]))?.Split('\n', StringSplitOptions.TrimEntries) ?? [];
+        string? release = LineOf("release: "), llvm = LineOf("LLVM version: ");
         if (int.TryParse(llvm?.Split('.')[0], out int major) && major > ModuleLoader.LlvmMajorVersion)
         {
             throw new ToolchainException(
@@ -53,34 +122,20 @@ internal static class CargoCommand
         }
 
         // (what is no rustc is cargo's to report)
-        string? ItemOf(string name) => Array.Find(lines, line => line.StartsWith(name, StringComparison.Ordinal))?[name.Length..];
+        string? LineOf(string name) => Array.Find(lines, line => line.StartsWith(name, StringComparison.Ordinal))?[name.Length..];
     }
 
-    /// <summary>The arguments with those for the standard library.</summary>
-    /// <remarks>Cargo takes <c>--config</c> before its command or behind it, and forgets those before it if there is one behind it.</remarks>
-    private static string[] WithOptimized(string[] arguments)
-    {
-        int command = 0;
-        while (command < arguments.Length && arguments[command].StartsWith('-'))
-        {
-            command += arguments[command] is "--config" or "--color" or "--explain" or "-C" or "-Z" ? 2 : 1;
-        }
-
-        int place = arguments.Skip(command + 1).TakeWhile(static argument => argument != "--").Any(static argument => argument == "--config" || argument.StartsWith("--config=", StringComparison.Ordinal))
-            ? command + 1 : 0;
-        return [.. arguments[..place], .. s_optimized, .. arguments[place..]];
-    }
-
-    private static List<(string Name, string? Value)> VariablesOf(ToolchainDirectory toolchain, string[] version)
+    private static List<(string Name, string? Value)> VariablesOf(ToolchainDirectory toolchain, JsonElement configuration, List<string> options)
     {
         var variables = new List<(string, string?)>
         {
-            ("PATH", string.Join(':', toolchain.Tools, Environment.GetEnvironmentVariable("PATH") ?? "/usr/bin:/bin")),
+            // (not `rilica env --shims`, whose `cc` is the toolchain's: build scripts are linked by it)
+            ("PATH", string.Join(':', toolchain.Tools, ToolchainDirectory.WithoutToolchains(ToolchainDirectory.SearchPath) ?? "/usr/bin:/bin")),
             ($"{CargoOfTarget}LINKER", Path.Combine(toolchain.Tools, ToolchainDirectory.CompilerName)),
-            FlagsFor("RUSTFLAGS", "build.rustflags", version),
+            FlagsFor("RUSTFLAGS", configuration, options),
 
             // (of the tests in the documentation, which rustdoc compiles)
-            FlagsFor("RUSTDOCFLAGS", "build.rustdocflags", version),
+            FlagsFor("RUSTDOCFLAGS", configuration, options),
         };
 
         // What `rilica env` set for a whole shell is also the compiler of what runs on this machine, as build scripts do
@@ -121,40 +176,61 @@ internal static class CargoCommand
         }
     }
 
-    /// <summary>The variable by which cargo is told flags, with those that it would take without this command.</summary>
+    /// <summary>The variable by which cargo is told flags, besides those that it takes without this command.</summary>
     /// <remarks>
     /// Cargo takes them from one place alone: the variable with the separators, the one without, the configuration of the target, or that of the
-    /// build. So they are added to the first of these that there is, and those of the build's configuration are repeated for the target.
+    /// build. So they are added to the first of these that there is. Cargo itself joins the variable of a configuration with what its files say.
     /// </remarks>
-    private static (string Name, string? Value) FlagsFor(string name, string configuration, string[] version)
+    /// <param name="options">Receives options for cargo, where a variable is not enough.</param>
+    private static (string Name, string? Value) FlagsFor(string name, JsonElement configuration, List<string> options)
     {
-        string encoded = $"CARGO_ENCODED_{name}", ofTarget = $"{CargoOfTarget}{name}";
+        string encoded = $"CARGO_ENCODED_{name}", ofTarget = $"{CargoOfTarget}{name}", ofBuild = $"CARGO_BUILD_{name}", key = name.ToLowerInvariant();
         if (ValueOf(encoded) is { } separated)
         {
             return (encoded, string.Join('\x1f', [.. separated.Length > 0 ? [separated] : (string[])[], .. s_flags]));
         }
 
-        if (ValueOf(name) is { } given)
+        if (ValueOf(name) is not null)
         {
-            return (name, string.Join(' ', [given, .. s_flags]));
+            return WithOurs(name);
         }
 
-        return (ofTarget, string.Join(' ', [ValueOf(ofTarget) ?? "", .. FlagsOfBuild(configuration, version), .. s_flags]).Trim());
+        if (ValueOf(ofTarget) is not null || ItemOf(configuration, "target", Sysroot.Target, key) is not null || (ValueOf(ofBuild) is null && ItemOf(configuration, "build", key) is null))
+        {
+            return WithOurs(ofTarget);
+        }
+
+        // Those of the build are taken unless a condition of the configuration holds that has flags, which cargo knows. So each of them has these too
+        foreach (var target in ItemOf(configuration, "target")?.EnumerateObject().Where(target => target.Name.StartsWith("cfg(", StringComparison.Ordinal)) ?? [])
+        {
+            if (ItemOf(target.Value, key) is { } flags)
+            {
+                // (a list is joined with the one that is there, and words in one string replace those that are there)
+                string value = flags.ValueKind == JsonValueKind.Array ? $"[{string.Join(',', s_flags.Select(Quoted))}]" : Quoted(string.Join(' ', [flags.ToString(), .. s_flags]));
+                options.AddRange("--config", $"target.{Quoted(target.Name)}.{key}={value}");
+            }
+        }
+
+        return WithOurs(ofBuild);
+
+        static (string, string?) WithOurs(string variable) => (variable, string.Join(' ', [ValueOf(variable) ?? "", .. s_flags]).TrimStart());
+
+        // (a string of JSON is one of TOML)
+        static string Quoted(string text) => $"\"{JsonEncodedText.Encode(text)}\"";
     }
 
-    private static string[] FlagsOfBuild(string configuration, string[] version)
+    /// <summary>What a configuration has at a path of keys.</summary>
+    private static JsonElement? ItemOf(JsonElement configuration, params ReadOnlySpan<string> keys)
     {
-        // (it ends with an error if there are none)
-        string? json = Ask("cargo", [.. version, "-Zunstable-options", "config", "get", "--format", "json-value", configuration], ("RUSTC_BOOTSTRAP", "1"));
-        try
+        foreach (string key in keys)
         {
-            using var document = JsonDocument.Parse(json ?? "[]");
-            return document.RootElement is { ValueKind: JsonValueKind.Array } flags ? [.. flags.EnumerateArray().Select(static flag => flag.ToString())] : [document.RootElement.ToString()];
+            if (configuration.ValueKind != JsonValueKind.Object || !configuration.TryGetProperty(key, out configuration))
+            {
+                return null;
+            }
         }
-        catch (JsonException)
-        {
-            return [];
-        }
+
+        return configuration;
     }
 
     private static string? ValueOf(string name) => Environment.GetEnvironmentVariable(name);
@@ -162,9 +238,15 @@ internal static class CargoCommand
     /// <summary>What a program writes, or null if it is not there or fails.</summary>
     private static string? Ask(string program, string[] arguments, params (string Name, string Value)[] environment)
     {
+        // (.NET would take a file of this name in the current directory first)
+        if ((program.Contains('/') ? program : ClangLocator.FindPrograms(program, ToolchainDirectory.SearchPath).FirstOrDefault()) is not { } file)
+        {
+            return null;
+        }
+
         try
         {
-            var start = new ProcessStartInfo(program, arguments) { RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true };
+            var start = new ProcessStartInfo(file, arguments) { RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true };
             foreach (var (name, value) in environment)
             {
                 start.Environment[name] = value;

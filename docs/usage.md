@@ -18,8 +18,9 @@ The tool contains the sysroot with musl and LLVM's libc++, so it works without t
 - **Systems:**
   - x64 Linux with glibc 2.38 or later, such as Ubuntu 24.04 and Debian 13. Ubuntu 22.04, Debian 12, and Alpine cannot
     run it.
-  - x64 Windows, without the commands that [build existing projects](#building-existing-c-projects). Instead,
-    [compile with clang](#compiling-to-bitcode), and link with `rilica compile` or `rilica library`.
+  - x64 Windows, without the commands that [build existing projects](#building-existing-c-projects) and
+    [Rust programs](#rust-programs). Instead, [compile with clang](#compiling-to-bitcode), and link with
+    `rilica compile` or `rilica library`.
 - **Required software:** clang 18 to 22 and the .NET 10 SDK or later (the runtime is enough to run the compiled
   programs). On Linux also one of these for LLVM:
   - Ubuntu 24.04 and Debian 13: `apt-get install libz3-4 libxml2 libedit2`.
@@ -443,8 +444,9 @@ isolated linear memory and WASI.
 
 ## Rust programs
 
-`rilica cargo` runs Cargo so that it builds crates to .NET assemblies. It needs Linux, clang 18 to 22, and Rust 1.98 or
-older with the sources of its standard library:
+`rilica cargo` runs Cargo so that it builds crates to .NET assemblies. It needs Linux, clang 18 to 22, a C compiler for
+the host (`cc`, which links build scripts), and, installed with [rustup](https://rustup.rs), Rust 1.98 or older with the
+sources of its standard library:
 
 ```sh
 # Rust 1.98 is the newest version whose LLVM is not newer than Rilica's
@@ -459,22 +461,26 @@ All arguments go to Cargo. Neither the crate nor `.cargo/config.toml` needs a ch
 Rust, as it does for Cargo with rustup; `export RUSTUP_TOOLCHAIN=1.98.0` does the same for a whole shell session.
 
 - **Output:** `target/aarch64-unknown-linux-musl/release/NAME` is a shell script that starts
-  `deps/NAME-<hash>.dll` beside it. This assembly runs on every OS like any other `--executable` assembly.
+  `deps/NAME-<hash>.dll` beside it. This assembly runs on every OS like any other `--executable` assembly. Programs that
+  `rilica cargo install` installs do not start, because Cargo copies only the script.
 - **In a .NET application:** the assembly also contains
   [a class that runs the program](#executables-in-an-application), named after the file and its hash.
 - **Crates with C and C++** work without further settings if their build scripts use the crates `cc` or `cmake`. C for
   the build scripts themselves is compiled by the host's compiler.
-- **Flags for rustc** in `RUSTFLAGS` or in `.cargo/config.toml` stay in effect.
-- **[Options of the linker](#rilica-ldlld)** are passed on by rustc. `RUSTFLAGS="-Clink-arg=-Wl,--rilica-namespace=Tools"`
-  puts the class into a namespace.
-- **Source lines in stack traces:** set `debug = 1` in the Cargo profile, and pass `--rilica-debug` in the same way.
+- **Flags for rustc** in `RUSTFLAGS` or in `.cargo/config.toml` stay in effect. As always in Cargo, `RUSTFLAGS` replaces
+  those of `.cargo/config.toml`.
+- **[Options of the linker](#rilica-ldlld)** are passed on by rustc. For example,
+  `RUSTFLAGS="-Clink-arg=-Wl,--rilica-namespace=Tools"` puts the class into a namespace.
+- **Source lines in stack traces:** set `debug = 1` in the Cargo profile, and pass `--rilica-debug` in the same way
+  (`RUSTFLAGS="-Clink-arg=-Wl,--rilica-debug"`).
 - **Whole-program optimization:** set `lto = "fat"` in the Cargo profile, which makes quiche's assembly 30% smaller.
   `--rilica-lto` has no effect on crates, because they are archive members.
-- **Without optimization** (`opt-level = 0`), only the `dev` and `test` profiles work, for which `rilica cargo` optimizes
-  the standard library.
+- **Without optimization** (`opt-level = 0`), only the `dev` profile and those that inherit from it (`test`) work,
+  because `rilica cargo` optimizes the standard library for them. Cargo does not pass this setting on to commands that
+  are installed separately, such as `cargo nextest`, which need an optimized profile (`--release`).
 
-To call a Rust library from C#, set `crate-type = ["staticlib"]` and make a class library from the result
-([`rilica library`](#rilica-library)):
+To call a Rust library from C#, set `crate-type = ["staticlib"]` under `[lib]` in `Cargo.toml`, and make a class library
+from the result ([`rilica library`](#rilica-library)). For a crate `calc` whose functions begin with `calc_`:
 
 ```sh
 rilica cargo +1.98.0 build --release
@@ -535,8 +541,8 @@ rilica compile sed/*.o lib/libsed.a "$MUSL/lib/crt1.o" "$MUSL/lib/libc.a" --host
 
 ### Executables in an application
 
-An Arm64 Linux program compiled with `--executable`, or built with `rilica make`, `rilica env`, or `rilica cc`, contains
-the class too. The same assembly starts by itself and runs inside an application:
+An Arm64 Linux program compiled with `--executable`, or built with `rilica make`, `rilica env`, `rilica cc`, or
+`rilica cargo`, contains the class too. The same assembly starts by itself and runs inside an application:
 
 ```sh
 rilica compile app.bc "$MUSL/lib/crt1.o" "$MUSL/lib/libc.a" --executable -o Tools.App.dll

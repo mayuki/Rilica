@@ -143,18 +143,18 @@ and `rilica cc` acts as its linker, replacing rustc's C library with the musl sy
 
 - **rustc version.** libLLVM reads bitcode from the same or an older LLVM. Rust 1.98 uses LLVM 22, as Rilica does; Rust
   1.99 and later use a newer one.
-- **Standard library.** `-Zbuild-std` compiles it with the program, because rustup ships machine code that uses
-  thread-local sections and landing pads. Stable rustc accepts the option with `RUSTC_BOOTSTRAP=1`, and the sources come
-  from the `rust-src` component. rustc still emits `compiler_builtins` as machine code, which is
+- **Standard library.** `rilica cargo` compiles it with the program, because rustup ships machine code that uses
+  thread-local sections and landing pads. rustc still emits `compiler_builtins` as machine code, which is
   [lifted](aarch64.md#machine-code-as-a-part-of-a-program).
 - **Panics** unwind [like C++ exceptions](compiler-memory-and-calls.md#exceptions-of-the-programs-language), using the
   personality function of Rust's `std`. `catch_unwind`, `Drop`, `JoinHandle::join`, and `Mutex` poisoning behave as they
   do natively. A panic also runs the destructors of C++ frames it crosses through `extern "C-unwind"` functions.
-- **No unwinder library.** `rilica ld.lld` ignores `-lunwind` and `-lgcc_eh`, since the linker synthesizes the unwinder
-  functions. They report no frames, so backtraces are empty, and `-Zbuild-std-features=` omits the `backtrace` feature.
+- **No unwinder library.** The linker synthesizes the unwinder functions. rustc's own `libunwind.a` is machine code, and
+  `-Clink-self-contained=no` keeps it out of the link, so `rilica ld.lld` finds nothing for `-lunwind`. The functions
+  report no frames, so backtraces are empty, and the `backtrace` feature of `std` is left out.
 - **C++ library.** Crates that request gcc's library (`-lstdc++`) get [`libc++`](#the-library-of-c-englibcxx) instead.
-- **Linker options** are handled [as in C builds](toolchain.md#arguments-of-the-linker): `+whole-archive` in `#[link]` works, and
-  options that would change the program and have no equivalent are errors.
+- **Linker options** are handled [as in C builds](toolchain.md#arguments-of-the-linker): `+whole-archive` in `#[link]`
+  works, and options that would change the program and have no equivalent are errors.
 - **Panics leaving an export.** Rust does not allow a panic to escape to foreign callers. An `extern "C"` function
   aborts (`panic in a function that cannot unwind`). An `extern "C-unwind"` export aborts as well, once the entry guard
   finalizes the exception (`Rust panics must be rethrown`). C# receives a `LinuxExitException` with exit code 134 in

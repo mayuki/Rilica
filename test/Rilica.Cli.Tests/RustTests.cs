@@ -64,6 +64,9 @@ public sealed class RustTests : IDisposable
             #[test]
             #[should_panic]
             fn fails() { assert_eq!(digits(), 0) }
+
+            #[test]
+            fn has_the_flags_of_its_configuration() { assert!(cfg!(all(part = "a b", not(other)))) }
             """,
             isLibrary: true,
             "[build-dependencies]\ncc = \"1\"\ndigits = { path = \"digits\" }");
@@ -74,9 +77,19 @@ public sealed class RustTests : IDisposable
         File.WriteAllText(commandLine.At("digits/word.c"), C);
         File.WriteAllText(commandLine.At("digits/build.rs"), Build + "}");
 
+        // (one flag with a space, and a condition that does not hold)
+        Directory.CreateDirectory(commandLine.At(".cargo"));
+        File.WriteAllText(commandLine.At(".cargo/config.toml"), """
+            [build]
+            rustflags = ["--cfg", 'part="a b"']
+            [target.'cfg(windows)']
+            rustflags = ["--cfg", "other"]
+            """);
+
         string output = Cargo(commandLine, "test", offline).Succeeded().Output;
         Assert.Contains("test is_of_the_target ... ok", output);
         Assert.Contains("test fails - should panic ... ok", output);
+        Assert.Contains("test has_the_flags_of_its_configuration ... ok", output);
         Assert.Contains("test src/lib.rs - digits (line 5) ... ok", output);
     }
 
