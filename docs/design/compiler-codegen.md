@@ -342,6 +342,10 @@ settings request them.
   all-zeros regardless of width, bit-count, shift, saturating, and division intrinsics on `i1` vectors
   (`llvm.ctpop.v16i1`) lower to their boolean equivalents rather than lane arithmetic, and a sum reduction checks whether
   the true-lane count is odd.
+- **Single bits of a vector.** LLVM rewrites `trunc i8 (extractelement <8 x i8> %v, 3) to i1` to `extractelement (bitcast
+  <8 x i8> %v to <64 x i1>), 24`. Rust programs contain this where a struct of eight `bool`s is compared as a whole and
+  its fields are tested afterwards. `BitsOfVectors` turns it back into the element, a shift, and a truncation, so no
+  `i1` vector of eight times the size is created.
 - **Non-standard element widths** also arise from C: clang reads a struct of three `uint16_t` as one `i48`, producing
   vectors of `i48` in color-lookup loops, and loops over `_BitInt(12)` produce `<8 x i12>`. These compile element by
   element. Loops are no slower than scalar code when only some values use such widths, and 1.5x slower when all do
@@ -629,11 +633,11 @@ multiplies lower to two four-way dot products on every CPU.
 
 ### Vector limitations
 
-Unsupported and reported as errors: masked loads, stores, and gathers (`llvm.masked.*`), loading/storing or
-creating-from-integer `i1` vectors, non-standard element widths (`<4 x i24>`), scalable vectors (`<vscale x 4 x i32>`,
-SVE), and non-element-wise intrinsics on vectors wider than `--widest-vector` (`llvm.vector.splice`,
-`llvm.sadd.with.overflow`). Because querying the size of a scalable vector aborts LLVM, the reader rejects them by type
-kind beforehand (`UnsupportedType.IsScalable`).
+Unsupported and reported as errors: masked loads, stores, and gathers (`llvm.masked.*`), loading/storing `i1` vectors,
+creating them from the bits of an integer or another vector (except to extract single bits), non-standard element widths
+(`<4 x i24>`), scalable vectors (`<vscale x 4 x i32>`, SVE), and non-element-wise intrinsics on vectors wider than
+`--widest-vector` (`llvm.vector.splice`, `llvm.sadd.with.overflow`). Because querying the size of a scalable vector
+aborts LLVM, the reader rejects them by type kind beforehand (`UnsupportedType.IsScalable`).
 
 Known limitations:
 
