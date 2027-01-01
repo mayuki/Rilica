@@ -489,7 +489,8 @@ rilica library target/aarch64-unknown-linux-musl/release/libcalc.a --export-patt
 
 In this assembly, pointers are `void*`, and `u32` and `u8` are `int`, as for any library
 [without its headers](#types-of-exported-functions). [cbindgen](https://github.com/mozilla/cbindgen) writes a C header
-from the source, and with it, the functions get their types, including structures and enumerations with `#[repr(C)]`:
+from the source. With it, the functions have [the types of the header](#types-from-c-headers) (`uint`, `byte`),
+including structures and enumerations with `#[repr(C)]`:
 
 ```sh
 cargo install cbindgen
