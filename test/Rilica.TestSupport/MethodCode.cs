@@ -178,8 +178,9 @@ public static class MethodCode
 
     /// <summary>
     /// The offsets in a method's code of the jumps, and of the places that jumps lead to, at which an object or an address in one is
-    /// on the evaluation stack. What is on the stack there becomes a local of the JIT's own, and the JIT clears such locals of
-    /// objects when the method begins: in a method of more locals than it tracks, all of the frame between the first of them and the last.
+    /// on the evaluation stack. What is on the stack there becomes a local of the JIT's own, and the JIT clears those of objects that it
+    /// does not track when the method begins, with all of the frame between the first of them and the last: in a method of more locals
+    /// than it tracks, and in one that is too large for it to optimize.
     /// </summary>
     public static int[] ObjectsAtJumps(MethodInfo method)
     {

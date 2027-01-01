@@ -162,10 +162,11 @@ internal sealed partial class FunctionCompiler
     /// <summary>
     /// Pushes the state for a call of a method of the program under the value that is on top of the stack: the address to
     /// call, which is found by branches. The state is pushed after them, and not before with the arguments, because it is
-    /// an object: what is on the stack at a branch becomes a local of the JIT's own, and one that holds an object is
-    /// zeroed when the method is entered. Where a method has more locals than the JIT tracks, it zeroes all of the frame
-    /// between the first and the last of them, at every call, whichever way the method goes: FFmpeg's
-    /// <c>ff_h264_filter_mb_fast</c>, which calls through pointers in 22 places, zeroed 14 KiB for each macroblock.
+    /// an object. What is on the stack at a branch becomes a local of the JIT's own, and those of objects that the JIT does
+    /// not track are zeroed when the method is entered: all of the frame from the first of them to the last, at every call,
+    /// whichever way the method goes. It tracks none in a method that is too large for it to optimize, and the 1,024 most
+    /// used in any other. FFmpeg's <c>ff_h264_filter_mb_fast</c>, which calls through pointers in 22 places, zeroed 14 KiB
+    /// for each macroblock.
     /// </summary>
     /// <param name="top">The type of the value on top.</param>
     private void EmitStateArgumentBelow(CilType top)
