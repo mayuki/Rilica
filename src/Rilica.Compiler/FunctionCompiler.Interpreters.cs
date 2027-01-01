@@ -274,7 +274,7 @@ internal sealed partial class FunctionCompiler
                 {
                     read |= MaskOf(call.Callee);
                     isPlace = (EffectsOf(call) & Effects.Writes) != 0;
-                    if (IsRealCall(call) && !IsTailCall(call) && (!IsSplit || _plan!.PartOf[b] == 0) && MaskAcross(here ??= [.. heldInto[b] ?? [], .. made[b]], call, b, at) is not 0 and var across)
+                    if (LeavesFewRegisters(call) && !IsTailCall(call) && (!IsSplit || _plan!.PartOf[b] == 0) && MaskAcross(here ??= [.. heldInto[b] ?? [], .. made[b]], call, b, at) is not 0 and var across)
                     {
                         if (isPlace)
                         {

@@ -557,6 +557,12 @@ internal sealed partial class FunctionCompiler
     /// <summary>True for a call that runs code of another function, which may use the stack.</summary>
     internal static bool IsRealCall(CallInst call) => call.Callee is not InlineAsm && call.IntrinsicName is null;
 
+    /// <summary>
+    /// True for a call that the JIT calls something for, so that no value stays in most of the registers: also a copy or a fill of as many bytes as the program computes.
+    /// </summary>
+    private static bool LeavesFewRegisters(CallInst call) =>
+        IsRealCall(call) || (call.IntrinsicName is { } name && BaseName(name) is "memcpy" or "memmove" or "memset" && call.Operands[2] is not ConstantInt);
+
     private static long AlignUp(long value, long align) => align <= 1 ? value : (value + align - 1) / align * align;
 
     private bool HasFrame => _frameSize > 0 || _needsEntryStack;

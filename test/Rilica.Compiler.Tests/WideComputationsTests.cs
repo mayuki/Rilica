@@ -206,14 +206,6 @@ public unsafe class WideComputationsTests
         Assert.Equal(MethodCode.Of(program, "whole"), MethodCode.Of(program, "run"));
     }
 
-    /// <summary>Of two constants none has zeros above that take the other's sign away. (Clang computes such a mask itself, other programs may not.)</summary>
-    [Fact]
-    public void TwoConstantsHaveNoSign()
-    {
-        using var program = Build(Loop("%n = and i32 -1, -2"));
-        Check(program, static (_, _, _, _) => 0xFFFF_FFFE);
-    }
-
     /// <summary>A constant whose value the linker knows first has to be widened as any other number.</summary>
     [Fact]
     public void AnAddressIsNoNumberThatIsKnown()

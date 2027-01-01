@@ -178,6 +178,86 @@ public class SeldomCallTests
         Assert.InRange(PlacesIn(program, "run"), setAside, setAside + 2);
     }
 
+    /// <summary>
+    /// A decoder that copies what an earlier buffer holds, and seldom has to: a copy or a fill of as many bytes as the program computes is a call in the machine's code too. One of
+    /// a length that the JIT knows is a few instructions.
+    /// </summary>
+    [Theory]
+    [InlineData("__builtin_memmove(to, at, bits)", true)]
+    [InlineData("__builtin_memcpy(to, at, bits)", true)]
+    [InlineData("__builtin_memset(to, k, bits)", true)]
+    [InlineData("__builtin_memmove(to, at, 16)", false)]
+    [InlineData("__builtin_memset(to, k, 16)", false)]
+    public unsafe void ACopyOfAnyLengthIsACall(string copy, bool isSetAside)
+    {
+        string source = $$"""
+            long run(const char *at, char *to, long n, long x)
+            {
+                long bits = 1, sum = 0;
+                {{string.Concat(Enumerable.Range(0, 12).Select(static i => $"long v{i} = x * {i + 3};\n"))}}
+                for (long k = 0; k < n; k++)
+                {
+                    bits = bits * 5 + k & 63;
+                    if (__builtin_expect(at[k] == 3, 0)) { {{copy}}; to += 3; }
+                    sum += k {{string.Concat(Enumerable.Range(0, 12).Select(static i => $"^ (v{i} += k)"))}};
+                }
+                return sum * 31 + bits {{string.Concat(Enumerable.Range(0, 12).Select(static i => $" + v{i} * {i}"))}};
+            }
+            """;
+        using var plain = Build(source, "-O0", Clang.TripleAArch64, AddressModel.Host);
+        using var program = Build(source, "-O1", Clang.TripleAArch64, AddressModel.Host);
+        Assert.Equal(isSetAside, PlacesIn(program, "run") > 0);
+
+        byte[] numbers = [.. Enumerable.Range(0, 300).Select(static i => (byte)(i % 7))];
+        byte[][] copied = [new byte[300], new byte[300]];
+        fixed (byte* at = numbers, first = copied[0], second = copied[1])
+        {
+            Assert.Equal(plain.Call<long>("run", (nint)at, (nint)first, 300L, 5L), program.Call<long>("run", (nint)at, (nint)second, 300L, 5L));
+        }
+
+        Assert.Equal(copied[0], copied[1]);
+    }
+
+    /// <summary>
+    /// Values that only one way through the loop uses, with a call on one of two ways from there: it is made in every fourth round by the estimate, which is seldom for the loop
+    /// and not for that way.
+    /// </summary>
+    [Theory]
+    [InlineData("at[k] & 2", true)]
+    [InlineData("1", false)]
+    public unsafe void ACallIsSeldomForItsLoop(string condition, bool isSetAside)
+    {
+        string source = $$"""
+            __attribute__((noinline)) long more(long left) { static long given; return left + (given += 3); }
+            long run(const short *at, long n, long x)
+            {
+                long bits = 1, sum = 0;
+                {{string.Concat(Enumerable.Range(0, 12).Select(static i => $"long v{i} = x * {i + 3};\n"))}}
+                for (long k = 0; k < n; k++)
+                {
+                    sum = sum * 3 + at[k];
+                    if ({{condition}})
+                    {
+                        if (bits < 5) bits = more(bits);
+                        bits -= at[k] & 7;
+                        sum += k {{string.Concat(Enumerable.Range(0, 12).Select(static i => $"^ (v{i} = v{i} * 5 ^ v{i} >> {i + 3})"))}};
+                    }
+                }
+                return sum * 31 + bits {{string.Concat(Enumerable.Range(0, 12).Select(static i => $" + v{i} * {i}"))}};
+            }
+            """;
+        using var plain = Build(source, "-O0", Clang.TripleAArch64, AddressModel.Host);
+        using var program = Build(source, "-O1", Clang.TripleAArch64, AddressModel.Host);
+        
+        // (the loop's own numbers may be, and each of the others is)
+        Assert.Equal(isSetAside, PlacesIn(program, "run") >= 12);
+        short[] numbers = [.. Enumerable.Range(0, 300).Select(static i => (short)(i * 7 % 31))];
+        fixed (short* at = numbers)
+        {
+            Assert.Equal(plain.Call<long>("run", (nint)at, 300L, 5L), program.Call<long>("run", (nint)at, 300L, 5L));
+        }
+    }
+
     /// <summary>At <c>-O0</c> each variable is in memory, and nothing is set aside.</summary>
     [Fact]
     public void RandomFunctionsRunTheSameAsWithoutIt()

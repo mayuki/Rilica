@@ -19,7 +19,7 @@ internal sealed partial class FunctionCompiler
 {
     /// <summary>
     /// How much of the reads and writes of a value in its loops the stores and loads around calls may come to, and how often a call may be
-    /// made for each time that a block runs that reads or writes it. It is less than a half, which says nothing: a condition of which
+    /// made for each round of its own loop, or for each time that a block runs that reads or writes the value. It is less than a half, which says nothing: a condition of which
     /// nothing is known is estimated so, and the call behind it may be made each time.
     /// </summary>
     private const double SeldomCall = 0.3;
@@ -66,9 +66,9 @@ internal sealed partial class FunctionCompiler
             return [];
         }
 
-        // What it costs to set each aside, and how often the most frequent of the calls is made that it is needed after, and how many
-        // there are in one loop
-        double[] aside = new double[tracked.Count], called = new double[tracked.Count];
+        // What it costs to set each aside, and how often the most frequent of the calls is made that it is needed after, in all and for
+        // each round of the loop that the call is in, and how many there are in one loop
+        double[] aside = new double[tracked.Count], called = new double[tracked.Count], calledInRound = new double[tracked.Count];
         int[] crossed = new int[tracked.Count];
         var crossedInLoop = new Dictionary<(int Value, int Loop), int>();
         int most = 0, looked = 0;
@@ -77,7 +77,7 @@ internal sealed partial class FunctionCompiler
         var into = live.IntoEach(held);
         foreach (var block in _function.Blocks)
         {
-            foreach (var made in block.Instructions.OfType<CallInst>().Where(call => IsRealCall(call) && !IsTailCall(call)))
+            foreach (var made in block.Instructions.OfType<CallInst>().Where(call => LeavesFewRegisters(call) && !IsTailCall(call)))
             {
                 var there = into[block.Index] ?? [];
                 looked += there.Count + computed[block.Index].Count();
@@ -88,10 +88,12 @@ internal sealed partial class FunctionCompiler
 
                 var across = there.Concat(computed[block.Index]).Where(v => IsAcross(made, v)).Select(v => united[v]).ToHashSet();
                 most = Math.Max(most, across.Count);
+                double inRound = loops[block.Index] is >= 0 and var header ? frequencies[block.Index] / frequencies[header] : 1;
                 foreach (int v in across)
                 {
                     aside[v] += 2 * frequencies[block.Index];
                     called[v] = Math.Max(called[v], frequencies[block.Index]);
+                    calledInRound[v] = Math.Max(calledInRound[v], inRound);
 
                     var inLoop = (v, loops[block.Index]);
                     crossed[v] = Math.Max(crossed[v], crossedInLoop[inLoop] = crossedInLoop.GetValueOrDefault(inLoop) + 1);
@@ -143,7 +145,8 @@ internal sealed partial class FunctionCompiler
         }
 
         return [.. Enumerable.Range(0, tracked.Count)
-            .Where(v => crossed[v] is > 0 and <= MostSeldomCalls && uses[v] > 0 && aside[v] <= SeldomCall * uses[v] && called[v] <= SeldomCall * used[v])
+            .Where(v => crossed[v] is > 0 and <= MostSeldomCalls && uses[v] > 0 && aside[v] <= SeldomCall * uses[v] &&
+                (calledInRound[v] <= SeldomCall || called[v] <= SeldomCall * used[v]))
             .OrderByDescending(v => uses[v] - aside[v]).ThenBy(static v => v).Take(MostSetAside)];
 
         void Use(int v, double times)
