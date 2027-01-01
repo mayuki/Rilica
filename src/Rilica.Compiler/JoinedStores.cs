@@ -66,7 +66,7 @@ internal sealed class JoinedStores : FunctionRewriting
     /// Whether an instruction neither reads memory nor writes any, nor ends the function, as a division by zero does: what is
     /// stored before that is stored.
     /// </summary>
-    private static bool IsComputed(Instruction instruction) => instruction switch
+    internal static bool IsComputed(Instruction instruction) => instruction switch
     {
         { Op: >= Opcode.UDiv and <= Opcode.SRem } => false,
         CallInst { IntrinsicName: { } name } => FunctionCompiler.IntrinsicEffects(name) == FunctionCompiler.Effects.None,
@@ -78,10 +78,10 @@ internal sealed class JoinedStores : FunctionRewriting
     private static bool IsHalf(StoreInst store) =>
         store is { IsVolatile: false, Ordering: AtomicOrdering.NotAtomic, Operands: [{ Type: VectorType vector }, _] } && ShuffleCombining.SizeOf(vector) == Half;
 
-    /// <summary>Where a store writes: so many bytes from a pointer.</summary>
-    private static (Value From, long Offset) PlaceOf(StoreInst store)
+    /// <summary>Where an address is: so many bytes from a pointer.</summary>
+    internal static (Value From, long Offset) PlaceOf(Value pointer)
     {
-        var (pointer, offset) = (store.Operands[1], 0L);
+        long offset = 0;
         while (pointer is GetElementPtrInst { Type: PointerType } gep && FunctionCompiler.OffsetOf(gep) is (var constant, false))
         {
             (pointer, offset) = (gep.Operands[0], offset + constant);
@@ -92,7 +92,7 @@ internal sealed class JoinedStores : FunctionRewriting
 
     /// <summary>How many bytes after the first store the second one writes, if both are from one pointer. Addresses go around.</summary>
     private static long? Distance(StoreInst first, StoreInst second) =>
-        PlaceOf(first) is var (from, at) && PlaceOf(second) is var (same, next) && from == same ? unchecked(next - at) : null;
+        PlaceOf(first.Operands[1]) is var (from, at) && PlaceOf(second.Operands[1]) is var (same, next) && from == same ? unchecked(next - at) : null;
 
     private Value? Replace(Instruction instruction, List<Instruction> code)
     {

@@ -803,6 +803,7 @@ internal sealed partial class ModuleCompiler
                     NarrowComputations.Run(target.Function);
                     Widenings.Run(target.Function);
                     ElementSums.Run(target.Function);
+                    AdjacentDifferences.Run(target.Function);
                     PointLanes.Run(target.Function);
                     if (UsesHostAddresses)
                     {

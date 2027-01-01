@@ -138,4 +138,26 @@ public class UnreachedBlockTests
         Assert.Equal(7L, program.Call("run", 3L, 7L));
         Assert.Equal(7L, program.Call("run", 7L, 5L));
     }
+
+    /// <summary>Differences of bytes at such an address, whose neighbours are looked for.</summary>
+    [Fact]
+    public void RowsAtAnAddressThatIsComputedFromItself()
+    {
+        using var program = Build("""
+            define i32 @run(ptr %p, i32 %i) {
+              ret i32 %i
+            lost:
+              %q = getelementptr i8, ptr %r, i64 4
+              %r = getelementptr i8, ptr %q, i64 4
+              %a = load <4 x i8>, ptr %q, align 1
+              %b = load <4 x i8>, ptr %r, align 1
+              %x = zext <4 x i8> %a to <4 x i32>
+              %y = zext <4 x i8> %b to <4 x i32>
+              %d = sub <4 x i32> %x, %y
+              store volatile <4 x i32> %d, ptr %p, align 4
+              br label %lost
+            }
+            """);
+        Assert.Equal(7, program.Call("run", (nint)0, 7));
+    }
 }

@@ -397,6 +397,15 @@ settings request them.
   for at most 32 rows of up to 16 bytes, since one lane can receive all eight differences of a `psadbw` (2,040). A row
   that is reduced alone uses `uabd` or `uabdl` with `uaddlv`, or `psadbw`. Rows of other inputs that the previous item
   lists accumulate in 32-bit lanes if they have at least 8 elements.
+- **Differences of eight adjacent bytes** (`AdjacentDifferences`, before lowering). Transforms that compare blocks of
+  pixels (`satd` in x264 and x265) put the first four differences of a row into the lower halves of 32-bit lanes and the
+  next four into the upper halves, so LLVM loads and widens each group of four bytes on its own. A difference of two
+  bytes fits in 16 bits, so two such groups at adjacent addresses are loaded, widened, and subtracted as eight 16-bit
+  lanes; each half is then sign-extended to the type the program uses. This applies only if nothing else uses the loaded
+  bytes and nothing between the loads can write memory, read volatile memory, or leave the function.
+- **Lanes shifted into the upper halves** (`FusedOperations.WidenedToUpperHalves`). Lanes that are extended and then
+  shifted left by their original width, as the second group above, need no extension: zipping them with zeros puts them
+  in the upper halves.
 
 ### Other operations
 
