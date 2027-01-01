@@ -18,7 +18,12 @@ internal sealed partial class FunctionLifter
 
         if (size == doubleword && kind == signedTo64)
         {
-            // prfm: nothing depends on whether it is done
+            // prfm, prfum
+            if (IsOfData(instruction.Rt))
+            {
+                Prefetch(instruction.Rt, PlaceOf(instruction, ReadOrStack(instruction.Rn), (int)doubleword));
+            }
+
             _relocation = null;
             return;
         }
@@ -55,6 +60,32 @@ internal sealed partial class FunctionLifter
         {
             WriteLoaded(instruction, loaded);
         }
+    }
+
+    /// <summary>Whether what a <c>prfm</c> names is data of one of the three caches, and not instructions or something that Arm has not defined.</summary>
+    private static bool IsOfData(uint operation) => operation >> 3 is 0 or 2 && ((operation >> 1) & 3) != 3;
+
+    /// <summary>
+    /// Tells that a place is going to be read or written (<c>prfm</c>). Nothing depends on whether it is done but the time:
+    /// code that walks through memory in steps larger than the processor follows by itself (the blocks of a picture that
+    /// motion vectors point at) waits for each of them without it. It becomes what C's <c>__builtin_prefetch</c> is.
+    /// </summary>
+    /// <remarks>
+    /// Only the cache is told on, and not that the data is used once (<c>pldl1strm</c>). LLVM has one number for both, and
+    /// its 0 is <c>prefetchnta</c> on x64, which leaves the data out of the second cache on Intel's processors: what is
+    /// fetched early is then gone again before it is read. An Arm processor fills its caches as for any other read.
+    /// FFmpeg asks for a picture's blocks so, four macroblocks ahead; <c>prefetchnta</c> took 2% off its H.264 decoder's
+    /// time and <c>prefetcht0</c> 10%. What is really read once is read soon, and that read fills the caches anyway.
+    /// </remarks>
+    /// <param name="operation">The instruction's operation: what for, which cache, and whether it is used once.</param>
+    private void Prefetch(uint operation, Value pointer)
+    {
+        // LLVM counts the other way: 3 is the nearest cache
+        uint level = (operation >> 1) & 3;
+        bool isWrite = operation >> 3 == 2;
+        _build.Call(
+            "llvm.prefetch.p0", IRTypes.Void, pointer, InstructionBuilder.Constant(IRTypes.I32, isWrite ? 1 : 0),
+            InstructionBuilder.Constant(IRTypes.I32, 3 - level), InstructionBuilder.Constant(IRTypes.I32, 1));
     }
 
     /// <summary>The place that a load or a store of one register is of.</summary>

@@ -172,13 +172,24 @@ internal sealed partial class FunctionLifter
     private void LoadLiteral(A64Instruction instruction)
     {
         const uint prefetch = 3, signed = 2;
-        if (instruction.opc == prefetch && instruction.VR == 0)
+        bool isPrefetch = instruction.opc == prefetch && instruction.VR == 0;
+        if (isPrefetch && !IsOfData(instruction.Rt))
         {
             _relocation = null;
             return;
         }
 
         var from = TakeRelocation(ElfRelocationType.LD_PREL_LO19) is { } relocation ? _source.ReferenceOf(relocation) : _source.ReferenceFrom(_place, instruction.Distance);
+        if (isPrefetch)
+        {
+            if (from is not null)
+            {
+                Prefetch(instruction.Rt, _build.PointerTo(NumberOf(from), 0));
+            }
+
+            return;
+        }
+
         if (instruction.VR != 0)
         {
             LoadVectorLiteral(instruction, from);

@@ -123,6 +123,15 @@ cannot run later because the compiler reads the function table.
 - **Addresses.** `adrp` yields a page base, which does not exist here. Instead, the address-forming instruction pair is
   tracked across intervening instructions and collapsed into a single constant referencing the variable. A function's
   address is that function, as in C.
+- **Prefetch hints.** `prfm` and `prfum` for data become `llvm.prefetch`, which the compiler
+  [already supports](compiler-memory-and-calls.md#memory), so the hint reaches the host processor where .NET has an
+  instruction for it. Only the cache level is carried over (`pldl1…` → locality 3, `pldl2…` → 2, `pldl3…` → 1). The
+  streaming policy (`pldl1strm`) is not: LLVM expresses it as locality 0, which is `prefetchnta` on x64, and Intel
+  processors keep such data out of the second-level cache, so data requested well ahead of its use is evicted again
+  before it is read. Arm processors fill their caches as for any other read. FFmpeg's H.264 decoder, which requests
+  reference blocks four macroblocks ahead with `pldl1strm`, took 2% less time with `prefetchnta` and 10% less with
+  `prefetcht0` (Native AOT, one thread, a Xeon with AVX-512). Hints for instructions (`pli…`) and undefined operations
+  are dropped.
 - **Instruction semantics** are hand-written from Arm's documentation; no emulator code was used.
 
 If a linked function contains an untranslated instruction, compilation fails with an error naming each unsupported
