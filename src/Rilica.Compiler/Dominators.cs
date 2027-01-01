@@ -174,6 +174,33 @@ internal sealed class Dominators
         }
     }
 
+    /// <summary>
+    /// By the first block of each loop: the last block that every way into the loop leads through and that is in no loop but those around this one, or
+    /// null for a loop that the function starts with.
+    /// </summary>
+    public IReadOnlyDictionary<int, int?> BlocksBeforeLoops()
+    {
+        var around = new List<(int Header, IReadOnlySet<int> Blocks)>?[_of.Length];
+        foreach (var (header, _, blocks) in Loops().OrderByDescending(static loop => loop.Blocks.Count))
+        {
+            foreach (int block in blocks)
+            {
+                (around[block] ??= []).Add((header, blocks));
+            }
+        }
+
+        // (in an order where the blocks that dominate one come before it)
+        var before = new Dictionary<int, int?>();
+        foreach (var (header, _, _) in Loops())
+        {
+            // Where the last block before the loop is in others that end before it, it is the block before the outermost of those
+            int last = this[header];
+            before[header] = around[last]?.Find(other => !other.Blocks.Contains(header)) is { Blocks: not null } ended ? before[ended.Header] : last == header ? null : last;
+        }
+
+        return before;
+    }
+
     /// <summary>Whether some way leads from a block back to it.</summary>
     public bool IsInLoop(int block)
     {

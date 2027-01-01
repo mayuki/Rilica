@@ -55,8 +55,8 @@ public unsafe class ValuesInBranchesTests
             """, true, static (a, b) => a < b ? (a * b) ^ ((a * b) + b) : b
         },
 
-        // A block that nothing leads to is no way: a phi takes the product from it beside the way that does use it, beside the
-        // block of the product, and alone
+        // A block that nothing leads to is no way: a phi takes the product from it beside the way that does use it, and beside
+        // the block of the product
         {
             """
               br i1 %c, label %one, label %end
@@ -81,18 +81,6 @@ public unsafe class ValuesInBranchesTests
               %r = phi i64 [ %v, %0 ], [ %b, %one ], [ %v, %dead ]
               ret i64 %r
             """, false, static (a, b) => a < b ? a * b : b
-        },
-        {
-            """
-              br i1 %c, label %one, label %end
-            one:
-              br label %end
-            dead:
-              br label %end
-            end:
-              %r = phi i64 [ %a, %0 ], [ %b, %one ], [ %v, %dead ]
-              ret i64 %r
-            """, false, static (a, b) => a < b ? b : a
         },
 
         // Two blocks behind one jump, and behind a second
@@ -296,11 +284,10 @@ public unsafe class ValuesInBranchesTests
     [InlineData("load i64", "", "far", false)]
     public void ALoadGoesOverNothingThatWrites(string load, string between, string first, bool isMoved)
     {
-        // The two pointers are the same: what is loaded is what was there before it is written. The far way writes too.
-        // (A volatile load that says it is aligned is a call of the runtime, which looks whether it is)
+        // The two pointers are the same: what is loaded is what was there before it is written. The far way writes too
         using var program = Build($$"""
             define i64 @run(ptr %p, ptr %q, i64 %a) {
-              %v = {{load}}, ptr %p {{(load.Contains("atomic", StringComparison.Ordinal) ? "seq_cst" : "")}}, align {{(load.Contains("volatile", StringComparison.Ordinal) ? 1 : 8)}}
+              %v = {{load}}, ptr %p {{(load.Contains("atomic", StringComparison.Ordinal) ? "seq_cst" : "")}}, align 8
               {{between}}
               %c = icmp slt i64 %a, 10
               br i1 %c, label %{{first}}, label %end

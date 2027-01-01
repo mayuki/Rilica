@@ -61,7 +61,7 @@ public static unsafe partial class Ops
                 2 => a % b,
                 3 => (ulong)(SignExtend(a, bits) % SignExtend(b, bits)),
                 7 when lane == LaneSingle => BitConverter.SingleToUInt32Bits(
-                    BitConverter.UInt32BitsToSingle((uint)a) % BitConverter.UInt32BitsToSingle((uint)b)),
+                    Int32BitsToSingle((int)a) % Int32BitsToSingle((int)b)),
                 7 => BitConverter.DoubleToUInt64Bits(BitConverter.UInt64BitsToDouble(a) % BitConverter.UInt64BitsToDouble(b)),
                 _ => throw new ArgumentOutOfRangeException(nameof(operation)),
             };
@@ -91,7 +91,7 @@ public static unsafe partial class Ops
 
                     break;
                 case 5 when lane == LaneSingle:
-                    value = BitConverter.SingleToUInt32Bits(MathF.Round(BitConverter.UInt32BitsToSingle((uint)a), MidpointRounding.AwayFromZero));
+                    value = BitConverter.SingleToUInt32Bits(MathF.Round(Int32BitsToSingle((int)a), MidpointRounding.AwayFromZero));
                     break;
                 case 5:
                     value = BitConverter.DoubleToUInt64Bits(Math.Round(BitConverter.UInt64BitsToDouble(a), MidpointRounding.AwayFromZero));

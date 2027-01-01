@@ -187,15 +187,9 @@ internal sealed class TablesBeforeLoops
             loop.Calls.UnionWith(CallsOf(_function, header, blocks, frequencies));
         }
 
-        // (in an order where the blocks that dominate one come before it)
-        foreach (var (header, _, _) in loops)
+        foreach (var (header, before) in dominators.BlocksBeforeLoops())
         {
-            // Where the last block before the loop is in others that end before it, it is the block before the outermost of those
-            var loop = _loops[header].Find(loop => loop.Header == header)!;
-            int before = dominators[header];
-            loop.Before = _loops[before].Find(other => !other.Blocks.Contains(header)) is { } ended ? ended.Before
-                : before == header ? null // (the function's first block has none before it)
-                : _function.Blocks[before];
+            _loops[header].Find(loop => loop.Header == header)!.Before = before is { } block ? _function.Blocks[block] : null;
         }
     }
 

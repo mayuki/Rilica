@@ -43,6 +43,27 @@ public class ProblemReportTests
         Assert.DoesNotContain("fine", error.Message);
     }
 
+    /// <summary>Where a jump goes that is not compiled is not known to the compiler: what is behind it is looked at all the same.</summary>
+    [Fact]
+    public void ReportsWhatIsBehindAJumpThatIsNotSupported()
+    {
+        var error = Assert.Throws<CompileException>(() => CompiledProgram.Build(
+            """
+            long jumps(long v)
+            {
+                __asm__ goto("unknown.jump %l1" : : "r"(v) : : there);
+                return v;
+            there:
+                __asm__("i64.popcnt" : "=r"(v) : "0"(v));
+                return v;
+            }
+            """));
+
+        Assert.Contains(error.Problems, static p => p.Message.Contains("CallBr"));
+        Assert.Contains(error.Problems, static p => p.Message.Contains("i64.popcnt"));
+        Assert.Equal(2, error.Problems.Count);
+    }
+
     [Fact]
     public void ReportsATypeThatIsNotSupportedWhereverItIs()
     {

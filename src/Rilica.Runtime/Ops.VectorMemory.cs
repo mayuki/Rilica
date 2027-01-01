@@ -14,6 +14,24 @@ namespace Rilica.Runtime;
 /// </content>
 public static unsafe partial class Ops
 {
+    // ---- The first element, of a vector whose others are not defined. On Arm64 it goes to all of them: an instruction that sets one element (`ins`, which is what
+    // the JIT makes of CreateScalarUnsafe) leaves the others, and so waits for what the register had before ----
+
+    /// <summary>A number of up to 32 bits as the first element, of which only as many bits are taken as an element has.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static Vector128<T> VectorOfFirst<T>(int value) where T : unmanaged =>
+        (AdvSimd.IsSupported ? AdvSimd.DuplicateToVector128(value) : Vector128.CreateScalarUnsafe(value)).As<int, T>();
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static Vector128<uint> VectorLoadFirst8(nint address) =>
+        AdvSimd.IsSupported ? AdvSimd.LoadAndReplicateToVector128((byte*)address).AsUInt32() : Vector128.CreateScalarUnsafe((uint)*(byte*)address);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static Vector128<uint> VectorLoadFirst16(nint address) =>
+        AdvSimd.IsSupported ? AdvSimd.LoadAndReplicateToVector128((ushort*)address).AsUInt32() : Vector128.CreateScalarUnsafe((uint)Unsafe.ReadUnaligned<ushort>((void*)address));
+
+    // ---- One of several ----
+
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static Vector128<byte> VectorLoadElement(Vector128<byte> vector, nint address, [ConstantExpected(Max = (byte)15)] byte index) =>
         AdvSimd.IsSupported ? AdvSimd.LoadAndInsertScalar(vector, index, (byte*)address) : vector.WithElement(index, *(byte*)address);
