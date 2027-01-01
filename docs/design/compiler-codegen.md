@@ -262,11 +262,12 @@ library is available; without it, the intrinsic is reported as unsupported.
 register (`genFloatToFloatCast`, `genIntrinsic`, and `genIntrinsicRoundOp` in `codegenxarch.cpp`), so the instruction
 can wait for that register's previous value: in a loop often for the previous iteration, including its divisions. Which
 of them wait depends on the CPU: all six do on an Intel Xeon (Emerald Rapids), and only `cvtsd2ss` and `sqrtss` on a
-Ryzen 7 255. Like clang, the runtime (`Ops.ScalarFloats.cs`) names the source register instead
-(`Sse2.ConvertScalarToVector128Double(vector.AsDouble(), vector)`), and rounds a whole vector (`roundpd`), which has no
-extra operand. On that Xeon, encoding LogLuv in libtiff takes 0.56 of its previous time, Little CMS's `float` transform
-0.70, and Opus speech encoding 0.90. Conversions from integers are not affected, since the JIT clears the register
-first. Arm64's instructions have no such operand.
+Ryzen 7 255. The runtime (`Ops.ScalarFloats.cs`) passes a zeroed vector for this operand, and rounds a whole vector
+(`roundpd`), which has no extra operand. Clang names the source register instead. In C#, this uses the value twice and
+costs the JIT one more local per call, so it stops inlining the helpers earlier in functions with hundreds of them. On
+that Xeon, encoding LogLuv in libtiff takes 0.56 of its previous time, Little CMS's `float` transform 0.70, and Opus
+speech encoding 0.90. Conversions from integers are not affected, since the JIT clears the register first. Arm64's
+instructions have no such operand.
 
 ## Vectors
 
