@@ -51,8 +51,10 @@ else
 fi
 
 # (on macOS on Arm64, the SDK takes a tool that names no framework, as one for a runtime does not, for one from before .NET 6, and
-# looks for a host for x64 in the source. It makes no use of that)
-dotnet tool install Rilica --version "$version" --source "$packages" --framework net10.0 --tool-path "$directory/bin"
+# looks for a host for x64, of which it makes no use. nuget.org, where users install from, has it)
+source=--source
+[ "$system" != osx-arm64 ] || source=--add-source
+dotnet tool install Rilica --version "$version" $source "$packages" --tool-path "$directory/bin"
 if [ "$system" != win-x64 ]; then
     rilica="$directory/bin/rilica"
     tool="$(dirname "$(readlink -f "$rilica")")"
@@ -66,9 +68,15 @@ if [ "$system" = linux-x64 ]; then
     needs="glibc $needed"
 elif [ "$system" = osx-arm64 ]; then
     # Nothing that Homebrew installs is needed, and no later macOS than 15
-    others="$(for file in "$tool/rilica" "$tool"/*.dylib; do otool -L "$file" | tail -n +2; done | awk '{ print $1 }' |
-        grep -Ev '^(/usr/lib/|/System/Library/|@rpath/|@loader_path/)')" || true
-    [ -z "$others" ] || fail "the tool needs $others"
+    for file in "$tool/rilica" "$tool"/*.dylib; do
+        for library in $(otool -L "$file" | awk 'NR > 1 { print $1 }'); do
+            case "$library" in
+                /usr/lib/* | /System/Library/*) ;;
+                @rpath/* | @loader_path/*) [ -f "$tool/${library#*/}" ] || fail "the package has no $library, which $file needs" ;;
+                *) fail "$file needs $library" ;;
+            esac
+        done
+    done
     needed="$(for file in "$tool/rilica" "$tool"/*.dylib; do otool -l "$file"; done | awk '$1 == "minos" { print $2 }' | sort -uV | tail -1)"
     [ -n "$needed" ] || fail "otool does not say which macOS the tool needs"
     [ "$(printf '%s\n' "$needed" 15.0 | sort -V | tail -1)" = 15.0 ] || fail "the tool needs macOS $needed"
@@ -87,8 +95,8 @@ sysroot="$("$rilica" sysroot | text)"
 
 for file in LICENSE THIRD-PARTY-NOTICES.md sysroot/aarch64-linux-musl/COPYRIGHT sysroot/aarch64-linux-musl/LICENSE.libcxx \
     sysroot/aarch64-linux-musl/NOTICES.musl licenses/dotnet/THIRD-PARTY-NOTICES.TXT licenses/libLLVM/LICENSE.TXT \
-    licenses/libLLVMSharp/LICENSE.md licenses/libLLVMSharp/NOTICE.md $([ "$system" != osx-arm64 ] || echo licenses/zstd/LICENSE); do
-    [ -f "$tool/$file" ] || fail "the package has no $file"
+    licenses/libLLVMSharp/LICENSE.md licenses/libLLVMSharp/NOTICE.md $([ "$system" != osx-arm64 ] || echo licenses/zstd/LICENSE licenses/zstd/NOTICES); do
+    [ -s "$tool/$file" ] || fail "the package has no $file"
 done
 
 work="$directory/work"

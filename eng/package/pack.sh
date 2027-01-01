@@ -29,6 +29,16 @@ property() {
     echo "$value" | tr -d '\r'
 }
 
+# Prints the notices in the sources of a library, parts of which are under other licenses than its own: notices ARCHIVE DIRECTORY...
+notices() {
+    archive="$1"
+    shift
+    sources="$(mktemp -d)"
+    tar -xzf "$archive" -C "$sources" --strip-components 1
+    (cd "$sources" && find "$@" -type f -name '*.[chsS]' | LC_ALL=C sort | xargs "$root/eng/package/notices.sh")
+    rm -rf "$sources"
+}
+
 sysroot=
 version=
 while [ $# -gt 0 ]; do
@@ -79,12 +89,7 @@ if [ -z "$sysroot" ]; then
     RILICA_LIBCXX_VERSION=20 eng/libcxx/build.sh
     sysroot="$root/artifacts/package/sysroot/aarch64"
 
-    # (parts of musl are under other licenses than its own, the texts of which are in the files)
-    musl="$(mktemp -d)"
-    tar -xzf eng/musl/musl-*.tar.gz -C "$musl" --strip-components 1
-    (cd "$musl" && find src crt -type f -name '*.[chsS]' | LC_ALL=C sort | xargs "$root/eng/package/notices.sh") \
-        > "$sysroot/NOTICES.musl"
-    rm -rf "$musl"
+    notices eng/musl/musl-*.tar.gz src crt > "$sysroot/NOTICES.musl"
 fi
 
 # (MSBuild does not know the paths of Git Bash)
@@ -97,7 +102,10 @@ if [ "$system" = osx-arm64 ]; then
     libraries="$root/artifacts/package/macos"
     rm -rf "$libraries"
     mkdir -p "$libraries/licenses/zstd"
+    brew list --versions "llvm@$major" zstd
+    brew fetch --quiet --build-from-source zstd
     cp "$zstd/LICENSE" "$libraries/licenses/zstd/"
+    notices "$(brew --cache --build-from-source zstd)" lib > "$libraries/licenses/zstd/NOTICES"
     cp "$llvm/lib/libLLVM.dylib" "$zstd/lib/libzstd.1.dylib" "$libraries/"
     for library in libLLVM libzstd.1; do
         chmod u+w "$libraries/$library.dylib"

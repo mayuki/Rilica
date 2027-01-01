@@ -110,5 +110,5 @@ The project needs a reference to `Zlib.dll` and `AllowUnsafeBlocks`
 - [Source code and issues](https://github.com/mayuki/Rilica)
 
 Rilica is licensed under the MIT License. The packages of the systems (`Rilica.linux-x64`, `Rilica.osx-arm64`,
-`Rilica.win-x64`) also contain LLVM, LLVMSharp, parts of .NET, musl, libc++, and on macOS Zstandard, with their licenses:
-[THIRD-PARTY-NOTICES.md](https://github.com/mayuki/Rilica/blob/main/THIRD-PARTY-NOTICES.md).
+`Rilica.win-x64`) also contain LLVM, LLVMSharp, parts of .NET, musl, libc++, and on macOS Zstandard, with their
+licenses: [THIRD-PARTY-NOTICES.md](https://github.com/mayuki/Rilica/blob/main/THIRD-PARTY-NOTICES.md).

@@ -39,8 +39,9 @@ offsets).
   absent on current LTS distributions. On Linux, LLVMSharp loads the system's LLVM 22 first if it is installed, which
   systems without `libxml2.so.2` need (Ubuntu 26.04). If no libLLVM can be loaded, `LlvmLibrary` reports the missing
   library and the packages to install. On macOS, the NuGet package fails to load because it links a Homebrew `z3`
-  version no longer shipped; `LlvmLibrary` falls back to Homebrew's `llvm@22` (the same release) and prints install
-  instructions if that is missing too.
+  version no longer shipped. There, `LlvmLibrary` tries the libLLVM beside the program first, which
+  [the .NET tool](toolchain.md#rilica-as-a-net-tool) contains, because Native AOT does not look there itself. Otherwise
+  it uses Homebrew's `llvm@22` (the same release), and prints install instructions if that is missing too.
 
 ### Link-time optimization
 

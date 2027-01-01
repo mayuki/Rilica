@@ -45,9 +45,11 @@ contain the following. The license files are in the directory `licenses` beside 
 libc++, which are in `sysroot/aarch64-linux-musl`.
 
 - **LLVM** (`libLLVM.so`, `libLLVM.dylib`, `LLVM-C.dll`): Apache License 2.0 with LLVM exceptions, `licenses/libLLVM`.
+  `libLLVM.dylib` is from Homebrew's package `llvm@22`, which patches LLVM. Its paths to other libraries are changed.
 - **LLVMSharp** (`libLLVMSharp.so`, `libLLVMSharp.dll`, and compiled into `rilica`): MIT License,
   `licenses/libLLVMSharp`.
-- **Zstandard** (`libzstd.1.dylib`, only for macOS): BSD 3-Clause License, `licenses/zstd`.
+- **Zstandard** (`libzstd.1.dylib`, only for macOS, from Homebrew's package `zstd`): BSD 3-Clause License,
+  `licenses/zstd/LICENSE`. Parts of it are under the MIT License and the BSD 2-Clause License: `licenses/zstd/NOTICES`.
 - **musl** (bitcode and headers): MIT License, `COPYRIGHT`. Parts of it, such as its regular expressions and
   mathematical functions, are under the BSD licenses, the ISC License, and similar terms: `NOTICES.musl`.
 - **libc++ and libc++abi** (bitcode and headers): Apache License 2.0 with LLVM exceptions, `LICENSE.libcxx`.

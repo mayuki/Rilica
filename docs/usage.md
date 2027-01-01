@@ -23,11 +23,12 @@ The tool contains the sysroot with musl and LLVM's libc++, so it works without t
     [Rust programs](#rust-programs). Instead, [compile with clang](#compiling-to-bitcode), and link with
     `rilica compile` or `rilica library`.
 - **Required software:** clang 18 to 22 and the .NET 10 SDK or later (the runtime is enough to run the compiled
-  programs). On macOS, install clang with `brew install llvm@22`, because Apple's is not suitable. `rilica` finds it. To
-  run `clang` yourself, add `/opt/homebrew/opt/llvm@22/bin` to `PATH`. Linux also needs one of these for LLVM:
-  - Ubuntu 24.04 and Debian 13: `apt-get install libz3-4 libxml2 libedit2`.
-  - Systems with `libxml2.so.16` instead of `libxml2.so.2`, such as Ubuntu 26.04: `apt-get install libllvm22`. The tool
-    uses the system's LLVM 22 whenever it is installed.
+  programs). Depending on the system:
+  - macOS: install clang with `brew install llvm@22`, because Apple's is not suitable. `rilica` finds it there. To run
+    `clang` yourself, add `/opt/homebrew/opt/llvm@22/bin` to `PATH`.
+  - Ubuntu 24.04 and Debian 13: LLVM also needs `apt-get install libz3-4 libxml2 libedit2`.
+  - Linux with `libxml2.so.16` instead of `libxml2.so.2`, such as Ubuntu 26.04: LLVM needs `apt-get install libllvm22`
+    instead. The tool uses the system's LLVM 22 whenever it is installed.
 
 Install it from nuget.org. Only prereleases are published so far, so `--prerelease` is needed. In Git Bash on Windows,
 the command is `rilica.cmd`:
@@ -55,7 +56,8 @@ export PATH="$HOME/rilica:$PATH"
 ### Building the sysroot in the repository
 
 If you use [`rilica` from the repository](../README.md#building) instead, build the AArch64 musl bitcode sysroot once
-(and add LLVM `libc++` / `libc++abi` if compiling C++):
+(and add LLVM `libc++` / `libc++abi` if compiling C++). On macOS, first set
+`RILICA_CLANG=/opt/homebrew/opt/llvm@22/bin/clang`, because these scripts do not look for Homebrew's clang:
 
 ```sh
 eng/musl/build.sh
@@ -109,9 +111,6 @@ configuration files are needed.
 
 **On macOS:**
 
-- **Install LLVM** with `brew install llvm@22`. `rilica` finds it there, and does not use Apple's clang. The scripts
-  that [build the sysroot](#building-the-sysroot-in-the-repository) do not look for it: set
-  `RILICA_CLANG=/opt/homebrew/opt/llvm@22/bin/clang` for them.
 - **Install the command line tools of Xcode** (`xcode-select --install`), which contain `make`.
 - **Use the `ar` of LLVM,** which `rilica make` and `rilica env` put into `PATH`. The `ar` and the `libtool` of macOS
   leave out objects that are not for macOS, and only warn about it. If a Makefile sets `AR` to another program, such as
