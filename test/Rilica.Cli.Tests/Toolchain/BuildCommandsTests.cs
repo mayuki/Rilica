@@ -207,7 +207,7 @@ public sealed class BuildCommandsTests : IDisposable
         Assert.SkipUnless(File.Exists("/usr/bin/strip"), "There is no strip.");
         File.Copy("/bin/sh", At("sh"));
         _commandLine.Rilica(["strip", .. OperatingSystem.IsMacOS() ? (string[])[] : ["-K", "hello.o"], "hello.o", "sh"]).Succeeded();
-        Assert.NotEqual(0, _commandLine.Rilica("strip", "hello.c").ExitCode);
+        Assert.NotEqual(0, _commandLine.Rilica("strip", "--no-such-option", "sh").ExitCode);
     }
 
     /// <summary>
