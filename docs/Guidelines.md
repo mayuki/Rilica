@@ -194,7 +194,8 @@ change that could affect a C library.
 and Release on .NET 10. `.github/workflows/linux-toolchain.yml` runs the tests of `src/Rilica.Cli/Toolchain`
 (`test/Rilica.Cli.Tests/Toolchain`) on Linux, and those that read C headers with each version of clang from 18 to 23;
 the other tests do not run on Linux there. `.github/workflows/macos-toolchain.yml` runs the same tests of
-`src/Rilica.Cli/Toolchain` on macOS 26 with Homebrew's LLVM 23.
+`src/Rilica.Cli/Toolchain` on macOS 26 with Homebrew's LLVM 23. `.github/workflows/rust-tests.yml` runs `RustTests` on
+Linux and macOS with Rust 1.98.0 and 1.101.0. The other workflows skip them.
 
 `linux-toolchain.yml` also calls `package.yml`, which makes the NuGet packages, installs the tool, compiles a library
 and programs with it, runs one of these in an application that refers to the package `Rilica.LinuxSyscalls`, and keeps
@@ -203,6 +204,9 @@ the packages as an artifact of the run. The Linux package is also tried with eac
 - **When:** for every pull request and for `main` after a merge, unless only documentation changed.
 - **What:** the pull request merged into `main`, not its newest commit alone. A pull request that conflicts with `main`
   is not run.
+- **The newest Rust:** every Monday morning in Japan, `rust-tests.yml` runs on `main` with the stable version of that
+  day, because a new Cargo can change where it puts its output. This run also fails when Rust has a newer LLVM than
+  Rilica. The versions for pull requests are fixed, so a new Rust does not stop them.
 - **Newer commits:** a new commit in a pull request cancels the previous run. On `main` a run that has started finishes
   first, and of several merges in the meantime only the newest is run.
 - **Documentation** means `docs` and every `.md` file elsewhere. If the new commits of a pull request change only

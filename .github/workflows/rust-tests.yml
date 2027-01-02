@@ -1,0 +1,109 @@
+# The tests of Rust programs (docs/Guidelines.md, "Tests on GitHub's machines"), which the other workflows skip: with the version
+# of Rust that the documents name, and with 1.98, whose LLVM is older and whose Cargo puts its output elsewhere. Once a week they
+# run with the newest version, in which Cargo may have changed again.
+name: Rust tests
+
+on:
+  # (as in windows-tests.yml)
+  pull_request:
+    paths-ignore: ['docs/**', '**.md']
+  push:
+    branches: [main]
+    paths-ignore: ['docs/**', '**.md']
+  schedule:
+    - cron: '23 21 * * 0'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rust-tests-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  DOTNET_NOLOGO: 'true'
+  DOTNET_CLI_TELEMETRY_OPTOUT: 'true'
+  HOMEBREW_NO_AUTO_UPDATE: '1'
+  HOMEBREW_NO_INSTALL_CLEANUP: '1'
+
+# Named, bash has `-o pipefail`: a script that fails before a `| tee` fails the step
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  changes:
+    name: Changes
+    uses: ./.github/workflows/changes.yml
+    permissions:
+      contents: read
+      actions: read
+    with:
+      workflow: rust-tests.yml
+
+  test:
+    name: Rust ${{ matrix.rust }} (${{ matrix.system }})
+    needs: changes
+    if: ${{ needs.changes.outputs.tests == 'true' }}
+    runs-on: ${{ matrix.system == 'macOS' && 'macos-26' || 'ubuntu-26.04' }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        system: [Linux, macOS]
+        rust: ${{ fromJSON(github.event_name == 'schedule' && '["stable"]' || '["1.98.0", "1.101.0"]') }}
+    env:
+      RUSTUP_TOOLCHAIN: ${{ matrix.rust }}
+      RILICA_CLANG: ${{ matrix.system == 'macOS' && '/opt/homebrew/opt/llvm@23/bin/clang' || 'clang-20' }}
+      # Without this, the tests are skipped where clang or musl is missing
+      RILICA_TESTS_REQUIRE_TOOLCHAIN: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Install Rust
+        run: |
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component rust-src
+          rustc -vV | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Install what libLLVM needs
+        if: ${{ matrix.system == 'Linux' }}
+        run: sudo apt-get update -qq && sudo apt-get install -qq -y libz3-4
+
+      - name: Install LLVM
+        if: ${{ matrix.system == 'macOS' }}
+        run: brew install --quiet llvm@23
+
+      - name: Build musl
+        run: eng/musl/build.sh
+
+      - name: Build
+        run: dotnet build test/Rilica.Cli.Tests -c Release
+
+      - name: Test
+        timeout-minutes: 15
+        run: |
+          mkdir results
+          dotnet exec test/Rilica.Cli.Tests/bin/Release/net10.0/*/Rilica.Cli.Tests.dll \
+            -class Rilica.Cli.Tests.RustTests -noColor -longRunning 60 \
+            -result-trx results/rust.trx -result-markdown results/rust.md
+
+          # (without a Rust that they can use, the tests are skipped, and a filter that no test matches is no failure)
+          grep '<Counters total="[1-9]' results/rust.trx | grep -q ' notExecuted="0"'
+
+      - name: Report
+        if: ${{ !cancelled() && hashFiles('results/rust.md') != '' }}
+        run: cat results/rust.md >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: rust-${{ matrix.system }}-${{ matrix.rust }}-${{ github.run_attempt }}
+          path: results
+          retention-days: 14
