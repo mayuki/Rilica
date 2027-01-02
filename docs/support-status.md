@@ -40,7 +40,7 @@ WebAssembly (`wasm32-wasip1` / `wasm64`).
 | Launching programs (`posix_spawn`, `execve`) | Partly | — | On Windows hosts, only [programs registered as files](usage.md#programs-as-files) |
 | `fork` | Not planned | — | |
 | `dlopen` | No | No | |
-| Terminal settings (`tcgetattr`) | Partly | — | Works on Linux, Arm64 macOS, and Windows hosts; missing on Intel macOS |
+| Terminal settings (`tcgetattr`) | Yes | — | Linux, Arm64 macOS, and Windows hosts (no job control on Windows) |
 
 ## How one finds out
 
@@ -202,7 +202,7 @@ verified by direct invocation).
 
 | Group | Calls | Limits |
 |---|---|---|
-| Files | `openat`, `close`, `read`, `write`, `readv`, `writev`, `pread64`, `pwrite64`, `preadv`, `pwritev`, `preadv2`, `pwritev2`, `lseek`, `sendfile`, `copy_file_range`, `ftruncate`, `truncate`, `fallocate`, `fsync`, `fdatasync`, `sync_file_range`, `sync`, `syncfs`, `fadvise64`, `readahead`, `memfd_create`, `dup`, `dup3`, `fcntl`, `flock`, `ioctl` | `ioctl` covers terminal (except Intel macOS) and socket operations. `preadv2`/`pwritev2` reject non-zero flags (`EOPNOTSUPP`) |
+| Files | `openat`, `close`, `read`, `write`, `readv`, `writev`, `pread64`, `pwrite64`, `preadv`, `pwritev`, `preadv2`, `pwritev2`, `lseek`, `sendfile`, `copy_file_range`, `ftruncate`, `truncate`, `fallocate`, `fsync`, `fdatasync`, `sync_file_range`, `sync`, `syncfs`, `fadvise64`, `readahead`, `memfd_create`, `dup`, `dup3`, `fcntl`, `flock`, `ioctl` | `ioctl` covers terminal and socket operations. `preadv2`/`pwritev2` reject non-zero flags (`EOPNOTSUPP`) |
 | Paths | `newfstatat`, `fstat`, `faccessat`, `mkdirat`, `unlinkat`, `renameat`, `renameat2`, `linkat`, `symlinkat`, `readlinkat`, `mknodat`, `getdents64`, `getcwd`, `chdir`, `fchdir`, `statfs`, `fstatfs`, `fchmod`, `fchmodat`, `fchmodat2`, `fchown`, `fchownat`, `umask`, `utimensat` | `mknodat` creates FIFOs (`mkfifo`) and regular files; devices/sockets return `EPERM`. Non-UTF-8 filenames cannot be opened |
 | Extended attributes | `getxattr` and the 11 related syscalls | Always return `ENOTSUP` |
 | Memory | `mmap`, `munmap`, `mprotect`, `madvise`, `msync`, `brk`, `mremap`, `shmget`, `shmat`, `shmctl`, `shmdt` | `MAP_FIXED` returns `ENOTSUP`; `mremap` returns `ENOMEM` (allocators copy instead). `mprotect` affects only file-backed and shared mappings |
@@ -248,33 +248,35 @@ warning, failure surfaces only at runtime). Representative calls are listed for 
 
 ### By system
 
-| Feature | Linux (x64, Arm64) | macOS (Arm64) | macOS (x64) | Windows |
-|---|---|---|---|---|
-| Launching OS programs | Yes | Yes | No | No (`ENOSYS`) |
-| External process signals (standalone executables) | Yes | Yes (except `SIGUSR1`) | No | Console events only: Ctrl+C (`SIGINT`), Ctrl+Break (`SIGQUIT`), window close (`SIGHUP`), shutdown (`SIGTERM`), console resize (`SIGWINCH`) |
-| Terminal settings (`tcgetattr`, `tcsetattr`), `/dev/tty` | Yes | Yes | No | Yes (no job control) |
-| Devices (`/dev/null`, `zero`, `full`, `random`, `urandom`) | Host OS | Host OS (no `/dev/full`) | Same as Arm64 | Virtual devices |
-| Standard Linux files (time zones, `/etc/passwd`, `/etc/services`, `/etc/resolv.conf`, `/proc/self/exe`) | Host OS | Host OS (plus current user in `/etc/passwd` and `/proc/self/exe`) | Same (untested) | Virtualized (most other `/proc` and `/etc` entries absent) |
-| Pseudo-terminals (`openpty`) | Yes | No (`ENOTTY`) | No | No |
-| File-backed `mmap` and cross-process file locks | Yes | Yes | No (`mmap` returns `ENODEV`, breaking SQLite WAL; locks always succeed, which is unsafe if shared with other processes) | Yes (file-backed `mmap` in host-addressed mode only) |
-| Named semaphores & shared memory (`sem_open`, `shm_open`) | Yes (semaphores in-process only) | Same as Linux | No (`ENOENT`) | Same as Linux (host-addressed mode only) |
-| SysV shared memory (`shmget`) | Host OS | In-process only | In-process only | In-process only |
-| Sockets, `epoll` | Host OS | Emulated over `poll` | `socketpair` only (`EAFNOSUPPORT` for others); `epoll` implemented (untested) | Emulated over `WSAPoll` |
-| File watching (`inotify`) | Host OS | No (`ENOSYS`, no compile warning) | Same | Same |
-| Network interfaces, `AF_NETLINK`, `AF_PACKET`, `cmsg` | Yes (disabled under `ProgramNetwork`) | No | No | No |
-| [In-process network](usage.md#in-process-networking-programnetwork) | TCP (UDP uses OS network) | Same | Same (in-process connections only) | Same |
-| [Application file systems](usage.md#file-systems-mounts) (`ProgramOptions.Mounts`: memory, directory, overlay, [custom](usage.md#custom-file-systems); non-directory mounts lack FIFOs, devices, sockets, and `inotify`; invisible to OS children) | Yes | Yes | Yes, except `MAP_SHARED` on memory/custom mounts and any `mmap` on directory mounts, overlays, or non-seekable streams | Yes |
-| [Programs as files](usage.md#programs-as-files) (`MemoryFileSystem.AddProgram` via `posix_spawn`, `system`, `popen`, `execve`; no stop signals) | Yes | Yes | Yes (untested) | Yes |
-| File modes and owners | Yes | Yes | Yes | Writable bit only |
-| Named pipes (`mkfifo`) | Yes | Yes | Yes | No (`EPERM`) |
-| Filesystem stats (`statfs`) | Yes | Yes | No (`ENOSYS`) | Yes (except inode count) |
-| Anonymous in-memory files (`memfd_create`) | Yes (with seals) | Temp file without seals (`EINVAL`) | Same as Arm64 | Same as Arm64 |
-| In-kernel file copies (`copy_file_range`) | When supported by FS | User-space copy | User-space copy | User-space copy |
-| Priorities (`nice`, `setpriority`) | Per thread | Per process (standalone executables) | Stored only | Per process (standalone executables, mapped to Windows priority classes) |
-| Scheduling policies (`pthread_setschedparam`) | OS-permitted policies | Default policy only (`EPERM` otherwise) | Same | Same |
-| Core file limit (`RLIMIT_CORE`) | Process limit (standalone executables) | Same | Stored only | Stored only |
-| `sysinfo` (memory, load, process count) | Yes | Yes | Memory only | All except load average |
-| Symbolic links | Yes | Yes | Yes | When permitted by Windows privileges |
+macOS (x64) is not supported.
+
+| Feature | Linux (x64, Arm64) | macOS (Arm64) | Windows |
+|---|---|---|---|
+| Launching OS programs | Yes | Yes | No (`ENOSYS`) |
+| External process signals (standalone executables) | Yes | Yes (except `SIGUSR1`) | Console events only: Ctrl+C (`SIGINT`), Ctrl+Break (`SIGQUIT`), window close (`SIGHUP`), shutdown (`SIGTERM`), console resize (`SIGWINCH`) |
+| Terminal settings (`tcgetattr`, `tcsetattr`), `/dev/tty` | Yes | Yes | Yes (no job control) |
+| Devices (`/dev/null`, `zero`, `full`, `random`, `urandom`) | Host OS | Host OS (no `/dev/full`) | Virtual devices |
+| Standard Linux files (time zones, `/etc/passwd`, `/etc/services`, `/etc/resolv.conf`, `/proc/self/exe`) | Host OS | Host OS (plus current user in `/etc/passwd` and `/proc/self/exe`) | Virtualized (most other `/proc` and `/etc` entries absent) |
+| Pseudo-terminals (`openpty`) | Yes | No (`ENOTTY`) | No |
+| File-backed `mmap` and cross-process file locks | Yes | Yes | Yes (file-backed `mmap` in host-addressed mode only) |
+| Named semaphores & shared memory (`sem_open`, `shm_open`) | Yes (semaphores in-process only) | Same as Linux | Same as Linux (host-addressed mode only) |
+| SysV shared memory (`shmget`) | Host OS | In-process only | In-process only |
+| Sockets, `epoll` | Host OS | Emulated over `poll` | Emulated over `WSAPoll` |
+| File watching (`inotify`) | Host OS | No (`ENOSYS`, no compile warning) | Same |
+| Network interfaces, `AF_NETLINK`, `AF_PACKET`, `cmsg` | Yes (disabled under `ProgramNetwork`) | No | No |
+| [In-process network](usage.md#in-process-networking-programnetwork) | TCP (UDP uses OS network) | Same | Same |
+| [Application file systems](usage.md#file-systems-mounts) (`ProgramOptions.Mounts`: memory, directory, overlay, [custom](usage.md#custom-file-systems); non-directory mounts lack FIFOs, devices, sockets, and `inotify`; invisible to OS children) | Yes | Yes | Yes |
+| [Programs as files](usage.md#programs-as-files) (`MemoryFileSystem.AddProgram` via `posix_spawn`, `system`, `popen`, `execve`; no stop signals) | Yes | Yes | Yes |
+| File modes and owners | Yes | Yes | Writable bit only |
+| Named pipes (`mkfifo`) | Yes | Yes | No (`EPERM`) |
+| Filesystem stats (`statfs`) | Yes | Yes | Yes (except inode count) |
+| Anonymous in-memory files (`memfd_create`) | Yes (with seals) | Temp file without seals (`EINVAL`) | Same as macOS |
+| In-kernel file copies (`copy_file_range`) | When supported by FS | User-space copy | User-space copy |
+| Priorities (`nice`, `setpriority`) | Per thread | Per process (standalone executables) | Per process (standalone executables, mapped to Windows priority classes) |
+| Scheduling policies (`pthread_setschedparam`) | OS-permitted policies | Default policy only (`EPERM` otherwise) | Same |
+| Core file limit (`RLIMIT_CORE`) | Process limit (standalone executables) | Same | Stored only |
+| `sysinfo` (memory, load, process count) | Yes | Yes | All except load average |
+| Symbolic links | Yes | Yes | When permitted by Windows privileges |
 
 ### WASI
 
@@ -294,7 +296,6 @@ Differences from native execution that produce no compile-time or runtime diagno
 | `mprotect` on anonymous memory | Returns `0` as a no-op; guard pages do not fault | Intentional |
 | `SIGSEGV` handler | Accepted, never invoked; null dereferences throw a .NET exception | |
 | External `SIGILL`, `SIGTRAP`, `SIGABRT`, `SIGBUS`, `SIGFPE`, `SIGSEGV`, `SIGPIPE`, `SIGSTKFLT`, real-time signals, or (macOS) `SIGUSR1` handlers | Accepted, never invoked for external signals (.NET or the OS reserves them) | Handlers do run when sent by the program itself |
-| External signal handlers on Intel macOS | Accepted, never invoked; `kill` and Ctrl+C terminate the process | |
 | `__builtin_return_address(0)` | Returns `0` | |
 | Runtime JIT code generation (`mmap` with `PROT_EXEC`) | Mapping succeeds, but jumping into it traps | Disable JITs in compiled programs (e.g., PCRE2 JIT) |
 | Stack-scanning garbage collectors | Linear-memory mode misses pointers held in CIL locals (breaks MicroPython). Host-addressed mode finds them, except pointers `memcpy`'d into VLAs with 16- or 32-bit elements (`int a[n]`) | |
@@ -365,8 +366,7 @@ Tentative priority order based on impact and effort:
 
 1. **C++ exceptions and Rust unwinding** *(implemented)* — zero measurable overhead in realistic non-throwing code
    (up to 9% JIT / 35% Native AOT in tight loops around potentially throwing calls).
-2. **Terminal settings (`tcgetattr`, `tcsetattr`)** *(implemented on Linux, Arm64 macOS, and Windows)* — Intel macOS
-   remains unsupported.
+2. **Terminal settings (`tcgetattr`, `tcsetattr`)** *(implemented on Linux, Arm64 macOS, and Windows)*.
 3. **In-assembly `dlopen`** — resolving modules linked into the same assembly by name (sufficient for PostgreSQL and
    Valkey modules; dynamically loading separate assemblies is a larger design problem).
 4. **On demand** — launching external OS processes on Windows, and remaining `arm_neon.h` extensions.
