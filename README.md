@@ -1,4 +1,4 @@
-<!-- Documentation style guide: see docs/Guidelines.md (Documentation / Writing style). -->
+<!-- Documentation style guide: see docs/documentation-guidelines.md. -->
 
 # Rilica
 
@@ -381,6 +381,7 @@ int exitCode = linux.Run(Hello.Exports._start_c);
 | [docs/native-aot-comparison.md](docs/native-aot-comparison.md) | Side-by-side x86-64 codegen comparison between Native AOT output and clang |
 | [docs/kernel-direct-cil.md](docs/kernel-direct-cil.md) | Original study on compiling unkernel directly from LLVM IR to CIL |
 | [docs/Guidelines.md](docs/Guidelines.md) | Repository conventions, build/test workflow, CI, and release process |
+| [docs/documentation-guidelines.md](docs/documentation-guidelines.md) | Documentation structure, writing style, terminology, and periodic cleanup checklist |
 
 ## Repository layout
 

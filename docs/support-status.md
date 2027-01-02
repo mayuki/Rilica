@@ -1,4 +1,4 @@
-<!-- Documentation style guide: see docs/Guidelines.md (Documentation / Writing style). -->
+<!-- Documentation style guide: see docs/documentation-guidelines.md. -->
 
 # What is supported
 

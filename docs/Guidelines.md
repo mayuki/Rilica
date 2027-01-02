@@ -72,47 +72,18 @@ Projects live under `src` and `test` at the repository root.
 - Warnings are errors, and nullable reference types are enabled
 
 ## Documentation
-- Update the docs whenever the implementation and docs diverge.
-- Before committing, check whether new behavior, options, or limitations need to be documented.
-- **Separate user-facing docs from internal design docs.** Keep usage and internal architecture distinct:
-  - User-facing docs (`README.md`, `docs/usage.md`, `docs/support-status.md`) describe how to use Rilica, its public
-    APIs, CLI options, observed behavior, and practical limitations. Do not explain internal design in `README.md` or
-    `docs/usage.md`, and do not link from them into `docs/design/` for further details. (A top-level documentation index
-    such as `README.md`'s Documentation table may list `docs/design.md`.)
-  - When a user needs to know an API signature, behavior, or caveat, document that user-facing contract in `usage.md`
-    or `support-status.md` instead of sending the reader to `docs/design/`.
-  - Design docs (`docs/design.md` and `docs/design/`) explain internal architecture, implementation mechanisms, and
-    design rationale; they may link to `usage.md` or `support-status.md` to avoid duplicating CLI usage or support
-    tables.
-- **Each document has one clear purpose:**
 
-  | Document | Audience | Content |
-  |---|---|---|
-  | [README.md](../README.md) | Users & AI agents (entry point) | What Rilica is and what it can do, with concise examples of each workflow. Keep it clean and readable. It intentionally overlaps with `usage.md` so readers see what is possible at a glance; do not reduce its Usage section to links |
-  | [usage.md](usage.md) | Users | Complete CLI reference and hosting APIs (`--executable`, `--hosted`, `ProgramOptions`, `Mounts`, `ProgramNetwork`, C/C++/Rust builds, and C# library interop) |
-  | [support-status.md](support-status.md) | Users & contributors | Supported and unsupported features, behavioral differences, and platform matrix. Update its rows whenever a feature is added or removed |
-  | [design.md](design.md) and `docs/design/` | Contributors | Internal architecture, implementation details, and design rationale |
-  | [kernel.md](kernel.md) | Contributors / kernel users | Building and running Rulidot's Linux kernel, plus kernel measurements |
-  | [programs-benchmark.md](programs-benchmark.md) | Users & contributors | How to run non-kernel program benchmarks and their results |
-  | [native-aot-comparison.md](native-aot-comparison.md) | Contributors | Side-by-side Native AOT vs. clang comparison on an x86-64 host |
-  | [kernel-direct-cil.md](kernel-direct-cil.md) | Contributors (historical) | Original study that motivated Rilica |
+See [documentation-guidelines.md](documentation-guidelines.md) for the full document map, writing style, terminology
+rules, and periodic cleanup checklist.
 
-### Writing style
-- **Use clear, concise, standard technical English.** Avoid roundabout, archaic, or overly literary phrasing:
-  - Prefer *"an AArch64 Linux program"* over *"a program of Linux on AArch64"*.
-  - Prefer *"a host-addressed program"* / *"a linear-memory program"* over *"a program with addresses of the host"* / *"a program with a memory of its own"*.
-  - Prefer *"a precompiled library"* over *"a library that is compiled already"*, and *"a 128-bit value"* over *"a number of 128 bits"*.
-  - Avoid filler lead-ins (*"what is left is ..."*, *"is what it was"*, unnecessary *"of its own"*, or chained relative clauses).
-- **Tighten wording without losing information.** Keep every technical fact, CLI option, symbol/type/method name,
-  numeric measurement, edge case, caveat, and design rationale (*why* and *why not*).
-- **Prefer direct sentences and scannable structure.** Use active voice, short paragraphs, bullet lists, and tables
-  when comparing options or behaviors. Keep `README.md` uncluttered for human readers.
-- **Avoid overusing em dashes (`—`).** Prefer commas, parentheses, colons, semicolons, or separate sentences in prose.
-  Reserve em dashes for table placeholders or list separators where appropriate.
-- **Keep headings and anchors stable.** Avoid renaming existing headings unless necessary; if a heading or file moves,
-  update all cross-document links and anchors pointing to it.
-- **Keep design docs modular.** Place detailed subsystem design in topic files under `docs/design/` and link to them
-  from [design.md](design.md).
+Core rules for every change:
+
+- Update the docs whenever the implementation and docs diverge, and check before committing whether new behavior,
+  options, or limitations should be documented.
+- Keep user-facing docs (`README.md`, `docs/usage.md`, `docs/support-status.md`) separate from internal design docs
+  (`docs/design.md`, `docs/design/`): do not link from user-facing docs into `docs/design/` for usage details.
+- Update [support-status.md](support-status.md) whenever a feature is added or removed.
+- Place detailed subsystem design under `docs/design/` and link to it from [design.md](design.md).
 
 ## Coding rules
 - Practice test-driven development (always Red → Green)
