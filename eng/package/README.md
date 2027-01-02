@@ -10,10 +10,9 @@ The tool runs on x64 Linux with glibc 2.38 or later, such as Ubuntu 24.04 and De
 silicon, and on x64 Windows. What it compiles runs on Linux, Windows, and macOS with .NET 10 or later.
 
 - The .NET 10 SDK or later
-- clang 18 to 22. Linux: `apt-get install clang`. macOS: `brew install llvm@22`. Windows:
-  `winget install LLVM.LLVM --version 22.1.8`, and add `C:\Program Files\LLVM\bin` to `PATH`
-- On Linux, libraries for LLVM: `apt-get install libz3-4 libxml2 libedit2`, or `apt-get install libllvm22` on systems
-  without `libxml2.so.2`, such as Ubuntu 26.04
+- clang 18 to 23. Linux: `apt-get install clang`. macOS: `brew install llvm@23`. Windows:
+  `winget install LLVM.LLVM --version 23.1.7`, and add `C:\Program Files\LLVM\bin` to `PATH`
+- On Linux, libraries for LLVM: `apt-get install libz3-4 libedit2 libffi8`
 
 The commands that build existing projects (`rilica cc`, `c++`, `make`, `env`, `cargo`, and `strip`) need Linux or macOS.
 On Windows, use them in WSL.
@@ -51,12 +50,12 @@ dotnet hello.dll world
 
 ## Compile a Rust program
 
-`rilica cargo` builds Rust programs on Linux and macOS with Rust 1.98 or older
+`rilica cargo` builds Rust programs on Linux and macOS with Rust 1.101, or another version with LLVM 23 or older
 ([details](https://github.com/mayuki/Rilica/blob/main/docs/usage.md#rust-programs)). In the crate's directory:
 
 ```sh
-rustup toolchain install 1.98.0 --component rust-src
-rilica cargo +1.98.0 run --release
+rustup toolchain install 1.101.0 --component rust-src
+rilica cargo +1.101.0 run --release
 ```
 
 For a program `my-tool`, this makes `target/aarch64-unknown-linux-musl/release/MyTool.dll`.
@@ -108,5 +107,5 @@ The project needs a reference to `Zlib.dll` and `AllowUnsafeBlocks`
 - [Source code and issues](https://github.com/mayuki/Rilica)
 
 Rilica is licensed under the MIT License. The packages of the systems (`Rilica.linux-x64`, `Rilica.osx-arm64`,
-`Rilica.win-x64`) also contain LLVM, LLVMSharp, parts of .NET, musl, libc++, and on macOS Zstandard, with their
+`Rilica.win-x64`) also contain LLVM, LLVMSharp, parts of .NET, musl, libc++, and on macOS Z3 and Zstandard, with their
 licenses: [THIRD-PARTY-NOTICES.md](https://github.com/mayuki/Rilica/blob/main/THIRD-PARTY-NOTICES.md).

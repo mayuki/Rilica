@@ -51,7 +51,7 @@ noise.
 SHA-256. Downloads and clang's output stay in `artifacts/bench/programs`.
 
 The script runs on Linux and on macOS (with the bash that macOS has). On macOS, `--clang` or `CLANG` must name a clang
-with a WebAssembly target, which Apple's lacks: `CLANG=/opt/homebrew/opt/llvm@22/bin/clang`.
+with a WebAssembly target, which Apple's lacks: `CLANG=/opt/homebrew/opt/llvm@23/bin/clang`.
 
 ## The subjects
 

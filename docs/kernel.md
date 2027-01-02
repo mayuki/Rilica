@@ -118,7 +118,7 @@ the host requires. The host also needs three things from the kernel, none of whi
   (`unkernel.initrd`, `unkernel.cmdline`, `unkernel.datadisk`), and so does the description. The script takes them from
   files or from a kernel file (`--sections`; `rilica section FILE NAME` writes one).
 - **Its own banner.** A snapshot is tied to the kernel by `linux_banner`. The linker's name in it
-  (`Rilica 0.1.0 LLD 22.1.8`) distinguishes it from the WebAssembly kernel of the same sources.
+  (`Rilica 0.1.0 LLD 23.1.6`) distinguishes it from the WebAssembly kernel of the same sources.
 
 The assemblies only work with the `Rulidot.Runtime` of the same checkout: the host accepts a kernel's assembly only if
 it matches the source of its own compiler, whose hash the runtime contains. After a change to that source, repeat the
@@ -183,7 +183,7 @@ rilica modules LIBRARY.dll... --api Rulidot.Kernel.Modules.dll --output DIR
 | The build needs | Answer |
 |---|---|
 | An object for each C file | Bitcode: the `clang` of the toolchain directory adds `-emit-llvm` when compiling C to a WebAssembly object. Not for `-S` (Kbuild reads constants from that assembly), not for `scripts/mod` (Kbuild reads the target's format from `empty.o`), and not for other targets (the vDSO) |
-| The linker's kind and version | `Rilica 0.1.0 LLD 22.1.8`: Kbuild recognizes GNU ld and LLD, and takes the word after `LLD` as the version |
+| The linker's kind and version | `Rilica 0.1.0 LLD 23.1.6`: Kbuild recognizes GNU ld and LLD, and takes the word after `LLD` as the version |
 | Whether the linker has an option (`ld-option`) | An option that wasm-ld does not have is refused, as wasm-ld does |
 | `vmlinux.o` (`ld -r`) | An empty WebAssembly object. modpost and `nm` accept it; the final link does not use it (no LTO) |
 | The final link | Links, so that an undefined symbol or a misplaced section stops the build, and writes the bundle |

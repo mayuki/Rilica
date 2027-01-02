@@ -122,7 +122,7 @@ The script fetches LLVM's sources, generates only `__config_site` and compiles e
 CMake.
 
 - **Clang version matching.** `libc++` supports its own Clang version and the two prior versions (e.g., `libc++` 22
-  cannot be built by Clang 18). The script detects the active Clang major version (18 through 22) and builds the latest
+  cannot be built by Clang 18). The script detects the active Clang major version (18 through 23) and builds the latest
   release of that major version. `RILICA_LIBCXX_VERSION` names another one: the [.NET
   tool](toolchain.md#rilica-as-a-net-tool) contains `libc++` 20 for every Clang.
 - **Unmodified sources.** The only Linux kernel header `libc++` includes is a two-constant `linux/futex.h` provided
@@ -141,8 +141,8 @@ in isolated linear-memory programs, where [threads cannot start](compiler-memory
 and `rilica cc` acts as its linker, replacing rustc's C library with the musl sysroot. See
 [Rust programs](../usage.md#rust-programs) for the commands.
 
-- **rustc version.** libLLVM reads bitcode from the same or an older LLVM. Rust 1.98 uses LLVM 22, as Rilica does; Rust
-  1.99 and later use a newer one.
+- **rustc version.** libLLVM reads bitcode from the same or an older LLVM, so rustc's LLVM must not be newer than
+  Rilica's, which is 23, as in Rust 1.99 to 1.101. `rilica cargo` checks this.
 - **Standard library.** `rilica cargo` compiles it with the program, because rustup ships machine code that uses
   thread-local sections and landing pads. rustc still emits `compiler_builtins` as machine code, which is
   [lifted](aarch64.md#machine-code-as-a-part-of-a-program).

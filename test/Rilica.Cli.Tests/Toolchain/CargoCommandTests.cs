@@ -65,7 +65,7 @@ public sealed class CargoCommandTests : IDisposable
         Assert.Matches($"^{_commandLine.At("home")}/toolchains/[^/]*/bin/aarch64-unknown-linux-musl-clang$", linker);
         Assert.StartsWith(tools + ":", variables["PATH"]);
         Assert.Equal(
-            ("aarch64-unknown-linux-musl", "1", "std,panic_unwind,panic_abort", ""),
+            ("aarch64-unknown-linux-musl", "1", "std,panic_unwind,panic_abort", "panic-unwind"),
             (variables["CARGO_BUILD_TARGET"], variables["RUSTC_BOOTSTRAP"], variables["CARGO_UNSTABLE_BUILD_STD"], variables["CARGO_UNSTABLE_BUILD_STD_FEATURES"]));
         Assert.Equal((Flags, Flags), (variables[$"{OfTarget}RUSTFLAGS"], variables[$"{OfTarget}RUSTDOCFLAGS"]));
         Assert.Equal(
@@ -189,7 +189,7 @@ public sealed class CargoCommandTests : IDisposable
         var result = Cargo([], "+new", "build");
         Assert.Equal((1, ""), (result.ExitCode, result.Output));
         Assert.StartsWith("rilica cargo: error: Rust 1.2.3 has LLVM 99.1.2, whose bitcode rilica cannot read: ", result.Error);
-        Assert.Contains($"rustup toolchain install {CargoCommand.NewestRust} --component rust-src", result.Error);
+        Assert.Contains($"rustup toolchain install {CargoCommand.SuitableRust} --component rust-src", result.Error);
         Assert.False(File.Exists(_commandLine.At("arguments")));
 
         // (what does not compile needs no rustc)
@@ -222,7 +222,7 @@ public sealed class CargoCommandTests : IDisposable
 
     /// <summary>A later LLVM of this tool's reads the bitcode of later versions of Rust, which the message then has to name.</summary>
     [Fact]
-    public void NamesTheNewestRustForItsLlvm() => Assert.Equal(("1.98.0", 22), (CargoCommand.NewestRust, ModuleLoader.LlvmMajorVersion));
+    public void NamesARustForItsLlvm() => Assert.Equal(("1.101.0", 23), (CargoCommand.SuitableRust, ModuleLoader.LlvmMajorVersion));
 
     [Fact]
     public void LeavesItToCargoToSayWhatIsMissing()

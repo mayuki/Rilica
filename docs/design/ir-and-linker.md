@@ -34,14 +34,19 @@ offsets).
   the end of the block runs after the call and is skipped on unwind, which the compiler handles. `landingpad`
   (`LandingPadInst`) and `resume` remain in the model until the linker lowers them
   ([Exceptions](compiler-memory-and-calls.md#exceptions-of-the-programs-language)).
-- **libLLVM version.** libLLVM must be at least as new as the `clang` that produced the bitcode. It is pinned to 22.1.8,
-  matching the `clang` used for Rulidot's kernel (`Directory.Packages.props`); the LLVM 23 package requires a `libxml2`
-  absent on current LTS distributions. On Linux, LLVMSharp loads the system's LLVM 22 first if it is installed, which
-  systems without `libxml2.so.2` need (Ubuntu 26.04). If no libLLVM can be loaded, `LlvmLibrary` reports the missing
-  library and the packages to install. On macOS, the NuGet package fails to load because it links a Homebrew `z3`
-  version no longer shipped. There, `LlvmLibrary` tries the libLLVM beside the program first, which
-  [the .NET tool](toolchain.md#rilica-as-a-net-tool) contains, because Native AOT does not look there itself. Otherwise
-  it uses Homebrew's `llvm@22` (the same release), and prints install instructions if that is missing too.
+- **libLLVM version.** libLLVM must be at least as new as the `clang` that produced the bitcode.
+  `Directory.Packages.props` pins the version. `LlvmLibrary` makes the library from NuGet load, or finds another one:
+  - On x64 Linux, it needs `libxml2.so.16`, which Ubuntu 24.04 and Debian 13 lack. LLVM uses libxml2 only for the
+    manifests of Windows programs, so the build compiles a stand-in of that name whose functions only abort
+    (`src/Rilica.Llvm/libxml2.c`). If the system has no such library, `LlvmLibrary` loads the stand-in before libLLVM,
+    and the system's loader then takes it for the one that libLLVM names. If the build finds no C compiler, it only
+    warns, and the system must have the real library.
+  - On Linux, LLVMSharp loads the system's LLVM first if the same major version is installed. If no libLLVM can be
+    loaded, `LlvmLibrary` reports the missing library and the packages to install.
+  - On macOS, the NuGet package fails to load because it links a Homebrew `z3` version no longer shipped. There,
+    `LlvmLibrary` tries the libLLVM beside the program first, which [the .NET tool](toolchain.md#rilica-as-a-net-tool)
+    contains, because Native AOT does not look there itself. Otherwise it uses Homebrew's LLVM of the same major version
+    (`llvm@23`), and prints install instructions if that is missing too.
 
 ### Link-time optimization
 
@@ -63,6 +68,10 @@ across twelve measured paths, reducing every path ([Counted](../kernel.md#counte
 - **Target info.** Passes query LLVM's target machine for operation costs and features, so the module's triple is
   resolved against libLLVM's registered targets. Without it, LLVM assumes an unknown target and may emit vector ops
   for scalar targets; modules with missing or unknown triples are still optimized under that fallback.
+- **Module-level assembly for several processors.** clang 23 also stores the processor that such assembly is for
+  (`-mcpu`, `-march`). When LLVM links modules, it keeps the assembly apart for each processor, but its C API ends the
+  process when asked for more than one. `ModuleLoader` therefore removes the processors before the link. It cannot do so
+  in a module that `llvm-link` has already made from several.
 - **Debug information from clang 18 and older.** For a local variable that the optimizer has removed from memory, these
   versions write an address that crashes LLVM when it links the module or inlines the function. For modules that can
   contain such an address, `ModuleLoader` therefore reads the

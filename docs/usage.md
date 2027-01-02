@@ -19,13 +19,12 @@ The .NET tool bundles the musl and LLVM `libc++` sysroot, so no repository clone
   - x64 Windows (without the commands for [building existing C projects](#building-existing-c-projects) and
     [Rust programs](#rust-programs); instead, [compile with clang](#compiling-to-bitcode) and link with
     `rilica compile` or `rilica library`).
-- **Required software:** clang 18–22 and the .NET 10 SDK or later (the .NET runtime alone suffices to run compiled
+- **Required software:** clang 18–23 and the .NET 10 SDK or later (the .NET runtime alone suffices to run compiled
   programs).
-  - **macOS:** Install Homebrew LLVM (`brew install llvm@22`); Apple's clang is not supported. `rilica` detects it
-    automatically. To invoke `clang` directly, add `/opt/homebrew/opt/llvm@22/bin` to `PATH`.
-  - **Ubuntu 24.04 / Debian 13:** Install `apt-get install libz3-4 libxml2 libedit2` for `libLLVM`.
-  - **Linux with `libxml2.so.16` instead of `libxml2.so.2` (e.g., Ubuntu 26.04):** Install `apt-get install libllvm22`
-    instead; `rilica` prefers the system LLVM 22 whenever present.
+  - **macOS:** Install Homebrew LLVM (`brew install llvm@23`); Apple's clang is not supported. `rilica` detects it
+    automatically. To invoke `clang` directly, add `/opt/homebrew/opt/llvm@23/bin` to `PATH`.
+  - **Linux:** Install `apt-get install libz3-4 libedit2 libffi8` (Ubuntu and Debian) for `libLLVM`. If the system's
+    LLVM 23 is installed, `rilica` uses it instead of its bundled copy.
 
 Install from nuget.org (only prereleases are published so far; in Git Bash on Windows, invoke `rilica.cmd`):
 
@@ -44,7 +43,7 @@ dotnet tool install Rilica --source artifacts/packages --framework net10.0 --too
 export PATH="$HOME/rilica:$PATH"
 ```
 
-- **macOS:** Requires `brew install llvm@22`. The resulting package runs on the macOS version it was built on and newer.
+- **macOS:** Requires `brew install llvm@23`. The resulting package runs on the macOS version it was built on and newer.
   Omit `--framework` only when installing from nuget.org; locally it prevents `dotnet` from querying nuget.org.
 - **Windows:** Run `pack.sh` in Git Bash (requires Visual Studio C++ tools for Native AOT), then run the install
   commands in PowerShell with `$env:PATH = "$HOME\rilica;$env:PATH"`.
@@ -52,7 +51,7 @@ export PATH="$HOME/rilica:$PATH"
 ### Building the sysroot in the repository
 
 If you [build `rilica` from source](../README.md#building), build the AArch64 musl bitcode sysroot once (and optionally
-LLVM `libc++` / `libc++abi` for C++). On macOS, set `RILICA_CLANG=/opt/homebrew/opt/llvm@22/bin/clang` first because
+LLVM `libc++` / `libc++abi` for C++). On macOS, set `RILICA_CLANG=/opt/homebrew/opt/llvm@23/bin/clang` first because
 these scripts do not auto-detect Homebrew clang:
 
 ```sh
@@ -264,7 +263,7 @@ rilica c++ -std=c++20 -O2 main.cc -o app
 
 The C++ standard library is LLVM's `libc++` in the sysroot:
 
-- **With the .NET tool:** Bundles `libc++` 20, compatible with all supported clang versions (18–22).
+- **With the .NET tool:** Bundles `libc++` 20, compatible with all supported clang versions (18–23).
 - **In a repository clone:** Build it with `eng/libcxx/build.sh`. Without it, header-free C++ still compiles (so
   `configure` and CMake detect a working C++ compiler), while `#include <string>` fails with a diagnostic explaining how
   to build `libc++`.
@@ -376,7 +375,7 @@ Keys under `targets` match the `-o` output path (not the `.dll` name), relative 
 
 | Variable | Effect |
 |---|---|
-| `RILICA_CLANG` | Clang binary name or path (default: `clang`, then `clang-22`..`clang-18`, and on macOS Homebrew `llvm@22`..`llvm@18`) |
+| `RILICA_CLANG` | Clang binary name or path (default: `clang`, then `clang-23`..`clang-18`, and on macOS Homebrew `llvm@23`..`llvm@18`) |
 | `RILICA_MUSL_SYSROOT` | Overrides [sysroot discovery](#where-the-sysroot-is-found) |
 | `RILICA_HOME` | Directory where toolchain wrapper directories are created |
 | `RILICA_MAKE` | `make` binary invoked by `rilica make` |
@@ -462,21 +461,20 @@ The assembly containing `TYPE` is merged into the output. Expected `Run` signatu
 
 ## Rust programs
 
-`rilica cargo` wraps Cargo to compile Rust crates to .NET assemblies. It requires Linux or macOS, clang 18–22, a host C
-compiler (`cc`, for build scripts), and Rust 1.98 or earlier with `rust-src` installed via
-[rustup](https://rustup.rs):
+`rilica cargo` wraps Cargo to compile Rust crates to .NET assemblies. It requires Linux or macOS, clang 18–23, a host C
+compiler (`cc`, for build scripts), and a Rust toolchain with LLVM 23 or older (`rustc -vV`), such as 1.101, with
+`rust-src` installed via [rustup](https://rustup.rs):
 
 ```sh
-# Rust 1.98 is the newest release whose LLVM is no newer than Rilica's
-rustup toolchain install 1.98.0 --component rust-src
+rustup toolchain install 1.101.0 --component rust-src
 
 # In the crate's directory
-rilica cargo +1.98.0 run --release -- arg1 arg2
-rilica cargo +1.98.0 test
+rilica cargo +1.101.0 run --release -- arg1 arg2
+rilica cargo +1.101.0 test
 ```
 
 All arguments pass straight to Cargo; neither `Cargo.toml` nor `.cargo/config.toml` needs changes. Select the toolchain
-per command with `+1.98.0` or for a session via `export RUSTUP_TOOLCHAIN=1.98.0`.
+per command with `+1.101.0` or for a session via `export RUSTUP_TOOLCHAIN=1.101.0`.
 
 - **Output files:** A binary named `my-tool` produces `MyTool.dll`, `MyTool.runtimeconfig.json`, and the wrapper script
   `my-tool` under `target/aarch64-unknown-linux-musl/release/`. The `.dll` runs on any OS like any `--executable`
@@ -504,7 +502,7 @@ To call a Rust library from C#, set `crate-type = ["staticlib"]` under `[lib]` i
 with [`rilica library`](#rilica-library). For a crate `calc` exporting `calc_*` symbols:
 
 ```sh
-rilica cargo +1.98.0 build --release
+rilica cargo +1.101.0 build --release
 rilica library target/aarch64-unknown-linux-musl/release/libcalc.a --export-pattern 'calc_*' -o Calc.dll
 ```
 
@@ -1514,7 +1512,7 @@ rilica types include/foo.h -o foo.types.json -- -Iinclude -DFOO_WIDE=1
 |---|---|
 | `-o, --output FILE` | Output JSON path. |
 | `--sysroot DIR` | Sysroot whose C headers are used ([default](#where-the-sysroot-is-found)). |
-| `--clang PATH` | Clang binary (versions 18–22; defaults to `RILICA_CLANG` or `PATH`). |
+| `--clang PATH` | Clang binary (versions 18–23; defaults to `RILICA_CLANG` or `PATH`). |
 | `-v, --verbose` | Report omitted functions, variables, and fields with reasons, and print clang commands. |
 | `-- OPTION...` | Flags forwarded to clang (`-D`, `-U`, `-I`, `-include`, `-std`, `-fshort-enums`, etc.). Output/target flags (`-c`, `-o`, `-MMD`, `-P`, `--target`, `--sysroot`) are ignored; response files (`@FILE`) are rejected. |
 

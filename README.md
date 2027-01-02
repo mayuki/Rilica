@@ -153,7 +153,7 @@ See [samples/ZlibFromCSharp](samples/ZlibFromCSharp) for a complete example wrap
   }
   ```
 
-- **Rust libraries.** Build with `crate-type = ["staticlib"]` and `rilica cargo +1.98.0 build --release`, then run
+- **Rust libraries.** Build with `crate-type = ["staticlib"]` and `rilica cargo +1.101.0 build --release`, then run
   `rilica library` on `target/aarch64-unknown-linux-musl/release/lib<crate>.a` (optionally with a header from
   `cbindgen`; see [Rust programs](docs/usage.md#rust-programs)).
 - **C# callbacks.** With headers, pass a static C# method directly:
@@ -203,8 +203,8 @@ For Rust crates, `rilica cargo` builds binaries and runs programs and tests
 ([Rust programs](docs/usage.md#rust-programs)):
 
 ```sh
-rustup toolchain install 1.98.0 --component rust-src
-rilica cargo +1.98.0 run --release
+rustup toolchain install 1.101.0 --component rust-src
+rilica cargo +1.101.0 run --release
 ```
 
 A binary crate named `my-tool` produces `target/aarch64-unknown-linux-musl/release/MyTool.dll`.
@@ -407,16 +407,15 @@ dotnet test
 - **SDK and runtime.** Requires the .NET 10 SDK or later. Run tests on .NET 10.0.16+ or 11.0.1+ (10.0.0–10.0.15 and
   11.0.0 can intermittently fail with *"was called on another thread"* due to a .NET runtime bug).
 - **Clang and LLVM.** Tests compile C with `clang` on `PATH` (or `RILICA_CLANG`) with AArch64 and WebAssembly targets.
-  - **Linux:** NuGet `libLLVM` needs `apt-get install libz3-4 libxml2 libedit2`. On Ubuntu 26.04 (which lacks
-    `libxml2.so.2`), install `libllvm22` instead.
-  - **macOS:** Apple's clang lacks WebAssembly and NuGet `libLLVM` fails to load; run `brew install llvm@22` and set
-    `RILICA_CLANG=/opt/homebrew/opt/llvm@22/bin/clang`.
+  - **Linux:** NuGet `libLLVM` needs `apt-get install libz3-4 libedit2 libffi8`.
+  - **macOS:** Apple's clang lacks WebAssembly and NuGet `libLLVM` fails to load; run `brew install llvm@23` and set
+    `RILICA_CLANG=/opt/homebrew/opt/llvm@23/bin/clang`.
 - **Sysroot (without the .NET tool).** Build the bundled AArch64 musl bitcode sysroot once with `eng/musl/build.sh`
   (works offline; add `--index` for faster repeated links via [archive indexes](docs/usage.md#archive-indexes), and run
   `eng/libcxx/build.sh` for C++; see
   [Building the sysroot in the repository](docs/usage.md#building-the-sysroot-in-the-repository)).
 - **Whole-program tests.** Require the musl sysroot (`eng/musl/build.sh`), `wasi-sdk` sysroot
-  (`eng/wasi/fetch-sysroot.sh`), `eng/libcxx/build.sh` for C++ tests, and Rust 1.98 with `rust-src` for Rust tests
+  (`eng/wasi/fetch-sysroot.sh`), `eng/libcxx/build.sh` for C++ tests, and `rustc` with `rust-src` for Rust tests
   ([docs/Guidelines.md](docs/Guidelines.md#building-and-testing)); skipped automatically when absent.
 
 Publish `rilica` with Native AOT and add it to `PATH`:

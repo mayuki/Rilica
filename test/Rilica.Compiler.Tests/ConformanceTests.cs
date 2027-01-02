@@ -257,9 +257,9 @@ public class ConformanceTests
 
     /// <summary>
     /// Compiled by clang to an object of WebAssembly in place of bitcode, and read from that, a program does what
-    /// it does natively. These are the programs whose objects call nothing they do not define: clang's back end
-    /// leaves the arithmetic of 128 bits and the functions of <c>math.h</c> to a library, and the copying and
-    /// filling of memory too unless it may use the instructions for them.
+    /// it does natively. These are the programs whose objects call nothing but <see cref="Multiplication"/> that they
+    /// do not define: clang's back end leaves the arithmetic of 128 bits and the functions of <c>math.h</c> to a
+    /// library, and the copying and filling of memory too unless it may use the instructions for them.
     /// </summary>
     [Theory]
     [MemberData(nameof(ProgramsAsObjects))]
@@ -272,13 +272,25 @@ public class ConformanceTests
     public void RunsTheSameReadFromAnObjectWithAddressesOfTheHost(string program, string optimization) =>
         RunFromObject(program, optimization, Clang.Triple, feature: "", Linker.AddressModel.Host);
 
+    /// <summary>The one function of that library that clang 23 calls for <c>control.c</c>, whose loops it computes at once.</summary>
+    private const string Multiplication = """
+
+        __int128 __multi3(__int128 a, __int128 b)
+        {
+            unsigned long long x = a, y = b, low = (x & 0xffffffff) * (y & 0xffffffff);
+            unsigned long long middle = (x >> 32) * (y & 0xffffffff) + (low >> 32), other = (x & 0xffffffff) * (y >> 32) + (middle & 0xffffffff);
+            unsigned long long high = (x >> 32) * (y >> 32) + (middle >> 32) + (other >> 32) + x * (unsigned long long)(b >> 64) + (unsigned long long)(a >> 64) * y;
+            return (__int128)((unsigned __int128)high << 64 | (other << 32 | (low & 0xffffffff)));
+        }
+        """;
+
     private static void RunFromObject(string program, string optimization, string triple, string feature, Linker.AddressModel model)
     {
         string path = Path.Combine(AppContext.BaseDirectory, "Programs", program);
         long[] expected = Native(path);
         string[] options = OptionsFor(
             program, triple, [optimization, "-ffreestanding", "-fno-builtin", "-nostdlib", "-mbulk-memory", .. feature.Length > 0 ? [feature] : Array.Empty<string>()]);
-        var module = WasmObjectReader.Read(Clang.Run(File.ReadAllText(path), "input.c", options, triple), program);
+        var module = WasmObjectReader.Read(Clang.Run(File.ReadAllText(path) + Multiplication, "input.c", options, triple), program);
         using var compiled = CompiledProgram.Build([module], new CompiledProgram.Options
         {
             Triple = triple,

@@ -50,7 +50,7 @@ would be left to delete a temporary one. macOS has no such files. There, clang g
 above 256 KB, in a file in the temporary directory, which the system empties.
 
 **`ClangLocator` does not take Apple's clang:** the number of its version is not that of the LLVM it contains. On macOS,
-it also looks for Homebrew's `llvm@22` to `llvm@18`, which are not on `PATH`.
+it also looks for Homebrew's `llvm@23` to `llvm@18`, which are not on `PATH`.
 
 ### The directory of a toolchain
 
@@ -125,7 +125,7 @@ toolchain directory as its linker.
 | `-Clink-self-contained=no` | The C library, start files, and unwinder that come with rustc are machine code |
 | `-Csplit-debuginfo=off` | rustc would take `packed` debug information out of an ELF file, and there is none |
 | `-Zbuild-std=std,panic_unwind,panic_abort` | The standard library that rustup installs is [machine code](linux-syscalls.md#rust-programs). Both panic strategies are built, for whichever the profile names |
-| An empty `-Zbuild-std-features` | Cargo's default includes the `backtrace` feature, and the unwinder reports no frames |
+| `-Zbuild-std-features=panic-unwind` | Cargo's default also includes the `backtrace` feature, and the unwinder reports no frames. Without `panic-unwind`, Cargo from Rust 1.100 on does not tell rustc where the crate `panic_unwind` is |
 | `RUSTC_BOOTSTRAP=1` | `-Zbuild-std` is an option of nightly versions |
 | `opt-level = 3` for `core`, `alloc`, `std`, and `compiler_builtins` in the `dev` profile | Without optimization, `core` contains 16-byte atomic operations and `compiler_builtins` landing pads, which are not supported. The library that rustup installs is optimized too |
 | `CC_aarch64_unknown_linux_musl` and others like it | The crates `cc` and `cmake` look for these first. A plain `CC` would also compile the C of build scripts, which run on the host. One that `eval "$(rilica env)"` has set is removed |
@@ -145,19 +145,23 @@ toolchain directory as its linker.
 - **Flags under a condition** (`[target.'cfg(unix)']`) replace those of the build if the condition is true.
   `rilica cargo` does not evaluate conditions, so it adds its flags to each of them by `--config` as well.
 - **rustdoc gets the same flags** (`RUSTDOCFLAGS`), because it compiles and links the tests in the documentation.
-- **The version of rustc is checked first** (`rustc -vV`) for Cargo's own commands that compile. With a newer LLVM, the
-  build would fail only after minutes, with messages such as `duplicate lang item in crate core`.
-- **Names without Cargo's hash.** Cargo links `deps/my_tool-<hash>` and then creates a hard link `my-tool` above it. The
-  hash changes with the crate's version, among other things, and a .NET application finds an assembly only by the name
-  that it was built with. So the assembly and its class are named after the program (`MyTool`), and the link puts a copy
-  `MyTool.dll` beside the hard link (`CargoProgram`).
-  - **The linker recognizes a program of Cargo** by the variable `CARGO_BIN_NAME` and the form of the file name. Cargo
-    also sets the variable for the unit tests of a program. Their link contains `libtest-<hash>.rlib` or, with
+- **The version of rustc is checked first** (`rustc -vV`) for Cargo's own commands that compile. With a newer LLVM than
+  Rilica's, the build would fail only after minutes, when Rilica links the first program and cannot read the bitcode.
+- **Names without Cargo's hash.** Cargo links `build/<package>/<hash>/out/my_tool`, or before Rust 1.100
+  `deps/my_tool-<hash>`, and then creates a hard link `my-tool` above `build` or `deps`. The hash changes with the
+  crate's version, among other things, and a .NET application finds an assembly only by the name that it was built with.
+  So the assembly and its class are named after the program (`MyTool`), and the link puts a copy `MyTool.dll` beside
+  the hard link (`CargoProgram`).
+  - **The linker recognizes a program of Cargo** by the variable `CARGO_BIN_NAME` and the form of the path. Cargo also
+    sets the variable for the unit tests of a program. Their link contains `libtest-<hash>.rlib` or, with
     `lto = "fat"`, an object with names of the crate `test`, and they keep the name with the hash.
-  - **A program with the name of an assembly of .NET** (`system`) keeps the hash too, because .NET would load its own
-    `System.dll`.
-  - **The assembly in `deps` stays**, because Cargo switches between earlier builds by only replacing the hard link. The
-    script looks for both files and starts the one that it was linked with.
+  - **Cargo's hard link to an example is in `release/examples`,** and so is the copy. From Rust 1.100 on, only a file
+    that Cargo writes before the link (`build/<package>/<hash>/fingerprint/output-example-<name>`) tells an example from
+    a program.
+  - **A program with the name of an assembly of .NET** (`system`) has the hash in its name (`system-<hash>.dll`),
+    because .NET would load its own `System.dll`.
+  - **The assembly where Cargo links the program stays**, because Cargo switches between earlier builds by only
+    replacing the hard link. The script looks for both files and starts the one that it was linked with.
   - **Cargo does not know the copy**: `cargo clean` with `-p` leaves it.
 
 ### CMake and Meson
@@ -280,8 +284,8 @@ for, and may run it.
 ### The script
 
 The script (`Launcher`) looks for the assembly beside itself, first under its own name and then under the name it was
-linked as. For a program of Cargo, it also looks for the copy and in `deps`. If it is a symbolic link, it looks beside
-the target too.
+linked as. For a program of Cargo, it also looks for the copy and where [Cargo linked the program](#rilica-cargo). If it
+is a symbolic link, it looks beside the target too.
 
 - **Two names:** Makefiles often link to a temporary name and rename the result (`cc -o app.tmp && mv app.tmp app`),
   which leaves `app` beside `app.tmp.dll`.
@@ -332,20 +336,20 @@ For `-shared -o libfoo.so.1.2`, `LibraryOutput` writes the assembly under that n
 
 `eng/package/pack.sh` makes [a tool with one package per
 system](https://learn.microsoft.com/dotnet/core/tools/rid-specific-tools): `Rilica`, which only names the others, and
-`Rilica.linux-x64` (67 MB), `Rilica.osx-arm64` (50 MB), and `Rilica.win-x64` (42 MB), which contain:
+`Rilica.linux-x64` (70 MB), `Rilica.osx-arm64` (77 MB), and `Rilica.win-x64` (44 MB), which contain:
 
 | Files | Size in the package | Purpose |
 |---|---|---|
 | `rilica` (`rilica.exe`) | 8 MB | The CLI, compiled by Native AOT: linking a small program takes 0.1 s instead of 1 s, and a build links often |
-| Linux: `libLLVM.so`, `libLLVMSharp.so`. macOS: `libLLVM.dylib`, `libzstd.1.dylib`. Windows: `LLVM-C.dll`, `libLLVMSharp.dll` | Linux: 54 MB. macOS: 37 MB. Windows: 29 MB | Read the bitcode |
+| Linux: `libLLVM.so`, `libLLVMSharp.so`, `libxml2.so.16`. macOS: `libLLVM.dylib`, `libz3.*.dylib`, `libzstd.1.dylib`. Windows: `LLVM-C.dll`, `libLLVMSharp.dll` | Linux: 57 MB. macOS: 64 MB. Windows: 32 MB | Read the bitcode |
 | `Rilica.Runtime.dll`, `Rilica.LinuxSyscalls.dll`, `Rilica.Wasi.dll` | 0.3 MB | Merged into or embedded in the assemblies that `rilica` writes. With `--hosted`, copied beside them |
 | `sysroot/aarch64-linux-musl` | 4.6 MB | The sysroot: musl with an [index](../usage.md#archive-indexes) of `libc.a` (1.4 MB), and libc++ (3.2 MB) |
 | `LICENSE`, `THIRD-PARTY-NOTICES.md`, `licenses` | | |
 
 - **One sysroot for every clang:** the user's clang only reads the headers. The bitcode of the archives is read by
   `rilica`, whose LLVM must be at least as new as the clang that compiled it.
-- **libc++ 20:** its headers compile with clang 18 to 22, although LLVM supports them only with clang 18 to 20. Those of
-  libc++ 21 and 22 fail with clang 18, and libc++ 18 and 19 lack `std::jthread`. `linux-toolchain.yml` tries the
+- **libc++ 20:** its headers compile with clang 18 to 23, although LLVM supports them only with clang 18 to 20. Those of
+  libc++ 21 and later fail with clang 18, and libc++ 18 and 19 lack `std::jthread`. `linux-toolchain.yml` tries the
   package with each version of clang.
 - **Built on Ubuntu 24.04:** a Native AOT binary runs on the Linux version it was built on
   [and newer ones](https://learn.microsoft.com/dotnet/core/deploying/native-aot/#publish-native-aot-using-the-cli).
@@ -354,10 +358,10 @@ system](https://learn.microsoft.com/dotnet/core/tools/rid-specific-tools): `Rili
 - **Each package is made on its own system,** because Native AOT cannot compile for another one. Those for Windows and
   macOS take the sysroot of the Linux package (`pack.sh --sysroot`), which contains nothing that depends on the system.
 - **On macOS, libLLVM is Homebrew's.** NuGet's
-  [cannot be loaded](ir-and-linker.md#a-model-of-the-ir-of-its-own-rilicair-rilicallvm) and needs macOS 26, and LLVM's
-  own release has only static libraries of bitcode. Homebrew's needs only Zstandard besides the libraries of macOS.
-  `pack.sh` puts `libzstd.1.dylib` beside it, changes the path in libLLVM, and signs both again. `libLLVMSharp.dylib` is
-  left out: `rilica` has what it uses compiled in.
+  [cannot be loaded](ir-and-linker.md#a-model-of-the-ir-of-its-own-rilicair-rilicallvm), and LLVM's own release has only
+  static libraries of bitcode. Homebrew's needs only Z3 and Zstandard besides the libraries of macOS. `pack.sh` puts
+  these two beside it, changes their paths in libLLVM, and signs all three again. `libLLVMSharp.dylib` is left out:
+  `rilica` has what it uses compiled in.
 - **The macOS package is built on macOS 15,** the oldest version that GitHub has: Homebrew builds LLVM for each version
   of macOS, and the package does not run on older ones than it was built on. `eng/package/check.sh` checks that the tool
   needs no later version, and no library outside the package except those of macOS.

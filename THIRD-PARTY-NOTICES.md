@@ -45,9 +45,10 @@ contain the following. The license files are in the directory `licenses` beside 
 libc++, which are in `sysroot/aarch64-linux-musl`.
 
 - **LLVM** (`libLLVM.so`, `libLLVM.dylib`, `LLVM-C.dll`): Apache License 2.0 with LLVM exceptions, `licenses/libLLVM`.
-  `libLLVM.dylib` is from Homebrew's package `llvm@22`, which patches LLVM. Its paths to other libraries are changed.
+  `libLLVM.dylib` is from Homebrew's package `llvm`, which patches LLVM. Its paths to other libraries are changed.
 - **LLVMSharp** (`libLLVMSharp.so`, `libLLVMSharp.dll`, and compiled into `rilica`): MIT License,
   `licenses/libLLVMSharp`.
+- **Z3** (`libz3.*.dylib`, only for macOS, from Homebrew's package `z3`): MIT License, `licenses/z3`.
 - **Zstandard** (`libzstd.1.dylib`, only for macOS, from Homebrew's package `zstd`): BSD 3-Clause License,
   `licenses/zstd/LICENSE`. Parts of it are under the MIT License and the BSD 2-Clause License: `licenses/zstd/NOTICES`.
 - **musl** (bitcode and headers): MIT License, `COPYRIGHT`. Parts of it, such as its regular expressions and
@@ -57,6 +58,9 @@ libc++, which are in `sysroot/aarch64-linux-musl`.
   tables made from the Unicode Character Database, with its license (`Unicode-DFS-2016`).
 - **.NET's runtime and libraries**, `Microsoft.Extensions.Logging`, and `System.CommandLine` (compiled into `rilica`):
   the MIT License below. Their own third-party notices are in `licenses/dotnet`.
+
+`libxml2.so.16` in `Rilica.linux-x64` is not libxml2, but a stand-in that is part of Rilica
+(`src/Rilica.Llvm/libxml2.c`).
 
 ```text
 The MIT License (MIT)

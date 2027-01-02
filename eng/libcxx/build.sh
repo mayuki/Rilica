@@ -5,7 +5,7 @@
 #
 #   eng/libcxx/build.sh
 #
-# RILICA_LIBCXX_VERSION names the major version of libc++, which is that of the clang otherwise. All of clang 18 to 22 take
+# RILICA_LIBCXX_VERSION names the major version of libc++, which is that of the clang otherwise. All of clang 18 to 23 take
 # the headers of libc++ 20, which the NuGet tool has for that reason. RILICA_MUSL_OUTPUT is what it was for eng/musl/build.sh.
 #
 # RILICA_LLVM_SOURCE names a tree of llvm-project's sources that is there already; without it they are fetched. RILICA_CLANG
@@ -20,12 +20,12 @@ clang="${RILICA_CLANG:-clang}"
 if [ "${1:-}" = --compile ]; then
     # One file, as xargs calls this script below: the object's name, the source, and the directory of the build
     case "$2" in
-        abi/*) defines=-D_LIBCXXABI_BUILDING_LIBRARY ;;
-        *) defines="-D_LIBCPP_REMOVE_TRANSITIVE_INCLUDES -D_LIBCPP_LINK_PTHREAD_LIB -DLIBC_NAMESPACE=__llvm_libc_common_utils" ;;
+        abi/*) standard=c++23 defines=-D_LIBCXXABI_BUILDING_LIBRARY ;;
+        *) standard="$RILICA_LIBCXX_STANDARD" defines="-D_LIBCPP_REMOVE_TRANSITIVE_INCLUDES -D_LIBCPP_LINK_PTHREAD_LIB -DLIBC_NAMESPACE=__llvm_libc_common_utils" ;;
     esac
 
     # shellcheck disable=SC2086
-    exec "$clang" -x c++ --target=aarch64-unknown-linux-musl -std=c++23 -nostdinc -nostdinc++ \
+    exec "$clang" -x c++ --target=aarch64-unknown-linux-musl "-std=$standard" -nostdinc -nostdinc++ \
         -fno-pic -fno-stack-protector -fvisibility=hidden -fvisibility-inlines-hidden -fexceptions -frtti -O2 -w \
         -D_GNU_SOURCE -D_LIBCPP_BUILDING_LIBRARY -DLIBCXX_BUILDING_LIBCXXABI $defines \
         -I"$RILICA_LLVM_TREE/libcxx/src" -I"$RILICA_LLVM_TREE/libcxxabi/include" -I"$RILICA_LLVM_TREE/libc" \
@@ -50,8 +50,9 @@ case "$major" in
     20) version=20.1.8 sha256=6898f963c8e938981e6c4a302e83ec5beb4630147c7311183cf61069af16333d ;;
     21) version=21.1.8 sha256=4633a23617fa31a3ea51242586ea7fb1da7140e426bd62fc164261fe036aa142 ;;
     22) version=22.1.8 sha256=922f1817a0df7b1489272d18134ee0087a8b068828f87ac63b9861b1a9965888 ;;
+    23) version=23.1.8 sha256=3c29e3e3f31b01df916fabbbf3590bb1901e6e88f96daa1891f9722a33916433 ;;
     *)
-        echo "This script knows the libc++ of the versions 18 to 22, and not of $major (the version of $clang, or RILICA_LIBCXX_VERSION)" >&2
+        echo "This script knows the libc++ of the versions 18 to 23, and not of $major (the version of $clang, or RILICA_LIBCXX_VERSION)" >&2
         exit 1
         ;;
 esac
@@ -164,7 +165,9 @@ done
 
 RILICA_LLVM_TREE="$llvm"
 RILICA_MUSL_SYSROOT_BUILT="$sysroot"
-export RILICA_LLVM_TREE RILICA_MUSL_SYSROOT_BUILT
+RILICA_LIBCXX_STANDARD=c++23
+[ "$major" -lt 23 ] || RILICA_LIBCXX_STANDARD=c++26
+export RILICA_LLVM_TREE RILICA_MUSL_SYSROOT_BUILT RILICA_LIBCXX_STANDARD
 echo "Compiling $(($(wc -l < "$list") / 3)) files of libc++ and libc++abi $version"
 jobs="$(getconf _NPROCESSORS_ONLN 2> /dev/null || echo 2)"
 tr '\n' '\0' < "$list" | xargs -0 -n 3 -P "$jobs" sh "$here/build.sh" --compile

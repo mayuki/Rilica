@@ -121,7 +121,7 @@ public sealed class DecoderTests
             bool agrees = (instruction.Encoding, llvm) switch
             {
                 (A64Encoding.None, null) => true,
-                (A64Encoding.None or A64Encoding.HINTE_extendedhint, not null) => IsLessStrict(llvm, words[i]),
+                (A64Encoding.None, not null) => IsLessStrict(llvm, words[i]),
                 (_, null) => !instruction.Requirement.IsMetBy(s_presented) || HasRepeatedRegisters(instruction),
                 _ => IsNameOf(llvm, instruction) || IsHint(words[i]),
             };

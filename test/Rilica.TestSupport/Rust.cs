@@ -53,7 +53,7 @@ public static class Rust
         Run(
             "cargo",
             [
-                "build", "--release", "--target", Target, "-Zbuild-std=std,panic_unwind", "-Zbuild-std-features=", .. offline,
+                "build", "--release", "--target", Target, "-Zbuild-std=std,panic_unwind", "-Zbuild-std-features=panic-unwind", .. offline,
                 "--manifest-path", Path.Combine(directory, "Cargo.toml"), "--target-dir", Output,
             ],
             [

@@ -1,3 +1,4 @@
+using System.Text;
 using Rilica.IR;
 using Rilica.TestSupport;
 
@@ -49,6 +50,20 @@ public class WholeProgramTests
         var compute = Assert.Single(module.Functions, f => f.Name == "compute");
         var call = Assert.IsType<CallInst>(Assert.Single(InstructionsOf(compute), i => i is CallInst));
         Assert.False(Assert.IsType<Function>(call.Callee).IsDeclaration);
+    }
+
+    /// <summary>As clang 23 writes it, each file's assembly is for the processor that the file was compiled for.</summary>
+    [Fact]
+    public void AssemblyForSeveralProcessorsIsJoined()
+    {
+        static ModuleSource Source(string name, string processor) => new($"{name}.ll", Encoding.UTF8.GetBytes(
+            $"""
+            target triple = "aarch64-unknown-linux-musl"
+            module asm(target_features: "+neon", target_cpu: "{processor}") ".ident \22{name}\22"
+            """));
+
+        var module = ModuleLoader.LoadLinked([Source("first", "generic"), Source("second", "cortex-a76"), Source("third", "generic")], "whole", passes: null);
+        Assert.Equal(".ident \"first\"\n.ident \"second\"\n.ident \"third\"\n", module.ModuleAsm);
     }
 
     [Fact]

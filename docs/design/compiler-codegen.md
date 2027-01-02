@@ -478,8 +478,9 @@ settings request them.
   inserting a value costs as much as a comparison whose branch is predicted.
 - **Whole-vector tests** (`Ops.VectorTests.cs`): testing whether every lane is non-zero, testing shared set bits
   (`cmtst`), and finding horizontal min/max (`umaxv`) map to single Arm64 instructions.
-- **First true lane** (`llvm.experimental.cttz.elts`, emitted by LLVM 22's vectorizer—and thus by `--lto` regardless of
-  which clang compiled the source—for early-exit search loops) lowers to the trailing-zero count of the integer bitmask.
+- **First true lane** (`llvm.experimental.cttz.elts`, emitted for early-exit search loops by the vectorizer of LLVM 22
+  and later, and thus by `--lto` regardless of which clang compiled the source) lowers to the trailing-zero count of the
+  integer bitmask.
 - **Division by a uniform constant** for 8-, 16-, or 32-bit lanes is lowered before `VectorIdioms` (`VectorDivisions`)
   to a high-half multiply or shift, with remainder computed from the quotient. No CPU has integer vector division, and
   clang leaves it to backends: e.g., a 9-point mean emits `udiv <8 x i16>` by 9.
@@ -1486,7 +1487,7 @@ C source file and line. The runtime reads it for stack traces
   column, and full `inlinedAt` call chain) and each function's definition line. Types and variables are ignored.
 - **Identical codegen.** Line markers emit no CIL instructions and record offsets during method assembly, so kernel
   method bytes are identical with and without `--debug`. Debug records added by clang `-g` are excluded from the
-  instructions seen by the reader (libLLVM 22 attaches variable-value records beside instructions), so identical IR
+  instructions seen by the reader (libLLVM attaches variable-value records beside instructions), so identical IR
   compiles identically regardless of debug metadata. Whether clang emits identical IR under `-g` depends on clang:
   clang 22 does for the kernel (matching functions, blocks, and instruction counts via `rilica inspect`), while clang 18
   inlines and lays out a dozen of the UP kernel's 23,400 functions differently.

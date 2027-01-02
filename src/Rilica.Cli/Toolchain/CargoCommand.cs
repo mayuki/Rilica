@@ -12,8 +12,8 @@ internal static class CargoCommand
 {
     public const string Name = "cargo";
 
-    /// <summary>The newest version of Rust whose LLVM is not newer than this tool's (<see cref="ModuleLoader.LlvmMajorVersion"/>).</summary>
-    internal const string NewestRust = "1.98.0";
+    /// <summary>A version of Rust whose LLVM is not newer than this tool's (<see cref="ModuleLoader.LlvmMajorVersion"/>), and that it was tried with.</summary>
+    internal const string SuitableRust = "1.101.0";
 
     /// <summary>
     /// What rustc needs to leave its output to the linker as bitcode. Its own C library and start files are machine code, and so are those of
@@ -117,8 +117,8 @@ internal static class CargoCommand
         if (int.TryParse(llvm?.Split('.')[0], out int major) && major > ModuleLoader.LlvmMajorVersion)
         {
             throw new ToolchainException(
-                $"Rust {release} has LLVM {llvm}, whose bitcode rilica cannot read: {NewestRust} is the newest version with LLVM {ModuleLoader.LlvmMajorVersion}. " +
-                $"Install it by `rustup toolchain install {NewestRust} --component rust-src`, and name it: rilica cargo +{NewestRust} ...");
+                $"Rust {release} has LLVM {llvm}, whose bitcode rilica cannot read: it needs a version of Rust with LLVM {ModuleLoader.LlvmMajorVersion} or older, such as {SuitableRust}. " +
+                $"Install it by `rustup toolchain install {SuitableRust} --component rust-src`, and name it: rilica cargo +{SuitableRust} ...");
         }
 
         // (what is no rustc is cargo's to report)
@@ -150,11 +150,12 @@ internal static class CargoCommand
         AddIfNotSet("CARGO_BUILD_TARGET", Sysroot.Target);
 
         // The library that rustup installs is machine code, which has thread-local sections and landing pads. The option to compile it is one of
-        // nightly versions, which the first variable makes others take. Both ways to panic are there for whichever the profile names, and
-        // the feature that is left out is that of backtraces, which an assembly has none for
+        // nightly versions, which the first variable makes others take. Both ways to panic are there for whichever the profile names. Its
+        // features are without that of backtraces, which an assembly has none for, and with the one that has Cargo tell rustc where the crate
+        // of a panic that unwinds is: as of Rust 1.100, each crate is in a directory of its own
         AddIfNotSet("RUSTC_BOOTSTRAP", "1");
         AddIfNotSet("CARGO_UNSTABLE_BUILD_STD", "std,panic_unwind,panic_abort");
-        AddIfNotSet("CARGO_UNSTABLE_BUILD_STD_FEATURES", "");
+        AddIfNotSet("CARGO_UNSTABLE_BUILD_STD_FEATURES", "panic-unwind");
 
         // (the crates cc and cmake look for these before the names without the target)
         AddIfNotSet($"CC_{VariableOfTarget}", Path.Combine(toolchain.Tools, ToolchainDirectory.CompilerName));

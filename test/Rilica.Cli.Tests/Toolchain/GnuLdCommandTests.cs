@@ -280,6 +280,48 @@ public sealed class GnuLdCommandTests : IDisposable
         }
     }
 
+    /// <summary>As of Rust 1.100 Cargo has a directory with the hash in its name for each that it links, and the file is named after the program alone.</summary>
+    [Fact]
+    public void NamesAProgramOfCargoThatHasADirectoryOfItsOwn()
+    {
+        const string first = "release/build/my-pack/0123456789abcdef/out", example = "release/build/my-pack/0011223344556677/out", system = "release/build/my-pack/00000000ffffffff/out";
+        _commandLine.Compile("hello.o", Hello);
+        LinksForCargo("my-tool", $"{first}/my_tool");
+        Assert.Equal(["MyTool.dll", "MyTool.runtimeconfig.json"], FilesIn("release"));
+        Assert.Equal(["my_tool", "my_tool.dll", "my_tool.runtimeconfig.json"], FilesIn(first));
+        using (var image = new PEReader(File.OpenRead(At("release/MyTool.dll"))))
+        {
+            var metadata = image.GetMetadataReader();
+            Assert.Equal("MyTool", metadata.GetString(metadata.GetAssemblyDefinition().Name));
+        }
+
+        // (an example may have the name of a program)
+        Directory.CreateDirectory(At($"{example}/../fingerprint"));
+        File.WriteAllText(At($"{example}/../fingerprint/output-example-my-tool"), "");
+        _commandLine.Compile("hello.o", Hello.Replace("hello", "example"));
+        LinksForCargo("my-tool", $"{example}/my_tool");
+        Assert.Equal(["MyTool.dll", "MyTool.runtimeconfig.json"], FilesIn("release/examples"));
+        Assert.Equal("hello\n", Run("release/MyTool.dll").Succeeded().Output);
+
+        // .NET would load its own assembly for one of this name
+        _commandLine.Compile("hello.o", Hello.Replace("hello", "system"));
+        LinksForCargo("system", $"{system}/system");
+        Assert.Equal("system\n", Run("release/system-00000000ffffffff.dll").Succeeded().Output);
+
+        // The next version has the name, and the earlier file starts what it was linked with
+        _commandLine.Compile("hello.o", Hello.Replace("hello", "next"));
+        LinksForCargo("my-tool", "release/build/my-pack/fedcba9876543210/out/my_tool");
+        Assert.Equal("next\n", Run("release/MyTool.dll").Succeeded().Output);
+        Assert.SkipWhen(OperatingSystem.IsWindows(), "There is no sh.");
+        foreach (var (link, from, output) in (ReadOnlySpan<(string, string, string)>)[
+            ("release/my-tool", "release/build/my-pack/fedcba9876543210/out/my_tool", "next\n"), ("release/my-tool", $"{first}/my_tool", "hello\n"),
+            ("release/examples/my-tool", $"{example}/my_tool", "example\n"), ("release/system", $"{system}/system", "system\n")])
+        {
+            File.Copy(At(from), At(link), overwrite: true);
+            Assert.Equal(output, _commandLine.Run(At(link), []).Succeeded().Output);
+        }
+    }
+
     /// <summary>Its own names are those by which the tests of other programs are known.</summary>
     [Fact]
     public void NamesAProgramOfCargoThatIsCalledTest()
@@ -298,6 +340,9 @@ public sealed class GnuLdCommandTests : IDisposable
     [InlineData("my-tool", "deps/other-0123456789abcdef", "hello.o")]
     [InlineData("my-tool", "deps/my_tool", "hello.o")]
     [InlineData("", "deps/my_tool-0123456789abcdef", "hello.o")]
+    [InlineData("my-tool", "build/my-pack/0123456789abcdef/out/my_tool-0123456789abcdef", "hello.o")] // (only tests have such a name there)
+    [InlineData("my-tool", "build/my-pack/0123456789abcdef/out/my_tool", "hello.o new.o")]
+    [InlineData("", "build/my-pack/0123456789abcdef/out/my_tool", "hello.o")]
     [InlineData("system", "deps/system-0123456789abcdef", "hello.o")] // (.NET would load its own)
     public void LeavesOtherNamesOfABuildByCargoAlone(string program, string output, string inputs)
     {
@@ -381,7 +426,7 @@ public sealed class GnuLdCommandTests : IDisposable
         _commandLine.Compile("hello.o", Hello);
         var (exitCode, version, error) = Link("--version");
         Assert.Equal((0, ""), (exitCode, error));
-        Assert.Matches(@"^Rilica \S+ \(LLD 22\.\d+\.\d+ compatible\) \(compatible with GNU linkers\)\r?\n$", version);
+        Assert.Matches(@"^Rilica \S+ \(LLD 23\.\d+\.\d+ compatible\) \(compatible with GNU linkers\)\r?\n$", version);
 
         Assert.Equal((0, version, ""), Link("-v"));
         Assert.Equal((0, version, ""), Link("--version --sysroot=<sysroot> -o <dir>/app crt1.o <dir>/hello.o -lc"));
