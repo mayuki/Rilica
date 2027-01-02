@@ -181,6 +181,17 @@ public class ModuleLoaderTests
         Assert.All(bits.Elements, static element => Assert.Equal(1UL, Assert.IsType<ConstantInt>(element).ZExtValue));
     }
 
+    /// <summary>A type that no function can use can still be that of a variable, which has the bits of its number then.</summary>
+    [Fact]
+    public void ReadsNumbersOfATypeThatIsNotCompiled()
+    {
+        var number = Assert.IsType<ConstantBytes>(ReadConstant("bfloat 1.0"));
+        Assert.IsType<UnsupportedType>(number.Type);
+        Assert.Equal("803F", Convert.ToHexString(number.Data));
+        var vector = Assert.IsType<ConstantAggregate>(ReadConstant("<4 x bfloat> splat (bfloat 1.0)"));
+        Assert.Equal(["803F", "803F", "803F", "803F"], vector.Elements.Select(static element => Convert.ToHexString(Assert.IsType<ConstantBytes>(element).Data)));
+    }
+
     [Theory]
     [InlineData("<2 x ptr> zeroinitializer")]
     [InlineData("<2 x ptr> <ptr null, ptr null>")]

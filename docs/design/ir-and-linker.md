@@ -38,8 +38,8 @@ offsets).
   `Directory.Packages.props` pins the version. `LlvmLibrary` makes the library from NuGet load, or finds another one:
   - On x64 Linux, it needs `libxml2.so.16`, which Ubuntu 24.04 and Debian 13 lack. LLVM uses libxml2 only for the
     manifests of Windows programs, so the build compiles a stand-in of that name whose functions only abort
-    (`src/Rilica.Llvm/libxml2.c`). `LlvmLibrary` loads it first, and the system's loader then takes it for the one that
-    libLLVM names. If the build finds no C compiler, it only warns, and the system must have the real library.
+    (`src/Rilica.Llvm/libxml2.c`). If the system has no such library, `LlvmLibrary` loads the stand-in before libLLVM,
+    and the system's loader then takes it for the one that libLLVM names. If the build finds no C compiler, it only warns, and the system must have the real library.
   - On Linux, LLVMSharp loads the system's LLVM first if the same major version is installed. If no libLLVM can be
     loaded, `LlvmLibrary` reports the missing library and the packages to install.
   - On macOS, the NuGet package fails to load because it links a Homebrew `z3` version no longer shipped. There,
@@ -67,6 +67,10 @@ across twelve measured paths, reducing every path ([Counted](../kernel.md#counte
 - **Target info.** Passes query LLVM's target machine for operation costs and features, so the module's triple is
   resolved against libLLVM's registered targets. Without it, LLVM assumes an unknown target and may emit vector ops
   for scalar targets; modules with missing or unknown triples are still optimized under that fallback.
+- **Assembly for several processors.** clang 23 stores with the assembly between functions for which processor
+  (`-mcpu`, `-march`) it is. LLVM keeps it apart for each processor when it links modules, but its C API ends the
+  process if there is more than one. `ModuleLoader` therefore removes the processors before the link. It cannot do so
+  in a module that `llvm-link` has already made from several.
 - **Debug information from clang 18 and older.** For a local variable that the optimizer has removed from memory, these
   versions write an address that crashes LLVM when it links the module or inlines the function. For modules that can
   contain such an address, `ModuleLoader` therefore reads the

@@ -461,6 +461,15 @@ internal sealed class ModuleConverter
             case LLVMValueKind.LLVMConstantIntValueKind:
                 return new ConstantInt { Type = type, Value = ReadInteger(value, (IntType)type) };
 
+            case LLVMValueKind.LLVMConstantFPValueKind when type is not FloatType:
+            {
+                // (the initial value of a variable of a type that is not compiled, such as bfloat)
+                var data = new byte[type.StoreSize];
+                return ((BigInteger)ReadBits(value, data.Length * 8)).TryWriteBytes(data, out _, isUnsigned: true)
+                    ? new ConstantBytes { Type = type, Data = data }
+                    : throw new ModuleLoadException($"{_name}: the constant '{value.PrintToString()}' is not read");
+            }
+
             case LLVMValueKind.LLVMConstantFPValueKind:
                 return new ConstantFloat
                 {

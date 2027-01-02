@@ -109,13 +109,16 @@ if [ "$system" = osx-arm64 ]; then
 
     # (the first two lines are the name of the file and its own)
     libraries_of_brew() {
-        otool -L "$1" | awk -v prefix="$(brew --prefix)/" 'NR > 2 && index($1, prefix) == 1 { print $1 }'
+        listing="$(otool -L "$1")" || exit 1
+        echo "$listing" | awk -v prefix="$(brew --prefix)/" 'NR > 2 && index($1, prefix) == 1 { print $1 }'
     }
-    for library in "$llvm/lib/libLLVM.dylib" $(libraries_of_brew "$llvm/lib/libLLVM.dylib"); do
+    needed_by_llvm="$(libraries_of_brew "$llvm/lib/libLLVM.dylib")"
+    for library in "$llvm/lib/libLLVM.dylib" $needed_by_llvm; do
         name="$(basename "$library")"
         cp "$library" "$libraries/$name"
         chmod u+w "$libraries/$name"
-        for needed in $(libraries_of_brew "$library"); do
+        needed_by_library="$(libraries_of_brew "$library")"
+        for needed in $needed_by_library; do
             install_name_tool -change "$needed" "@loader_path/$(basename "$needed")" "$libraries/$name"
         done
         install_name_tool -id "@rpath/$name" "$libraries/$name"

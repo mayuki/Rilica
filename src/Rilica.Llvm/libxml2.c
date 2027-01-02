@@ -1,6 +1,6 @@
 // A libxml2.so.16 that only loads. NuGet's libLLVM for x64 Linux needs one of this name, which Ubuntu 26.04 has, and neither
 // Ubuntu 24.04 nor Debian 13. LLVM reads and writes the manifests of Windows programs with it, which Rilica never asks for.
-// LlvmLibrary loads this one first, and libLLVM then takes it for its own.
+// Where there is none, LlvmLibrary loads this one first, and libLLVM then takes it for its own.
 #define NEVER_CALLED(name) void name(void) { __builtin_trap(); }
 
 NEVER_CALLED(xmlAddChild)

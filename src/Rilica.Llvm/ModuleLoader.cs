@@ -203,6 +203,14 @@ public static partial class ModuleLoader
                 foreach (var source in sources)
                 {
                     var module = Parse(context, source.Data.Span, source.Name);
+
+                    // (as of version 23 clang says for which processor the assembly is. Linked modules keep the assembly for each one
+                    // apart, and LLVM's C API ends the process when it is asked for more than one)
+                    if (module.InlineAsm is { Length: > 0 } text)
+                    {
+                        AssemblyOutliner.SetModuleAssembly(module, text);
+                    }
+
                     if (HasVariablesThatCrashLlvm(module))
                     {
                         // (the types go with the variables)

@@ -21,8 +21,13 @@ internal static partial class LlvmLibrary
         }
         else if (OperatingSystem.IsLinux())
         {
-            // (the system's loader knows it by its name from here on)
-            NativeLibrary.TryLoad(Path.Combine(AppContext.BaseDirectory, "libxml2.so.16"), out _);
+            // (the system's loader knows it by its name from here on, whoever asks for it: a real one goes before)
+            const string name = "libxml2.so.16";
+            string standIn = Path.Combine(AppContext.BaseDirectory, name);
+            if (File.Exists(standIn) && !NativeLibrary.TryLoad(name, out _))
+            {
+                NativeLibrary.TryLoad(standIn, out _);
+            }
         }
     }
 
