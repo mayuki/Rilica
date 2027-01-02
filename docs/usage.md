@@ -6,8 +6,6 @@ This guide covers common workflows and public APIs for compiling and running Arm
 programs and libraries with Rilica, as well as [WebAssembly programs](#webassembly-programs-wasi). For supported
 features and limitations, see [support-status.md](support-status.md).
 
-> **Note:** `--executable`, `--hosted`, and C#-callable library hosting are experimental; CLI flags and APIs may change.
-
 ## Prerequisites
 
 ### Installing `rilica` as a .NET tool

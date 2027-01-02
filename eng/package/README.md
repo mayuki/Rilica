@@ -4,8 +4,6 @@ Rilica compiles C, C++, and Rust programs and libraries to .NET assemblies: exec
 libraries that C# calls without P/Invoke. The same DLL runs on Linux, Windows, and macOS, without native binaries.
 Rilica links and compiles the LLVM IR that clang and rustc write for Arm64 Linux with musl.
 
-> Rilica is experimental. Its options and APIs may change between versions.
-
 ## Requirements
 
 The tool runs on x64 Linux with glibc 2.38 or later, such as Ubuntu 24.04 and Debian 13, on macOS 15 or later on Apple

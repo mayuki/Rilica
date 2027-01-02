@@ -30,7 +30,6 @@ remain supported alongside the primary Arm64 Linux workflow.
 ## Highlights
 
 See [docs/support-status.md](docs/support-status.md) for the full support matrix and limitations.
-*(Standalone executables, in-process hosting, and C# library hosting are experimental; CLI and APIs may change.)*
 
 - **C, C++, and Rust—real-world code.** Runs C broadly, C++ with `libc++` and exceptions (llama.cpp with native-matching
   output), and Rust with `catch_unwind` via `rilica cargo` (Rust `core`/`alloc` and all 1,292 tests of quiche with
