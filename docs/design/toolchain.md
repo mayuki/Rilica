@@ -155,12 +155,13 @@ toolchain directory as its linker.
   - **The linker recognizes a program of Cargo** by the variable `CARGO_BIN_NAME` and the form of the path. Cargo also
     sets the variable for the unit tests of a program. Their link contains `libtest-<hash>.rlib` or, with
     `lto = "fat"`, an object with names of the crate `test`, and they keep the name with the hash.
-  - **An example is linked to `release/examples`.** From Rust 1.100 on, only a file that Cargo has written beside `out`
-    before the link (`fingerprint/output-example-<name>`) tells an example from a program.
-  - **A program with the name of an assembly of .NET** (`system`) keeps the hash, because .NET would load its own
-    `System.dll`.
-  - **The assembly that Cargo asked for stays**, because Cargo switches between earlier builds by only replacing the
-    hard link. The script looks for both files and starts the one that it was linked with.
+  - **Cargo's hard link to an example is in `release/examples`,** and so is the copy. From Rust 1.100 on, only a file
+    that Cargo writes before the link (`build/<package>/<hash>/fingerprint/output-example-<name>`) tells an example from
+    a program.
+  - **A program with the name of an assembly of .NET** (`system`) has the hash in its name (`system-<hash>.dll`),
+    because .NET would load its own `System.dll`.
+  - **The assembly where Cargo links the program stays**, because Cargo switches between earlier builds by only
+    replacing the hard link. The script looks for both files and starts the one that it was linked with.
   - **Cargo does not know the copy**: `cargo clean` with `-p` leaves it.
 
 ### CMake and Meson
@@ -283,8 +284,8 @@ for, and may run it.
 ### The script
 
 The script (`Launcher`) looks for the assembly beside itself, first under its own name and then under the name it was
-linked as. For a program of Cargo, it also looks for the copy and in `deps`. If it is a symbolic link, it looks beside
-the target too.
+linked as. For a program of Cargo, it also looks for the copy and where [Cargo linked the program](#rilica-cargo). If it
+is a symbolic link, it looks beside the target too.
 
 - **Two names:** Makefiles often link to a temporary name and rename the result (`cc -o app.tmp && mv app.tmp app`),
   which leaves `app` beside `app.tmp.dll`.
