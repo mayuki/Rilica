@@ -12,7 +12,7 @@ public sealed class BuildCommandsTests : IDisposable
 
     public BuildCommandsTests()
     {
-        Assert.SkipUnless(OperatingSystem.IsLinux(), "rilica env and rilica make need Linux.");
+        Assert.SkipWhen(OperatingSystem.IsWindows(), "rilica env and rilica make need Linux or macOS.");
         Assert.SkipWhen(MuslSysroot.Path is null, CommandLine.NoSysroot);
     }
 
@@ -103,6 +103,7 @@ public sealed class BuildCommandsTests : IDisposable
         Assert.Equal(7, result.ExitCode);
         Assert.Equal($"--shims {toolchain}/bin/{Compiler}", result.Lines[0]);
         Assert.DoesNotContain($"{toolchain}/shims", result.Output);
+        Assert.Equal(OperatingSystem.IsMacOS(), result.Output.Contains($"\n{toolchain}/macos/uname\n"));
         Assert.Equal(
             ["mine", "mine.cmake", $"{toolchain}/share:mine/share", $"{toolchain}/bin/{Compiler}++"],
             _commandLine.RilicaWith(
@@ -110,8 +111,54 @@ public sealed class BuildCommandsTests : IDisposable
                 "env", "sh", "-c", "echo $PKG_CONFIG_LIBDIR; echo $CMAKE_TOOLCHAIN_FILE; echo $XDG_DATA_DIRS; echo $CXX").Succeeded().Lines);
 
         Assert.Equal("aarch64\n", _commandLine.Rilica("env", "--shims", "uname", "-m").Succeeded().Output);
-        Assert.Equal(_commandLine.Run("uname", [], "-sr").Succeeded().Output, _commandLine.Rilica("env", "--shims", "uname", "-sr").Succeeded().Output);
+        Assert.Equal(_commandLine.Run("uname", [], "-sr").Succeeded().Output.Replace("Darwin", "Linux"), _commandLine.Rilica("env", "--shims", "uname", "-sr").Succeeded().Output);
         Assert.Equal(1, _commandLine.Rilica("env", "--shims", "uname", "--no-such-option").ExitCode);
+    }
+
+    /// <summary>A build that asks for the system has to hear of the one that it is for, without another option than on Linux.</summary>
+    [Fact]
+    public void HasABuildOnMacOSBeForLinux()
+    {
+        Assert.SkipUnless(OperatingSystem.IsMacOS(), "Only on macOS are the tools of the system for another one.");
+        string AnswerOf(params string[] arguments) => _commandLine.Rilica(["env", .. arguments]).Succeeded().Output;
+        Assert.Equal("Linux\n", AnswerOf("uname"));
+        Assert.Equal("aarch64\n", AnswerOf("uname", "-m"));
+        Assert.Equal("aarch64\n", AnswerOf("uname", "-p"));
+        Assert.Equal("Linux aarch64 aarch64\n", AnswerOf("uname", "-smp"));
+        Assert.DoesNotMatch("Darwin|arm64", AnswerOf("uname", "-srvm"));
+
+        // macOS's own ar makes an archive of nothing of such an object, and says that all is well
+        File.WriteAllText(At("one.c"), "int one(void) { return 1; }\n");
+        File.WriteAllText(At("main.c"), "int one(void);\nint main(void) { return one() - 1; }\n");
+        AnswerOf("sh", "-c", "$CC -c one.c && ar rc libone.a one.o && ranlib libone.a && $CC main.c libone.a -o main && ./main");
+        Assert.Contains(" T one\n", AnswerOf("nm", "libone.a"));
+        _commandLine.Run("/usr/bin/ar", [], "rcs", "libnone.a", "one.o").Succeeded();
+        var result = _commandLine.Rilica("cc", "main.c", "libnone.a", "-o", "main");
+        Assert.Equal(1, result.ExitCode);
+        Assert.Contains("rilica ld.lld: error: libnone.a is empty: the ar and the libtool of macOS leave out objects that are not for macOS.", result.Error);
+
+        // What a build makes for this machine to run it goes through the same tools
+        File.WriteAllText(At("host.c"), "int one(void);\nint main(void) { return one() - 1; }\n");
+        AnswerOf("sh", "-c", "cc -c one.c -o host-one.o && ar rcs libhost.a host-one.o && cc host.c libhost.a -o host && ./host && file host | grep -q Mach-O");
+    }
+
+    /// <summary>The ar that a build has comes with clang, and not with macOS.</summary>
+    [Fact]
+    public void NeedsAnArchiverOnMacOS()
+    {
+        Assert.SkipUnless(OperatingSystem.IsMacOS(), "Elsewhere the ar of the system does.");
+        string clang = _commandLine.Script("clang", "echo clang version 20.1.8");
+        CommandLine.Result Env() => _commandLine.RilicaWith([("RILICA_CLANG", clang), ("PATH", "/usr/bin:/bin")], "env", "true");
+        void IsRefused() => Assert.Equal(
+            (1, $"rilica env: error: there is no llvm-ar for {clang}, and the ar of macOS leaves out objects that are not for macOS: `brew install llvm@22` installs both\n"),
+            (Env() is var result ? result.ExitCode : 0, result.Error));
+        IsRefused();
+
+        // (one that is installed later is found, and missed when it has gone)
+        string archiver = _commandLine.Script("llvm-ar", "echo LLVM version 20.1.8");
+        Env().Succeeded();
+        File.Delete(archiver);
+        IsRefused();
     }
 
     [Fact]
@@ -169,8 +216,8 @@ public sealed class BuildCommandsTests : IDisposable
         // A program of the host is stripped by the host's
         Assert.SkipUnless(File.Exists("/usr/bin/strip"), "There is no strip.");
         File.Copy("/bin/sh", At("sh"));
-        _commandLine.Rilica("strip", "-K", "hello.o", "hello.o", "sh").Succeeded();
-        Assert.NotEqual(0, _commandLine.Rilica("strip", "hello.c").ExitCode);
+        _commandLine.Rilica(["strip", .. OperatingSystem.IsMacOS() ? (string[])[] : ["-K", "hello.o"], "hello.o", "sh"]).Succeeded();
+        Assert.NotEqual(0, _commandLine.Rilica("strip", "--no-such-option", "sh").ExitCode);
     }
 
     /// <summary>
@@ -279,7 +326,7 @@ public sealed class BuildCommandsTests : IDisposable
             check_c_source_runs("int main(void) { return 0; }" RUNS)
             find_library(MATH m REQUIRED)
             find_path(ELF elf.h REQUIRED)
-            find_library(HOST NAMES c.so.6 z.so.1)
+            find_library(HOST NAMES c.so.6 z.so.1 zstd)
             message(NOTICE "${CMAKE_SYSTEM_PROCESSOR} ${RUNS} ${MATH} ${ELF} ${HOST} ${CMAKE_SIZEOF_VOID_P} ${CMAKE_C_BYTE_ORDER} ${LONG_DOUBLE}")
             add_executable(sum main.c)
             target_link_libraries(sum ${MATH})

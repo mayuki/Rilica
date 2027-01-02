@@ -225,7 +225,7 @@ if [ "$system" = linux-x64 ]; then
     expect 7 "2 of 2
 no c" ./words "a b a"
 else
-    expect 1 "rilica cc: error: this command needs Linux" "$rilica" cc program.c -o program
+    expect 1 "rilica cc: error: this command needs Linux or macOS" "$rilica" cc program.c -o program
 fi
 
 echo "Rilica $version works with $clang: $(($(wc -c < "$package") / 1000000)) MB, for $needs"

@@ -91,7 +91,7 @@ rilica compile app.bc "$MUSL/lib/crt1.o" "$MUSL/lib/libc++.a" "$MUSL/lib/libc++a
 
 ## Building existing C projects
 
-These commands need Linux, for example in WSL on Windows:
+These commands need Linux or macOS. On Windows, use them in WSL:
 
 | Build system | Commands |
 |---|---|
@@ -103,9 +103,22 @@ These commands need Linux, for example in WSL on Windows:
 They build programs that `dotnet` runs, and [shared libraries that C# calls](#shared-libraries). No wrapper scripts or
 configuration files are needed.
 
+**On macOS:**
+
+- **Build `rilica` [in the repository](../README.md#building):** the .NET tool has no package for macOS yet.
+- **Install LLVM** with `brew install llvm@22`. `rilica` finds it there, and does not use Apple's clang. The scripts
+  that [build the sysroot](#building-the-sysroot-in-the-repository) do not look for it: set
+  `RILICA_CLANG=/opt/homebrew/opt/llvm@22/bin/clang` for them.
+- **Install the command line tools of Xcode** (`xcode-select --install`), which contain `make`.
+- **Use the `ar` of LLVM,** which `rilica make` and `rilica env` put into `PATH`. The `ar` and the `libtool` of macOS
+  leave out objects that are not for macOS, and only warn about it. If a Makefile sets `AR` to another program, such as
+  `/usr/bin/ar`, pass `AR=ar`.
+- **Builds see Linux:** `uname` prints `Linux` and `aarch64` for programs that `rilica make` and `rilica env` start, and
+  in a shell after `eval "$(rilica env)"`.
+
 ### The compiler
 
-`rilica cc` is a C compiler for builds on Linux. It runs clang for `aarch64-unknown-linux-musl` with the musl sysroot,
+`rilica cc` is a C compiler for existing builds. It runs clang for `aarch64-unknown-linux-musl` with the musl sysroot,
 and links with [`rilica ld.lld`](#rilica-ldlld):
 
 ```sh
@@ -152,8 +165,8 @@ rilica env make -j4
   `app.runtimeconfig.json`. Copy them to the same directory yourself, or collect the assemblies with
   [`copyTo`](#settings-for-an-output-rilicajson).
 
-With `rilica env --shims`, the names `gcc`, `cc`, `g++`, `c++`, and `uname` in `PATH` are Rilica's too. Use it if a
-build:
+With `rilica env --shims`, the names `gcc`, `cc`, `g++`, `c++`, and `uname` in `PATH` are Rilica's too (on macOS,
+`uname` always is). Use it if a build:
 
 - needs the options in `CC = gcc -std=gnu99`, which `rilica make` replaces together with the name, or calls `gcc`
   itself: `rilica env --shims make -j4`.
@@ -169,7 +182,7 @@ Both commands set these variables:
 |---|---|
 | `CC`, `CXX` | The paths of the compilers for C and [C++](#c-projects) |
 | `STRIP` | The path of a `strip` that leaves Rilica's files unchanged, because they have no symbols to remove, and runs the system's `strip` for other files |
-| `PATH` | Starts with the directory of the compiler, and with `--shims` with that of `gcc` and the other names. `strip` is always Rilica's, for builds that do not use `STRIP` (such as FFmpeg's) and for `install -s` |
+| `PATH` | Starts with the directory of the compiler, and with `--shims` with that of `gcc` and the other names. `strip` is always Rilica's, for builds that do not use `STRIP` (such as FFmpeg's) and for `install -s`. On macOS, `ar`, `ranlib`, `nm`, and `uname` are [not the system's](#building-existing-c-projects) either |
 | `PKG_CONFIG_LIBDIR` | The sysroot's `lib/pkgconfig`, so that `pkg-config` does not find the host's libraries. Not changed if set, and neither is `PKG_CONFIG_PATH` |
 | `CMAKE_TOOLCHAIN_FILE` | The [toolchain file](#cmake-and-meson) for CMake. Not changed if set |
 | `XDG_DATA_DIRS` | Starts with the directory in which Meson finds the cross file `rilica` |
@@ -184,7 +197,7 @@ creates:
 - **It stays when clang is updated**, so a configured build keeps its compiler. After an update of `rilica` that
   removes the old version, as `dotnet tool update` does, configure the build again.
 - **LLVM's `ar`, `ranlib`, and `nm`** are also in it if they are installed and not older than clang (package `llvm` on
-  Ubuntu and Debian). The host's `ar` works too.
+  Ubuntu and Debian). On Linux, the host's `ar` works too.
 
 ### CMake and Meson
 
@@ -363,13 +376,13 @@ All options go to clang unchanged, except these:
 - **Host directories are kept out.** clang sees neither its configuration files nor variables such as `CPATH`,
   `C_INCLUDE_PATH`, and `LIBRARY_PATH`. Name directories for the target with `-I` and `-L`.
 - **Objects compiled from C are not ELF files.** GNU `nm` and `objdump` cannot read them. Use LLVM's tools.
-- **Not supported:** programs that link against a `.so`, and hosts other than Linux.
+- **Not supported:** programs that link against a `.so`, and builds on Windows.
 
 ### Environment variables
 
 | Variable | Effect |
 |---|---|
-| `RILICA_CLANG` | The clang to use, as a name or a path. Default: `clang`, then `clang-22` to `clang-18` |
+| `RILICA_CLANG` | The clang to use, as a name or a path. Default: `clang`, then `clang-22` to `clang-18`, and on macOS then Homebrew's `llvm@22` to `llvm@18` |
 | `RILICA_MUSL_SYSROOT` | The [sysroot](#where-the-sysroot-is-found) |
 | `RILICA_HOME` | Where compilers for builds are created |
 | `RILICA_MAKE` | The `make` that `rilica make` runs |
@@ -445,9 +458,9 @@ isolated linear memory and WASI.
 
 ## Rust programs
 
-`rilica cargo` runs Cargo so that it builds crates to .NET assemblies. It needs Linux, clang 18 to 22, a C compiler for
-the host (`cc`, which links build scripts), and, installed with [rustup](https://rustup.rs), Rust 1.98 or older with the
-sources of its standard library:
+`rilica cargo` runs Cargo so that it builds crates to .NET assemblies. It needs Linux or macOS, clang 18 to 22, a C
+compiler for the host (`cc`, which links build scripts), and, installed with [rustup](https://rustup.rs), Rust 1.98 or
+older with the sources of its standard library:
 
 ```sh
 # Rust 1.98 is the newest version whose LLVM is not newer than Rilica's
@@ -1071,9 +1084,8 @@ rilica env make libz.a
 rilica library libz.a --header zlib.h -o Zlib.dll
 ```
 
-`rilica env` needs Linux. On Windows and macOS, `rilica library` takes a `libz.a` that was built on Linux, or the files
-that clang compiles there, as in [samples/ZlibFromCSharp](../samples/ZlibFromCSharp). On macOS, `rilica` has to be
-[built in the repository](../README.md#building).
+On Windows, where `rilica env` does not run, `rilica library` takes a `libz.a` that was built on Linux or macOS, or the
+files that clang compiles there, as in [samples/ZlibFromCSharp](../samples/ZlibFromCSharp).
 
 If a Makefile builds the library ([Shared libraries](#shared-libraries)), name the headers in
 [`rilica.json`](#settings-for-an-output-rilicajson):

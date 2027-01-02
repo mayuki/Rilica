@@ -46,7 +46,11 @@ command line, including response files, only to find these options.
 process, so a signal reaches clang directly, and nothing keeps running after a build was stopped. Before that, `Exec`
 restores `SIGPIPE`, which the .NET runtime ignores: an ignored signal would stay ignored in clang. If an option is
 removed from a response file, clang gets the rest as an anonymous file (`memfd_create`, `/dev/fd/N`), because nobody
-would be left to delete a temporary one.
+would be left to delete a temporary one. macOS has no such files. There, clang gets the rest on its command line, or,
+above 256 KB, in a file in the temporary directory, which the system empties.
+
+**`ClangLocator` does not take Apple's clang:** the number of its version is not that of the LLVM it contains. On macOS,
+it also looks for Homebrew's `llvm@22` to `llvm@18`, which are not on `PATH`.
 
 ### The directory of a toolchain
 
@@ -62,6 +66,7 @@ creates one with scripts that call `rilica` with the clang and the sysroot that 
 | `bin/aarch64-unknown-linux-musl-ar`, `-ranlib`, `-nm` | Links to LLVM's tools, if they are installed. Tools older than clang are not used, because they may not read its bitcode |
 | `shims/gcc`, `cc`, `g++`, `c++` | The same commands under the names that a Makefile may contain |
 | `shims/uname` | The system's `uname`, with `aarch64` in place of `x86_64` in its output |
+| `macos/ar`, `ranlib`, `nm`, `uname` (only on macOS) | Links to LLVM's tools, and the system's `uname` with `Linux` and `aarch64` in its output |
 | `libexec/ld.lld` | `rilica ld.lld`, which clang gets as `--ld-path` |
 | `libexec/no-c++` | A header for each header of the C++ standard library. All contain only an error message |
 | `share/cmake/rilica.cmake`, `share/meson/cross/rilica` | The description of the toolchain for CMake and Meson |
@@ -75,6 +80,13 @@ creates one with scripts that call `rilica` with the clang and the sysroot that 
   `rilica strip` passes other files to the `strip` that `PATH` has without the toolchain, or else to the one in
   `/usr/local/bin`, `/usr/bin`, or `/bin`. Every object for AArch64 counts as Rilica's, so on an Arm64 host the
   host's own objects and archives stay unstripped too.
+- **On macOS, `rilica env` and `rilica make` also add `macos` to `PATH`.** The `ar` of macOS leaves out every object
+  that is not for macOS, only warns about it, and exits with 0. So both commands require LLVM's `ar`, and the linker
+  names the cause when an archive is empty. With the `uname` of macOS, `configure` scripts without `--host` and
+  Makefiles such as Lua's would choose sources and options for macOS. `rilica cargo` does not add `macos`, because build
+  scripts run on the host.
+- **On macOS, the directory is in `~/.local/share/rilica`, as on Linux.** Makefiles do not quote the space in
+  `~/Library/Application Support`.
 - **The directory name contains a hash of everything it depends on**: the scripts, the version of `rilica`, clang's
   path, size, and date, and the sysroot's description. A different clang gets a different directory, and an existing
   directory never changes, so old build trees keep working as long as that `rilica` exists. The exception is a link to a
@@ -90,7 +102,7 @@ Both set the variables of a build ([usage](../usage.md#makefiles-and-configure))
 command, like `rilica cc`: `make` keeps the file descriptors and `MAKEFLAGS` of a `make` that started it.
 
 - **`rilica make` only adds `CC=`, `CXX=`, and `STRIP=`**, before the user's arguments, so that a `CC=` of the user
-  wins. `AR`, `HOSTCC`, and others keep the values of the Makefile: the host's `ar` can store bitcode, and host tools
+  wins. `AR`, `HOSTCC`, and others keep the values of the Makefile: the `ar` of `PATH` can store bitcode, and host tools
   need a host compiler. The host's `strip` rejects bitcode and scripts, so BusyBox would not build.
 - **`CC`, `CXX`, and `STRIP` are paths**, because `configure` and Makefiles may store them and run later without `PATH`.
   If the path contains characters that a shell would interpret, they are only names, with a warning.
@@ -155,8 +167,8 @@ Meson has no such variable, but finds the name after `--cross-file` in `meson/cr
 - **CMake reads sizes of types from the file of a program that it does not start.** It searches for strings such as
   `INFO:size[0008]`. `Launcher` copies them from the assembly into comments of the script, which is the file that CMake
   reads. Without them, `CMAKE_SIZEOF_VOID_P` would be empty.
-- **CMake searches the sysroot instead of the host's directories** (`/usr`, `/usr/local`) for libraries, headers, and
-  packages, and `CMAKE_PREFIX_PATH` as usual.
+- **CMake searches the sysroot instead of the host's directories** (`/usr`, `/usr/local`, and on macOS those of Homebrew
+  and MacPorts) for libraries, headers, and packages, and `CMAKE_PREFIX_PATH` as usual.
 
 ### C++
 

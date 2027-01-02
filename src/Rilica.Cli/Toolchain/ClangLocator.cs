@@ -16,7 +16,8 @@ internal static partial class ClangLocator
     /// <summary>The oldest version that programs are compiled with.</summary>
     public const int OldestVersion = 18;
 
-    [GeneratedRegex(@"clang version (\d+)[0-9.]*")]
+    /// <remarks>Apple's has version numbers of its own, which do not say what its bitcode is.</remarks>
+    [GeneratedRegex(@"(Apple )?clang version (\d+)[0-9.]*")]
     private static partial Regex VersionPattern { get; }
 
     [GeneratedRegex(@"LLVM version (\d+)[0-9.]*")]
@@ -24,7 +25,9 @@ internal static partial class ClangLocator
 
     /// <summary>
     /// The compilers to look at, the first of a version that can be used being the one: the one that is asked for, or the
-    /// <c>clang</c> of the path and then those with a version in their names, the newest first.
+    /// <c>clang</c> of the path and then those with a version in their names, the newest first. On macOS the last are those of
+    /// Homebrew, which it has on no path, and the system's is left out: it is Apple's, and only a program that asks for the
+    /// installation of Apple's tools where they are missing.
     /// </summary>
     /// <param name="given">The value of <see cref="Variable"/>, or null.</param>
     /// <param name="searchPath">The value of <c>PATH</c>.</param>
@@ -37,8 +40,11 @@ internal static partial class ClangLocator
             return [FindProgram(given, searchPath) ?? throw new ToolchainException($"{givenBy} names {given}, which is no program")];
         }
 
-        return Enumerable.Range(OldestVersion, ModuleLoader.LlvmMajorVersion - OldestVersion + 1).Reverse().Select(static version => $"clang-{version}").Prepend("clang")
-            .Select(name => FindProgram(name, searchPath)).OfType<string>();
+        int[] versions = [.. Enumerable.Range(OldestVersion, ModuleLoader.LlvmMajorVersion - OldestVersion + 1).Reverse()];
+        var ofPath = versions.Select(static version => $"clang-{version}").Prepend("clang").Select(name => FindProgram(name, searchPath)).OfType<string>();
+        return OperatingSystem.IsMacOS()
+            ? [.. ofPath.Where(static clang => clang != "/usr/bin/clang"), .. versions.SelectMany(Homebrew.DirectoriesOf).Select(static directory => ProgramAt(Path.Combine(directory, "bin", "clang"))).OfType<string>()]
+            : ofPath;
     }
 
     /// <summary>The clang that a command line names, or that every command takes.</summary>
@@ -77,7 +83,10 @@ internal static partial class ClangLocator
     /// <summary>Why nothing was found, with what was found and cannot be used.</summary>
     public static ToolchainException NotFound(IReadOnlyCollection<string> unusable) => new(
         $"there is no clang {OldestVersion} to {ModuleLoader.LlvmMajorVersion}{(unusable.Count > 0 ? $", but {string.Join(" and ", unusable)}" : "")}: " +
-        $"install one, or name it with {Variable}");
+        $"install one{(OperatingSystem.IsMacOS() ? $" ({HowToInstallOnMacOS})" : "")}, or name it with {Variable}");
+
+    /// <summary>The command that installs clang and the tools that belong to it.</summary>
+    public static string HowToInstallOnMacOS { get; } = $"brew install {Homebrew.FormulaOf(ModuleLoader.LlvmMajorVersion)}";
 
     /// <summary>The version that a compiler says it has, or null if it is no clang.</summary>
     public static string? VersionOf(string clang) => VersionOf(clang, VersionPattern);
@@ -92,7 +101,8 @@ internal static partial class ClangLocator
             var match = pattern.Match(process.StandardOutput.ReadToEnd());
             process.WaitForExit();
             error.Wait();
-            return match.Success ? match.Value[(match.Value.LastIndexOf(' ') + 1)..] : null;
+            string version = match.Value[(match.Value.LastIndexOf(' ') + 1)..];
+            return !match.Success ? null : match.Value.StartsWith("Apple", StringComparison.Ordinal) ? $"Apple {version}" : version;
         }
         catch (System.ComponentModel.Win32Exception)
         {
@@ -111,8 +121,9 @@ internal static partial class ClangLocator
     /// </summary>
     public static string? FindTool(string name, string clang, string? version, string? searchPath)
     {
-        string beside = Path.Combine(Path.GetDirectoryName(FileSystem.RealPathOf(clang))!, name);
-        return ((string?[])[ProgramAt(beside), FindProgram($"{name}-{MajorOf(version)}", searchPath), FindProgram(name, searchPath)])
+        // (the directory of a link is the one that stays where Homebrew has another patch of a version)
+        string[] directories = [Path.GetDirectoryName(Path.GetFullPath(clang))!, Path.GetDirectoryName(FileSystem.RealPathOf(clang))!];
+        return ((string?[])[.. directories.Select(directory => ProgramAt(Path.Combine(directory, name))), FindProgram($"{name}-{MajorOf(version)}", searchPath), FindProgram(name, searchPath)])
             .OfType<string>().FirstOrDefault(program => MajorOf(VersionOf(program, VersionOfToolPattern)) >= MajorOf(version));
     }
 

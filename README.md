@@ -108,7 +108,7 @@ For repeated links, run `eng/musl/build.sh --index` with `rilica` on your path, 
 
 ### 2. Compile a standalone executable
 
-On Linux, `rilica cc` compiles and links like any C compiler. It takes clang's options:
+On Linux and macOS, `rilica cc` compiles and links like any C compiler. It takes clang's options:
 
 ```sh
 rilica cc -O2 hello.c -o hello
@@ -150,7 +150,7 @@ rilica compile shapes.bc "$MUSL/lib/crt1.o" "$MUSL/lib/libc++.a" "$MUSL/lib/libc
     "$MUSL/lib/libc.a" --executable -o shapes.dll
 ```
 
-`rilica cargo` builds Rust programs, and runs them and their tests (on Linux; see
+`rilica cargo` builds Rust programs, and runs them and their tests (on Linux and macOS; see
 [Rust programs](docs/usage.md#rust-programs)). In the crate's directory:
 
 ```sh
@@ -262,8 +262,8 @@ the package `Rilica.LinuxSyscalls` ([details](docs/usage.md#executables-in-an-ap
 
 ### 4. Call a C library from C#
 
-If a library's Makefile builds a shared library, `rilica env` makes it write a .NET assembly instead (on Linux; see
-[Shared libraries](docs/usage.md#shared-libraries)). For zlib 1.3.1, this creates `libz.dll`:
+If a library's Makefile builds a shared library, `rilica env` makes it write a .NET assembly instead (on Linux and
+macOS; see [Shared libraries](docs/usage.md#shared-libraries)). For zlib 1.3.1, this creates `libz.dll`:
 
 ```sh
 rilica env ./configure
@@ -306,8 +306,8 @@ static unsafe long Compress(ReadOnlySpan<byte> input, Span<byte> output)
 
 If you name a header instead of functions, the functions that it declares become public and have the types of C. Its
 structures, enumerations, and constants are in the DLL too ([Types from C
-headers](docs/usage.md#types-from-c-headers)). For zlib again, in its source directory on Linux (on Windows and macOS,
-the [sample](samples/ZlibFromCSharp) builds zlib without its Makefile):
+headers](docs/usage.md#types-from-c-headers)). For zlib again, in its source directory on Linux or macOS (on
+Windows, the [sample](samples/ZlibFromCSharp) builds zlib without its Makefile):
 
 ```sh
 rilica env ./configure --static
@@ -494,8 +494,9 @@ dotnet test
 Publish `rilica` itself with Native AOT, and put it in `PATH`:
 
 ```sh
-dotnet publish src/Rilica.Cli -c Release -r linux-x64 -p:PublishAot=true
-export PATH="$PWD/src/Rilica.Cli/bin/Release/net10.0/linux-x64/publish:$PATH"
+SYSTEM=linux-x64                                # on a Mac with Apple silicon: osx-arm64
+dotnet publish src/Rilica.Cli -c Release -r $SYSTEM -p:PublishAot=true
+export PATH="$PWD/src/Rilica.Cli/bin/Release/net10.0/$SYSTEM/publish:$PATH"
 ```
 
 Package it as a [.NET tool](docs/usage.md#packing-the-tool-from-the-repository) for x64 Linux or Windows, with musl and

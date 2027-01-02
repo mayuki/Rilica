@@ -15,7 +15,7 @@ internal static partial class Exec
     private const int ExitCodeOfNoProgram = 127, ExitCodeOfNoRun = 126;
 
     /// <summary>Whether the system has what this needs.</summary>
-    public static bool IsSupported => OperatingSystem.IsLinux();
+    public static bool IsSupported => OperatingSystem.IsLinux() || OperatingSystem.IsMacOS();
 
     /// <summary>
     /// Starts a program in the place of this one. The environment is the one that this process was started with, but for what
@@ -36,7 +36,8 @@ internal static partial class Exec
 
         // Handlers end with the program, but what is ignored stays ignored, as the runtime has SIGPIPE: a compiler whose
         // output is read by `head` would not end by it and say that it cannot write
-        const int sigpipe = 13, setMask = 2;
+        const int sigpipe = 13;
+        int setMask = OperatingSystem.IsMacOS() ? 3 : 2;
         _ = signal(sigpipe, 0);
         _ = sigprocmask(setMask, new byte[128], 0);
 
@@ -49,12 +50,30 @@ internal static partial class Exec
     }
 
     /// <summary>
-    /// Makes a file with a content that is there for this process alone and for the program that takes its place, with nothing
-    /// that somebody would have to remove.
+    /// Makes a file with a content for the program that takes the place of this process, with nothing that somebody would have to
+    /// remove.
     /// </summary>
-    /// <returns>A path that names it, or null if the system has no such files.</returns>
+    /// <remarks>
+    /// macOS has no files without a name. What <c>stat</c> says there of <c>/dev/fd/N</c>, by which clang looks for files that
+    /// name themselves, is now and then of the descriptor of another process. So its files are temporary ones, which the system
+    /// removes after some days, and only for what may be too long for a command line.
+    /// </remarks>
+    /// <returns>A path that names it, or null where the content is better given otherwise.</returns>
     public static string? MakeFile(string name, ReadOnlySpan<byte> content)
     {
+        if (OperatingSystem.IsMacOS())
+        {
+            const int mostOfCommandLine = 256 * 1024; // (of 1 MB, in which the environment has to have room too)
+            if (content.Length <= mostOfCommandLine)
+            {
+                return null;
+            }
+
+            string path = Path.Combine(Path.GetTempPath(), $"{name}-{Guid.NewGuid():n}");
+            File.WriteAllBytes(path, content);
+            return path;
+        }
+
         if (!Directory.Exists("/dev/fd"))
         {
             return null;

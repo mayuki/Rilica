@@ -17,7 +17,8 @@ public sealed class CommandLine : IDisposable
 {
     public const string NoSysroot = "The sysroot of musl is not there (eng/musl/build.sh builds it).";
 
-    public string Directory { get; } = System.IO.Directory.CreateTempSubdirectory("rilica-toolchain-").FullName;
+    /// <summary>The directory, by way of no link, as a process sees it that runs there (on macOS, <c>/var</c> is one).</summary>
+    public string Directory { get; } = FileSystem.PathWithoutLinks(System.IO.Directory.CreateTempSubdirectory("rilica-toolchain-").FullName);
 
     public void Dispose() => System.IO.Directory.Delete(Directory, recursive: true);
 

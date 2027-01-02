@@ -36,7 +36,7 @@ public sealed class RustTests : IDisposable
     /// <remarks>The toolchain has a directory that stays, since cargo compiles all anew for a linker with another path.</remarks>
     private static CommandLine.Result Cargo(CommandLine commandLine, string command, params string[] arguments)
     {
-        Assert.SkipUnless(OperatingSystem.IsLinux(), "rilica cargo needs Linux.");
+        Assert.SkipWhen(OperatingSystem.IsWindows(), "rilica cargo needs Linux or macOS.");
         return commandLine.RilicaWith([("RILICA_HOME", Path.Combine(Rust.Output, "home"))], ["cargo", command, .. arguments, "--target-dir", Rust.Output]);
     }
 

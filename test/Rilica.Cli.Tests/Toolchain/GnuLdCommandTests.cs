@@ -404,7 +404,7 @@ public sealed class GnuLdCommandTests : IDisposable
             Clang.Path!, environment, [$"--target={Clang.TripleAArch64}", $"--sysroot={MuslSysroot.Path}", $"--gcc-toolchain={MuslSysroot.Path}", "-flto=full", $"--ld-path={At("ld.lld")}", .. arguments]);
 
         var result = Compile([("RILICA_VERBOSE", "1")], "-O2", "hello.c", "-o", "hello").Succeeded();
-        Assert.Contains("rilica ld.lld: These arguments have no effect on an assembly: -EL -z relro ", result.Error);
+        Assert.Contains("rilica ld.lld: These arguments have no effect on an assembly: -EL ", result.Error); // (and `-z relro` on some systems)
         Assert.Contains($"rilica ld.lld: This does the same as: rilica compile {MuslSysroot.Path}/lib/crt1.o ", result.Error);
 
         result = _commandLine.Run(At("hello"), [], "a b", "c");

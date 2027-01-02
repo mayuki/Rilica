@@ -33,6 +33,7 @@ internal sealed record ToolchainDirectory(string Path, string Clang, string Sysr
     public const string Variable = "RILICA_HOME";
 
     private const string DescriptionFile = "toolchain.json", LinkerFile = "libexec/ld.lld", MissingCxxHeaders = "libexec/no-c++";
+    private const string MacOS = "macos";
     private const string CMakeToolchain = "share/cmake/rilica.cmake", MesonCrossFile = "share/meson/cross/rilica";
 
     /// <summary>What the linker of the directory is called by a build that calls it itself.</summary>
@@ -52,6 +53,12 @@ internal sealed record ToolchainDirectory(string Path, string Clang, string Sysr
 
     /// <summary>The directory of what takes the place of the host's tools, for a build that names its compiler itself.</summary>
     public string Shims => System.IO.Path.Combine(Path, "shims");
+
+    /// <summary>
+    /// The directory of the tools that a build cannot have macOS's own of, or null on other systems. Its <c>ar</c> leaves every object out
+    /// that is not for macOS, with no more than a warning, and by its <c>uname</c> a build would be for macOS.
+    /// </summary>
+    public string? ToolsOnMacOS => OperatingSystem.IsMacOS() ? System.IO.Path.Combine(Path, MacOS) : null;
 
     /// <summary>What CMake reads to know the target (<c>CMAKE_TOOLCHAIN_FILE</c>).</summary>
     public string CMakeFile => System.IO.Path.Combine(Path, CMakeToolchain);
@@ -150,6 +157,14 @@ internal sealed record ToolchainDirectory(string Path, string Clang, string Sysr
         }
 
         string data = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData, Environment.SpecialFolderOption.DoNotVerify);
+        if (OperatingSystem.IsMacOS() && data.Length > 0)
+        {
+            // That is "Library/Application Support", and Makefiles do not expect a space in the path of a compiler. So it is the one of Linux
+            data = Environment.GetEnvironmentVariable("XDG_DATA_HOME") is ['/', ..] directory
+                ? directory
+                : System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".local", "share");
+        }
+
         return data.Length > 0
             ? System.IO.Path.Combine(data, "rilica")
             : throw new ToolchainException($"there is no home directory to keep the toolchain in: name one with {Variable}");
@@ -195,6 +210,7 @@ internal sealed record ToolchainDirectory(string Path, string Clang, string Sysr
             ("shims/g++", cxxCompiler),
             ("shims/c++", cxxCompiler),
             ("shims/uname", MachineName),
+            .. OperatingSystem.IsMacOS() ? [($"{MacOS}/uname", MachineName)] : ((string, string)[])[],
         ];
 
         // (a build that was configured with a tool that has gone since is told so, and not that there is no such file)
@@ -238,7 +254,7 @@ internal sealed record ToolchainDirectory(string Path, string Clang, string Sysr
         set(CMAKE_STRIP [==[{System.IO.Path.Combine(tools, StripName)}]==])
         set(CMAKE_CROSSCOMPILING_EMULATOR /usr/bin/env)
         list(APPEND CMAKE_SYSTEM_PREFIX_PATH [==[{sysroot}]==])
-        list(APPEND CMAKE_SYSTEM_IGNORE_PREFIX_PATH / /usr /usr/local)
+        list(APPEND CMAKE_SYSTEM_IGNORE_PREFIX_PATH / /usr /usr/local{(OperatingSystem.IsMacOS() ? " /opt/homebrew /opt/local" : "")})
 
         """;
 
@@ -292,15 +308,15 @@ internal sealed record ToolchainDirectory(string Path, string Clang, string Sysr
         """;
 
     /// <summary>
-    /// The system's <c>uname</c> with the target's processor. Makefiles choose sources and options by it: assembly for x64
-    /// would not be compiled for the target. (<c>command -p</c> does not find this script again.)
+    /// The system's <c>uname</c> with the target's processor, and on macOS with its system. Makefiles choose sources and options by
+    /// it: assembly for x64 would not be compiled for the target. (<c>command -p</c> does not find this script again.)
     /// </summary>
-    private const string MachineName =
-        """
+    private static string MachineName =>
+        $"""
         #!/bin/sh
         # Made by rilica: says the machine of the target where the system's uname says its own
         o=$(command -p uname "$@") || exit
-        printf '%s\n' "$o" | sed 's/x86_64/aarch64/g'
+        printf '%s\n' "$o" | sed '{(OperatingSystem.IsMacOS() ? "s/Darwin/Linux/g; s/arm64/aarch64/g; s/^arm$/aarch64/; s/ arm$/ aarch64/; s/^i386$/aarch64/; s/ i386$/ aarch64/; " : "")}s/x86_64/aarch64/g'
 
         """;
 
@@ -323,7 +339,7 @@ internal sealed record ToolchainDirectory(string Path, string Clang, string Sysr
                 File.WriteAllText(file, text);
             }
 
-            AddTools(System.IO.Path.Combine(temporary, "bin"), version, searchPath);
+            AddTools(temporary, version, searchPath);
             File.WriteAllBytes(
                 System.IO.Path.Combine(temporary, DescriptionFile),
                 JsonSerializer.SerializeToUtf8Bytes(new ToolchainDescription(VersionOfTool, command, Clang, version, Sysroot), ToolchainJson.Default.ToolchainDescription));
@@ -354,7 +370,7 @@ internal sealed record ToolchainDirectory(string Path, string Clang, string Sysr
         try
         {
             var description = JsonSerializer.Deserialize(File.ReadAllBytes(System.IO.Path.Combine(Path, DescriptionFile)), ToolchainJson.Default.ToolchainDescription);
-            AddTools(Tools, description?.ClangVersion, searchPath);
+            AddTools(Path, description?.ClangVersion, searchPath);
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException)
         {
@@ -366,17 +382,21 @@ internal sealed record ToolchainDirectory(string Path, string Clang, string Sysr
     {
         foreach (string tool in (string[])["ar", "ranlib", "nm"])
         {
-            string link = System.IO.Path.Combine(directory, $"{Toolchain.Sysroot.Target}-{tool}");
-            if (!IsToProgram(link) && ClangLocator.FindTool($"llvm-{tool}", Clang, version, searchPath) is { } program)
+            string[] links = [$"bin/{Toolchain.Sysroot.Target}-{tool}", .. OperatingSystem.IsMacOS() ? [$"{MacOS}/{tool}"] : (string[])[]];
+            string[] missing = [.. links.Select(link => System.IO.Path.Combine(directory, link)).Where(static link => !IsToProgram(link))];
+            if (missing is not [] && ClangLocator.FindTool($"llvm-{tool}", Clang, version, searchPath) is { } program)
             {
-                // (there may be a link to a tool that has gone, and other commands of the build that do the same)
-                string temporary = $"{link}.{Guid.NewGuid():n}";
-                File.CreateSymbolicLink(temporary, program);
-                File.Move(temporary, link, overwrite: true);
+                foreach (string link in missing)
+                {
+                    // (there may be a link to a tool that has gone, and other commands of the build that do the same)
+                    string temporary = $"{link}.{Guid.NewGuid():n}";
+                    File.CreateSymbolicLink(temporary, program);
+                    File.Move(temporary, link, overwrite: true);
+                }
             }
         }
-
-        // (File.Exists says of a link to nothing that it is there)
-        static bool IsToProgram(string link) => File.Exists(link) && File.Exists(File.ResolveLinkTarget(link, returnFinalTarget: true)?.FullName);
     }
+
+    /// <summary>Whether a link is to a file that is there. (<c>File.Exists</c> says of a link to nothing that it is)</summary>
+    public static bool IsToProgram(string link) => File.Exists(link) && File.Exists(File.ResolveLinkTarget(link, returnFinalTarget: true)?.FullName);
 }

@@ -36,7 +36,9 @@ fetch() {
         echo "Fetching $3"
         mkdir -p "$output"
         curl --fail --location --silent --show-error --retry 3 --output "$work/fetched" "$3"
-        echo "$2  $work/fetched" | sha256sum -c - > /dev/null || fail "$3 is not the archive that this script was written for (SHA-256 $2)"
+        # (Linux has sha256sum, and macOS shasum)
+        if command -v sha256sum > /dev/null; then digest=sha256sum; else digest="shasum -a 256"; fi
+        echo "$2  $work/fetched" | $digest -c - > /dev/null || fail "$3 is not the archive that this script was written for (SHA-256 $2)"
         mv "$work/fetched" "$archive"
     fi
     tar -xzf "$archive" -C "$work"

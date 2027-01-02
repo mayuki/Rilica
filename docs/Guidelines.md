@@ -192,10 +192,12 @@ change that could affect a C library.
 `.github/workflows/windows-tests.yml` runs all tests on Windows, in three configurations: Debug and Release on .NET 11,
 and Release on .NET 10. `.github/workflows/linux-toolchain.yml` runs the tests of `src/Rilica.Cli/Toolchain`
 (`test/Rilica.Cli.Tests/Toolchain`) on Linux, and those that read C headers with each version of clang from 18 to 22;
-the other tests do not run on Linux there. It also calls `package.yml`, which makes the NuGet packages, installs the
-tool, compiles a library and programs with it, runs one of these in an application that refers to the package
-`Rilica.LinuxSyscalls`, and keeps the packages as an artifact of the run. The Linux package is also tried with each
-version of clang.
+the other tests do not run on Linux there. `.github/workflows/macos-toolchain.yml` runs the same tests of
+`src/Rilica.Cli/Toolchain` on macOS 26 with Homebrew's LLVM 22.
+
+`linux-toolchain.yml` also calls `package.yml`, which makes the NuGet packages, installs the tool, compiles a library
+and programs with it, runs one of these in an application that refers to the package `Rilica.LinuxSyscalls`, and keeps
+the packages as an artifact of the run. The Linux package is also tried with each version of clang.
 
 - **When:** for every pull request and for `main` after a merge, unless only documentation changed.
 - **What:** the pull request merged into `main`, not its newest commit alone. A pull request that conflicts with `main`
@@ -204,14 +206,14 @@ version of clang.
   first, and of several merges in the meantime only the newest is run.
 - **Documentation** means `docs` and every `.md` file elsewhere. If the new commits of a pull request change only
   documentation and the commit before them passed, the tests are skipped: the job "Changes" (`changes.yml`, shared by
-  both workflows) names the run that passed, which used the `main` of its time. If that run is still going, the push
+  these workflows) names the run that passed, which used the `main` of its time. If that run is still going, the push
   cancels it and all tests start again.
 - **Results** of the Windows tests: the job "Results" reports for each configuration how many tests ran, failed, and
   were skipped, which failed, and the reasons for skipping. It fails if a test failed, a job did not finish, a project
   ran no tests, or tests were skipped because a C library was missing. For a job that was run again it counts the last
   results and names the earlier failures. To read the results without a browser, run
-  `gh api repos/mayuki/Rilica/actions/jobs/ID/logs`. The Linux tests write theirs to the summary of the run. The result
-  files (`.trx`, `.md`, `.log`) are kept as artifacts of the run for 14 days.
+  `gh api repos/mayuki/Rilica/actions/jobs/ID/logs`. The Linux and macOS tests write theirs to the summary of the run.
+  The result files (`.trx`, `.md`, `.log`) are kept as artifacts of the run for 14 days.
 - **Slow tests:** the log names any test that takes longer than a minute, once a minute, so that a hanging test can be
   found when the job is stopped after 20 minutes.
 - **Toolchain:** clang is the one in GitHub's Windows image (20.1.8 in December 2026). For the Windows tests, musl and
