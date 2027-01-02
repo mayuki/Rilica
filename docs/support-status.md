@@ -166,7 +166,8 @@ the host (1,442 of Arm's 4,485 encodings).
 | Source line debug info | No | Stack traces show function names only |
 
 SHA-512 and SHA-3 work from C and Rust (`vsha512hq_u64`, `veor3q_u8`), but not from assembly because the reported CPU
-feature flags omit both. Code that checks those flags uses its own software path instead.
+feature flags omit both. Code that checks those flags uses its version without these instructions. SHA-512 intrinsics
+always run in software, even on a CPU that has the instructions.
 
 ### Objects of other compilers
 
