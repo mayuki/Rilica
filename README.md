@@ -149,7 +149,7 @@ See [samples/ZlibFromCSharp](samples/ZlibFromCSharp) for a complete example wrap
   }
   ```
 
-- **Rust libraries.** Build with `crate-type = ["staticlib"]` and `rilica cargo +1.101.0 build --release`, then run
+- **Rust libraries.** Build with `crate-type = ["staticlib"]` and `rilica cargo build --release`, then run
   `rilica library` on `target/aarch64-unknown-linux-musl/release/lib<crate>.a` (optionally with a header from
   `cbindgen`; see [Rust programs](docs/usage.md#rust-programs)).
 - **C# callbacks.** With headers, pass a static C# method directly:
@@ -196,11 +196,12 @@ rilica c++ -std=c++20 -O2 shapes.cpp -o shapes
 ```
 
 For Rust crates, `rilica cargo` builds binaries and runs programs and tests
-([Rust programs](docs/usage.md#rust-programs)):
+([Rust programs](docs/usage.md#rust-programs)). It uses your installed Rust, which needs LLVM 23 or older (such as Rust
+1.101):
 
 ```sh
-rustup toolchain install 1.101.0 --component rust-src
-rilica cargo +1.101.0 run --release
+rustup component add rust-src                   # once
+rilica cargo run --release
 ```
 
 A binary crate named `my-tool` produces `target/aarch64-unknown-linux-musl/release/MyTool.dll`.

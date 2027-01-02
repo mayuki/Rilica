@@ -135,7 +135,7 @@ that could affect a C library or toolchain.
 | WASI programs (`Rilica.Wasi.Tests`) | `wasi-libc` LTO bitcode from `wasi-sdk` | `eng/wasi/fetch-sysroot.sh` (writes `artifacts/wasi-sysroot`) | `RILICA_WASI_SYSROOT` |
 | AArch64 Linux programs (`Rilica.LinuxSyscalls.Tests`) | musl bitcode | `eng/musl/build.sh` (builds bundled sources in ~30 s to `artifacts/musl-sysroot`; re-run after changing `eng/musl`) | `RILICA_MUSL_SYSROOT` (built sysroot), `RILICA_MUSL_SOURCE` (unpacked source tree of the same version) |
 | C++ programs (`CxxLibraryTests`) | LLVM `libc++` bitcode | `eng/libcxx/build.sh` (adds it to the musl sysroot; re-run whenever `eng/musl/build.sh` rebuilds the sysroot) | `RILICA_LLVM_SOURCE` (LLVM source tree) |
-| Rust programs (`RustTests`) | Rust with LLVM 23 or older, plus `rust-src` | `rustup toolchain install 1.101.0 --component rust-src` | `RUSTUP_TOOLCHAIN=1.101.0` (if not default) |
+| Rust programs (`RustTests`) | Rust with LLVM 23 or older, plus `rust-src` | `rustup component add rust-src` | `RUSTUP_TOOLCHAIN` (a toolchain other than the default) |
 
 - **Outdated musl sysroot:** `eng/musl/build.sh` records a hash of `eng/musl` in `sysroot.json`. Tests fail rather than
   run against a sysroot with a missing or mismatched hash, avoiding false regressions. Sysroots built with
