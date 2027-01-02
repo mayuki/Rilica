@@ -48,7 +48,7 @@ jobs:
     env:
       # Without this, the tests are skipped where clang or musl is missing, and all is well
       RILICA_TESTS_REQUIRE_TOOLCHAIN: '1'
-      RILICA_CLANG: /opt/homebrew/opt/llvm@22/bin/clang
+      RILICA_CLANG: /opt/homebrew/opt/llvm@23/bin/clang
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -60,7 +60,7 @@ jobs:
 
       # (libLLVM for the tests, and the clang of the same version)
       - name: Install LLVM
-        run: brew install --quiet llvm@22 ninja
+        run: brew install --quiet llvm@23 ninja
 
       - name: Build musl
         run: eng/musl/build.sh

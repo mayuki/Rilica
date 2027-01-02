@@ -95,7 +95,7 @@ sysroot="$("$rilica" sysroot | text)"
 
 for file in LICENSE THIRD-PARTY-NOTICES.md sysroot/aarch64-linux-musl/COPYRIGHT sysroot/aarch64-linux-musl/LICENSE.libcxx \
     sysroot/aarch64-linux-musl/NOTICES.musl licenses/dotnet/THIRD-PARTY-NOTICES.TXT licenses/libLLVM/LICENSE.TXT \
-    licenses/libLLVMSharp/LICENSE.md licenses/libLLVMSharp/NOTICE.md $([ "$system" != osx-arm64 ] || echo licenses/zstd/LICENSE licenses/zstd/NOTICES); do
+    licenses/libLLVMSharp/LICENSE.md licenses/libLLVMSharp/NOTICE.md $([ "$system" != osx-arm64 ] || echo licenses/z3/LICENSE.txt licenses/zstd/LICENSE licenses/zstd/NOTICES); do
     [ -s "$tool/$file" ] || fail "the package has no $file"
 done
 
