@@ -490,7 +490,9 @@ translated machine code query it.
   Arm64 and nearly all x64 CPUs (AES-NI, `pclmulqdq`), and SHA-1/SHA-256 on Arm64 only (as .NET lacks x64 SHA methods).
   Without hardware support, the library's fallback is faster: software SHA-256 is slower than OpenSSL's vector code.
 - **Slow features are not advertised**: FP16 arithmetic is supported by the processor, but each half-precision vector is
-  converted to `float` and back; probing code has an alternative with fewer conversions.
+  converted to `float` and back; probing code has an alternative with fewer conversions. SHA-512 is not advertised
+  either, as .NET has no method for it on any CPU. Its intrinsics still compile (in software): a crate such as `sha2`
+  contains both versions of the hash and picks one at run time, so an unsupported intrinsic would fail the whole build.
 - **CPU identification registers** (`id_aa64isar0_el1` and siblings) match the auxiliary vector (`MachineCpu.Identity`),
   as Linux emulates reads of them for user space. `midr_el1` reports implementer `0` so no library assumes a specific
   microarchitecture's speed profile.

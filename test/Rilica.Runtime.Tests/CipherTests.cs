@@ -235,8 +235,7 @@ public class CipherTests
     public void TheRoundsOfSha256AreTheHash(bool isSoft)
     {
         // (the first 32 bits behind the point of the roots of the first primes: the square ones are where the hash begins)
-        uint[] primes = [.. Enumerable.Range(2, 400).Where(static n => !Enumerable.Range(2, n - 2).Any(d => n % d == 0)).Take(64).Select(static n => (uint)n)];
-        uint[] constants = [.. primes.Select(static n => Root(n, 3))], start = [.. primes.Take(8).Select(static n => Root(n, 2))];
+        uint[] constants = [.. Primes(64).Select(static n => (uint)Root(n, 3, 32))], start = [.. Primes(8).Select(static n => (uint)Root(n, 2, 32))];
         foreach (byte[] message in Messages())
         {
             Vector128<uint> abcd = Vector128.Create(start), efgh = Vector128.Create(start, 4);
@@ -260,26 +259,63 @@ public class CipherTests
 
             Assert.Equal(Convert.ToHexString(SHA256.HashData(message)), Text(abcd) + Text(efgh));
         }
+    }
 
-        static uint Root(uint of, int degree)
+    [Fact]
+    public void TheRoundsOfSha512AreTheHash()
+    {
+        // (as for SHA-256, with 64 bits)
+        ulong[] constants = [.. Primes(80).Select(static n => Root(n, 3, 64))], start = [.. Primes(8).Select(static n => Root(n, 2, 64))];
+        foreach (byte[] message in Messages())
         {
-            // (the largest whole number whose power is no more than this one times 2^(32 * degree))
-            var whole = new System.Numerics.BigInteger(of) << (32 * degree);
-            ulong root = 0;
-            for (int bit = 40; bit >= 0; bit--)
+            Vector128<ulong> ab = Vector128.Create(start), cd = Vector128.Create(start, 2), ef = Vector128.Create(start, 4), gh = Vector128.Create(start, 6);
+            foreach (var block in LongBlocks(message))
             {
-                ulong more = root | (1UL << bit);
-                root = System.Numerics.BigInteger.Pow(more, degree) <= whole ? more : root;
+                var before = (ab, cd, ef, gh);
+                for (int i = 0; i < 40; i++)
+                {
+                    if (i >= 8)
+                    {
+                        block.Add(Ops.Sha512Schedule1(Ops.Sha512Schedule0(block[i - 8], block[i - 7]), block[i - 1], Across(block[i - 4], block[i - 3])));
+                    }
+
+                    var words = block[i] + Vector128.Create(constants, 2 * i);
+                    var sums = Ops.Sha512Sums(Across(words, words) + gh, Across(ef, gh), Across(cd, ef));
+                    (ab, cd, ef, gh) = (Ops.Sha512Rounds(sums, cd, ab), ab, cd + sums, ef);
+                }
+
+                (ab, cd, ef, gh) = (ab + before.ab, cd + before.cd, ef + before.ef, gh + before.gh);
             }
 
-            return (uint)root;
+            Assert.Equal(Convert.ToHexString(SHA512.HashData(message)), string.Concat(new[] { ab, cd, ef, gh }.Select(static two => $"{two[0]:X16}{two[1]:X16}")));
         }
+
+        // The upper element of one and the lower one of the next
+        static Vector128<ulong> Across(Vector128<ulong> first, Vector128<ulong> second) => Vector128.Create(first.GetUpper(), second.GetLower());
+    }
+
+    private static IEnumerable<uint> Primes(int count) =>
+        Enumerable.Range(2, 410).Where(static n => !Enumerable.Range(2, n - 2).Any(d => n % d == 0)).Take(count).Select(static n => (uint)n);
+
+    /// <summary>The first bits behind the point of a root.</summary>
+    private static ulong Root(uint of, int degree, int bits)
+    {
+        // (the largest whole number whose power is no more than this one times 2^(bits * degree))
+        var whole = new System.Numerics.BigInteger(of) << (bits * degree);
+        var root = UInt128.Zero;
+        for (int bit = bits + 8; bit >= 0; bit--)
+        {
+            var more = root | (UInt128.One << bit);
+            root = System.Numerics.BigInteger.Pow(more, degree) <= whole ? more : root;
+        }
+
+        return (ulong)(root & ((UInt128.One << bits) - 1));
     }
 
     private static IEnumerable<byte[]> Messages()
     {
         var random = new Random(3);
-        return new[] { 0, 1, 55, 56, 64, 119, 1000 }.Select(length =>
+        return new[] { 0, 1, 55, 56, 64, 111, 112, 119, 128, 1000 }.Select(length =>
         {
             byte[] message = new byte[length];
             random.NextBytes(message);
@@ -295,6 +331,16 @@ public class CipherTests
         uint[] words = [.. MemoryMarshal.Cast<byte, uint>(all)];
         BinaryPrimitives.ReverseEndianness(words, words);
         return words.Chunk(16).Select(static block => new List<Vector128<uint>>(Enumerable.Range(0, 4).Select(i => Vector128.Create(block, 4 * i))));
+    }
+
+    /// <summary>The same for SHA-512, whose words and whose length are twice as long.</summary>
+    private static IEnumerable<List<Vector128<ulong>>> LongBlocks(byte[] message)
+    {
+        byte[] all = [.. message, 0x80, .. new byte[(239 - (message.Length % 128)) % 128], .. new byte[16]];
+        BinaryPrimitives.WriteInt64BigEndian(all.AsSpan(all.Length - 8), 8L * message.Length);
+        ulong[] words = [.. MemoryMarshal.Cast<byte, ulong>(all)];
+        BinaryPrimitives.ReverseEndianness(words, words);
+        return words.Chunk(16).Select(static block => new List<Vector128<ulong>>(Enumerable.Range(0, 8).Select(i => Vector128.Create(block, 2 * i))));
     }
 
     private static string Text(Vector128<uint> words) => $"{words[0]:X8}{words[1]:X8}{words[2]:X8}{words[3]:X8}";

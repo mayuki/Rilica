@@ -1,5 +1,5 @@
-// The intrinsics of arm_neon.h for AES, the products of GCM, SHA-1 and SHA-256, used as libraries use them. What they
-// give is compared with .NET's own by CipherTests.
+// The intrinsics of arm_neon.h for AES, the products of GCM, SHA-1, SHA-256 and SHA-512, used as libraries use them. What
+// they give is compared with .NET's own by CipherTests.
 #include <arm_neon.h>
 
 typedef unsigned char byte;
@@ -107,6 +107,38 @@ void sha256(uint32_t *state, const byte *blocks, long count, const uint32_t *con
     }
     vst1q_u32(state, abcd);
     vst1q_u32(state + 4, efgh);
+}
+
+// (libraries have it for processors that they ask for it, in a function of its own)
+__attribute__((target("sha3")))
+void sha512(uint64_t *state, const byte *blocks, long count, const uint64_t *constants) {
+    uint64x2_t ab = vld1q_u64(state), cd = vld1q_u64(state + 2), ef = vld1q_u64(state + 4), gh = vld1q_u64(state + 6);
+    for (; count > 0; count--, blocks += 128) {
+        uint64x2_t words[8], first = ab, second = cd, third = ef, fourth = gh;
+        for (int i = 0; i < 8; i++)
+            words[i] = vreinterpretq_u64_u8(vrev64q_u8(vld1q_u8(blocks + 16 * i)));
+        for (int i = 0; i < 40; i++) {
+            uint64x2_t now = words[i % 8];
+            if (i >= 8)
+                now = words[i % 8] = vsha512su1q_u64(
+                    vsha512su0q_u64(now, words[(i + 1) % 8]), words[(i + 7) % 8], vextq_u64(words[(i + 4) % 8], words[(i + 5) % 8], 1));
+            now = vaddq_u64(now, vld1q_u64(constants + 2 * i));
+            uint64x2_t sums = vsha512hq_u64(vaddq_u64(vextq_u64(now, now, 1), gh), vextq_u64(ef, gh, 1), vextq_u64(cd, ef, 1));
+            uint64x2_t next = vsha512h2q_u64(sums, cd, ab);
+            gh = ef;
+            ef = vaddq_u64(cd, sums);
+            cd = ab;
+            ab = next;
+        }
+        ab = vaddq_u64(ab, first);
+        cd = vaddq_u64(cd, second);
+        ef = vaddq_u64(ef, third);
+        gh = vaddq_u64(gh, fourth);
+    }
+    vst1q_u64(state, ab);
+    vst1q_u64(state + 2, cd);
+    vst1q_u64(state + 4, ef);
+    vst1q_u64(state + 6, gh);
 }
 
 // Each step by itself

@@ -134,16 +134,16 @@ run cleanly.
 
 ### `arm_neon.h` and the other headers
 
-Of 4,257 `arm_neon.h` functions compiled by clang 18, 3,995 compile and 262 fail with errors:
+Of 4,257 `arm_neon.h` functions compiled by clang 18, 3,999 compile and 258 fail with errors:
 
 | Extension | Functions | Supported |
 |---|---|---|
-| Base ARMv8, CRC32, RDM, DotProd, I8MM, FP16, AES, SHA-1, SHA-2, SHA-3 | | **Yes** |
+| Base ARMv8, CRC32, RDM, DotProd, I8MM, FP16, AES, SHA-1, SHA-256, SHA-512, SHA-3 | | **Yes** |
 | BF16 | `vbfdotq_f32`, `vbfmmlaq_f32`, `vld1_bf16`, and all `bfloat` intrinsics | No |
 | FCMA | `vcaddq_rot90_f32`, `vcmlaq_f32` | No |
 | FHM | `vfmlalq_low_f16`, `vfmlslq_low_f16` | No |
 | FRINTTS | `vrnd32xq_f32`, `vrnd64zq_f32` | No |
-| SHA-512, SM3, SM4 | `vsha512hq_u64`, `vsm3ss1q_u32`, `vsm4eq_u32` | No |
+| SM3, SM4 | `vsm3ss1q_u32`, `vsm4eq_u32` | No |
 | SVE, SME | `arm_sve.h`, `arm_sme.h` | No |
 
 In `arm_acle.h`, `__jcvt`, `__rndr`, `__arm_rsr` (and variants), and `__builtin_arm_ldrex`/`strex` fail compilation.
@@ -165,7 +165,8 @@ the host (1,442 of Arm's 4,485 encodings).
 | `stxr` without preceding `ldxr`; `msr tpidr_el0` | No | Error |
 | Source line debug info | No | Stack traces show function names only |
 
-SHA-3 works from C (`veor3q_u8`), but not from assembly because the reported CPU feature flags omit SHA-3.
+SHA-512 and SHA-3 work from C and Rust (`vsha512hq_u64`, `veor3q_u8`), but not from assembly because the reported CPU
+feature flags omit both. Code that checks those flags uses its own software path instead.
 
 ### Objects of other compilers
 

@@ -5,7 +5,7 @@ using System.Runtime.Intrinsics;
 namespace Rilica.Runtime;
 
 /// <summary>
-/// The steps of AES (FIPS 197), of SHA-1 and SHA-256 (FIPS 180-4) and of GCM's products for a processor without
+/// The steps of AES (FIPS 197), of SHA-1, SHA-256 and SHA-512 (FIPS 180-4) and of GCM's products for a processor without
 /// instructions for them. No time and no address depends on what is computed on: there are keys in it. So there are no tables,
 /// and it is slow.
 /// </summary>
@@ -194,13 +194,51 @@ internal static class SoftCiphers
         static Vector128<uint> Mixed(Vector128<uint> of) => RotateRight(of, 17) ^ RotateRight(of, 19) ^ (of >>> 10);
     }
 
-    private static uint Choose(uint which, uint one, uint other) => (which & one) | (~which & other);
+    // ---- SHA-512: two rounds in two halves, and the elements of each vector are in the order of the message ----
 
-    private static uint Majority(uint one, uint two, uint three) => (one & two) | (one & three) | (two & three);
+    /// <summary>What two rounds add to d and c, and what a and b are made of after them. The first round's is the upper element.</summary>
+    /// <param name="words">h and g, each with its word of the message and the constant of its round added: that of the first round above.</param>
+    public static Vector128<ulong> Sha512Sums(Vector128<ulong> words, Vector128<ulong> fg, Vector128<ulong> de)
+    {
+        ulong d = de.GetElement(0), e = de.GetElement(1), f = fg.GetElement(0), g = fg.GetElement(1);
+        ulong first = words.GetElement(1) + MixedOfE(e) + Choose(e, f, g);
+        ulong next = d + first;
+        return Vector128.Create(words.GetElement(0) + MixedOfE(next) + Choose(next, e, f), first);
+
+        static ulong MixedOfE(ulong e) => BitOperations.RotateRight(e, 14) ^ BitOperations.RotateRight(e, 18) ^ BitOperations.RotateRight(e, 41);
+    }
+
+    /// <summary>a and b after two rounds.</summary>
+    /// <param name="cd">Of which the rounds need c alone.</param>
+    public static Vector128<ulong> Sha512Rounds(Vector128<ulong> sums, Vector128<ulong> cd, Vector128<ulong> ab)
+    {
+        ulong a = ab.GetElement(0), b = ab.GetElement(1), c = cd.GetElement(0);
+        ulong first = sums.GetElement(1) + MixedOfA(a) + Majority(a, b, c);
+        return Vector128.Create(sums.GetElement(0) + MixedOfA(first) + Majority(first, a, b), first);
+
+        static ulong MixedOfA(ulong a) => BitOperations.RotateRight(a, 28) ^ BitOperations.RotateRight(a, 34) ^ BitOperations.RotateRight(a, 39);
+    }
+
+    /// <summary>The next two words of a message from the sixteen before them: first of the words 0 and 1, and 2 and 3.</summary>
+    public static Vector128<ulong> Sha512Schedule0(Vector128<ulong> first, Vector128<ulong> second)
+    {
+        var words = Vector128.Create(first.GetUpper(), second.GetLower());
+        return first + (RotateRight(words, 1) ^ RotateRight(words, 8) ^ (words >>> 7));
+    }
+
+    /// <summary>Then of the words 14 and 15, and 9 and 10.</summary>
+    public static Vector128<ulong> Sha512Schedule1(Vector128<ulong> half, Vector128<ulong> last, Vector128<ulong> between) =>
+        half + between + (RotateRight(last, 19) ^ RotateRight(last, 61) ^ (last >>> 6));
+
+    private static T Choose<T>(T which, T one, T other) where T : IBinaryInteger<T> => (which & one) | (~which & other);
+
+    private static T Majority<T>(T one, T two, T three) where T : IBinaryInteger<T> => (one & two) | (one & three) | (two & three);
 
     /// <summary>The last three elements of the first vector, and the first of the second.</summary>
     private static Vector128<uint> AfterFirst(Vector128<uint> first, Vector128<uint> second) =>
         Vector128.Shuffle(first, Vector128.Create(1u, 2, 3, uint.MaxValue)) | Vector128.Shuffle(second, Vector128.Create(uint.MaxValue, uint.MaxValue, uint.MaxValue, 0));
 
     private static Vector128<uint> RotateRight(Vector128<uint> value, int by) => (value >>> by) | (value << (32 - by));
+
+    private static Vector128<ulong> RotateRight(Vector128<ulong> value, int by) => (value >>> by) | (value << (64 - by));
 }
