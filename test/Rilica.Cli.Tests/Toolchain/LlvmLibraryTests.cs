@@ -54,6 +54,19 @@ public sealed class LlvmLibraryTests : IDisposable
         Assert.Equal((0, ""), (result.ExitCode, result.Error));
     }
 
+    /// <remarks>Cargo has whatever it starts look for libraries in rustc's directory too, where there is an LLVM of another version.</remarks>
+    [Fact]
+    public void IsNotTheOneOfRustc()
+    {
+        Assert.SkipUnless(OperatingSystem.IsMacOS(), "Elsewhere that of rustc has another name.");
+        File.WriteAllText(_commandLine.At("empty.c"), "");
+        File.WriteAllText(_commandLine.At("empty.ll"), "define void @f() { ret void }");
+        Directory.CreateDirectory(_commandLine.At("rustc"));
+        _commandLine.Run("/usr/bin/cc", [], "-dynamiclib", "-o", "rustc/libLLVM.dylib", "empty.c").Succeeded();
+        var result = _commandLine.RilicaWith([("DYLD_FALLBACK_LIBRARY_PATH", _commandLine.At("rustc"))], "library", "empty.ll", "--list");
+        Assert.Equal((0, ""), (result.ExitCode, result.Error));
+    }
+
     [Fact]
     public void NamesTheLibraryThatIsNotThere()
     {
