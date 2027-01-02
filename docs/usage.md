@@ -474,8 +474,8 @@ rilica cargo test
 All arguments pass straight to Cargo; neither `Cargo.toml` nor `.cargo/config.toml` needs changes. As with plain
 `cargo`, rustup selects the toolchain (your default, or the one in the crate's `rust-toolchain.toml`).
 
-If that toolchain's LLVM is newer than 23, `rilica cargo` stops before building. Install an older Rust beside it and
-select it per command with `+VERSION` or for a session via `export RUSTUP_TOOLCHAIN=1.101.0`:
+If that toolchain's LLVM is newer than 23, `rilica cargo` stops before building and names a version to install. Select
+that version per command with `+1.101.0`, or for a session with `export RUSTUP_TOOLCHAIN=1.101.0`:
 
 ```sh
 rustup toolchain install 1.101.0 --component rust-src

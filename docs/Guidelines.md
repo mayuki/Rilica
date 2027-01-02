@@ -175,7 +175,8 @@ that could affect a C library or toolchain.
   artifacts).
 - `.github/workflows/macos-toolchain.yml` runs `test/Rilica.Cli.Tests/Toolchain` on macOS 26 with Homebrew LLVM 23.
 - `.github/workflows/rust-tests.yml` runs `RustTests` on Linux and macOS with Rust 1.98.0 (LLVM 22, and Cargo's output
-  layout before 1.100) and 1.101.0 (the documented version). No other workflow runs them; on Windows they are skipped.
+  layout before 1.100) and 1.101.0 (the version that `rilica cargo` suggests for a rustc that is too new). No other
+  workflow runs them; on Windows they are skipped.
 
 Workflow behavior:
 
