@@ -1,105 +1,112 @@
 ## Repository layout
-The projects are in `src` and `test` under the repository root.
+
+Projects live under `src` and `test` at the repository root.
 
 - repository root
-	- .gitignore
-	- .github/workflows: the tests that run for every pull request (see
-   [Tests on GitHub's machines](#tests-on-githubs-machines))
-	- Rilica.slnx
-	- Directory.Build.props, Directory.Packages.props
-	- THIRD-PARTY-NOTICES.md: notices for third-party code and data in Rilica
-	- eng
-		- aarch64: the script that generates the AArch64 instruction table from Arm's machine-readable specification
-    (`encodings.sh`), the generator program, and the list of omitted instructions (`encodings/omitted.txt`)
-		- bench: benchmark scripts: a micro-benchmark of a kernel's own work inside the guest, with a script that runs it on
-    Rulidot's host and a counter for the host's instructions (`kbench.sh`); Rulidot's own benchmark suite run
-    alternately on Rulidot's kernel and on Rilica's (`suite.sh`); and the timing of programs other than kernels
-    (`programs.sh`)
-			- rulidot: the patches that Rulidot needs for this
-			- programs: the drivers of the libraries that are timed as programs (zlib, Zstandard, LZ4, bzip2, SQLite, libwebp, Lua, QuickJS, Opus),
-     their shared code, and the hosts that run them
-		- executable: the project that turns the output of `rilica compile --executable` into an executable file with the .NET
-    SDK. It is not in Rilica.slnx, because it only builds when given such a program
-		- kbuild: the tools that a kernel's build runs for Rilica
-		- libcxx: the script that builds LLVM's libc++ as bitcode into the musl sysroot
-		- musl: the musl source archive, the script that builds it as bitcode for AArch64 Linux, the files that replace
-    its assembly, and the list of unsupported functions that its headers warn about
-		- package: the scripts that make the NuGet packages of the `rilica` tool, `Rilica.Runtime`, and `Rilica.LinuxSyscalls`
-    (`pack.sh`), try them (`check.sh`), publish them (`push.sh`), and collect the license texts in musl (`notices.sh`),
-    and the READMEs of their pages on nuget.org
-		- toolchain: the script that builds real C projects with `rilica make` and `rilica env` (`check.sh`)
-		- wasi: the script that fetches wasi-sdk's sysroot
-		- kernel: the script that builds a kernel
-			- rulidot: the build of the kernels that Rulidot's host starts, and the C code added to them for it
-	- docs
-	- samples
-		- KernelBoot: a host that boots a compiled kernel
-		- ZlibFromCSharp: a C# program that calls zlib, an AArch64 Linux C library, like any other library. It is not in
-    Rilica.slnx, because it only builds after its `build.sh` has created the zlib assembly
-	- src
-		- Rilica.IR: the LLVM IR model that everything else works on
-		- Rilica.Llvm: reads bitcode into that model (libLLVM)
-		- Rilica.Wasm: reads WebAssembly objects (assembly files and non-bitcode library members)
-		- Rilica.AArch64: reads AArch64 ELF objects as modules, decodes their instructions, and translates them to IR
-    (`Lifting`) when the program is linked
-		- Rilica.Linker: symbols, linker scripts, layout, the data image
-		- Rilica.Compiler: IR to CIL
-		- Rilica.Runtime: what the generated code calls and runs in
-		- Rilica.LinuxSyscalls: the Linux system calls of AArch64 Linux programs (musl's)
-		- Rilica.Wasi: the WASI host (files, clocks, and arguments for wasi-libc)
-		- Rilica.Cli: the `rilica` command
-			- Toolchain: the commands that build C and Rust programs and libraries with a sysroot (`rilica cc`, `rilica c++`,
-    `rilica env`, `rilica make`, `rilica cargo`, `rilica strip`, `rilica ld.lld`, `rilica library`, `rilica sysroot`),
-    and the reader of C headers (`rilica types`)
-	- test
-		- Rilica.*.Tests
-		- Rilica.TestSupport: code shared by the tests (clang, a compiled program, a program started as Rulidot's host starts
-    one, a compiled C# library)
-		- Rulidot.Runtime.Double: a stand-in for the types of Rulidot.Runtime that an assembly for Rulidot's host references
-		- Rulidot.Kernel.Modules.Double: a stand-in for the assembly that C# libraries for a kernel are written against
-		- Rilica.Compiler.Tests/Programs: the C programs of the conformance tests
+  - `.gitignore`, `.gitattributes`
+  - `.github/workflows`: CI workflows run on pull requests and `main` (see
+    [Tests on GitHub's machines](#tests-on-githubs-machines))
+  - `Rilica.slnx`
+  - `Directory.Build.props`, `Directory.Packages.props`
+  - `THIRD-PARTY-NOTICES.md`: notices for third-party code and data in Rilica
+  - `eng`
+    - `aarch64`: script that generates the AArch64 instruction table from Arm's machine-readable specification
+      (`encodings.sh`), the generator program, and omitted instructions (`encodings/omitted.txt`)
+    - `bench`: benchmark scripts — guest kernel micro-benchmark with a Rulidot host runner and host instruction counter
+      (`kbench.sh`); Rulidot's benchmark suite run alternately on Rulidot's kernel and Rilica's (`suite.sh`); and
+      non-kernel program benchmarks (`programs.sh`)
+      - `rulidot`: patches required by Rulidot for benchmarking
+      - `programs`: benchmark drivers (zlib, Zstandard, LZ4, bzip2, SQLite, libwebp, Lua, QuickJS, Opus), shared code,
+        and runners
+    - `executable`: project that turns `rilica compile --executable` output into a native executable via the .NET SDK
+      (excluded from `Rilica.slnx` because it only builds when given a compiled program)
+    - `kbuild`: helper tools invoked by kernel builds for Rilica
+    - `libcxx`: script that builds LLVM's `libc++` and `libc++abi` as bitcode into the musl sysroot
+    - `musl`: musl source archive, AArch64 Linux bitcode build script, assembly replacements, and the list of unsupported
+      functions warned about in headers
+    - `package`: scripts to pack (`pack.sh`), test (`check.sh`), and publish (`push.sh`) the `rilica` tool,
+      `Rilica.Runtime`, and `Rilica.LinuxSyscalls` NuGet packages, plus `notices.sh` (collects musl license texts) and
+      nuget.org package READMEs
+    - `toolchain`: script that builds real C projects with `rilica make` and `rilica env` (`check.sh`)
+    - `wasi`: script that fetches the `wasi-sdk` sysroot
+    - `kernel`: kernel build script
+      - `rulidot`: build script and C shims for kernels started by Rulidot's host
+  - `docs`
+  - `samples`
+    - `KernelBoot`: standalone host that boots a compiled kernel
+    - `ZlibFromCSharp`: C# sample calling AArch64 Linux zlib as a regular library (excluded from `Rilica.slnx` because
+      it requires running its `build.sh` first)
+  - `src`
+    - `Rilica.IR`: shared LLVM IR model
+    - `Rilica.Llvm`: reads LLVM bitcode into `Rilica.IR` via `libLLVM`
+    - `Rilica.Wasm`: reads WebAssembly objects (assembly files and non-bitcode archive members)
+    - `Rilica.AArch64`: reads AArch64 ELF objects, decodes instructions, and lifts them to IR (`Lifting`) during linking
+    - `Rilica.Linker`: symbol resolution, linker scripts, layout, and initial data image
+    - `Rilica.Compiler`: compiles linked IR to CIL
+    - `Rilica.Runtime`: runtime support called by generated code
+    - `Rilica.LinuxSyscalls`: Linux syscall host for AArch64 Linux (musl) programs and libraries
+    - `Rilica.Wasi`: WASI host (files, clocks, and arguments for `wasi-libc`)
+    - `Rilica.Cli`: the `rilica` CLI
+      - `Toolchain`: sysroot-based C/C++/Rust build commands (`rilica cc`, `rilica c++`, `rilica env`, `rilica make`,
+        `rilica cargo`, `rilica strip`, `rilica ld.lld`, `rilica library`, `rilica sysroot`) and C header reader
+        (`rilica types`)
+  - `test`
+    - `Rilica.*.Tests`
+    - `Rilica.TestSupport`: shared test helpers (clang driver, compiled programs, Rulidot host runner, compiled C#
+      libraries)
+    - `Rulidot.Runtime.Double`: stand-in for `Rulidot.Runtime` types referenced by Rulidot-targeted assemblies
+    - `Rulidot.Kernel.Modules.Double`: stand-in for the assembly that kernel C# libraries build against
+    - `Rilica.Compiler.Tests/Programs`: conformance test C programs
 
 ## Project rules
-- Keep the tree in a state where it always builds, runs and can be checked
-- Keep the docs up to date so the developer can follow the progress
-- .NET CLI tools must not be installed globally
-- Commit messages follow the conventional commit format
+- Keep the tree in a state where it always builds, runs, and passes tests
+- Keep the docs up to date so contributors can follow changes accurately
+- Do not install .NET CLI tools globally
+- Commit messages follow the Conventional Commits format
 - Dependencies must be licensed under MIT, Apache 2.0, BSD, ISC, MPL, Boost
-  (`BSL-1.0`) or Unicode (`Unicode-DFS-2016`), or be in the public domain
+  (`BSL-1.0`), or Unicode (`Unicode-DFS-2016`), or be in the public domain
   - Exceptions may be granted for proprietary licenses such as the Windows SDK,
-    or for LGPL packages that come in as a direct or transitive dependency of a
-    development tool. Ask the user whenever one of those is needed
+    or for LGPL direct/transitive dependencies of a development tool; ask the
+    user whenever one is needed
 - NuGet packages are managed centrally (`Directory.Packages.props`)
 - Warnings are errors, and nullable reference types are enabled
 
 ## Documentation
-- When the implementation and the docs disagree, write the change back into the
-  docs
-- Before committing, review whether anything new needs to be specified and write
-  it into the docs
-- Each document has one purpose. Put a fact in the document that it belongs to and link to it from the others:
+- Update the docs whenever the implementation and docs diverge.
+- Before committing, check whether new behavior, options, or limitations need to be documented.
+- **Separate user-facing docs from internal design docs.** Keep usage and internal architecture distinct:
+  - User-facing docs (`README.md`, `docs/usage.md`, `docs/support-status.md`) describe how to use Rilica, its public
+    APIs, CLI options, observed behavior, and practical limitations. Do not explain internal design in `README.md` or
+    `docs/usage.md`, and do not link from them into `docs/design/` for further details. (A top-level documentation index
+    such as `README.md`'s Documentation table may list `docs/design.md`.)
+  - When a user needs to know an API signature, behavior, or caveat, document that user-facing contract in `usage.md`
+    or `support-status.md` instead of sending the reader to `docs/design/`.
+  - Design docs (`docs/design.md` and `docs/design/`) explain internal architecture, implementation mechanisms, and
+    design rationale; they may link to `usage.md` or `support-status.md` to avoid duplicating CLI usage or support
+    tables.
+- **Each document has one clear purpose:**
 
-  | Document | Content |
-  |---|---|
-  | [README.md](../README.md) | What Rilica is and what it can do, with a short example of each use. It repeats parts of `usage.md` on purpose: a reader should see at a glance what is possible, so do not reduce its "Usage" section to links |
-  | [usage.md](usage.md) | How to use the CLI and the hosting APIs (`--executable`, `--hosted`, `ProgramOptions`, `Mounts`, `ProgramNetwork`, and C# library calls) |
-  | [support-status.md](support-status.md) | What is supported and what is not. A change that adds or removes a feature updates its row there |
-  | [design.md](design.md) and `docs/design/` | How the toolkit is built and why |
-  | [kernel.md](kernel.md) | How to build a kernel, and what was measured |
-  | [programs-benchmark.md](programs-benchmark.md) | How to run the benchmark of programs other than kernels, and its results |
-  | [native-aot-comparison.md](native-aot-comparison.md) | Native AOT compared with clang on one x86-64 host |
-  | [kernel-direct-cil.md](kernel-direct-cil.md) | The study that Rilica started from |
+  | Document | Audience | Content |
+  |---|---|---|
+  | [README.md](../README.md) | Users & AI agents (entry point) | What Rilica is and what it can do, with concise examples of each workflow. Keep it clean and readable. It intentionally overlaps with `usage.md` so readers see what is possible at a glance — do not reduce its Usage section to links |
+  | [usage.md](usage.md) | Users | Complete CLI reference and hosting APIs (`--executable`, `--hosted`, `ProgramOptions`, `Mounts`, `ProgramNetwork`, C/C++/Rust builds, and C# library interop) |
+  | [support-status.md](support-status.md) | Users & contributors | Supported and unsupported features, behavioral differences, and platform matrix. Update its rows whenever a feature is added or removed |
+  | [design.md](design.md) and `docs/design/` | Contributors | Internal architecture, implementation details, and design rationale |
+  | [kernel.md](kernel.md) | Contributors / kernel users | Building and running Rulidot's Linux kernel, plus kernel measurements |
+  | [programs-benchmark.md](programs-benchmark.md) | Users & contributors | How to run non-kernel program benchmarks and their results |
+  | [native-aot-comparison.md](native-aot-comparison.md) | Contributors | Side-by-side Native AOT vs. clang comparison on an x86-64 host |
+  | [kernel-direct-cil.md](kernel-direct-cil.md) | Contributors (historical) | Original study that motivated Rilica |
 
 ### Writing style
 - **Use clear, concise, standard technical English.** Avoid roundabout, archaic, or overly literary phrasing:
   - Prefer *"an AArch64 Linux program"* over *"a program of Linux on AArch64"*.
   - Prefer *"a host-addressed program"* / *"a linear-memory program"* over *"a program with addresses of the host"* / *"a program with a memory of its own"*.
   - Prefer *"a precompiled library"* over *"a library that is compiled already"*, and *"a 128-bit value"* over *"a number of 128 bits"*.
-  - Avoid filler lead-ins (*"what is left is ..."*, *"is what it was"*, unnecessary *"of its own"* or chained relative clauses).
+  - Avoid filler lead-ins (*"what is left is ..."*, *"is what it was"*, unnecessary *"of its own"*, or chained relative clauses).
 - **Tighten wording without losing information.** Keep every technical fact, CLI option, symbol/type/method name,
   numeric measurement, edge case, caveat, and design rationale (*why* and *why not*).
 - **Prefer direct sentences and scannable structure.** Use active voice, short paragraphs, bullet lists, and tables
-  when comparing options or behaviors.
+  when comparing options or behaviors. Keep `README.md` uncluttered for human readers.
 - **Keep headings and anchors stable.** Avoid renaming existing headings unless necessary; if a heading or file moves,
   update all cross-document links and anchors pointing to it.
 - **Keep design docs modular.** Place detailed subsystem design in topic files under `docs/design/` and link to them
@@ -107,169 +114,162 @@ The projects are in `src` and `test` under the repository root.
 
 ## Coding rules
 - Practice test-driven development (always Red → Green)
-  - Start a compiler change with a C program in `Programs`. The conformance tests run each program natively and through
-    Rilica (WebAssembly with 64-bit and 32-bit pointers, and AArch64 Linux) and compare the output. Such a program uses
-    `long long` for 64 bits and does not depend on the size of a pointer
-  - If not every host's C compiler can build a program, its output is recorded (`NAME.expected`). Hosts other than Linux
-    compare with the record, and a test on Linux compares the record with the native program. Changing such a program
-    requires a new record; that test prints the values
-  - After changing the linker or the compiler, build and boot a kernel if one is available ([kernel.md](kernel.md)): it
-    is the largest test there is
-- Code says How, tests say What, commit logs say Why, and code comments say Why not
-- Always confirm that the build and the tests pass after a change
-  - This may be skipped for docs-only changes
-- Write code comments in English
-- Keep code readable by using blank lines and comments appropriately.
-- Log and trace what a run does (Microsoft.Extensions.Logging, `Activity`), so that
-  a slow or failing build of a large program can be looked into
+  - Start a compiler change with a C program in `Programs`. Conformance tests run each program natively and through
+    Rilica (WebAssembly with 64-bit and 32-bit pointers, and AArch64 Linux) and compare the outputs. Use `long long` for
+    64-bit integers and avoid depending on pointer size.
+  - If not every host's C compiler can build a test program, record its expected output in `NAME.expected`. Non-Linux
+    hosts compare against the recorded file, while Linux verifies the recorded file against native execution. When
+    changing such a program, update the recorded file using the values printed by that test.
+  - After changing the linker or compiler, build and boot a kernel if one is available ([kernel.md](kernel.md)); it is
+    the largest integration test.
+- Code says How, tests say What, commit logs say Why, and code comments say Why not.
+- Always confirm that the build and tests pass after a change (may be skipped for docs-only changes).
+- Write code comments in English.
+- Keep code readable with appropriate blank lines and comments.
+- Log and trace build steps (`Microsoft.Extensions.Logging`, `Activity`) so slow or failing builds of large programs
+  can be diagnosed.
 
 ## Building and testing
-```
+```sh
 dotnet build
 dotnet test
 ```
-- **.NET:** building requires the .NET 10 SDK or later. Run the tests on .NET 10.0.16 or later, or on 11.0.1 or later.
-  On 10.0.0 to 10.0.15 and on 11.0.0 they can fail intermittently with "was called on another thread", because of a
-  [runtime bug](design/compiler-memory-and-calls.md#addresses-of-the-host).
-- **clang:** the tests compile C with the host's clang (`clang` on `PATH`, or `RILICA_CLANG`) for the targets
-  `wasm64-unknown-unknown`, `wasm32-unknown-unknown`, and `aarch64-unknown-linux-musl`.
-- **Linux:** NuGet's libLLVM needs other libraries (`apt-get install libz3-4 libxml2 libedit2`). Ubuntu 26.04 has only a
-  later libxml2 than the `libxml2.so.2` that it needs: install the system's LLVM instead (`apt-get install libllvm22`),
-  which is used whenever it is installed.
-- **macOS:** NuGet's libLLVM does not load, and Apple's clang has no WebAssembly target. Homebrew's LLVM provides both
-  (`brew install llvm@22`, the major version that `Directory.Packages.props` pins). It is not on `PATH`, so set
-  `RILICA_CLANG=/opt/homebrew/opt/llvm@22/bin/clang`. Xcode or its command line tools are also required, for the headers
-  of the programs that the tests compile for the host.
-- **Windows:** the tests need a clang that finds Visual Studio's C library, as LLVM's own does. Run the scripts of `eng`
-  and `samples` in Git Bash. Tests of Linux-only behavior (page faults) are skipped. Files are checked out with LF line
-  endings regardless of `core.autocrlf` (`.gitattributes`), because the C and the IR in the tests are compared with what
-  the compiler prints.
+- **.NET:** Building requires the .NET 10 SDK or later. Run tests on .NET 10.0.16+ or 11.0.1+ (10.0.0–10.0.15 and 11.0.0
+  can intermittently fail with `"was called on another thread"` due to a
+  [runtime bug](design/compiler-memory-and-calls.md#addresses-of-the-host)).
+- **clang:** Tests compile C with the host's `clang` (`PATH` or `RILICA_CLANG`) targeting `wasm64-unknown-unknown`,
+  `wasm32-unknown-unknown`, and `aarch64-unknown-linux-musl`.
+- **Linux:** NuGet `libLLVM` requires `apt-get install libz3-4 libxml2 libedit2`. Ubuntu 26.04 ships a newer `libxml2`
+  without `libxml2.so.2`; install the system LLVM instead (`apt-get install libllvm22`), which Rilica prefers whenever
+  present.
+- **macOS:** NuGet `libLLVM` fails to load and Apple's clang lacks the WebAssembly target. Install Homebrew LLVM
+  (`brew install llvm@22`, matching the major version pinned in `Directory.Packages.props`) and set
+  `RILICA_CLANG=/opt/homebrew/opt/llvm@22/bin/clang`. Xcode or its Command Line Tools are also required for host
+  headers used by native conformance tests.
+- **Windows:** Tests require a `clang` that locates Visual Studio's C library (such as LLVM's official installer). Run
+  `eng/` and `samples/` shell scripts in Git Bash. Linux-only tests (such as page-fault tests) are skipped.
+  `.gitattributes` enforces LF line endings regardless of `core.autocrlf` because tests compare C and IR output
+  directly.
 
 ### Sysroots and toolchains
 
-Whole-program tests skip when required libraries or toolchains are missing. Prepare the relevant ones before a
-change that could affect a C library.
+Whole-program tests skip when required sysroots or toolchains are absent. Prepare the relevant ones before any change
+that could affect a C library or toolchain.
 
-| Tests | Needs | Script | Environment variable for another location |
+| Tests | Requires | Script | Override env var |
 |---|---|---|---|
-| WASI programs (`Rilica.Wasi.Tests`) | wasi-libc as wasi-sdk ships it for LTO | `eng/wasi/fetch-sysroot.sh` downloads it to `artifacts/wasi-sysroot` | `RILICA_WASI_SYSROOT` |
-| AArch64 Linux programs (`Rilica.LinuxSyscalls.Tests`) | musl as bitcode | `eng/musl/build.sh` builds the bundled sources in 30 seconds and writes the sysroot to `artifacts/musl-sysroot`. Run it again after changing `eng/musl` | `RILICA_MUSL_SYSROOT` (a sysroot built by the script), `RILICA_MUSL_SOURCE` (an unpacked source tree of the same version) |
-| C++ programs (`CxxLibraryTests`) | LLVM's libc++ as bitcode | `eng/libcxx/build.sh` adds it to the musl sysroot. Run it again each time `eng/musl/build.sh` has rebuilt the sysroot | `RILICA_LLVM_SOURCE` (LLVM's sources) |
-| Rust programs (`RustTests`) | A rustc whose LLVM is not newer than Rilica's, with the sources of its standard library | `rustup toolchain install 1.98.0 --component rust-src` | `RUSTUP_TOOLCHAIN=1.98.0`, if it is not the default toolchain |
+| WASI programs (`Rilica.Wasi.Tests`) | `wasi-libc` LTO bitcode from `wasi-sdk` | `eng/wasi/fetch-sysroot.sh` (writes `artifacts/wasi-sysroot`) | `RILICA_WASI_SYSROOT` |
+| AArch64 Linux programs (`Rilica.LinuxSyscalls.Tests`) | musl bitcode | `eng/musl/build.sh` (builds bundled sources in ~30 s to `artifacts/musl-sysroot`; re-run after changing `eng/musl`) | `RILICA_MUSL_SYSROOT` (built sysroot), `RILICA_MUSL_SOURCE` (unpacked source tree of the same version) |
+| C++ programs (`CxxLibraryTests`) | LLVM `libc++` bitcode | `eng/libcxx/build.sh` (adds it to the musl sysroot; re-run whenever `eng/musl/build.sh` rebuilds the sysroot) | `RILICA_LLVM_SOURCE` (LLVM source tree) |
+| Rust programs (`RustTests`) | `rustc` with LLVM ≤ Rilica's LLVM, plus `rust-src` | `rustup toolchain install 1.98.0 --component rust-src` | `RUSTUP_TOOLCHAIN=1.98.0` (if not default) |
 
-- **Outdated musl sysroot:** `eng/musl/build.sh` records a hash of `eng/musl` in `sysroot.json`. Tests fail instead of
-  running with a sysroot whose hash is missing or does not match the current files, because the failures would look like
-  regressions. A sysroot built with `RILICA_MUSL_SOURCE` is not checked.
-- **`eng/musl/INTERFACE`** is the version of the interface between the musl sysroot and Rilica: `Rilica.LinuxSyscalls`,
-  and the names that the compiler gives a meaning to (`rilica.string.length`). Increase it when a change makes older
-  sysroots incompatible with the current `rilica`, or the other way around. Commands that use a sysroot reject one with
-  another version.
-- **Requiring clang and musl:** with `RILICA_TESTS_REQUIRE_TOOLCHAIN=1`, tests fail instead of skipping when clang or the
+- **Outdated musl sysroot:** `eng/musl/build.sh` records a hash of `eng/musl` in `sysroot.json`. Tests fail rather than
+  run against a sysroot with a missing or mismatched hash, avoiding false regressions. Sysroots built with
+  `RILICA_MUSL_SOURCE` skip this check.
+- **`eng/musl/INTERFACE`:** Tracks the interface version between the musl sysroot and Rilica (`Rilica.LinuxSyscalls`
+  and compiler-recognized names such as `rilica.string.length`). Bump it whenever a change breaks compatibility in
+  either direction; sysroot-using commands reject mismatched versions.
+- **Requiring clang and musl:** Set `RILICA_TESTS_REQUIRE_TOOLCHAIN=1` to fail instead of skipping when `clang` or the
   musl sysroot is missing.
-- **libc++** is built from the version of the clang in use (18 to 22). The script downloads all of LLVM's sources for
-  that version once (130 to 170 MB, of which 60 MB are kept); the build itself takes 10 seconds. `eng/package/pack.sh`
-  builds one of its own, version 20.
-- **Rust:** the first test run compiles the standard library to `artifacts/rust-tests` (2 minutes). Nothing is
-  downloaded.
-- **Publishing tests** (`ExecutableTests.Publish.cs`): the .NET SDK downloads what it needs for single-file and Native
-  AOT publishing from NuGet the first time. Until then they fail without a network (NU1301).
+- **`libc++`:** Built from the LLVM version matching the active `clang` (18–22). The script downloads LLVM sources once
+  (130–170 MB, keeping 60 MB); compilation takes ~10 s. `eng/package/pack.sh` builds its own copy (version 20).
+- **Rust:** The first test run compiles the Rust standard library to `artifacts/rust-tests` (~2 minutes) with no
+  downloads.
+- **Publishing tests (`ExecutableTests.Publish.cs`):** The .NET SDK downloads single-file and Native AOT packs from
+  NuGet on the first run; until cached, these tests fail offline (`NU1301`).
 
 ### Generated files
 
-- **Instruction table:** `eng/aarch64/encodings.sh` writes `src/Rilica.AArch64/A64Encodings.g.cs`. Run it after changing
-  `eng/aarch64/encodings` and commit the result; never edit the file by hand. The script downloads Arm's specification
-  (118 MB, to `artifacts/aarchmrs`) unless `RILICA_AARCHMRS` names its `Instructions.json`.
-- **Recorded instruction results:** `test/Rilica.AArch64.Tests/Instructions/*.expected` records what a processor
-  computes for each machine-code instruction, for hosts that cannot run AArch64 code. Where the tests can run such code,
-  they compare the record with it. Update the record after changing the test pieces (`IntegerInstructions.cs`,
-  `VectorInstructions.cs`, and the others there): run `InstructionTests` with `RILICA_RECORD` set to that directory,
-  either on Linux with `aarch64-linux-gnu-gcc` and `qemu-aarch64-static`
-  (`apt-get install gcc-aarch64-linux-gnu qemu-user-static`), or on an AArch64 host with I8MM (an Apple M2 has it, an M1
-  does not).
+- **Instruction table:** `eng/aarch64/encodings.sh` generates `src/Rilica.AArch64/A64Encodings.g.cs`. Re-run it after
+  changing `eng/aarch64/encodings` and commit the output; never edit the generated file by hand. The script downloads
+  Arm's specification (118 MB, to `artifacts/aarchmrs`) unless `RILICA_AARCHMRS` points to its `Instructions.json`.
+- **Recorded instruction results:** `test/Rilica.AArch64.Tests/Instructions/*.expected` stores reference hardware outputs
+  for hosts that cannot execute AArch64 instructions natively (AArch64 hosts compare directly against hardware). After
+  changing test cases (`IntegerInstructions.cs`, `VectorInstructions.cs`, etc.), regenerate the expected files by
+  running `InstructionTests` with `RILICA_RECORD` set to that directory — either on Linux with `aarch64-linux-gnu-gcc`
+  and `qemu-aarch64-static` (`apt-get install gcc-aarch64-linux-gnu qemu-user-static`) or on an AArch64 host with I8MM
+  (Apple M2 or later; M1 lacks I8MM).
 
 ### Tests on GitHub's machines
 
-`.github/workflows/windows-tests.yml` runs all tests on Windows, in three configurations: Debug and Release on .NET 11,
-and Release on .NET 10. `.github/workflows/linux-toolchain.yml` runs the tests of `src/Rilica.Cli/Toolchain`
-(`test/Rilica.Cli.Tests/Toolchain`) on Linux, and those that read C headers with each version of clang from 18 to 22;
-the other tests do not run on Linux there. `.github/workflows/macos-toolchain.yml` runs the same tests of
-`src/Rilica.Cli/Toolchain` on macOS 26 with Homebrew's LLVM 22.
+- `.github/workflows/windows-tests.yml` runs the full test suite on Windows in three configurations: Debug and Release
+  on .NET 11, and Release on .NET 10.
+- `.github/workflows/linux-toolchain.yml` runs `test/Rilica.Cli.Tests/Toolchain` on Linux (testing C header parsing
+  against clang 18–22; other test projects do not run on Linux CI). It also invokes `package.yml` to build and test the
+  NuGet packages — installing the tool, compiling a library and programs, running a hosted program against the
+  `Rilica.LinuxSyscalls` package, testing the Linux package across clang versions, and uploading the packages as run
+  artifacts.
+- `.github/workflows/macos-toolchain.yml` runs `test/Rilica.Cli.Tests/Toolchain` on macOS 26 with Homebrew LLVM 22.
 
-`linux-toolchain.yml` also calls `package.yml`, which makes the NuGet packages, installs the tool, compiles a library
-and programs with it, runs one of these in an application that refers to the package `Rilica.LinuxSyscalls`, and keeps
-the packages as an artifact of the run. The Linux package is also tried with each version of clang.
+Workflow behavior:
 
-- **When:** for every pull request and for `main` after a merge, unless only documentation changed.
-- **What:** the pull request merged into `main`, not its newest commit alone. A pull request that conflicts with `main`
-  is not run.
-- **Newer commits:** a new commit in a pull request cancels the previous run. On `main` a run that has started finishes
-  first, and of several merges in the meantime only the newest is run.
-- **Documentation** means `docs` and every `.md` file elsewhere. If the new commits of a pull request change only
-  documentation and the commit before them passed, the tests are skipped: the job "Changes" (`changes.yml`, shared by
-  these workflows) names the run that passed, which used the `main` of its time. If that run is still going, the push
-  cancels it and all tests start again.
-- **Results** of the Windows tests: the job "Results" reports for each configuration how many tests ran, failed, and
-  were skipped, which failed, and the reasons for skipping. It fails if a test failed, a job did not finish, a project
-  ran no tests, or tests were skipped because a C library was missing. For a job that was run again it counts the last
-  results and names the earlier failures. To read the results without a browser, run
-  `gh api repos/mayuki/Rilica/actions/jobs/ID/logs`. The Linux and macOS tests write theirs to the summary of the run.
-  The result files (`.trx`, `.md`, `.log`) are kept as artifacts of the run for 14 days.
-- **Slow tests:** the log names any test that takes longer than a minute, once a minute, so that a hanging test can be
-  found when the job is stopped after 20 minutes.
-- **Toolchain:** clang is the one in GitHub's Windows image (20.1.8 in December 2026). For the Windows tests, musl and
-  libc++ are built once, on Linux, by the same version. The Linux tests also use clang 20 and build their own musl.
-  The Linux package is made and tried on Ubuntu 24.04 with clang 18, also by building Lua and zlib
-  (`eng/toolchain/check.sh`). The macOS package is made and tried on macOS 15 in the same way, with Homebrew's LLVM 22,
-  and the Windows package on Windows Server 2025 with the clang installed there. Both take the sysroot of the Linux
-  package.
-- **Speed:** the machines are shared, have four processors of varying models, and do not all support the same vector
-  instructions. Do not use them for benchmarks.
+- **Trigger:** Runs on every pull request and on `main` after merges, unless only documentation changed.
+- **Ref tested:** Pull requests test the merge commit with `main`, not the PR head alone; PRs with merge conflicts do
+  not run.
+- **Concurrency:** Pushing to a PR cancels its previous run. On `main`, an in-progress run finishes first and only the
+  newest queued merge runs afterward.
+- **Documentation-only changes:** Covers `docs/` and any `.md` file. If new PR commits touch only documentation and the
+  previous commit passed, tests are skipped: the `Changes` job (`changes.yml`) cites the passing run (against `main` at
+  that time). If that run is still in progress, pushing cancels it and restarts all tests.
+- **Results:** On Windows, the `Results` job summarizes passed, failed, and skipped counts per configuration, lists
+  failures and skip reasons, and fails if any test failed, a job did not finish, a project ran zero tests, or tests
+  skipped due to a missing C library. Retried jobs count the latest run while noting earlier failures. Fetch logs from
+  the CLI with `gh api repos/mayuki/Rilica/actions/jobs/ID/logs`. Linux and macOS runs write summaries directly to the
+  workflow summary. Artifacts (`.trx`, `.md`, `.log`) are retained for 14 days.
+- **Slow tests:** Logs print any test running longer than 1 minute every minute so hangs can be identified if a job
+  hits the 20-minute timeout.
+- **CI toolchains:** Windows uses the runner's preinstalled clang (20.1.8 as of December 2026); musl and `libc++` for
+  Windows are built once on Linux with the same clang version. Linux toolchain tests also use clang 20 and build their
+  own musl. Package tests run on Ubuntu 24.04 (clang 18, including Lua and zlib via `eng/toolchain/check.sh`), macOS 15
+  (Homebrew LLVM 22), and Windows Server 2025 (preinstalled clang), with macOS and Windows reusing the Linux package's
+  sysroot.
+- **Performance:** Runners are shared 4-core VMs with varying CPU models and vector instruction sets; do not use them
+  for benchmarks.
 
 ### Publishing the tool
 
-`.github/workflows/publish.yml` publishes the NuGet packages to nuget.org. You start it by hand and enter the version.
-It makes and tries the packages with the same `package.yml` as a pull request, publishes them after an approval, and
-then tags the commit (`v0.1.0`). All packages have the same version:
+`.github/workflows/publish.yml` is triggered manually with a version number to publish NuGet packages to nuget.org. It
+builds and validates packages via `package.yml`, waits for manual approval, publishes them, and tags the commit
+(e.g., `v0.1.0`). All packages share the same version:
 
-- The tool: `Rilica`, which one installs, and `Rilica.linux-x64`, `Rilica.osx-arm64`, and `Rilica.win-x64`, which it
-  refers to
-- Libraries for applications that run compiled programs: `Rilica.LinuxSyscalls`, and `Rilica.Runtime`, which it needs
+- Tool packages: `Rilica` (top-level package) and platform packages `Rilica.linux-x64`, `Rilica.osx-arm64`,
+  `Rilica.win-x64`
+- Runtime/hosting libraries: `Rilica.LinuxSyscalls` and `Rilica.Runtime`
 
-**Setup, needed once, in this order.** The workflow has no stored API key: nuget.org gives it one for an hour
-([Trusted Publishing](https://learn.microsoft.com/nuget/nuget-org/trusted-publishing)). It gives one to each run that
-names the environment `nuget` in a file `publish.yml`, on any branch. Thus the rules of the environment decide who can
-publish, and GitHub creates an environment without rules when a run names one that does not exist.
+**One-time setup (in this order):** The workflow uses
+[Trusted Publishing](https://learn.microsoft.com/nuget/nuget-org/trusted-publishing) instead of a stored API key.
+nuget.org issues a 1-hour token to any run targeting the `nuget` environment in `publish.yml` on any branch, so the
+GitHub environment's protection rules control who can publish. Create the environment before running the workflow
+(GitHub otherwise auto-creates an unprotected environment).
 
-| Where | Setting |
+| Step | Configuration |
 |---|---|
-| 1. GitHub, "Settings", "Environments" | An environment `nuget` with required reviewers, and with "Selected branches and tags" set to the branch `main` and no tag. Its variable `NUGET_USER` is the user name on nuget.org, not the email address |
-| 2. nuget.org, "Trusted Publishing" in the menu of the user name | A policy, owned by the account that will own the packages. Repository owner: `mayuki`. Repository: `Rilica`. Workflow file: `publish.yml`. Environment: `nuget`. If it asks for scopes, allow new packages as well as new versions, for `Rilica*` only |
+| 1. GitHub: Settings → Environments | Create environment `nuget` with required reviewers, deployment branches restricted to `main` (no tags), and variable `NUGET_USER` set to the nuget.org username (not email) |
+| 2. nuget.org: Account menu → Trusted Publishing | Add a policy owned by the package owner account: repository owner `mayuki`, repository `Rilica`, workflow `publish.yml`, environment `nuget`. If prompted for scopes, allow new packages and new versions for `Rilica*` only |
 
-**For each version:**
+**Release steps:**
 
-1. Wait until the tests of the newest commit of `main` have passed. The workflow does not look at them, and publishes
-   that commit.
-2. On GitHub, open "Actions", "Publish", "Run workflow". Keep the branch `main` and enter the version: `0.1.0` for a
-   release, or `0.1.0-preview.1` for a prerelease. `VersionPrefix` in `Directory.Build.props` does not matter here:
-   it is the version of other builds.
-3. Check the version in the title of the run, and approve the job "nuget.org". The packages it will publish are an
-   artifact of the run. They are made from the commit that `main` had when you started the run. To publish a newer
-   commit as this version instead, cancel the run first: the new one waits for it to end.
+1. Wait for CI to pass on the latest `main` commit (`publish.yml` does not verify CI status and publishes `main` as-is).
+2. In GitHub Actions, run the **Publish** workflow on `main` and enter the version (`0.1.0` for stable,
+   `0.1.0-preview.1` for prerelease). `VersionPrefix` in `Directory.Build.props` only affects local/non-publish builds.
+3. Verify the version in the run title and approve the `nuget.org` job. Packages are built from `main` at the time the
+   run started and uploaded as run artifacts. To publish a newer commit under the same version, cancel the pending run
+   first (a new run queues behind it).
 
-- **A new musl or libc++ can bring other licenses.** Nothing checks that. Compare `NOTICES.musl` in the packed sysroot
-  and the license files with `PackageLicenseExpression` in `src/Rilica.Cli/Rilica.Cli.csproj` and with
-  `THIRD-PARTY-NOTICES.md`.
-- **A published version is final.** nuget.org can hide it, but not delete or replace it. That includes the pages, which
-  are `eng/package/README.md` and `eng/package/libraries/README.md`. Before you publish, check the install commands in
-  them, in `README.md`, and in `docs/usage.md`: `--prerelease` is needed while there are only prereleases, and has to go
-  before the first release, because it also installs prereleases that are newer.
-- **If a job of "Package" fails,** nothing is published. After a fix in `main`, start the workflow with the same
-  version.
-- **If the job "nuget.org" fails,** run it alone again, within the 14 days that the run keeps its packages.
-  `eng/package/push.sh` skips packages that are already published, and stops if they were made from another commit, as
-  those of a new run can be: use a new version then. It publishes `Rilica` last, when the packages it refers to can be
-  downloaded, because it cannot be installed before that.
-- **If the job "Tag" fails,** the packages are published and only the tag is missing. Run `git fetch` in a clone, and
-  then the command in the log. Running the job again does not help if GitHub refused the tag, which it can do when
-  workflow files have changed in `main` since the run started.
-- **Rehearsal:** start the workflow without a version. It makes and tries the packages and publishes nothing.
+Release notes and recovery:
+
+- **License check:** Updating musl or `libc++` may introduce new licenses (not checked automatically). Compare
+  `NOTICES.musl` in the packed sysroot and license files against `PackageLicenseExpression` in
+  `src/Rilica.Cli/Rilica.Cli.csproj` and `THIRD-PARTY-NOTICES.md`.
+- **Immutability and READMEs:** Published versions on nuget.org are final (can be unlisted, not deleted or replaced),
+  including package READMEs (`eng/package/README.md`, `eng/package/libraries/README.md`). Before the first stable
+  release, remove `--prerelease` from install commands in those files, `README.md`, and `docs/usage.md` (keeping
+  `--prerelease` would opt users into newer prereleases).
+- **`Package` job failure:** Nothing is published. Fix `main` and re-run with the same version.
+- **`nuget.org` job failure:** Re-run only that job within the 14-day artifact retention window. `eng/package/push.sh`
+  skips already-published packages and aborts if an existing package came from a different commit (which requires a new
+  version). It pushes `Rilica` last so platform packages are available before the top-level tool becomes installable.
+- **`Tag` job failure:** Packages are already published and only the Git tag is missing. Run `git fetch` locally and
+  execute the tag command printed in the job log. Re-running the job will not succeed if GitHub rejected the tag due to
+  workflow-file changes on `main` since the run started.
+- **Dry run:** Start the workflow with an empty version to build and validate packages without publishing.
