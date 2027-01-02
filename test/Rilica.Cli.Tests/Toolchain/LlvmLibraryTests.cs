@@ -9,8 +9,11 @@ public sealed class LlvmLibraryTests : IDisposable
 
     public void Dispose() => _commandLine.Dispose();
 
-    [Fact]
-    public void NamesTheLibraryThatIsNotThere()
+    /// <summary>Runs a copy of the tool beside which there is a libLLVM that cannot be loaded.</summary>
+    private CommandLine.Result RunWithoutLlvm(params string[] arguments) =>
+        _commandLine.Run(CommandLine.Dotnet, [("RILICA_HOME", _commandLine.At("home"))], [Path.Combine("tool", Path.GetFileName(CommandLine.Tool)), .. arguments]);
+
+    private void CopyToolWithoutLlvm()
     {
         Assert.SkipUnless(OperatingSystem.IsLinux(), "The libLLVM of other systems needs nothing that is to be installed.");
         Directory.CreateDirectory(_commandLine.At("tool"));
@@ -35,12 +38,36 @@ public sealed class LlvmLibraryTests : IDisposable
         var configuration = JsonNode.Parse(File.ReadAllText(settings))!;
         configuration["runtimeOptions"]!["configProperties"]!["LLVMSharp.Interop.DisableResolveLibraryHook"] = true;
         File.WriteAllText(settings, configuration.ToJsonString());
+    }
 
+    [Fact]
+    public void NamesTheLibraryThatIsNotThere()
+    {
+        CopyToolWithoutLlvm();
         File.WriteAllText(_commandLine.At("empty.ll"), "define void @f() { ret void }");
-        var result = _commandLine.Run(CommandLine.Dotnet, [], [Path.Combine("tool", Path.GetFileName(CommandLine.Tool)), "library", "empty.ll", "--list"]);
+        var result = RunWithoutLlvm("library", "empty.ll", "--list");
         Assert.Equal(1, result.ExitCode);
         Assert.StartsWith("rilica: error: libLLVM cannot be loaded: libz9.so.4: ", result.Error);
         Assert.Contains("apt-get install libz3-4", result.Error);
         Assert.Single(result.Error.TrimEnd().Split('\n'));
+    }
+
+    /// <remarks>A <c>configure</c> script would report a library that is missing instead, because it hides why its test programs do not link.</remarks>
+    [Fact]
+    public void StopsABuildBeforeItStarts()
+    {
+        CopyToolWithoutLlvm();
+        string started = _commandLine.At("started");
+
+        // (not `cargo build`, which looks at the version of the machine's rustc before)
+        foreach (string[] arguments in (string[][])[["env"], ["env", "touch", started], ["make", $"--eval=$(shell touch {started})"], ["cargo", "--version"]])
+        {
+            var result = RunWithoutLlvm(arguments);
+            Assert.Equal((1, ""), (result.ExitCode, result.Output));
+            Assert.StartsWith($"rilica {arguments[0]}: error: libLLVM cannot be loaded: libz9.so.4: ", result.Error);
+            Assert.Contains("apt-get install libz3-4", result.Error);
+            Assert.Single(result.Error.TrimEnd().Split('\n'));
+            Assert.False(File.Exists(started));
+        }
     }
 }

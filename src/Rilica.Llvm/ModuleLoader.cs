@@ -55,6 +55,10 @@ public static partial class ModuleLoader
         }
     }
 
+    /// <summary>Loads libLLVM, which otherwise happens with the first module, to find out early whether it can be loaded.</summary>
+    /// <exception cref="ModuleLoadException">It cannot. The message names what to install.</exception>
+    public static void LoadLibrary() => LlvmLibrary.CreateContext().Dispose();
+
     public static Module Load(string path) => Load(File.ReadAllBytes(path), path);
 
     /// <summary>

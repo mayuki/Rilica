@@ -1,5 +1,6 @@
 using System.Text;
 using Microsoft.Extensions.Logging;
+using Rilica.Llvm;
 
 namespace Rilica.Cli.Toolchain;
 
@@ -17,7 +18,7 @@ internal static class BuildCommand
         {
             return Exec.IsSupported ? run(output, logger) : throw new ToolchainException("this command needs Linux or macOS");
         }
-        catch (Exception e) when (e is ToolchainException or IOException or UnauthorizedAccessException)
+        catch (Exception e) when (e is ToolchainException or ModuleLoadException or IOException or UnauthorizedAccessException)
         {
             logger.LogError("{Message}", e.Message);
             return 1;
