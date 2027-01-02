@@ -156,7 +156,7 @@ public sealed class GnuLdInputsTests : IDisposable
     {
         string At(string name) => _commandLine.At(name);
         File.Copy(typeof(Sysroot).Assembly.Location, At("libz.so"));
-        File.WriteAllText(At("app"), Launcher.TextFor("app", other: null, "0 0", []));
+        File.WriteAllText(At("app"), Launcher.TextFor("app", ofCargo: null, "0 0", []));
         Make("libc.so", "/* GNU ld script */\nGROUP ( /lib/libc.so.6 )");
         File.WriteAllBytes(At("picture.o"), [0x89, .. "PNG\r\n"u8, 0, 0]);
         File.WriteAllBytes(At("wasm.o"), [0, .. "asm"u8, 1, 0, 0, 0]);

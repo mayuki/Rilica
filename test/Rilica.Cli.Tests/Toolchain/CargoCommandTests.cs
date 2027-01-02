@@ -1,4 +1,5 @@
 using Rilica.Cli.Toolchain;
+using Rilica.Llvm;
 using Rilica.TestSupport;
 
 namespace Rilica.Cli.Tests.Toolchain;
@@ -25,7 +26,7 @@ public sealed class CargoCommandTests : IDisposable
     {
         Assert.SkipWhen(OperatingSystem.IsWindows(), "rilica cargo needs Linux or macOS.");
         Assert.SkipWhen(MuslSysroot.Path is null, CommandLine.NoSysroot);
-        HasRust("22.1.6");
+        HasRust(ModuleLoader.LlvmVersion);
 
         // (a crate's configuration is in a file beside it)
         _commandLine.Script("bin/cargo", """
@@ -64,7 +65,7 @@ public sealed class CargoCommandTests : IDisposable
         Assert.Matches($"^{_commandLine.At("home")}/toolchains/[^/]*/bin/aarch64-unknown-linux-musl-clang$", linker);
         Assert.StartsWith(tools + ":", variables["PATH"]);
         Assert.Equal(
-            ("aarch64-unknown-linux-musl", "1", "std,panic_unwind,panic_abort", ""),
+            ("aarch64-unknown-linux-musl", "1", "std,panic_unwind,panic_abort", "panic-unwind"),
             (variables["CARGO_BUILD_TARGET"], variables["RUSTC_BOOTSTRAP"], variables["CARGO_UNSTABLE_BUILD_STD"], variables["CARGO_UNSTABLE_BUILD_STD_FEATURES"]));
         Assert.Equal((Flags, Flags), (variables[$"{OfTarget}RUSTFLAGS"], variables[$"{OfTarget}RUSTDOCFLAGS"]));
         Assert.Equal(
@@ -187,8 +188,8 @@ public sealed class CargoCommandTests : IDisposable
         HasRust("99.1.2");
         var result = Cargo([], "+new", "build");
         Assert.Equal((1, ""), (result.ExitCode, result.Output));
-        Assert.StartsWith("rilica cargo: error: Rust 1.2.3 has LLVM 99.1.2, and rilica builds with Rust whose LLVM is 22 or older: ", result.Error);
-        Assert.Contains($"rustup toolchain install {CargoCommand.NewestRust} --component rust-src", result.Error);
+        Assert.StartsWith("rilica cargo: error: Rust 1.2.3 has LLVM 99.1.2, whose bitcode rilica cannot read: ", result.Error);
+        Assert.Contains($"rustup toolchain install {CargoCommand.SuitableRust} --component rust-src", result.Error);
         Assert.False(File.Exists(_commandLine.At("arguments")));
 
         // (what does not compile needs no rustc)
@@ -218,6 +219,10 @@ public sealed class CargoCommandTests : IDisposable
         string tools = Path.GetDirectoryName(VariablesOf()[$"{OfTarget}LINKER"])!, shims = Path.Combine(tools, "../shims"), path = $"{_commandLine.At("bin")}:/usr/bin:/bin";
         Assert.Equal($"{tools}:{path}", VariablesOf(("PATH", $"{shims}:{tools}:{path}"))["PATH"]);
     }
+
+    /// <summary>A later LLVM of this tool's reads the bitcode of later versions of Rust, which the message then has to name.</summary>
+    [Fact]
+    public void NamesARustForItsLlvm() => Assert.Equal(("1.101.0", 23), (CargoCommand.SuitableRust, ModuleLoader.LlvmMajorVersion));
 
     [Fact]
     public void LeavesItToCargoToSayWhatIsMissing()

@@ -462,20 +462,19 @@ isolated linear memory and WASI.
 ## Rust programs
 
 `rilica cargo` runs Cargo so that it builds crates to .NET assemblies. It needs Linux or macOS, clang 18 to 23, a C
-compiler for the host (`cc`, which links build scripts), and, installed with [rustup](https://rustup.rs), Rust 1.98 or
-older with the sources of its standard library:
+compiler for the host (`cc`, which links build scripts), and, installed with [rustup](https://rustup.rs), a version of
+Rust with LLVM 23 or older (`rustc -vV` shows it), such as 1.101, with the sources of its standard library:
 
 ```sh
-# Rust 1.98 is the newest version that `rilica cargo` supports
-rustup toolchain install 1.98.0 --component rust-src
+rustup toolchain install 1.101.0 --component rust-src
 
 # In the crate's directory
-rilica cargo +1.98.0 run --release -- arg1 arg2
-rilica cargo +1.98.0 test
+rilica cargo +1.101.0 run --release -- arg1 arg2
+rilica cargo +1.101.0 test
 ```
 
-All arguments go to Cargo. Neither the crate nor `.cargo/config.toml` needs a change. `+1.98.0` selects the version of
-Rust, as it does for Cargo with rustup; `export RUSTUP_TOOLCHAIN=1.98.0` does the same for a whole shell session.
+All arguments go to Cargo. Neither the crate nor `.cargo/config.toml` needs a change. `+1.101.0` selects the version of
+Rust, as it does for Cargo with rustup; `export RUSTUP_TOOLCHAIN=1.101.0` does the same for a whole shell session.
 
 - **Output:** for a program `my-tool`, `target/aarch64-unknown-linux-musl/release` contains the assembly `MyTool.dll`,
   `MyTool.runtimeconfig.json`, and the shell script `my-tool`, which starts the assembly. The assembly runs on every OS
@@ -505,7 +504,7 @@ To call a Rust library from C#, set `crate-type = ["staticlib"]` under `[lib]` i
 from the result ([`rilica library`](#rilica-library)). For a crate `calc` whose functions begin with `calc_`:
 
 ```sh
-rilica cargo +1.98.0 build --release
+rilica cargo +1.101.0 build --release
 rilica library target/aarch64-unknown-linux-musl/release/libcalc.a --export-pattern 'calc_*' -o Calc.dll
 ```
 

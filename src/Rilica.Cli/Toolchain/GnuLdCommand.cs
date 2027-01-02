@@ -85,7 +85,7 @@ internal static class GnuLdCommand
         var ofCargo = arguments.IsShared ? null : CargoProgram.Of(arguments);
         using LinkOutput output = arguments.IsShared
             ? new LibraryOutput(arguments.Output, arguments.AssemblyName) { CopyTo = settings?.CopyTo, Types = arguments.TypesOfLibrary() }
-            : new ProgramOutput(arguments.Output, ofCargo?.Name) { CopyTo = settings?.CopyTo ?? ofCargo?.Assembly };
+            : new ProgramOutput(arguments.Output, ofCargo) { CopyTo = settings?.CopyTo ?? ofCargo?.Assembly };
         output.Check(arguments.Inputs.Where(static input => !input.IsLibrary).Select(static input => input.Name), logger);
         output.Remove();
         try

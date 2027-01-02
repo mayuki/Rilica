@@ -141,9 +141,8 @@ in isolated linear-memory programs, where [threads cannot start](compiler-memory
 and `rilica cc` acts as its linker, replacing rustc's C library with the musl sysroot. See
 [Rust programs](../usage.md#rust-programs) for the commands.
 
-- **rustc version.** `rilica cargo` accepts Rust up to 1.98, which has LLVM 22. libLLVM would also read the bitcode of
-  LLVM 23, but later versions of Rust build the standard library differently, and Cargo puts its output in other
-  directories.
+- **rustc version.** libLLVM reads bitcode from the same or an older LLVM, so rustc's LLVM must not be newer than
+  Rilica's: Rust 1.99 to 1.101 have LLVM 23. `rilica cargo` checks this.
 - **Standard library.** `rilica cargo` compiles it with the program, because rustup ships machine code that uses
   thread-local sections and landing pads. rustc still emits `compiler_builtins` as machine code, which is
   [lifted](aarch64.md#machine-code-as-a-part-of-a-program).

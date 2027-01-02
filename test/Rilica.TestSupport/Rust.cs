@@ -21,11 +21,11 @@ public static class Rust
     {
         try
         {
-            // (the version of the LLVM that it writes bitcode by: rilica cargo knows no later Rust)
+            // (the version of the LLVM that it writes bitcode by, which an older one may not read)
             string version = Run("rustc", ["-vV"]).Split('\n').FirstOrDefault(static line => line.StartsWith("LLVM version: ", StringComparison.Ordinal))?["LLVM version: ".Length..].Trim() ?? "unknown";
-            if (!Version.TryParse(version, out var llvm) || llvm.Major > 22)
+            if (!Version.TryParse(version, out var llvm) || llvm.Major > Version.Parse(ModuleLoader.LlvmVersion).Major)
             {
-                return (null, $"The LLVM of rustc is {version}, newer than 22: RUSTUP_TOOLCHAIN names another rustc.");
+                return (null, $"The LLVM of rustc is {version}, newer than Rilica's ({ModuleLoader.LlvmVersion}): RUSTUP_TOOLCHAIN names another rustc.");
             }
 
             string library = Path.Combine(Run("rustc", ["--print", "sysroot"]).Trim(), "lib", "rustlib", "src", "rust", "library");
@@ -53,7 +53,7 @@ public static class Rust
         Run(
             "cargo",
             [
-                "build", "--release", "--target", Target, "-Zbuild-std=std,panic_unwind", "-Zbuild-std-features=", .. offline,
+                "build", "--release", "--target", Target, "-Zbuild-std=std,panic_unwind", "-Zbuild-std-features=panic-unwind", .. offline,
                 "--manifest-path", Path.Combine(directory, "Cargo.toml"), "--target-dir", Output,
             ],
             [
