@@ -28,7 +28,7 @@ public sealed class ClangLocatorTests : IDisposable
     {
         Assert.SkipUnless(OperatingSystem.IsMacOS(), "Only macOS has them.");
         Assert.Equal(
-            Enumerable.Range(18, 5).Reverse().SelectMany(static version => (string[])[$"/opt/homebrew/opt/llvm@{version}/bin/clang", $"/usr/local/opt/llvm@{version}/bin/clang"]).Where(File.Exists),
+            Enumerable.Range(18, 6).Reverse().SelectMany(static version => (string[])[$"/opt/homebrew/opt/llvm@{version}/bin/clang", $"/usr/local/opt/llvm@{version}/bin/clang"]).Where(File.Exists),
             ClangLocator.Candidates(null, "/usr/bin"));
         Assert.Equal(["/usr/bin/clang"], ClangLocator.Candidates("clang", "/usr/bin"));
     }

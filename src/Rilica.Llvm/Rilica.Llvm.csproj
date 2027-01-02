@@ -14,4 +14,16 @@
     <ProjectReference Include="..\Rilica.IR\Rilica.IR.csproj" />
   </ItemGroup>
 
+  <!-- What libxml2.c describes. Without a C compiler, the system has to have that library. (Before the items are, so that whoever
+       refers to this project has the file too) -->
+  <Target Name="CompileLibxml2" BeforeTargets="AssignTargetPaths" Inputs="libxml2.c" Outputs="$(IntermediateOutputPath)libxml2.so.16"
+          Condition="$([MSBuild]::IsOSPlatform('Linux')) and '$([System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture)' == 'X64'">
+    <Delete Files="$(IntermediateOutputPath)libxml2.so.16" />
+    <Exec Command="%22%24(command -v cc || command -v clang || echo cc)%22 -shared -fPIC -nostdlib -O2 -Wl,-soname,libxml2.so.16 -o %22$(IntermediateOutputPath)libxml2.so.16%22 libxml2.c"
+          ContinueOnError="true" />
+    <ItemGroup>
+      <Content Include="$(IntermediateOutputPath)libxml2.so.16" Condition="Exists('$(IntermediateOutputPath)libxml2.so.16')" Link="libxml2.so.16" CopyToOutputDirectory="PreserveNewest" />
+    </ItemGroup>
+  </Target>
+
 </Project>

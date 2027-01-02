@@ -1,6 +1,5 @@
 using System.Diagnostics;
 using System.Text.Json;
-using Rilica.Llvm;
 
 namespace Rilica.Cli.Toolchain;
 
@@ -12,8 +11,11 @@ internal static class CargoCommand
 {
     public const string Name = "cargo";
 
-    /// <summary>The newest version of Rust whose LLVM is not newer than this tool's (<see cref="ModuleLoader.LlvmMajorVersion"/>).</summary>
+    /// <summary>The newest version of Rust that this tool builds with, which is the last one with its version of LLVM.</summary>
     internal const string NewestRust = "1.98.0";
+
+    /// <remarks>(Not the one of this tool's LLVM: later versions of Rust have another library, and another directory for what Cargo builds)</remarks>
+    private const int LlvmOfNewestRust = 22;
 
     /// <summary>
     /// What rustc needs to leave its output to the linker as bitcode. Its own C library and start files are machine code, and so are those of
@@ -114,10 +116,10 @@ internal static class CargoCommand
     {
         string[] lines = (compiler is null or "" ? Ask("rustc", [.. version, "-vV"]) : Ask(compiler, ["-vV"]))?.Split('\n', StringSplitOptions.TrimEntries) ?? [];
         string? release = LineOf("release: "), llvm = LineOf("LLVM version: ");
-        if (int.TryParse(llvm?.Split('.')[0], out int major) && major > ModuleLoader.LlvmMajorVersion)
+        if (int.TryParse(llvm?.Split('.')[0], out int major) && major > LlvmOfNewestRust)
         {
             throw new ToolchainException(
-                $"Rust {release} has LLVM {llvm}, whose bitcode rilica cannot read: {NewestRust} is the newest version with LLVM {ModuleLoader.LlvmMajorVersion}. " +
+                $"Rust {release} has LLVM {llvm}, and rilica builds with Rust whose LLVM is {LlvmOfNewestRust} or older: {NewestRust} is the newest such version. " +
                 $"Install it by `rustup toolchain install {NewestRust} --component rust-src`, and name it: rilica cargo +{NewestRust} ...");
         }
 

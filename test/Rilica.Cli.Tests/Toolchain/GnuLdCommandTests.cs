@@ -381,7 +381,7 @@ public sealed class GnuLdCommandTests : IDisposable
         _commandLine.Compile("hello.o", Hello);
         var (exitCode, version, error) = Link("--version");
         Assert.Equal((0, ""), (exitCode, error));
-        Assert.Matches(@"^Rilica \S+ \(LLD 22\.\d+\.\d+ compatible\) \(compatible with GNU linkers\)\r?\n$", version);
+        Assert.Matches(@"^Rilica \S+ \(LLD 23\.\d+\.\d+ compatible\) \(compatible with GNU linkers\)\r?\n$", version);
 
         Assert.Equal((0, version, ""), Link("-v"));
         Assert.Equal((0, version, ""), Link("--version --sysroot=<sysroot> -o <dir>/app crt1.o <dir>/hello.o -lc"));

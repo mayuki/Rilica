@@ -31,7 +31,7 @@ public static partial class ModuleLoader
     /// The major version of the LLVM that reads the modules, which <c>Directory.Packages.props</c> pins: for who wants to know
     /// it without having the library loaded. Bitcode of a later one cannot be read.
     /// </summary>
-    public const int LlvmMajorVersion = 22;
+    public const int LlvmMajorVersion = 23;
 
     private static readonly Lock s_targetsLock = new();
     private static bool s_targetsInitialized;
@@ -203,6 +203,14 @@ public static partial class ModuleLoader
                 foreach (var source in sources)
                 {
                     var module = Parse(context, source.Data.Span, source.Name);
+
+                    // (as of version 23 clang says for which processor the assembly is. Linked modules keep the assembly for each one
+                    // apart, and LLVM's C API ends the process when it is asked for more than one)
+                    if (module.InlineAsm is { Length: > 0 } text)
+                    {
+                        AssemblyOutliner.SetModuleAssembly(module, text);
+                    }
+
                     if (HasVariablesThatCrashLlvm(module))
                     {
                         // (the types go with the variables)

@@ -15,7 +15,7 @@
 # Native AOT writes a program that runs on Linux as old as the one it was made on, or newer. libLLVM needs glibc 2.38,
 # so a system with a glibc no later than about that is the one to run this on (Ubuntu 24.04).
 #
-# On macOS, libLLVM is Homebrew's (brew install llvm@22), which is of the version of the system too: what is made on macOS 15
+# On macOS, libLLVM is Homebrew's (brew install llvm@23), which is of the version of the system too: what is made on macOS 15
 # runs there and on later ones.
 set -eu
 
@@ -79,7 +79,7 @@ if [ "$system" = osx-arm64 ]; then
 fi
 if [ -z "$sysroot" ]; then
     # The sysroot has an index of libc.a in it, which the CLI writes. It is not the one of the tests, whose libc++ is of the
-    # version of the clang that is there. This one is for all of clang 18 to 22, which take the headers of libc++ 20
+    # version of the clang that is there. This one is for all of clang 18 to 23, which take the headers of libc++ 20
     dotnet build "$project" -c Release
     rilica="$(ls -d "$root"/src/Rilica.Cli/bin/Release/net*/"$system")/rilica"
     [ "$system" != win-x64 ] || rilica="$rilica.exe"
@@ -95,23 +95,34 @@ fi
 # (MSBuild does not know the paths of Git Bash)
 ! command -v cygpath > /dev/null || sysroot="$(cygpath --mixed "$sysroot")"
 
-# The libLLVM of NuGet for macOS needs z3 and zstd of Homebrew, and a z3 that Homebrew has no more. Homebrew's own needs zstd
-# alone, which goes with it: whoever installs the tool need not have either. (A changed file needs a new signature)
+# The libLLVM of NuGet for macOS needs z3 and zstd of Homebrew, and z3 in a version that Homebrew does not keep. Homebrew's own goes
+# with the two that are there, and they with it: whoever installs the tool need have neither. (A changed file needs a new signature)
 if [ "$system" = osx-arm64 ]; then
-    zstd="$(brew --prefix zstd)"
     libraries="$root/artifacts/package/macos"
     rm -rf "$libraries"
-    mkdir -p "$libraries/licenses/zstd"
-    brew list --versions "llvm@$major" zstd
+    mkdir -p "$libraries/licenses/z3" "$libraries/licenses/zstd"
+    brew list --versions "llvm@$major" z3 zstd
+    cp "$(brew --prefix z3)/LICENSE.txt" "$libraries/licenses/z3/"
+    cp "$(brew --prefix zstd)/LICENSE" "$libraries/licenses/zstd/"
     brew fetch --quiet --build-from-source zstd
-    cp "$zstd/LICENSE" "$libraries/licenses/zstd/"
     notices "$(brew --cache --build-from-source zstd)" lib > "$libraries/licenses/zstd/NOTICES"
-    cp "$llvm/lib/libLLVM.dylib" "$zstd/lib/libzstd.1.dylib" "$libraries/"
-    for library in libLLVM libzstd.1; do
-        chmod u+w "$libraries/$library.dylib"
-        install_name_tool -id "@rpath/$library.dylib" -change "$zstd/lib/libzstd.1.dylib" @loader_path/libzstd.1.dylib \
-            "$libraries/$library.dylib"
-        codesign --force --sign - "$libraries/$library.dylib"
+
+    # (the first two lines are the name of the file and its own)
+    libraries_of_brew() {
+        listing="$(otool -L "$1")" || exit 1
+        echo "$listing" | awk -v prefix="$(brew --prefix)/" 'NR > 2 && index($1, prefix) == 1 { print $1 }'
+    }
+    needed_by_llvm="$(libraries_of_brew "$llvm/lib/libLLVM.dylib")"
+    for library in "$llvm/lib/libLLVM.dylib" $needed_by_llvm; do
+        name="$(basename "$library")"
+        cp "$library" "$libraries/$name"
+        chmod u+w "$libraries/$name"
+        needed_by_library="$(libraries_of_brew "$library")"
+        for needed in $needed_by_library; do
+            install_name_tool -change "$needed" "@loader_path/$(basename "$needed")" "$libraries/$name"
+        done
+        install_name_tool -id "@rpath/$name" "$libraries/$name"
+        codesign --force --sign - "$libraries/$name"
     done
 fi
 

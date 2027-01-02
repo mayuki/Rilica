@@ -50,7 +50,7 @@ would be left to delete a temporary one. macOS has no such files. There, clang g
 above 256 KB, in a file in the temporary directory, which the system empties.
 
 **`ClangLocator` does not take Apple's clang:** the number of its version is not that of the LLVM it contains. On macOS,
-it also looks for Homebrew's `llvm@22` to `llvm@18`, which are not on `PATH`.
+it also looks for Homebrew's `llvm@23` to `llvm@18`, which are not on `PATH`.
 
 ### The directory of a toolchain
 
@@ -145,8 +145,9 @@ toolchain directory as its linker.
 - **Flags under a condition** (`[target.'cfg(unix)']`) replace those of the build if the condition is true.
   `rilica cargo` does not evaluate conditions, so it adds its flags to each of them by `--config` as well.
 - **rustdoc gets the same flags** (`RUSTDOCFLAGS`), because it compiles and links the tests in the documentation.
-- **The version of rustc is checked first** (`rustc -vV`) for Cargo's own commands that compile. With a newer LLVM, the
-  build would fail only after minutes, with messages such as `duplicate lang item in crate core`.
+- **The version of rustc is checked first** (`rustc -vV`) for Cargo's own commands that compile. With a later version
+  than `rilica cargo` supports, the build would fail only after minutes, with messages such as
+  `duplicate lang item in crate core`.
 - **Names without Cargo's hash.** Cargo links `deps/my_tool-<hash>` and then creates a hard link `my-tool` above it. The
   hash changes with the crate's version, among other things, and a .NET application finds an assembly only by the name
   that it was built with. So the assembly and its class are named after the program (`MyTool`), and the link puts a copy
@@ -332,20 +333,20 @@ For `-shared -o libfoo.so.1.2`, `LibraryOutput` writes the assembly under that n
 
 `eng/package/pack.sh` makes [a tool with one package per
 system](https://learn.microsoft.com/dotnet/core/tools/rid-specific-tools): `Rilica`, which only names the others, and
-`Rilica.linux-x64` (67 MB), `Rilica.osx-arm64` (50 MB), and `Rilica.win-x64` (42 MB), which contain:
+`Rilica.linux-x64` (70 MB), `Rilica.osx-arm64` (77 MB), and `Rilica.win-x64` (44 MB), which contain:
 
 | Files | Size in the package | Purpose |
 |---|---|---|
 | `rilica` (`rilica.exe`) | 8 MB | The CLI, compiled by Native AOT: linking a small program takes 0.1 s instead of 1 s, and a build links often |
-| Linux: `libLLVM.so`, `libLLVMSharp.so`. macOS: `libLLVM.dylib`, `libzstd.1.dylib`. Windows: `LLVM-C.dll`, `libLLVMSharp.dll` | Linux: 54 MB. macOS: 37 MB. Windows: 29 MB | Read the bitcode |
+| Linux: `libLLVM.so`, `libLLVMSharp.so`, `libxml2.so.16`. macOS: `libLLVM.dylib`, `libz3.*.dylib`, `libzstd.1.dylib`. Windows: `LLVM-C.dll`, `libLLVMSharp.dll` | Linux: 57 MB. macOS: 64 MB. Windows: 32 MB | Read the bitcode |
 | `Rilica.Runtime.dll`, `Rilica.LinuxSyscalls.dll`, `Rilica.Wasi.dll` | 0.3 MB | Merged into or embedded in the assemblies that `rilica` writes. With `--hosted`, copied beside them |
 | `sysroot/aarch64-linux-musl` | 4.6 MB | The sysroot: musl with an [index](../usage.md#archive-indexes) of `libc.a` (1.4 MB), and libc++ (3.2 MB) |
 | `LICENSE`, `THIRD-PARTY-NOTICES.md`, `licenses` | | |
 
 - **One sysroot for every clang:** the user's clang only reads the headers. The bitcode of the archives is read by
   `rilica`, whose LLVM must be at least as new as the clang that compiled it.
-- **libc++ 20:** its headers compile with clang 18 to 22, although LLVM supports them only with clang 18 to 20. Those of
-  libc++ 21 and 22 fail with clang 18, and libc++ 18 and 19 lack `std::jthread`. `linux-toolchain.yml` tries the
+- **libc++ 20:** its headers compile with clang 18 to 23, although LLVM supports them only with clang 18 to 20. Those of
+  libc++ 21 and later fail with clang 18, and libc++ 18 and 19 lack `std::jthread`. `linux-toolchain.yml` tries the
   package with each version of clang.
 - **Built on Ubuntu 24.04:** a Native AOT binary runs on the Linux version it was built on
   [and newer ones](https://learn.microsoft.com/dotnet/core/deploying/native-aot/#publish-native-aot-using-the-cli).
@@ -354,10 +355,10 @@ system](https://learn.microsoft.com/dotnet/core/tools/rid-specific-tools): `Rili
 - **Each package is made on its own system,** because Native AOT cannot compile for another one. Those for Windows and
   macOS take the sysroot of the Linux package (`pack.sh --sysroot`), which contains nothing that depends on the system.
 - **On macOS, libLLVM is Homebrew's.** NuGet's
-  [cannot be loaded](ir-and-linker.md#a-model-of-the-ir-of-its-own-rilicair-rilicallvm) and needs macOS 26, and LLVM's
-  own release has only static libraries of bitcode. Homebrew's needs only Zstandard besides the libraries of macOS.
-  `pack.sh` puts `libzstd.1.dylib` beside it, changes the path in libLLVM, and signs both again. `libLLVMSharp.dylib` is
-  left out: `rilica` has what it uses compiled in.
+  [cannot be loaded](ir-and-linker.md#a-model-of-the-ir-of-its-own-rilicair-rilicallvm), and LLVM's own release has only
+  static libraries of bitcode. Homebrew's needs only Z3 and Zstandard besides the libraries of macOS. `pack.sh` puts
+  these two beside it, changes their paths in libLLVM, and signs all three again. `libLLVMSharp.dylib` is left out:
+  `rilica` has what it uses compiled in.
 - **The macOS package is built on macOS 15,** the oldest version that GitHub has: Homebrew builds LLVM for each version
   of macOS, and the package does not run on older ones than it was built on. `eng/package/check.sh` checks that the tool
   needs no later version, and no library outside the package except those of macOS.

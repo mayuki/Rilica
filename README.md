@@ -483,10 +483,9 @@ dotnet test
   [runtime bug](docs/design/compiler-memory-and-calls.md#addresses-of-the-host)).
 - **Clang & LLVM.** Tests compile C with `clang` on `PATH` (or `RILICA_CLANG`), requiring AArch64 and WebAssembly
   targets.
-  - **Linux:** NuGet `libLLVM` needs other libraries (`apt-get install libz3-4 libxml2 libedit2`). On Ubuntu 26.04,
-    which has only a later libxml2, install `libllvm22` instead.
-  - **macOS:** Apple's clang lacks WebAssembly and NuGet `libLLVM` fails to load; install `brew install llvm@22` and set
-    `RILICA_CLANG=/opt/homebrew/opt/llvm@22/bin/clang`.
+  - **Linux:** NuGet `libLLVM` needs other libraries (`apt-get install libz3-4 libedit2 libffi8`).
+  - **macOS:** Apple's clang lacks WebAssembly and NuGet `libLLVM` fails to load; install `brew install llvm@23` and set
+    `RILICA_CLANG=/opt/homebrew/opt/llvm@23/bin/clang`.
 - **Whole-program tests.** Require the musl sysroot (`eng/musl/build.sh`), `wasi-sdk` sysroot
   (`eng/wasi/fetch-sysroot.sh`), for C++ tests `eng/libcxx/build.sh`, and for Rust tests rustc 1.98 with `rust-src`
   ([docs/Guidelines.md](docs/Guidelines.md#building-and-testing)); skipped automatically when absent.

@@ -1,26 +1,29 @@
+using System.Runtime.InteropServices;
 using System.Text.Json.Nodes;
 
 namespace Rilica.Cli.Tests.Toolchain;
 
-/// <summary>What the tool says where the system has not all that libLLVM needs.</summary>
+/// <summary>The libLLVM beside the tool, and what the tool says where the system has not all that it needs.</summary>
 public sealed class LlvmLibraryTests : IDisposable
 {
     private readonly CommandLine _commandLine = new();
 
     public void Dispose() => _commandLine.Dispose();
 
-    /// <summary>Runs a copy of the tool beside which there is a libLLVM that cannot be loaded.</summary>
-    private CommandLine.Result RunWithoutLlvm(params string[] arguments) =>
+    /// <summary>Runs the copy of the tool.</summary>
+    private CommandLine.Result RunCopy(params string[] arguments) =>
         _commandLine.Run(CommandLine.Dotnet, [("RILICA_HOME", _commandLine.At("home"))], [Path.Combine("tool", Path.GetFileName(CommandLine.Tool)), .. arguments]);
 
-    private void CopyToolWithoutLlvm()
+    /// <summary>Makes a copy of the tool that takes no other libLLVM than the one beside it.</summary>
+    /// <param name="isComplete">Whether the system seems to have all that libLLVM needs, which it has on a machine for these tests.</param>
+    private void CopyTool(bool isComplete = false)
     {
         Assert.SkipUnless(OperatingSystem.IsLinux(), "The libLLVM of other systems needs nothing that is to be installed.");
         Directory.CreateDirectory(_commandLine.At("tool"));
         foreach (string file in Directory.GetFiles(Path.GetDirectoryName(CommandLine.Tool)!))
         {
             string copy = Path.Combine(_commandLine.At("tool"), Path.GetFileName(file));
-            if (Path.GetFileName(file) != "libLLVM.so")
+            if (isComplete || Path.GetFileName(file) != "libLLVM.so")
             {
                 File.Copy(file, copy);
                 continue;
@@ -40,15 +43,26 @@ public sealed class LlvmLibraryTests : IDisposable
         File.WriteAllText(settings, configuration.ToJsonString());
     }
 
+    /// <remarks>It needs libxml2.so.16, which Ubuntu 24.04 and Debian 13 do not have. The tool has one of its own.</remarks>
+    [Fact]
+    public void IsLoadedWhereThereIsNoLibxml2()
+    {
+        CopyTool(isComplete: true);
+        Assert.True(File.Exists(_commandLine.At("tool/libxml2.so.16")) || RuntimeInformation.OSArchitecture != Architecture.X64);
+        File.WriteAllText(_commandLine.At("empty.ll"), "define void @f() { ret void }");
+        var result = RunCopy("library", "empty.ll", "--list");
+        Assert.Equal((0, ""), (result.ExitCode, result.Error));
+    }
+
     [Fact]
     public void NamesTheLibraryThatIsNotThere()
     {
-        CopyToolWithoutLlvm();
+        CopyTool();
         File.WriteAllText(_commandLine.At("empty.ll"), "define void @f() { ret void }");
-        var result = RunWithoutLlvm("library", "empty.ll", "--list");
+        var result = RunCopy("library", "empty.ll", "--list");
         Assert.Equal(1, result.ExitCode);
         Assert.StartsWith("rilica: error: libLLVM cannot be loaded: libz9.so.4: ", result.Error);
-        Assert.Contains("apt-get install libz3-4", result.Error);
+        Assert.Contains("apt-get install libz3-4 libedit2 libffi8", result.Error);
         Assert.Single(result.Error.TrimEnd().Split('\n'));
     }
 
@@ -56,16 +70,16 @@ public sealed class LlvmLibraryTests : IDisposable
     [Fact]
     public void StopsABuildBeforeItStarts()
     {
-        CopyToolWithoutLlvm();
+        CopyTool();
         string started = _commandLine.At("started");
 
         // (not `cargo build`, which looks at the version of the machine's rustc before)
         foreach (string[] arguments in (string[][])[["env"], ["env", "touch", started], ["make", $"--eval=$(shell touch {started})"], ["cargo", "--version"]])
         {
-            var result = RunWithoutLlvm(arguments);
+            var result = RunCopy(arguments);
             Assert.Equal((1, ""), (result.ExitCode, result.Output));
             Assert.StartsWith($"rilica {arguments[0]}: error: libLLVM cannot be loaded: libz9.so.4: ", result.Error);
-            Assert.Contains("apt-get install libz3-4", result.Error);
+            Assert.Contains("apt-get install libz3-4 libedit2 libffi8", result.Error);
             Assert.Single(result.Error.TrimEnd().Split('\n'));
             Assert.False(File.Exists(started));
         }

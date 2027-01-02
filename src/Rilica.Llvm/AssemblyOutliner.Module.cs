@@ -80,7 +80,8 @@ internal sealed unsafe partial class AssemblyOutliner
 
     // ---- The assembly between functions ----
 
-    private static void SetModuleAssembly(LLVMModuleRef module, string text)
+    /// <summary>Replaces the assembly of a module, and what processor it is for.</summary>
+    internal static void SetModuleAssembly(LLVMModuleRef module, string text)
     {
         using var marshaled = new MarshaledString(text);
         LLVM.SetModuleInlineAsm2(module, marshaled, (nuint)marshaled.Length);

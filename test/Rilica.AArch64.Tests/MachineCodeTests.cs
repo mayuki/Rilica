@@ -754,7 +754,7 @@ public sealed class MachineCodeTests
     [Theory]
     [InlineData(".section .init_array, \"aw\"\n.quad f", "the section .init_array: functions that run at the start or the end of the program")]
     [InlineData(".section .tdata, \"awT\", %progbits\n.word 1", "the section .tdata: variables of each thread")]
-    [InlineData(".data\n.word f@PLT - .", "a relocation of a kind that is not supported in data (R_AARCH64_PLT32) (at .data+0x0)")]
+    [InlineData(".data\n.reloc ., R_AARCH64_PLT32, f\n.word 0", "a relocation of a kind that is not supported in data (R_AARCH64_PLT32) (at .data+0x0)")]
     [InlineData(".data\n.word from_c - .", "the distance to the function from_c, which has no place in memory (at .data+0x0)")]
     [InlineData(".type f, %gnu_indirect_function", "f: a function that is chosen when the program is loaded (IFUNC)")]
     public void AnObjectWithWhatIsNotSupportedIsNoPartOfAProgram(string text, string expected)

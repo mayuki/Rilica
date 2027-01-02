@@ -66,6 +66,9 @@ if [ "$system" = linux-x64 ]; then
     [ -n "$needed" ] || fail "objdump does not say which glibc rilica needs"
     [ "$(printf '%s\n' "$needed" 2.38 | sort -V | tail -1)" = 2.38 ] || fail "rilica needs glibc $needed"
     needs="glibc $needed"
+
+    # (this system may have a real one, which goes before)
+    [ -f "$tool/libxml2.so.16" ] || fail "the package has no libxml2.so.16"
 elif [ "$system" = osx-arm64 ]; then
     # Nothing that Homebrew installs is needed, and no later macOS than 15
     for file in "$tool/rilica" "$tool"/*.dylib; do
@@ -95,7 +98,7 @@ sysroot="$("$rilica" sysroot | text)"
 
 for file in LICENSE THIRD-PARTY-NOTICES.md sysroot/aarch64-linux-musl/COPYRIGHT sysroot/aarch64-linux-musl/LICENSE.libcxx \
     sysroot/aarch64-linux-musl/NOTICES.musl licenses/dotnet/THIRD-PARTY-NOTICES.TXT licenses/libLLVM/LICENSE.TXT \
-    licenses/libLLVMSharp/LICENSE.md licenses/libLLVMSharp/NOTICE.md $([ "$system" != osx-arm64 ] || echo licenses/zstd/LICENSE licenses/zstd/NOTICES); do
+    licenses/libLLVMSharp/LICENSE.md licenses/libLLVMSharp/NOTICE.md $([ "$system" != osx-arm64 ] || echo licenses/z3/LICENSE.txt licenses/zstd/LICENSE licenses/zstd/NOTICES); do
     [ -s "$tool/$file" ] || fail "the package has no $file"
 done
 
