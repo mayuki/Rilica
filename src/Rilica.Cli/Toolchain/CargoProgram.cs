@@ -43,7 +43,8 @@ internal sealed partial record CargoProgram(string Name, string Assembly, string
         bool isOfDotNet = s_namesOfDotNet.Contains(type);
         if (unit is { Success: true, Groups: [_, var above, var place, var hash] })
         {
-            // (nothing else tells the linker that it is an example, whose link is in a directory of its own)
+            // (nothing else tells the linker that it is an example, whose link is in a directory of its own. Cargo keeps rustc's messages
+            // in this file, and there is always one before the link, because Cargo asks for it: --force-warn=unused_crate_dependencies)
             bool isExample = File.Exists(Path.Combine(directory, "..", "fingerprint", $"output-example-{name}"));
             type = isOfDotNet ? $"{file}-{hash}" : type;
             return new CargoProgram(type, Path.Combine(above.Value, isExample ? "examples" : "", $"{type}.dll"), $"{(isExample ? "../" : "")}{place}/");
