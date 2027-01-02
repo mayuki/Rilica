@@ -36,7 +36,7 @@ See [docs/support-status.md](docs/support-status.md) for the full support matrix
   BoringSSL). Unsupported IR is reported upfront per function rather than silently miscompiled.
 - **Near-native performance.** Runs at **~1.1–1.2× native speed** across 11 benchmarked C programs (zlib, Zstandard,
   LZ4, bzip2, SQLite, libwebp, Lua, QuickJS, Opus, vector loops, and image filters) under .NET JIT and Native AOT on x64
-  and Apple M4 ([benchmarks](docs/programs-benchmark.md), [Native AOT vs. clang](docs/native-aot-comparison.md)).
+  and Apple M4.
 - **C#-callable libraries with C header types.** Share zero-copy buffers, .NET's `NativeMemory` heap, threads, and C#
   callbacks with no P/Invoke. Pass `--header` to emit C-matched signatures, structs, enums, and constants
   ([samples/ZlibFromCSharp](samples/ZlibFromCSharp)).
