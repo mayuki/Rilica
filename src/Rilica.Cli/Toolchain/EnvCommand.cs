@@ -1,4 +1,5 @@
 using Microsoft.Extensions.Logging;
+using Rilica.Llvm;
 
 namespace Rilica.Cli.Toolchain;
 
@@ -49,8 +50,13 @@ internal static class EnvCommand
     });
 
     /// <summary>The toolchain for a build, with every tool that there is.</summary>
+    /// <exception cref="ModuleLoadException">The linker of the build could not load libLLVM.</exception>
     public static ToolchainDirectory Find(MessageLogger logger)
     {
+        // The linker reports this too, but a `configure` script hides that: it only says that the library is missing for which it
+        // has tried a link. (`rilica cc` leaves it to the linker, whose message clang passes on)
+        ModuleLoader.LoadLibrary();
+
         var toolchain = ToolchainDirectory.Find(Sysroot.Find(given: null, logger), logger);
         toolchain.AddTools(ToolchainDirectory.SearchPath);
         if (toolchain.ToolsOnMacOS is { } tools && !ToolchainDirectory.IsToProgram(Path.Combine(tools, "ar")))
