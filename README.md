@@ -55,6 +55,27 @@ See [docs/support-status.md](docs/support-status.md) for the full support matrix
 - **Linux kernels.** Builds Rulidot's UP and SMP Linux kernels through Kbuild with `rilica ld` and runs them on
   Rulidot's host or standalone ([docs/kernel.md](docs/kernel.md), [samples/KernelBoot](samples/KernelBoot)).
 
+## Quickstart with a cloud coding agent
+
+In cloud coding agent environments such as Claude cloud sessions, Codex Cloud, or GitHub Copilot cloud agent, you can
+build existing projects as .NET assemblies with a single prompt:
+
+```text
+Build <library or program> as a runnable/referenceable .NET assembly using Rilica.
+https://www.nuget.org/packages/Rilica
+```
+
+Network and access controls for your cloud environment may need to be configured separately.
+
+For example, to build `curl` (once the build finishes, ask the agent to share the output files so you can download
+them):
+
+```text
+Build curl as a runnable/referenceable .NET assembly using Rilica.
+https://www.nuget.org/packages/Rilica
+https://github.com/curl/curl
+```
+
 ## Usage
 
 The examples below cover Rilica's main workflows. See [docs/usage.md](docs/usage.md) for full details and the
