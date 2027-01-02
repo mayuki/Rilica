@@ -9,14 +9,12 @@ later:
 - **`Rilica.Runtime`** has the memory and the operations that compiled code needs. `Rilica.LinuxSyscalls` depends on it,
   so you do not need to add it yourself. If you do, use the same version of both.
 
-> Rilica is experimental. Its APIs may change between versions.
-
 ## Run a compiled program in your application
 
 Add the package, and a reference to the assembly of the program:
 
 ```sh
-dotnet add package Rilica.LinuxSyscalls --prerelease
+dotnet add package Rilica.LinuxSyscalls
 ```
 
 ```xml
@@ -25,8 +23,8 @@ dotnet add package Rilica.LinuxSyscalls --prerelease
 </ItemGroup>
 ```
 
-Use the same version of the package as of the Rilica that compiled the program, or a newer one. While Rilica is
-experimental, a newer one may need the program to be compiled again.
+Use the same version of the package as the Rilica that compiled the program, or a newer one (a newer version may
+require recompiling the program).
 
 ```csharp
 using Rilica.LinuxSyscalls;
