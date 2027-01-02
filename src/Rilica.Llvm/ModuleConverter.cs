@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using System.Globalization;
 using System.Numerics;
 using LLVMSharp.Interop;
@@ -446,10 +447,14 @@ internal sealed class ModuleConverter
 
         switch (value.Kind)
         {
+            // (one number or null pointer can stand for a vector that has it in every element)
+            case LLVMValueKind.LLVMConstantFPValueKind or LLVMValueKind.LLVMConstantIntValueKind or LLVMValueKind.LLVMConstantPointerNullValueKind when type is VectorType vector:
+                return value.IsNull ? new ConstantZero { Type = type } : CreateSplat(value, vector);
+
             case LLVMValueKind.LLVMConstantIntValueKind when type is IntType { Bits: > 128 } wide:
             {
                 var data = new byte[(wide.Bits + 7) / 8];
-                ReadWideInteger(value, wide).TryWriteBytes(data, out _, isUnsigned: true);
+                ReadWideInteger(value, wide.Bits).TryWriteBytes(data, out _, isUnsigned: true);
                 return new ConstantBytes { Type = type, Data = data };
             }
 
@@ -461,7 +466,7 @@ internal sealed class ModuleConverter
                 {
                     Type = type,
                     Value = value.GetConstRealDouble(out _),
-                    QuadBits = type is FloatType { Bits: 128 } ? ReadQuad(value) : UInt128.Zero,
+                    QuadBits = type is FloatType { Bits: 128 } ? ReadBits(value, 128) : UInt128.Zero,
                 };
 
             case LLVMValueKind.LLVMConstantPointerNullValueKind:
@@ -505,38 +510,56 @@ internal sealed class ModuleConverter
         }
     }
 
+    /// <summary>A vector with the same number in every element, in the form that a vector of different ones has.</summary>
+    private unsafe Constant CreateSplat(LLVMValueRef value, VectorType type)
+    {
+        LLVMValueRef element = LLVM.GetAggregateElement(value, 0);
+        if (type.Element is not (FloatType { Bits: <= 64 } or IntType { Bits: 8 or 16 or 32 or 64 }))
+        {
+            var elements = new Constant[type.Count];
+            Array.Fill(elements, ConvertConstant(element));
+            return new ConstantAggregate { Type = type, Elements = elements };
+        }
+
+        // (the bits, and not the number: a NaN has more of them than a double says)
+        int size = (int)type.Element.Size;
+        ulong bits = type.Element is FloatType ? (ulong)ReadBits(element, size * 8) : element.ConstIntZExt;
+        Span<byte> bytes = stackalloc byte[sizeof(ulong)];
+        BinaryPrimitives.WriteUInt64LittleEndian(bytes, bits);
+        var data = new byte[type.Count * size];
+        for (int i = 0; i < data.Length; i++)
+        {
+            data[i] = bytes[i % size];
+        }
+
+        return new ConstantBytes { Type = type, Data = data };
+    }
+
     private static UInt128 ReadInteger(LLVMValueRef value, IntType type) =>
-        type.Bits <= 64 ? value.ConstIntZExt : (UInt128)ReadWideInteger(value, type);
+        type.Bits <= 64 ? value.ConstIntZExt : (UInt128)ReadWideInteger(value, type.Bits);
 
     /// <summary>
     /// The bits of an integer constant as a number that is not negative. The C API reads at most 64 bits of one: it is
     /// read from its text ("i128 -5").
     /// </summary>
-    private static BigInteger ReadWideInteger(LLVMValueRef value, IntType type)
+    private static BigInteger ReadWideInteger(LLVMValueRef value, int width)
     {
         string text = value.PrintToString();
         int space = text.LastIndexOf(' ');
         var number = BigInteger.Parse(text.AsSpan(space + 1), NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture);
-        return number.Sign < 0 ? number + (BigInteger.One << type.Bits) : number;
+        return number.Sign < 0 ? number + (BigInteger.One << width) : number;
     }
 
     /// <summary>
-    /// The bits of a constant of 128 bits. The C API gives a constant as a double and no more, so they are read from
-    /// its text: "fp128 0xL" and 32 digits, the low half of the bits before the high half.
+    /// The bits of a floating point constant. The C API gives one as a double and no more, and the text that LLVM has for it
+    /// is another with each version. So LLVM makes an integer of the same bits.
     /// </summary>
-    private UInt128 ReadQuad(LLVMValueRef value)
+    private UInt128 ReadBits(LLVMValueRef value, int width)
     {
-        string text = value.PrintToString();
-        int digits = text.LastIndexOf("0xL", StringComparison.Ordinal) + 3;
-        if (digits < 3
-            || text.Length - digits != 32
-            || !ulong.TryParse(text.AsSpan(digits, 16), NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out ulong low)
-            || !ulong.TryParse(text.AsSpan(digits + 16), NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out ulong high))
-        {
-            throw new ModuleLoadException($"{_name}: the constant '{text}' is not read as a number of 128 bits");
-        }
-
-        return new UInt128(high, low);
+        var integer = LLVMValueRef.CreateConstBitCast(value, _module.Context.GetIntType((uint)width));
+        return integer.Kind == LLVMValueKind.LLVMConstantIntValueKind
+            ? (UInt128)ReadWideInteger(integer, width)
+            : throw new ModuleLoadException($"{_name}: the constant '{value.PrintToString()}' is not read as a number of {width} bits");
     }
 
     private ConstantExpr CreateConstantExpr(LLVMValueRef value, IRType type)
@@ -726,12 +749,9 @@ internal sealed class ModuleConverter
         var llvmOpcode = i.InstructionOpcode;
         switch (llvmOpcode)
         {
-            // LLVMBr through LLVM 22; LLVM 23 has an opcode for each of the two forms (LLVMUncondBr, LLVMCondBr)
-            case (LLVMOpcode)2:
-            case (LLVMOpcode)70:
-            case (LLVMOpcode)71:
+            case LLVMOpcode.LLVMUncondBr or LLVMOpcode.LLVMCondBr:
             {
-                bool isConditional = i.SuccessorsCount == 2;
+                bool isConditional = llvmOpcode == LLVMOpcode.LLVMCondBr;
                 var (weight, otherWeight) = isConditional ? WeightsOf(i) : default;
                 return new BranchInst
                 {

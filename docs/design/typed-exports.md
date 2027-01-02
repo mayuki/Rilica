@@ -135,7 +135,7 @@ Rilica contains no C parser and does not use libclang: the types come from clang
   initializer, and it names a file only where it differs from the last one that was written, in the order of all
   locations. `ClangAst` describes what it relies on. This form of the output is not stable between versions of clang:
   the Linux workflow compares the descriptions of the headers in `test/Rilica.Cli.Tests/Toolchain/Headers` for each
-  version from 18 to 22.
+  version from 18 to 23.
 - **Memory:** a syntax tree of the headers of Mbed TLS or OpenSSL has about 30 MB. `rilica types` needs 280 MB for the
   former and 630 MB for the latter, which defines 10,000 macros. `-ast-dump-filter` would make the trees smaller, but it
   also removes the declarations of the structures. Only the values of the macros are asked for with it.

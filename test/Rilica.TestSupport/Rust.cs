@@ -21,11 +21,11 @@ public static class Rust
     {
         try
         {
-            // (the version of the LLVM that it writes bitcode by, which an older one may not read)
+            // (the version of the LLVM that it writes bitcode by: rilica cargo knows no later Rust)
             string version = Run("rustc", ["-vV"]).Split('\n').FirstOrDefault(static line => line.StartsWith("LLVM version: ", StringComparison.Ordinal))?["LLVM version: ".Length..].Trim() ?? "unknown";
-            if (!Version.TryParse(version, out var llvm) || llvm.Major > Version.Parse(ModuleLoader.LlvmVersion).Major)
+            if (!Version.TryParse(version, out var llvm) || llvm.Major > 22)
             {
-                return (null, $"The LLVM of rustc is {version}, newer than Rilica's ({ModuleLoader.LlvmVersion}): RUSTUP_TOOLCHAIN names another rustc.");
+                return (null, $"The LLVM of rustc is {version}, newer than 22: RUSTUP_TOOLCHAIN names another rustc.");
             }
 
             string library = Path.Combine(Run("rustc", ["--print", "sysroot"]).Trim(), "lib", "rustlib", "src", "rust", "library");

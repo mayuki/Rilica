@@ -4,11 +4,11 @@ using LLVMSharp.Interop;
 
 namespace Rilica.Llvm;
 
-/// <summary>Finds libLLVM where the one that comes from NuGet cannot be loaded, or says why it cannot.</summary>
+/// <summary>Finds libLLVM where the one that comes from NuGet cannot be loaded as it is, or says why it cannot.</summary>
 /// <remarks>
-/// It is found on macOS: the library was built against Homebrew's z3 of its day (4.16), which it names by a path with that
-/// version in it, and Homebrew has only a later one. Homebrew's own LLVM of the same version needs no z3. The tool's package has
-/// that one beside the program.
+/// On macOS the library was built against Homebrew's z3 of its day, which it names by a path with that version in it, and
+/// Homebrew keeps only the newest one. Homebrew's own LLVM of the same version goes with the z3 that is there. The tool's package
+/// has both beside the program. On x64 Linux, the library needs a libxml2 that many systems do not have yet: see libxml2.c.
 /// </remarks>
 internal static partial class LlvmLibrary
 {
@@ -18,6 +18,11 @@ internal static partial class LlvmLibrary
         if (OperatingSystem.IsMacOS())
         {
             LLVM.ResolveLibrary += Resolve;
+        }
+        else if (OperatingSystem.IsLinux())
+        {
+            // (the system's loader knows it by its name from here on)
+            NativeLibrary.TryLoad(Path.Combine(AppContext.BaseDirectory, "libxml2.so.16"), out _);
         }
     }
 
@@ -43,9 +48,9 @@ internal static partial class LlvmLibrary
         _ = dlerror(); // (the runtime looks the function up at its first call, which would take the place of the error)
         string? reason = File.Exists(path) && dlopen(path, now) == 0 ? Marshal.PtrToStringUTF8(dlerror()) : null;
 
-        // (the binding looks for the LLVM of the system first. It is the only one where libxml2 is a later one, libxml2.so.16)
+        // (the binding looks for the LLVM of the system first)
         return $"libLLVM cannot be loaded: {reason ?? exception.Message}. It needs glibc 2.38 or later and other libraries; " +
-            $"on Debian and Ubuntu: apt-get install libz3-4 libxml2 libedit2, or libllvm{ModuleLoader.LlvmMajorVersion} where the system has it";
+            "on Debian and Ubuntu: apt-get install libz3-4 libedit2 libffi8";
     }
 
     [LibraryImport("libc", StringMarshalling = StringMarshalling.Utf8)]
@@ -77,7 +82,7 @@ internal static partial class LlvmLibrary
             }
 
             throw new DllNotFoundException(
-                $"{name} cannot be loaded. On macOS the one from NuGet needs a library that Homebrew has no more, and Homebrew's LLVM " +
+                $"{name} cannot be loaded. On macOS the one from NuGet needs a library of Homebrew in one version, and Homebrew's LLVM " +
                 $"takes its place: `brew install {Homebrew.FormulaOf(ModuleLoader.LlvmMajorVersion)}`",
                 exception);
         }

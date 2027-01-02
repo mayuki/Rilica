@@ -150,7 +150,7 @@ public sealed class BuildCommandsTests : IDisposable
         string clang = _commandLine.Script("clang", "echo clang version 20.1.8");
         CommandLine.Result Env() => _commandLine.RilicaWith([("RILICA_CLANG", clang), ("PATH", "/usr/bin:/bin")], "env", "true");
         void IsRefused() => Assert.Equal(
-            (1, $"rilica env: error: there is no llvm-ar for {clang}, and the ar of macOS leaves out objects that are not for macOS: `brew install llvm@22` installs both\n"),
+            (1, $"rilica env: error: there is no llvm-ar for {clang}, and the ar of macOS leaves out objects that are not for macOS: `brew install llvm@23` installs both\n"),
             (Env() is var result ? result.ExitCode : 0, result.Error));
         IsRefused();
 

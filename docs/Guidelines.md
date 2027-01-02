@@ -133,12 +133,13 @@ dotnet test
   [runtime bug](design/compiler-memory-and-calls.md#addresses-of-the-host).
 - **clang:** the tests compile C with the host's clang (`clang` on `PATH`, or `RILICA_CLANG`) for the targets
   `wasm64-unknown-unknown`, `wasm32-unknown-unknown`, and `aarch64-unknown-linux-musl`.
-- **Linux:** NuGet's libLLVM needs other libraries (`apt-get install libz3-4 libxml2 libedit2`). Ubuntu 26.04 has only a
-  later libxml2 than the `libxml2.so.2` that it needs: install the system's LLVM instead (`apt-get install libllvm22`),
-  which is used whenever it is installed.
+- **Linux:** NuGet's libLLVM needs other libraries (`apt-get install libz3-4 libedit2 libffi8`). On x64, it also needs
+  `libxml2.so.16`, which most systems lack. The build compiles a
+  [stand-in](design/ir-and-linker.md#a-model-of-the-ir-of-its-own-rilicair-rilicallvm) for it with the machine's C
+  compiler. If the system's LLVM 23 is installed, it is used instead.
 - **macOS:** NuGet's libLLVM does not load, and Apple's clang has no WebAssembly target. Homebrew's LLVM provides both
-  (`brew install llvm@22`, the major version that `Directory.Packages.props` pins). It is not on `PATH`, so set
-  `RILICA_CLANG=/opt/homebrew/opt/llvm@22/bin/clang`. Xcode or its command line tools are also required, for the headers
+  (`brew install llvm@23`, the major version that `Directory.Packages.props` pins). It is not on `PATH`, so set
+  `RILICA_CLANG=/opt/homebrew/opt/llvm@23/bin/clang`. Xcode or its command line tools are also required, for the headers
   of the programs that the tests compile for the host.
 - **Windows:** the tests need a clang that finds Visual Studio's C library, as LLVM's own does. Run the scripts of `eng`
   and `samples` in Git Bash. Tests of Linux-only behavior (page faults) are skipped. Files are checked out with LF line
@@ -155,7 +156,7 @@ change that could affect a C library.
 | WASI programs (`Rilica.Wasi.Tests`) | wasi-libc as wasi-sdk ships it for LTO | `eng/wasi/fetch-sysroot.sh` downloads it to `artifacts/wasi-sysroot` | `RILICA_WASI_SYSROOT` |
 | AArch64 Linux programs (`Rilica.LinuxSyscalls.Tests`) | musl as bitcode | `eng/musl/build.sh` builds the bundled sources in 30 seconds and writes the sysroot to `artifacts/musl-sysroot`. Run it again after changing `eng/musl` | `RILICA_MUSL_SYSROOT` (a sysroot built by the script), `RILICA_MUSL_SOURCE` (an unpacked source tree of the same version) |
 | C++ programs (`CxxLibraryTests`) | LLVM's libc++ as bitcode | `eng/libcxx/build.sh` adds it to the musl sysroot. Run it again each time `eng/musl/build.sh` has rebuilt the sysroot | `RILICA_LLVM_SOURCE` (LLVM's sources) |
-| Rust programs (`RustTests`) | A rustc whose LLVM is not newer than Rilica's, with the sources of its standard library | `rustup toolchain install 1.98.0 --component rust-src` | `RUSTUP_TOOLCHAIN=1.98.0`, if it is not the default toolchain |
+| Rust programs (`RustTests`) | Rust 1.98 or older, with the sources of its standard library | `rustup toolchain install 1.98.0 --component rust-src` | `RUSTUP_TOOLCHAIN=1.98.0`, if it is not the default toolchain |
 
 - **Outdated musl sysroot:** `eng/musl/build.sh` records a hash of `eng/musl` in `sysroot.json`. Tests fail instead of
   running with a sysroot whose hash is missing or does not match the current files, because the failures would look like
@@ -166,7 +167,7 @@ change that could affect a C library.
   another version.
 - **Requiring clang and musl:** with `RILICA_TESTS_REQUIRE_TOOLCHAIN=1`, tests fail instead of skipping when clang or the
   musl sysroot is missing.
-- **libc++** is built from the version of the clang in use (18 to 22). The script downloads all of LLVM's sources for
+- **libc++** is built from the version of the clang in use (18 to 23). The script downloads all of LLVM's sources for
   that version once (130 to 170 MB, of which 60 MB are kept); the build itself takes 10 seconds. `eng/package/pack.sh`
   builds one of its own, version 20.
 - **Rust:** the first test run compiles the standard library to `artifacts/rust-tests` (2 minutes). Nothing is
@@ -191,9 +192,9 @@ change that could affect a C library.
 
 `.github/workflows/windows-tests.yml` runs all tests on Windows, in three configurations: Debug and Release on .NET 11,
 and Release on .NET 10. `.github/workflows/linux-toolchain.yml` runs the tests of `src/Rilica.Cli/Toolchain`
-(`test/Rilica.Cli.Tests/Toolchain`) on Linux, and those that read C headers with each version of clang from 18 to 22;
+(`test/Rilica.Cli.Tests/Toolchain`) on Linux, and those that read C headers with each version of clang from 18 to 23;
 the other tests do not run on Linux there. `.github/workflows/macos-toolchain.yml` runs the same tests of
-`src/Rilica.Cli/Toolchain` on macOS 26 with Homebrew's LLVM 22.
+`src/Rilica.Cli/Toolchain` on macOS 26 with Homebrew's LLVM 23.
 
 `linux-toolchain.yml` also calls `package.yml`, which makes the NuGet packages, installs the tool, compiles a library
 and programs with it, runs one of these in an application that refers to the package `Rilica.LinuxSyscalls`, and keeps
@@ -219,7 +220,7 @@ the packages as an artifact of the run. The Linux package is also tried with eac
 - **Toolchain:** clang is the one in GitHub's Windows image (20.1.8 in December 2026). For the Windows tests, musl and
   libc++ are built once, on Linux, by the same version. The Linux tests also use clang 20 and build their own musl.
   The Linux package is made and tried on Ubuntu 24.04 with clang 18, also by building Lua and zlib
-  (`eng/toolchain/check.sh`). The macOS package is made and tried on macOS 15 in the same way, with Homebrew's LLVM 22,
+  (`eng/toolchain/check.sh`). The macOS package is made and tried on macOS 15 in the same way, with Homebrew's LLVM 23,
   and the Windows package on Windows Server 2025 with the clang installed there. Both take the sysroot of the Linux
   package.
 - **Speed:** the machines are shared, have four processors of varying models, and do not all support the same vector

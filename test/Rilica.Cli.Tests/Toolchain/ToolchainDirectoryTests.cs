@@ -151,13 +151,13 @@ public sealed class ToolchainDirectoryTests : IDisposable
     [Fact]
     public void TakesTheFirstClangThatItCanUse()
     {
-        string old = Clang("old/clang", "17.0.6"), @new = Clang("new/clang", "99.0.0"), good = Clang("good/clang", "22.1.0"), other = _commandLine.Script("other/clang", "echo gcc");
-        string apple = _commandLine.Script("apple/clang", "echo 'Apple clang version 21.0.0 (clang-2100.1.1.101)'"), install = OperatingSystem.IsMacOS() ? "install one (brew install llvm@22)" : "install one";
+        string old = Clang("old/clang", "17.0.6"), @new = Clang("new/clang", "99.0.0"), good = Clang("good/clang", "23.1.0"), other = _commandLine.Script("other/clang", "echo gcc");
+        string apple = _commandLine.Script("apple/clang", "echo 'Apple clang version 21.0.0 (clang-2100.1.1.101)'"), install = OperatingSystem.IsMacOS() ? "install one (brew install llvm@23)" : "install one";
         Assert.Equal(good, Find(old, @new, other, apple, good).Clang);
         Assert.Equal(
-            $"there is no clang 18 to 22, but {old} of version 17.0.6 and {@new} of version 99.0.0 and {other}, which is no clang and {apple} of version Apple 21.0.0: {install}, or name it with RILICA_CLANG",
+            $"there is no clang 18 to 23, but {old} of version 17.0.6 and {@new} of version 99.0.0 and {other}, which is no clang and {apple} of version Apple 21.0.0: {install}, or name it with RILICA_CLANG",
             Assert.Throws<ToolchainException>(() => Find(old, @new, other, apple)).Message);
-        Assert.Equal($"there is no clang 18 to 22: {install}, or name it with RILICA_CLANG", Assert.Throws<ToolchainException>(() => Find()).Message);
+        Assert.Equal($"there is no clang 18 to 23: {install}, or name it with RILICA_CLANG", Assert.Throws<ToolchainException>(() => Find()).Message);
     }
 
     [Fact]

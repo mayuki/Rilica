@@ -135,6 +135,65 @@ public class ModuleLoaderTests
     }
 
     [Fact]
+    public void ReadsTheBitsOfNumbersOf128Bits()
+    {
+        // (the last two are a NaN that signals, and one that is negative and has a payload)
+        var module = ModuleLoader.Load(
+            """
+            @numbers = constant [6 x fp128] [
+              fp128 1.0, fp128 -0.0, fp128 0xL8469898CC51701B83FFF921FB54442D1, fp128 0xL00000000000000007FFF000000000000,
+              fp128 0xL00000000000000017FFF000000000000, fp128 0xL123456789ABCDEF0FFFF800000000000]
+            """u8,
+            "quads.ll");
+
+        var numbers = Assert.IsType<ConstantAggregate>(Assert.Single(module.Globals).Initializer);
+        Assert.Equal(
+            [
+                new UInt128(0x3FFF000000000000, 0), new UInt128(0x8000000000000000, 0), new UInt128(0x3FFF921FB54442D1, 0x8469898CC51701B8),
+                new UInt128(0x7FFF000000000000, 0), new UInt128(0x7FFF000000000000, 1), new UInt128(0xFFFF800000000000, 0x123456789ABCDEF0),
+            ],
+            numbers.Elements.Select(static element => Assert.IsType<ConstantFloat>(element).QuadBits));
+    }
+
+    /// <summary>LLVM has one number (or null) for a vector with the same in every element, which is to be read as any other vector.</summary>
+    [Theory]
+    [InlineData("<3 x half>", "half 0x3FF8000000000000", "003E003E003E")]
+    [InlineData("<2 x float>", "float 1.5", "0000C03F0000C03F")]
+    [InlineData("<2 x float>", "float 0x7FF4000000000000", "0000A07F0000A07F")] // (a NaN that signals)
+    [InlineData("<2 x double>", "double -0.0", "00000000000000800000000000000080")]
+    [InlineData("<4 x i16>", "i16 -2", "FEFFFEFFFEFFFEFF")]
+    public void ReadsVectorsOfOneNumber(string type, string element, string bytes)
+    {
+        var constant = Assert.IsType<ConstantBytes>(ReadConstant($"{type} splat ({element})"));
+        Assert.IsType<VectorType>(constant.Type);
+        Assert.Equal(bytes, Convert.ToHexString(constant.Data));
+    }
+
+    [Fact]
+    public void ReadsVectorsOfOneWideNumber()
+    {
+        var quads = Assert.IsType<ConstantAggregate>(ReadConstant("<3 x fp128> splat (fp128 2.0)"));
+        Assert.Equal(3, quads.Elements.Length);
+        Assert.All(quads.Elements, static element => Assert.Equal(new UInt128(0x4000000000000000, 0), Assert.IsType<ConstantFloat>(element).QuadBits));
+
+        var bits = Assert.IsType<ConstantAggregate>(ReadConstant("<4 x i1> splat (i1 true)"));
+        Assert.Equal(4, bits.Elements.Length);
+        Assert.All(bits.Elements, static element => Assert.Equal(1UL, Assert.IsType<ConstantInt>(element).ZExtValue));
+    }
+
+    [Theory]
+    [InlineData("<2 x ptr> zeroinitializer")]
+    [InlineData("<2 x ptr> <ptr null, ptr null>")]
+    [InlineData("<4 x i32> zeroinitializer")]
+    [InlineData("<4 x float> zeroinitializer")]
+    [InlineData("<2 x fp128> zeroinitializer")]
+    [InlineData("<4 x float> splat (float 0.0)")]
+    public void ReadsVectorsOfNothingButZeros(string constant) => Assert.IsType<VectorType>(Assert.IsType<ConstantZero>(ReadConstant(constant)).Type);
+
+    private static Constant ReadConstant(string constant) => Assert.Single(ModuleLoader.Load(
+        System.Text.Encoding.UTF8.GetBytes($"@value = constant {constant}"), "constant.ll").Globals).Initializer!;
+
+    [Fact]
     public void ReadsWhereInTheSourceAnInstructionIsFrom()
     {
         // (clang names the file as it was given it: input.c, in a directory of the test's own, whose path clang for Windows

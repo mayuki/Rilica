@@ -11,7 +11,7 @@ internal sealed class MacroList
 {
     /// <summary>
     /// What has another value in each place or on each day, which would be that of the question; <c>_Pragma</c>, which has an effect on all
-    /// questions that follow; and <c>::</c> of C++, at which clang does not end (all versions from 18 to 22).
+    /// questions that follow; and <c>::</c> of C++, at which clang does not end (all versions from 18 to 23).
     /// </summary>
     private static readonly string[] s_unfit =
     [

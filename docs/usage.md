@@ -22,13 +22,12 @@ The tool contains the sysroot with musl and LLVM's libc++, so it works without t
   - x64 Windows, without the commands that [build existing projects](#building-existing-c-projects) and
     [Rust programs](#rust-programs). Instead, [compile with clang](#compiling-to-bitcode), and link with
     `rilica compile` or `rilica library`.
-- **Required software:** clang 18 to 22 and the .NET 10 SDK or later (the runtime is enough to run the compiled
+- **Required software:** clang 18 to 23 and the .NET 10 SDK or later (the runtime is enough to run the compiled
   programs). Depending on the system:
-  - macOS: install clang with `brew install llvm@22`, because Apple's is not suitable. `rilica` finds it there. To run
-    `clang` yourself, add `/opt/homebrew/opt/llvm@22/bin` to `PATH`.
-  - Ubuntu 24.04 and Debian 13: LLVM also needs `apt-get install libz3-4 libxml2 libedit2`.
-  - Linux with `libxml2.so.16` instead of `libxml2.so.2`, such as Ubuntu 26.04: LLVM needs `apt-get install libllvm22`
-    instead. The tool uses the system's LLVM 22 whenever it is installed.
+  - macOS: install clang with `brew install llvm@23`, because Apple's is not suitable. `rilica` finds it there. To run
+    `clang` yourself, add `/opt/homebrew/opt/llvm@23/bin` to `PATH`.
+  - Linux: LLVM also needs `apt-get install libz3-4 libedit2 libffi8` (Ubuntu and Debian). If the system's LLVM 23 is
+    installed, the tool uses it instead of its own.
 
 Install it from nuget.org. Only prereleases are published so far, so `--prerelease` is needed. In Git Bash on Windows,
 the command is `rilica.cmd`:
@@ -48,7 +47,7 @@ dotnet tool install Rilica --source artifacts/packages --framework net10.0 --too
 export PATH="$HOME/rilica:$PATH"
 ```
 
-- **On macOS,** `pack.sh` needs `brew install llvm@22`, and the package runs on the version of macOS that made it and on
+- **On macOS,** `pack.sh` needs `brew install llvm@23`, and the package runs on the version of macOS that made it and on
   later ones. Without `--framework`, `dotnet` looks for a package that is only on nuget.org.
 - **On Windows,** `pack.sh` runs in Git Bash and needs Visual Studio's C++ tools for Native AOT. The rest is for
   PowerShell, with `$env:PATH = "$HOME\rilica;$env:PATH"` as the last line.
@@ -57,7 +56,7 @@ export PATH="$HOME/rilica:$PATH"
 
 If you use [`rilica` from the repository](../README.md#building) instead, build the AArch64 musl bitcode sysroot once
 (and add LLVM `libc++` / `libc++abi` if compiling C++). On macOS, first set
-`RILICA_CLANG=/opt/homebrew/opt/llvm@22/bin/clang`, because these scripts do not look for Homebrew's clang:
+`RILICA_CLANG=/opt/homebrew/opt/llvm@23/bin/clang`, because these scripts do not look for Homebrew's clang:
 
 ```sh
 eng/musl/build.sh
@@ -386,7 +385,7 @@ All options go to clang unchanged, except these:
 
 | Variable | Effect |
 |---|---|
-| `RILICA_CLANG` | The clang to use, as a name or a path. Default: `clang`, then `clang-22` to `clang-18`, and on macOS then Homebrew's `llvm@22` to `llvm@18` |
+| `RILICA_CLANG` | The clang to use, as a name or a path. Default: `clang`, then `clang-23` to `clang-18`, and on macOS then Homebrew's `llvm@23` to `llvm@18` |
 | `RILICA_MUSL_SYSROOT` | The [sysroot](#where-the-sysroot-is-found) |
 | `RILICA_HOME` | Where compilers for builds are created |
 | `RILICA_MAKE` | The `make` that `rilica make` runs |
@@ -462,12 +461,12 @@ isolated linear memory and WASI.
 
 ## Rust programs
 
-`rilica cargo` runs Cargo so that it builds crates to .NET assemblies. It needs Linux or macOS, clang 18 to 22, a C
+`rilica cargo` runs Cargo so that it builds crates to .NET assemblies. It needs Linux or macOS, clang 18 to 23, a C
 compiler for the host (`cc`, which links build scripts), and, installed with [rustup](https://rustup.rs), Rust 1.98 or
 older with the sources of its standard library:
 
 ```sh
-# Rust 1.98 is the newest version whose LLVM is not newer than Rilica's
+# Rust 1.98 is the newest version that `rilica cargo` supports
 rustup toolchain install 1.98.0 --component rust-src
 
 # In the crate's directory
@@ -1537,7 +1536,7 @@ rilica types include/foo.h -o foo.types.json -- -Iinclude -DFOO_WIDE=1
 |---|---|
 | `-o, --output FILE` | The file to write. |
 | `--sysroot DIR` | The C library whose headers are used ([default](#where-the-sysroot-is-found)). |
-| `--clang PATH` | The clang that reads the headers, version 18 to 22. Default: `RILICA_CLANG`, or the one on `PATH`. |
+| `--clang PATH` | The clang that reads the headers, version 18 to 23. Default: `RILICA_CLANG`, or the one on `PATH`. |
 | `-v, --verbose` | Say which functions, variables, and fields are not described, and why. Also print the commands that start clang. |
 | `-- OPTION...` | Options for clang. Pass those with which the library is compiled if they change the header: `-D`, `-U`, `-I`, `-include`, `-std`, and options such as `-fshort-enums`. Options for what clang writes (`-c`, `-o`, `-MMD`, `-P`) and for another target (`--target`, `--sysroot`) have no effect. A file with options (`@FILE`) is an error. |
 
