@@ -203,8 +203,8 @@ Workflow behavior:
 ### Publishing the tool
 
 `.github/workflows/publish.yml` is triggered manually with a version number to publish NuGet packages to nuget.org. It
-builds and validates packages via `package.yml`, waits for manual approval, publishes them, and tags the commit
-(e.g., `v0.1.0`). All packages share the same version:
+builds and validates packages via `package.yml`, waits for manual approval, publishes them, tags the commit (e.g.,
+`v0.1.0`), and drafts a GitHub release for the tag. All packages share the same version:
 
 - Tool packages: `Rilica` (top-level package) and platform packages `Rilica.linux-x64`, `Rilica.osx-arm64`,
   `Rilica.win-x64`
@@ -229,6 +229,8 @@ GitHub environment's protection rules control who can publish. Create the enviro
 3. Verify the version in the run title and approve the `nuget.org` job. Packages are built from `main` at the time the
    run started and uploaded as run artifacts. To publish a newer commit under the same version, cancel the pending run
    first (a new run queues behind it).
+4. Edit and publish the draft on GitHub's Releases page. Its notes list the pull requests merged since the previous tag,
+   and versions such as `0.1.0-preview.1` are marked as prereleases. No files are attached.
 
 Release notes and recovery:
 
@@ -244,6 +246,7 @@ Release notes and recovery:
   skips already-published packages and aborts if an existing package came from a different commit (which requires a new
   version). It pushes `Rilica` last so platform packages are available before the top-level tool becomes installable.
 - **`Tag` job failure:** Packages are already published and only the Git tag is missing. Run `git fetch` locally and
-  execute the tag command printed in the job log. Re-running the job will not succeed if GitHub rejected the tag due to
-  workflow-file changes on `main` since the run started.
+  execute the tag command printed in the job log, then re-run the failed jobs to draft the release. Re-running without
+  pushing the tag will not succeed if GitHub rejected it due to workflow-file changes on `main` since the run started.
+- **`Draft release` job failure:** Packages and the Git tag are already published. Re-run only that job.
 - **Dry run:** Start the workflow with an empty version to build and validate packages without publishing.
