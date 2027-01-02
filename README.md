@@ -79,11 +79,10 @@ The examples below cover Rilica's main workflows. See [docs/usage.md](docs/usage
 [CLI reference](docs/usage.md#common-cli-options).
 
 Install [the .NET tool](docs/usage.md#installing-rilica-as-a-net-tool) on x64 Linux, x64 Windows, or Apple Silicon
-macOS (only prereleases are published so far). It bundles the Arm64 Linux musl and LLVM `libc++` sysroot, so no
-repository clone or sysroot build is required:
+macOS. It bundles the Arm64 Linux musl and LLVM `libc++` sysroot, so no repository clone or sysroot build is required:
 
 ```sh
-dotnet tool install --global Rilica --prerelease
+dotnet tool install --global Rilica
 ```
 
 On other platforms or when working from a clone, [build from source](#building).
@@ -275,7 +274,7 @@ await Tools.Report.RunAsync(new ProgramOptions { Mounts = { ["/bin"] = bin } });
 Reference the generated assembly and the `Rilica.LinuxSyscalls` NuGet package:
 
 ```sh
-dotnet add package Rilica.LinuxSyscalls --prerelease
+dotnet add package Rilica.LinuxSyscalls
 ```
 
 Multiple instances run concurrently with isolated state and threads and stop via `StopAsync` or a `CancellationToken`.

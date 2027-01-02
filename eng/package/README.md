@@ -20,7 +20,7 @@ On Windows, use them in WSL.
 The C library (musl) and the C++ standard library (LLVM's libc++) come with the tool.
 
 ```sh
-dotnet tool install --global Rilica --prerelease
+dotnet tool install --global Rilica
 ```
 
 ## Compile a C program
@@ -67,7 +67,7 @@ runs the program in your process. Add a reference to `hello.dll` and the package
 [Rilica.LinuxSyscalls](https://www.nuget.org/packages/Rilica.LinuxSyscalls):
 
 ```sh
-dotnet add package Rilica.LinuxSyscalls --prerelease
+dotnet add package Rilica.LinuxSyscalls
 ```
 
 ```csharp

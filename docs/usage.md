@@ -26,10 +26,10 @@ The .NET tool bundles the musl and LLVM `libc++` sysroot, so no repository clone
   - **Linux:** Install `apt-get install libz3-4 libedit2 libffi8` (Ubuntu and Debian) for `libLLVM`. If the system's
     LLVM 23 is installed, `rilica` uses it instead of its bundled copy.
 
-Install from nuget.org (only prereleases are published so far; in Git Bash on Windows, invoke `rilica.cmd`):
+Install from nuget.org (in Git Bash on Windows, invoke `rilica.cmd`):
 
 ```sh
-dotnet tool install --global Rilica --prerelease
+dotnet tool install --global Rilica
 ```
 
 #### Packing the tool from the repository
@@ -535,7 +535,7 @@ rilica compile app.bc "$MUSL/lib/crt1.o" "$MUSL/lib/libc.a" --hosted Tools.App -
 Reference `Tools.App.dll` and the `Rilica.LinuxSyscalls` package in your .NET project:
 
 ```sh
-dotnet add package Rilica.LinuxSyscalls --prerelease
+dotnet add package Rilica.LinuxSyscalls
 ```
 
 ```xml
@@ -546,7 +546,7 @@ dotnet add package Rilica.LinuxSyscalls --prerelease
 
 - **Package version:** Match or exceed the `rilica` version used to compile the assembly (`rilica --version`, ignoring
   the `+...` metadata); newer versions may require recompiling the assembly. Pin a specific version with
-  `--version 0.1.0-preview.1` instead of `--prerelease`.
+  `--version 0.1.0`.
 - **Without NuGet:** `--hosted` also copies `Rilica.LinuxSyscalls.dll` and `Rilica.Runtime.dll` next to `Tools.App.dll`;
   reference `Rilica.LinuxSyscalls.dll` directly.
 - **Redistribution as a NuGet package:** Depend on the `Rilica.LinuxSyscalls` package rather than bundling its DLL

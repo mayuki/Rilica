@@ -14,7 +14,7 @@ later:
 Add the package, and a reference to the assembly of the program:
 
 ```sh
-dotnet add package Rilica.LinuxSyscalls --prerelease
+dotnet add package Rilica.LinuxSyscalls
 ```
 
 ```xml
