@@ -52,8 +52,6 @@ See [docs/support-status.md](docs/support-status.md) for the full support matrix
 - **AArch64 assembly and prebuilt `.a` libraries.** Automatically lifts `.S` files, inline `asm`, and prebuilt AArch64
   static archives, including NEON, CRC32, and AES/SHA ciphers (tested with FFmpeg, dav1d, x264, OpenSSL, OpenBLAS, GMP,
   mbedTLS, PHP, and 26 of 39 Alpine static libraries).
-- **Linux kernels.** Builds Rulidot's UP and SMP Linux kernels through Kbuild with `rilica ld` and runs them on
-  Rulidot's host or standalone ([docs/kernel.md](docs/kernel.md), [samples/KernelBoot](samples/KernelBoot)).
 
 ## Quickstart with a cloud coding agent
 
