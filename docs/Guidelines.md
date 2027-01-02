@@ -174,6 +174,8 @@ that could affect a C library or toolchain.
   `Rilica.LinuxSyscalls` package, testing the Linux package across clang versions, and uploading the packages as run
   artifacts).
 - `.github/workflows/macos-toolchain.yml` runs `test/Rilica.Cli.Tests/Toolchain` on macOS 26 with Homebrew LLVM 23.
+- `.github/workflows/rust-tests.yml` runs `RustTests` on Linux and macOS with Rust 1.98.0 (LLVM 22, and Cargo's output
+  layout before 1.100) and 1.101.0 (the documented version). No other workflow runs them; on Windows they are skipped.
 
 Workflow behavior:
 
@@ -191,12 +193,16 @@ Workflow behavior:
   the CLI with `gh api repos/mayuki/Rilica/actions/jobs/ID/logs`. Linux and macOS runs write summaries directly to the
   workflow summary. Artifacts (`.trx`, `.md`, `.log`) are retained for 14 days.
 - **Slow tests:** Logs print any test running longer than 1 minute every minute so hangs can be identified if a job
-  hits the 20-minute timeout.
+  hits its timeout (10 to 20 minutes).
 - **CI toolchains:** Windows uses the runner's preinstalled clang (20.1.8 as of December 2026); musl and `libc++` for
   Windows are built once on Linux with the same clang version. Linux toolchain tests also use clang 20 and build their
   own musl. Package tests run on Ubuntu 24.04 (clang 18, including Lua and zlib via `eng/toolchain/check.sh`), macOS 15
   (Homebrew LLVM 23), and Windows Server 2025 (preinstalled clang), with macOS and Windows reusing the Linux package's
   sysroot.
+- **Rust versions:** Pull requests and `main` use fixed versions, so a new Rust release does not block a pull request.
+  Every Monday morning (Japan time), `rust-tests.yml` also runs on `main` with the newest stable version, because a new
+  Cargo can change its output layout. "Run workflow" on GitHub starts the same run at any time, also on another branch.
+  Skipped tests fail the job, so the weekly run also fails when Rust has a newer LLVM than Rilica.
 - **Performance:** Runners are shared 4-core VMs with varying CPU models and vector instruction sets; do not use them
   for benchmarks.
 

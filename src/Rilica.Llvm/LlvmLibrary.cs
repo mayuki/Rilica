@@ -66,10 +66,17 @@ internal static partial class LlvmLibrary
 
     private static nint Resolve(string name, Assembly assembly, DllImportSearchPath? searchPath)
     {
-        // (the binding asks for safe directories alone, so Native AOT does not look beside the program)
-        if (NativeLibrary.TryLoad(Path.Combine(AppContext.BaseDirectory, $"{name}.dylib"), out nint own))
+        // The binding asks for safe directories alone, so Native AOT does not look beside the program. What the system finds by the
+        // name alone comes last: under rustup's cargo that is rustc's own LLVM, of whatever version
+        string file = $"{name}.dylib";
+        foreach (string directory in (string[])[AppContext.BaseDirectory, .. Homebrew.DirectoriesOf(ModuleLoader.LlvmMajorVersion).Select(static directory => $"{directory}/lib")])
         {
-            return own;
+            // (where the file is not there, macOS goes on to look for its name as well)
+            string path = Path.Combine(directory, file);
+            if (File.Exists(path) && NativeLibrary.TryLoad(path, out nint library))
+            {
+                return library;
+            }
         }
 
         try
@@ -78,14 +85,6 @@ internal static partial class LlvmLibrary
         }
         catch (DllNotFoundException exception)
         {
-            foreach (string directory in Homebrew.DirectoriesOf(ModuleLoader.LlvmMajorVersion))
-            {
-                if (NativeLibrary.TryLoad($"{directory}/lib/{name}.dylib", out nint library))
-                {
-                    return library;
-                }
-            }
-
             throw new DllNotFoundException(
                 $"{name} cannot be loaded. On macOS the one from NuGet needs a library of Homebrew in one version, and Homebrew's LLVM " +
                 $"takes its place: `brew install {Homebrew.FormulaOf(ModuleLoader.LlvmMajorVersion)}`",
