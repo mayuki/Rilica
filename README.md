@@ -30,44 +30,31 @@ remain supported alongside the primary Arm64 Linux workflow.
 ## Highlights
 
 See [docs/support-status.md](docs/support-status.md) for the full support matrix and limitations.
+*(Standalone executables, in-process hosting, and C# library hosting are experimental; CLI and APIs may change.)*
 
-- **Arm64 Linux with musl (`aarch64-unknown-linux-musl`).** Links against bitcode musl and runs on
-  `Rilica.LinuxSyscalls` across Linux, Windows, and macOS. Supports files, directories, `malloc` (backed by .NET
-  `NativeMemory`), `<math.h>`, `<complex.h>`, `atexit`, sockets, pipes, `poll`, `epoll`, `eventfd`, `timerfd`,
-  `setjmp`/`longjmp`, threads (`pthread_create` / C11 threads in host-addressed mode), signals (`signalfd`, `setitimer`,
-  and process signals like Ctrl+C/`SIGTERM` in standalone executables), and `posix_spawn`/`system`/`popen` (on Windows,
-  for registered programs only; `fork` is not planned). Runs real-world programs including nginx, Lua, and BusyBox.
-- **C, C++, and Rust.** C compiles broadly. C++ works for the Arm64 Linux target with LLVM's `libc++` and `libc++abi`
-  bitcode and exceptions (running llama.cpp with native-matching output; C++ without exceptions also works on WASI).
-  Rust works for the Arm64 Linux target with its standard library built as bitcode, including unwinding panics
-  (`catch_unwind`), via `rilica cargo` ([Rust programs](docs/usage.md#rust-programs))—passing Rust's `core`/`alloc`
-  tests and all 1,292 tests of quiche (including BoringSSL). Unsupported IR and missing symbols are reported upfront per
-  function rather than silently miscompiled.
-- **Standalone executables and Native AOT.** `rilica compile --executable` emits a single assembly runnable with
-  `dotnet program.dll` (413 KB for a small argument-printing program). Published via `eng/executable/Executable.csproj`
-  with Native AOT, it becomes a standalone native binary with no .NET runtime (3.7 MB, ~5 ms startup).
-  *(Experimental; CLI/API may change.)*
-- **In-process hosted execution.** `rilica compile --hosted` emits a .NET class (`RunAsync` / `Start`) accepting any
-  `Stream` for stdin/stdout/stderr, with cancellation, concurrent isolated instances, virtual mounts, and
-  application-private `ProgramNetwork` networking (opening no OS ports). Arm64 Linux `--executable` assemblies also
-  include this class, so one assembly serves both standalone and in-process use. *(Experimental; CLI/API may change.)*
-- **C#-callable libraries.** Host-addressed libraries share the process address space and .NET's `NativeMemory` heap,
-  support multi-threaded calls and `_Thread_local`, accept C# static methods as callbacks, and expose exported function
-  pointers via `FunctionPointers`. Pass `--header` to generate C-typed signatures, structs, enums, function types, and
-  constants ([Types from C headers](docs/usage.md#types-from-c-headers),
-  [samples/ZlibFromCSharp](samples/ZlibFromCSharp)). *(Experimental; CLI/API may change.)*
-- **AArch64 assembly and prebuilt static libraries.** `.S` files, inline `asm`/`asm goto`, and prebuilt AArch64 `.a`
-  archives from gcc or clang are lifted to IR automatically—covering scalar, FP, NEON, CRC32, and AES/SHA cipher
-  instructions (tested with FFmpeg, dav1d, x264, OpenSSL, OpenBLAS, GMP, mbedTLS, PHP, and 26 of 39 Alpine static
-  libraries).
-- **Performance.** Across 11 benchmarked C programs (zlib, Zstandard, LZ4, bzip2, SQLite, libwebp, Lua, QuickJS, Opus,
-  vector loops, and image filters), host-addressed Arm64 Linux builds run at ~1.1–1.2× native speed under .NET JIT and
-  Native AOT on x64 and Apple M4; `wasm32` builds match or beat Wasmtime and Node.js (~1.30× native). See
-  [docs/programs-benchmark.md](docs/programs-benchmark.md) and
-  [docs/native-aot-comparison.md](docs/native-aot-comparison.md).
-- **WebAssembly and Linux kernels.** `wasm32-wasip1` programs run on `Rilica.Wasi` with `wasi-libc` and `libc++`.
-  Rulidot's UP and SMP Linux kernels build through Kbuild with `rilica ld` and run on Rulidot's host (`--host rulidot`)
-  or standalone on [samples/KernelBoot](samples/KernelBoot); see [docs/kernel.md](docs/kernel.md).
+- **C, C++, and Rust—real-world code.** Runs C broadly, C++ with `libc++` and exceptions (llama.cpp with native-matching
+  output), and Rust with `catch_unwind` via `rilica cargo` (Rust `core`/`alloc` and all 1,292 tests of quiche with
+  BoringSSL). Unsupported IR is reported upfront per function rather than silently miscompiled.
+- **Near-native performance.** Runs at **~1.1–1.2× native speed** across 11 benchmarked C programs (zlib, Zstandard,
+  LZ4, bzip2, SQLite, libwebp, Lua, QuickJS, Opus, vector loops, and image filters) under .NET JIT and Native AOT on x64
+  and Apple M4 ([benchmarks](docs/programs-benchmark.md), [Native AOT vs. clang](docs/native-aot-comparison.md)).
+- **C#-callable libraries with C header types.** Share zero-copy buffers, .NET's `NativeMemory` heap, threads, and C#
+  callbacks with no P/Invoke. Pass `--header` to emit C-matched signatures, structs, enums, and constants
+  ([samples/ZlibFromCSharp](samples/ZlibFromCSharp)).
+- **Cross-platform executables and Native AOT.** One `.dll` runs on Linux, Windows, and macOS via `dotnet` (413 KB for a
+  small CLI); published with Native AOT, it becomes a standalone native binary with no .NET runtime (**3.7 MB, ~5 ms
+  startup**).
+- **In-process hosting.** Run programs concurrently inside a .NET app with `Stream` I/O, cancellation, virtual mounts
+  (`MemoryFileSystem`, `OverlayFileSystem`), registered sub-programs (`AddProgram`), and private in-process networking
+  (`ProgramNetwork`) that opens no OS ports.
+- **Arm64 Linux musl runtime across OSes.** Links bitcode musl—with `malloc` backed by .NET's `NativeMemory`—and runs on
+  `Rilica.LinuxSyscalls` across Linux, Windows, and macOS, covering files, sockets, `epoll`, threads, signals,
+  `setjmp`/`longjmp`, and `posix_spawn` (running nginx, Lua, and BusyBox; `fork` is not planned).
+- **AArch64 assembly and prebuilt `.a` libraries.** Automatically lifts `.S` files, inline `asm`, and prebuilt AArch64
+  static archives—including NEON, CRC32, and AES/SHA ciphers (tested with FFmpeg, dav1d, x264, OpenSSL, OpenBLAS, GMP,
+  mbedTLS, PHP, and 26 of 39 Alpine static libraries).
+- **Linux kernels.** Builds Rulidot's UP and SMP Linux kernels through Kbuild with `rilica ld` and runs them on
+  Rulidot's host or standalone ([docs/kernel.md](docs/kernel.md), [samples/KernelBoot](samples/KernelBoot)).
 
 ## Usage
 
