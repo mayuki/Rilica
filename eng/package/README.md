@@ -50,12 +50,12 @@ dotnet hello.dll world
 
 ## Compile a Rust program
 
-`rilica cargo` builds Rust programs on Linux and macOS with Rust 1.101, or another version with LLVM 23 or older
-([details](https://github.com/mayuki/Rilica/blob/main/docs/usage.md#rust-programs)). In the crate's directory:
+`rilica cargo` builds Rust programs on Linux and macOS with your installed Rust. It needs LLVM 23 or older, which Rust
+1.101 has ([details](https://github.com/mayuki/Rilica/blob/main/docs/usage.md#rust-programs)). In the crate's directory:
 
 ```sh
-rustup toolchain install 1.101.0 --component rust-src
-rilica cargo +1.101.0 run --release
+rustup component add rust-src                   # once
+rilica cargo run --release
 ```
 
 For a program `my-tool`, this makes `target/aarch64-unknown-linux-musl/release/MyTool.dll`.

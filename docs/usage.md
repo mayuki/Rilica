@@ -463,18 +463,24 @@ The assembly containing `TYPE` is merged into the output. Expected `Run` signatu
 
 `rilica cargo` wraps Cargo to compile Rust crates to .NET assemblies. It requires Linux or macOS, clang 18–23, a host C
 compiler (`cc`, for build scripts), and a Rust toolchain with LLVM 23 or older (`rustc -vV`), such as 1.101, with
-`rust-src` installed via [rustup](https://rustup.rs):
+`rust-src` installed via [rustup](https://rustup.rs). In the crate's directory:
+
+```sh
+rustup component add rust-src                   # once per toolchain
+rilica cargo run --release -- arg1 arg2
+rilica cargo test
+```
+
+All arguments pass straight to Cargo; neither `Cargo.toml` nor `.cargo/config.toml` needs changes. As with plain
+`cargo`, rustup selects the toolchain (your default, or the one in the crate's `rust-toolchain.toml`).
+
+If that toolchain's LLVM is newer than 23, `rilica cargo` stops before building and names a version to install. Select
+that version per command with `+1.101.0`, or for a session with `export RUSTUP_TOOLCHAIN=1.101.0`:
 
 ```sh
 rustup toolchain install 1.101.0 --component rust-src
-
-# In the crate's directory
-rilica cargo +1.101.0 run --release -- arg1 arg2
-rilica cargo +1.101.0 test
+rilica cargo +1.101.0 run --release
 ```
-
-All arguments pass straight to Cargo; neither `Cargo.toml` nor `.cargo/config.toml` needs changes. Select the toolchain
-per command with `+1.101.0` or for a session via `export RUSTUP_TOOLCHAIN=1.101.0`.
 
 - **Output files:** A binary named `my-tool` produces `MyTool.dll`, `MyTool.runtimeconfig.json`, and the wrapper script
   `my-tool` under `target/aarch64-unknown-linux-musl/release/`. The `.dll` runs on any OS like any `--executable`
@@ -502,7 +508,7 @@ To call a Rust library from C#, set `crate-type = ["staticlib"]` under `[lib]` i
 with [`rilica library`](#rilica-library). For a crate `calc` exporting `calc_*` symbols:
 
 ```sh
-rilica cargo +1.101.0 build --release
+rilica cargo build --release
 rilica library target/aarch64-unknown-linux-musl/release/libcalc.a --export-pattern 'calc_*' -o Calc.dll
 ```
 
