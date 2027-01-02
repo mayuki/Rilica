@@ -125,7 +125,7 @@ toolchain directory as its linker.
 | `-Clink-self-contained=no` | The C library, start files, and unwinder that come with rustc are machine code |
 | `-Csplit-debuginfo=off` | rustc would take `packed` debug information out of an ELF file, and there is none |
 | `-Zbuild-std=std,panic_unwind,panic_abort` | The standard library that rustup installs is [machine code](linux-syscalls.md#rust-programs). Both panic strategies are built, for whichever the profile names |
-| An empty `-Zbuild-std-features` | Cargo's default includes the `backtrace` feature, and the unwinder reports no frames |
+| `-Zbuild-std-features=panic-unwind` | Cargo's default also includes the `backtrace` feature, and the unwinder reports no frames. Without `panic-unwind`, Cargo from Rust 1.100 on does not tell rustc where the crate `panic_unwind` is |
 | `RUSTC_BOOTSTRAP=1` | `-Zbuild-std` is an option of nightly versions |
 | `opt-level = 3` for `core`, `alloc`, `std`, and `compiler_builtins` in the `dev` profile | Without optimization, `core` contains 16-byte atomic operations and `compiler_builtins` landing pads, which are not supported. The library that rustup installs is optimized too |
 | `CC_aarch64_unknown_linux_musl` and others like it | The crates `cc` and `cmake` look for these first. A plain `CC` would also compile the C of build scripts, which run on the host. One that `eval "$(rilica env)"` has set is removed |
@@ -145,20 +145,23 @@ toolchain directory as its linker.
 - **Flags under a condition** (`[target.'cfg(unix)']`) replace those of the build if the condition is true.
   `rilica cargo` does not evaluate conditions, so it adds its flags to each of them by `--config` as well.
 - **rustdoc gets the same flags** (`RUSTDOCFLAGS`), because it compiles and links the tests in the documentation.
-- **The version of rustc is checked first** (`rustc -vV`) for Cargo's own commands that compile. With a later version
-  than `rilica cargo` supports, the build would fail only after minutes, with messages such as
-  `duplicate lang item in crate core`.
-- **Names without Cargo's hash.** Cargo links `deps/my_tool-<hash>` and then creates a hard link `my-tool` above it. The
-  hash changes with the crate's version, among other things, and a .NET application finds an assembly only by the name
-  that it was built with. So the assembly and its class are named after the program (`MyTool`), and the link puts a copy
-  `MyTool.dll` beside the hard link (`CargoProgram`).
-  - **The linker recognizes a program of Cargo** by the variable `CARGO_BIN_NAME` and the form of the file name. Cargo
-    also sets the variable for the unit tests of a program. Their link contains `libtest-<hash>.rlib` or, with
+- **The version of rustc is checked first** (`rustc -vV`) for Cargo's own commands that compile. With a newer LLVM than
+  Rilica's, the build would fail only after minutes, when Rilica links the first program and cannot read the bitcode.
+- **Names without Cargo's hash.** Cargo links `build/<package>/<hash>/out/my_tool`, or before Rust 1.100
+  `deps/my_tool-<hash>`, and then creates a hard link `my-tool` above `build` or `deps`. The hash changes with the
+  crate's version, among other things, and a .NET application finds an assembly only by the name that it was built with.
+  So the assembly and its class are named after the program (`MyTool`), and the link puts a copy `MyTool.dll` beside
+  the hard link (`CargoProgram`).
+  - **The linker recognizes a program of Cargo** by the variable `CARGO_BIN_NAME` and the form of the path. Cargo also
+    sets the variable for the unit tests of a program. Their link contains `libtest-<hash>.rlib` or, with
     `lto = "fat"`, an object with names of the crate `test`, and they keep the name with the hash.
-  - **A program with the name of an assembly of .NET** (`system`) keeps the hash too, because .NET would load its own
-    `System.dll`.
-  - **The assembly in `deps` stays**, because Cargo switches between earlier builds by only replacing the hard link. The
-    script looks for both files and starts the one that it was linked with.
+  - **Cargo's hard link to an example is in `release/examples`,** and so is the copy. From Rust 1.100 on, only a file
+    that Cargo writes before the link (`build/<package>/<hash>/fingerprint/output-example-<name>`) tells an example from
+    a program.
+  - **A program with the name of an assembly of .NET** (`system`) has the hash in its name (`system-<hash>.dll`),
+    because .NET would load its own `System.dll`.
+  - **The assembly where Cargo links the program stays**, because Cargo switches between earlier builds by only
+    replacing the hard link. The script looks for both files and starts the one that it was linked with.
   - **Cargo does not know the copy**: `cargo clean` with `-p` leaves it.
 
 ### CMake and Meson
@@ -281,8 +284,8 @@ for, and may run it.
 ### The script
 
 The script (`Launcher`) looks for the assembly beside itself, first under its own name and then under the name it was
-linked as. For a program of Cargo, it also looks for the copy and in `deps`. If it is a symbolic link, it looks beside
-the target too.
+linked as. For a program of Cargo, it also looks for the copy and where [Cargo linked the program](#rilica-cargo). If it
+is a symbolic link, it looks beside the target too.
 
 - **Two names:** Makefiles often link to a temporary name and rename the result (`cc -o app.tmp && mv app.tmp app`),
   which leaves `app` beside `app.tmp.dll`.

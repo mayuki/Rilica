@@ -154,8 +154,8 @@ rilica compile shapes.bc "$MUSL/lib/crt1.o" "$MUSL/lib/libc++.a" "$MUSL/lib/libc
 [Rust programs](docs/usage.md#rust-programs)). In the crate's directory:
 
 ```sh
-rustup toolchain install 1.98.0 --component rust-src
-rilica cargo +1.98.0 run --release
+rustup toolchain install 1.101.0 --component rust-src
+rilica cargo +1.101.0 run --release
 ```
 
 For a program `my-tool`, this makes `target/aarch64-unknown-linux-musl/release/MyTool.dll`.
@@ -487,7 +487,7 @@ dotnet test
   - **macOS:** Apple's clang lacks WebAssembly and NuGet `libLLVM` fails to load; install `brew install llvm@23` and set
     `RILICA_CLANG=/opt/homebrew/opt/llvm@23/bin/clang`.
 - **Whole-program tests.** Require the musl sysroot (`eng/musl/build.sh`), `wasi-sdk` sysroot
-  (`eng/wasi/fetch-sysroot.sh`), for C++ tests `eng/libcxx/build.sh`, and for Rust tests rustc 1.98 with `rust-src`
+  (`eng/wasi/fetch-sysroot.sh`), for C++ tests `eng/libcxx/build.sh`, and for Rust tests rustc with `rust-src`
   ([docs/Guidelines.md](docs/Guidelines.md#building-and-testing)); skipped automatically when absent.
 
 Publish `rilica` itself with Native AOT, and put it in `PATH`:

@@ -156,7 +156,7 @@ change that could affect a C library.
 | WASI programs (`Rilica.Wasi.Tests`) | wasi-libc as wasi-sdk ships it for LTO | `eng/wasi/fetch-sysroot.sh` downloads it to `artifacts/wasi-sysroot` | `RILICA_WASI_SYSROOT` |
 | AArch64 Linux programs (`Rilica.LinuxSyscalls.Tests`) | musl as bitcode | `eng/musl/build.sh` builds the bundled sources in 30 seconds and writes the sysroot to `artifacts/musl-sysroot`. Run it again after changing `eng/musl` | `RILICA_MUSL_SYSROOT` (a sysroot built by the script), `RILICA_MUSL_SOURCE` (an unpacked source tree of the same version) |
 | C++ programs (`CxxLibraryTests`) | LLVM's libc++ as bitcode | `eng/libcxx/build.sh` adds it to the musl sysroot. Run it again each time `eng/musl/build.sh` has rebuilt the sysroot | `RILICA_LLVM_SOURCE` (LLVM's sources) |
-| Rust programs (`RustTests`) | Rust 1.98 or older, with the sources of its standard library | `rustup toolchain install 1.98.0 --component rust-src` | `RUSTUP_TOOLCHAIN=1.98.0`, if it is not the default toolchain |
+| Rust programs (`RustTests`) | Rust with LLVM 23 or older, with the sources of its standard library | `rustup toolchain install 1.101.0 --component rust-src` | `RUSTUP_TOOLCHAIN=1.101.0`, if it is not the default toolchain |
 
 - **Outdated musl sysroot:** `eng/musl/build.sh` records a hash of `eng/musl` in `sysroot.json`. Tests fail instead of
   running with a sysroot whose hash is missing or does not match the current files, because the failures would look like

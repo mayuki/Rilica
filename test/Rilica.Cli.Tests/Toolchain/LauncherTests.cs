@@ -18,11 +18,12 @@ public sealed class LauncherTests : IDisposable
 
     /// <summary>Makes a program: the script and a file in the place of its assembly.</summary>
     /// <param name="other">The name of the copy for others, or null.</param>
-    private void Program(string name, string content = "MZ", string? other = null)
+    /// <param name="place">The directory that Cargo links it in.</param>
+    private void Program(string name, string content = "MZ", string? other = null, string place = "deps/")
     {
         Directory.CreateDirectory(Path.GetDirectoryName(_commandLine.At(name))!);
         File.WriteAllText(_commandLine.At(name + ".dll"), content);
-        Launcher.Write(_commandLine.At(name), _commandLine.At(name + ".dll"), other);
+        Launcher.Write(_commandLine.At(name), _commandLine.At(name + ".dll"), other is null ? null : new CargoProgram(other, "", place));
     }
 
     private CommandLine.Result Sh(string command) =>
@@ -78,6 +79,19 @@ public sealed class LauncherTests : IDisposable
         Starts("<deps/app-0123.dll>", "cd release && sh app");
         File.WriteAllText(_commandLine.At("release/app.dll"), "of another link");
         Starts("<release/deps/app-0123.dll>", "release/app");
+    }
+
+    /// <summary>As of Rust 1.100 Cargo has a directory for each that it links, whose name is not that of the program.</summary>
+    [Fact]
+    public void FindsTheAssemblyInADirectoryOfItsOwn()
+    {
+        Program("release/build/pack/0123/out/my_app", other: "MyApp", place: "build/pack/0123/out/");
+        Program("release/build/pack/4567/out/my_app", "an example", other: "MyApp", place: "../build/pack/4567/out/");
+        Starts("<release/build/pack/0123/out/my_app.dll>", "ln release/build/pack/0123/out/my_app release/my-app && release/my-app");
+        Starts("<release/examples/../build/pack/4567/out/my_app.dll>", "mkdir release/examples && ln release/build/pack/4567/out/my_app release/examples/my-app && release/examples/my-app");
+        Starts("<release/build/pack/4567/out/my_app.dll>", "release/build/pack/4567/out/my_app");
+        File.WriteAllText(_commandLine.At("release/MyApp.dll"), "MZ");
+        Starts("<release/MyApp.dll>", "release/my-app");
     }
 
     /// <summary>The copy of the last link, which may be another than that of the script.</summary>
