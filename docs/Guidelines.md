@@ -219,8 +219,9 @@ the packages as an artifact of the run. The Linux package is also tried with eac
 - **Toolchain:** clang is the one in GitHub's Windows image (20.1.8 in December 2026). For the Windows tests, musl and
   libc++ are built once, on Linux, by the same version. The Linux tests also use clang 20 and build their own musl.
   The Linux package is made and tried on Ubuntu 24.04 with clang 18, also by building Lua and zlib
-  (`eng/toolchain/check.sh`). The Windows package is made and tried on Windows Server 2025 with the clang installed
-  there, and takes the sysroot of the Linux package.
+  (`eng/toolchain/check.sh`). The macOS package is made and tried on macOS 15 in the same way, with Homebrew's LLVM 22,
+  and the Windows package on Windows Server 2025 with the clang installed there. Both take the sysroot of the Linux
+  package.
 - **Speed:** the machines are shared, have four processors of varying models, and do not all support the same vector
   instructions. Do not use them for benchmarks.
 
@@ -230,7 +231,8 @@ the packages as an artifact of the run. The Linux package is also tried with eac
 It makes and tries the packages with the same `package.yml` as a pull request, publishes them after an approval, and
 then tags the commit (`v0.1.0`). All packages have the same version:
 
-- The tool: `Rilica`, which one installs, and `Rilica.linux-x64` and `Rilica.win-x64`, which it refers to
+- The tool: `Rilica`, which one installs, and `Rilica.linux-x64`, `Rilica.osx-arm64`, and `Rilica.win-x64`, which it
+  refers to
 - Libraries for applications that run compiled programs: `Rilica.LinuxSyscalls`, and `Rilica.Runtime`, which it needs
 
 **Setup, needed once, in this order.** The workflow has no stored API key: nuget.org gives it one for an hour
