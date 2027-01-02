@@ -65,9 +65,17 @@ public class CipherTests
         Assert.Equal(SHA1.HashData(message), InOrder(Change(program, "sha1", Bytes(first), padded, (long)(padded.Length / 64))));
 
         // (the first 32 bits behind the point of the roots of the first primes)
-        int[] primes = [.. Enumerable.Range(2, 400).Where(static n => !Enumerable.Range(2, n - 2).Any(d => n % d == 0)).Take(64)];
-        uint[] start = [.. primes.Take(8).Select(static n => Root(n, 2))], constants = [.. primes.Select(static n => Root(n, 3))];
+        int[] primes = [.. Enumerable.Range(2, 410).Where(static n => !Enumerable.Range(2, n - 2).Any(d => n % d == 0)).Take(80)];
+        uint[] start = [.. primes.Take(8).Select(static n => (uint)Root(n, 2, 32))], constants = [.. primes.Take(64).Select(static n => (uint)Root(n, 3, 32))];
         Assert.Equal(SHA256.HashData(message), InOrder(Change(program, "sha256", Bytes(start), padded, (long)(padded.Length / 64), Bytes(constants))));
+
+        // (the same with 64 bits, and blocks that are twice as long)
+        padded = [.. message, 0x80, .. new byte[(239 - (message.Length % 128)) % 128], .. new byte[16]];
+        BinaryPrimitives.WriteInt64BigEndian(padded.AsSpan(padded.Length - 8), 8L * message.Length);
+        ulong[] longStart = [.. primes.Take(8).Select(static n => Root(n, 2, 64))], longConstants = [.. primes.Select(static n => Root(n, 3, 64))];
+        ulong[] hash = Numbers<ulong>(Change(program, "sha512", Bytes(longStart), padded, (long)(padded.Length / 128), Bytes(longConstants)));
+        BinaryPrimitives.ReverseEndianness(hash, hash);
+        Assert.Equal(SHA512.HashData(message), Bytes(hash));
     }
 
     /// <summary>The instructions for SHA-3, each for all kinds of elements that it has, and SHA-3 of them.</summary>
@@ -513,17 +521,17 @@ public class CipherTests
         return [(ulong)sum, (ulong)(sum >> 64)];
     }
 
-    private static uint Root(int of, int degree)
+    private static ulong Root(int of, int degree, int bits)
     {
-        // (the largest whole number whose power is no more than this one times 2^(32 * degree))
-        var whole = new BigInteger(of) << (32 * degree);
-        ulong root = 0;
-        for (int bit = 40; bit >= 0; bit--)
+        // (the largest whole number whose power is no more than this one times 2^(bits * degree))
+        var whole = new BigInteger(of) << (bits * degree);
+        var root = UInt128.Zero;
+        for (int bit = bits + 8; bit >= 0; bit--)
         {
-            ulong more = root | (1UL << bit);
+            var more = root | (UInt128.One << bit);
             root = BigInteger.Pow(more, degree) <= whole ? more : root;
         }
 
-        return (uint)root;
+        return (ulong)(root & ((UInt128.One << bits) - 1));
     }
 }

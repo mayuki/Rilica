@@ -7,7 +7,7 @@ using X86Aes = System.Runtime.Intrinsics.X86.Aes;
 namespace Rilica.Runtime;
 
 /// <content>
-/// AArch64's instructions for AES, for the products of GCM and for SHA-1 and SHA-256, by which C has them
+/// AArch64's instructions for AES, for the products of GCM and for SHA-1, SHA-256 and SHA-512, by which C has them
 /// (<c>arm_neon.h</c>) and what was machine code. Where the processor has none, <see cref="SoftCiphers"/> does the same.
 /// </content>
 public static unsafe partial class Ops
@@ -283,4 +283,23 @@ public static unsafe partial class Ops
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static Vector128<uint> Sha256Schedule1(Vector128<uint> half, Vector128<uint> third, Vector128<uint> fourth) =>
         Arm.Sha256.IsSupported ? Arm.Sha256.ScheduleUpdate1(half, third, fourth) : SoftCiphers.Sha256Schedule1(half, third, fourth);
+
+    // ---- SHA-512, for which .NET has no method on any processor. MachineCpu says that there is none, so that programs which ask
+    // take their own way, and this is for those that do not ----
+
+    /// <summary>
+    /// <c>sha512h</c>: what two rounds add to d and c. The words have the constants of the rounds and h and g in them, and the
+    /// first round's is the upper element of both.
+    /// </summary>
+    public static Vector128<ulong> Sha512Sums(Vector128<ulong> words, Vector128<ulong> fg, Vector128<ulong> de) => SoftCiphers.Sha512Sums(words, fg, de);
+
+    /// <summary><c>sha512h2</c>: a and b after them, of those sums and of what was before.</summary>
+    public static Vector128<ulong> Sha512Rounds(Vector128<ulong> sums, Vector128<ulong> cd, Vector128<ulong> ab) => SoftCiphers.Sha512Rounds(sums, cd, ab);
+
+    /// <summary><c>sha512su0</c>.</summary>
+    public static Vector128<ulong> Sha512Schedule0(Vector128<ulong> first, Vector128<ulong> second) => SoftCiphers.Sha512Schedule0(first, second);
+
+    /// <summary><c>sha512su1</c>.</summary>
+    public static Vector128<ulong> Sha512Schedule1(Vector128<ulong> half, Vector128<ulong> last, Vector128<ulong> between) =>
+        SoftCiphers.Sha512Schedule1(half, last, between);
 }

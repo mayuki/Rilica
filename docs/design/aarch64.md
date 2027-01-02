@@ -490,7 +490,10 @@ translated machine code query it.
   Arm64 and nearly all x64 CPUs (AES-NI, `pclmulqdq`), and SHA-1/SHA-256 on Arm64 only (as .NET lacks x64 SHA methods).
   Without hardware support, the library's fallback is faster: software SHA-256 is slower than OpenSSL's vector code.
 - **Slow features are not advertised**: FP16 arithmetic is supported by the processor, but each half-precision vector is
-  converted to `float` and back; probing code has an alternative with fewer conversions.
+  converted to `float` and back; probing code has an alternative with fewer conversions. SHA-512 is not advertised
+  either, because .NET has no intrinsic for it on any CPU. The C and Rust intrinsics still compile, and run in software:
+  a crate such as `sha2` contains one version with these instructions and one without, and picks one at run time, so an
+  unsupported intrinsic would fail the whole build.
 - **CPU identification registers** (`id_aa64isar0_el1` and siblings) match the auxiliary vector (`MachineCpu.Identity`),
   as Linux emulates reads of them for user space. `midr_el1` reports implementer `0` so no library assumes a specific
   microarchitecture's speed profile.
@@ -501,16 +504,17 @@ translated machine code query it.
   unconditionally for SHA-2 needs `+sha2` on x64 and runs there in software.
 
 **Cipher instructions** lower to methods on `Ops` (`Ops.Ciphers.cs`), shared with `arm_neon.h` intrinsics
-(`FunctionLowering.Ciphers.cs`): machine-code translation emits the same LLVM intrinsics. On Arm64, each maps directly to
-itself. Because x64 AES rounds XOR the key at the end whereas AArch64 XORs it at the start, `aese` lowers to x64's final
-round with the key XORed beforehand and a zero key argument, and the standard `aese` + `aesmc` pair fuses into one x64
-round instruction (`FusedOperations.WholeRound`). When rounds follow one another in a basic block—or a value is XORed
-after the last round—that key (or trailing operand) is folded into x64's round key (`CipherRounds`), eliminating both the
-zero key and the separate key XOR on every round after the first. Between rounds, the state carries the next round's key
-XORed in on x64 versus the bare state on Arm64, known only inside `Ops`. For 64-bit carryless products, x64 has one
-instruction for any combination of halves, leaving vector halves in place rather than extracting them as C does. Where the
-host lacks hardware support, `SoftCiphers` computes the same results without lookup tables or data-dependent branches so
-timing does not leak keys. (This holds whenever .NET has vector support, as on all x64 and Arm64 hosts; without it, .NET
+(`FunctionLowering.Ciphers.cs`): machine-code translation emits the same LLVM intrinsics. On Arm64, each maps directly
+to itself, except SHA-512, which only the C and Rust intrinsics use and `SoftCiphers` always computes. Because x64 AES
+rounds XOR the key at the end whereas AArch64 XORs it at the start, `aese` lowers to x64's final round with the key
+XORed beforehand and a zero key argument, and the standard `aese` + `aesmc` pair fuses into one x64 round instruction
+(`FusedOperations.WholeRound`). When rounds follow one another in a basic block—or a value is XORed after the last
+round—that key (or trailing operand) is folded into x64's round key (`CipherRounds`), eliminating both the zero key and
+the separate key XOR on every round after the first. Between rounds, the state carries the next round's key XORed in on
+x64 versus the bare state on Arm64, known only inside `Ops`. For 64-bit carryless products, x64 has one instruction for
+any combination of halves, leaving vector halves in place rather than extracting them as C does. Where the host lacks
+hardware support, `SoftCiphers` computes the same results without lookup tables or data-dependent branches so timing
+does not leak keys. (This holds whenever .NET has vector support, as on all x64 and Arm64 hosts; without it, .NET
 compares element by element and may branch.) Software fallback is slow (12 MB/s for AES, 90 MB/s for SHA-256), and no
 probing library reaches it.
 

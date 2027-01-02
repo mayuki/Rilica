@@ -126,6 +126,10 @@ internal sealed partial class FusedOperations : FunctionRewriting
         s_methods[Cipher + "sha256h2"] = new("Sha256RoundsUpper");
         s_methods[Cipher + "sha256su0"] = new("Sha256Schedule0");
         s_methods[Cipher + "sha256su1"] = new("Sha256Schedule1");
+        s_methods[Cipher + "sha512h"] = new("Sha512Sums");
+        s_methods[Cipher + "sha512h2"] = new("Sha512Rounds");
+        s_methods[Cipher + "sha512su0"] = new("Sha512Schedule0");
+        s_methods[Cipher + "sha512su1"] = new("Sha512Schedule1");
         AddSum(ElementSums.Bytes, "VectorSumOfBytes");
         AddSum(ElementSums.SignedBytes, "VectorSumOfBytes", isSigned: true);
         AddSum(ElementSums.Bytes + ElementSums.To64, "VectorSumOfBytesTo64");

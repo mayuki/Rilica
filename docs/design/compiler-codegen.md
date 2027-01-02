@@ -578,9 +578,10 @@ All baseline ARMv8-A `arm_neon.h` intrinsics are supported, including half-preci
 (`float16x4_t`: `vcvt_f16_f32`). Among optional `-march=armv8-a+…` extensions, the compiler supports: half-precision
 arithmetic (`+fp16`: `vfmaq_f16` and related intrinsics, plus scalar `arm_fp16.h`), byte dot products (`+dotprod`:
 `vdotq_s32`; `+i8mm`: `vusdotq_s32`, `vmmlaq_s32`), `vqrdmlahq_s16` and its family (`armv8.1-a`), CRC, crypto
-(`+crypto`: `vaeseq_u8`, `vmull_p64`, `vsha256hq_u32`), and SHA-3 (`+sha3`: `veor3q_u8`, `vbcaxq_u8`, `vrax1q_u64`,
-`vxarq_u64` — two or three basic operations each, also used in CRC folding). Other extensions are reported as
-unsupported: SHA-512, SM3, SM4, complex numbers, `bfloat16_t` products, and SVE. Runtime feature queries
+(`+crypto`: `vaeseq_u8`, `vmull_p64`, `vsha256hq_u32`), SHA-3 (`+sha3`: `veor3q_u8`, `vbcaxq_u8`, `vrax1q_u64`,
+`vxarq_u64`; two or three basic operations each, also used in CRC folding), and SHA-512 (also `+sha3`:
+`vsha512hq_u64`; always in software, because .NET has no intrinsic for it). Other extensions are reported as
+unsupported: SM3, SM4, complex numbers, `bfloat16_t` products, and SVE. Runtime feature queries
 (`getauxval(AT_HWCAP)`) report the same capabilities that
 [machine code sees](aarch64.md#the-processor-that-a-program-finds). (Scalar fixed-point FP16 conversions such as
 `vcvth_n_f16_s32` and `vcvth_n_s64_f16` operate on the low 16 bits — or clamp to 16-bit bounds — even when the integer
