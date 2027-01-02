@@ -282,7 +282,7 @@ This writes the assembly to both `libz.so.1.3.1` (satisfying the Makefile) and `
 is self-contained and exposes functions as `libz.Exports.compress2(...)`
 ([Calling libraries from C#](#calling-libraries-from-c)).
 
-- **Exported functions:** Matches shared-library visibility—all non-`static`, non-hidden (`-fvisibility=hidden`) functions
+- **Exported functions:** Matches shared-library visibility: all non-`static`, non-hidden (`-fvisibility=hidden`) functions
   not marked `local` in a `--version-script`. Archive (`.a`) members are exported only with `--whole-archive`. Functions
   from `.S` assembly files and symbols that are not valid C# identifiers are excluded. Override selection with
   [`--rilica-export`](#rilica-ldlld).
@@ -381,7 +381,7 @@ Keys under `targets` match the `-o` output path (not the `.dll` name), relative 
 | `RILICA_MAKE` | `make` binary invoked by `rilica make` |
 | `RILICA_SETTINGS` | Path to settings file used instead of [`rilica.json`](#settings-for-an-output-rilicajson) |
 | `RILICA_VERBOSE=1` | Prints executed commands, ignored linker flags, and progress logs |
-| `RILICA_LOG=FILE` | Appends verbose logs and warnings to `FILE` (even without `RILICA_VERBOSE`); errors still go to both `FILE` and stderr—useful when `configure` treats warnings as failures |
+| `RILICA_LOG=FILE` | Appends verbose logs and warnings to `FILE` (even without `RILICA_VERBOSE`); errors still go to both `FILE` and stderr (useful when `configure` treats warnings as failures) |
 | `DOTNET_ROOT` | .NET installation directory used by generated launch scripts when `dotnet` is not on `PATH` |
 
 ## Standalone executables (`--executable`)
@@ -749,7 +749,7 @@ foreach (string path in changes.EnumerateFiles(recursive: true))
 - **Layer order:** `upper` overrides the first lower layer, which overrides the next, and so on. Matching directories
   merge. Lower layers may be overlays, but `upper` cannot; reusing the same instance in multiple layers throws
   `ArgumentException`.
-- **Copy-up:** Modifying a lower-layer file, its mode, or its timestamps—or opening it for writing—copies the entire
+- **Copy-up:** Modifying a lower-layer file, its mode, or its timestamps, or opening it for writing, copies the entire
   file into `upper` first.
 - **Whiteouts:** Deleting or renaming a lower-layer entry `name` creates an empty `.wh.name` marker in `upper` (matching
   OCI container layers). Because markers can persist if `name` is recreated later, `name` is deleted only when `upper`
@@ -763,7 +763,7 @@ foreach (string path in changes.EnumerateFiles(recursive: true))
 #### Programs as files
 
 `MemoryFileSystem.AddProgram` registers a hosted program as an executable file so other hosted programs can launch it
-via `posix_spawn`, `system`, `popen`, or `execve`—completely in-process, without `StartsProcesses`, on Linux, macOS, and
+via `posix_spawn`, `system`, `popen`, or `execve`, completely in-process, without `StartsProcesses`, on Linux, macOS, and
 Windows:
 
 ```csharp
@@ -803,7 +803,7 @@ await Tools.Backup.RunAsync(new ProgramOptions { Mounts = { ["/bin"] = bin } });
 #### Custom file systems
 
 Subclass `CustomFileSystem` to serve files from archives, databases, or remote services. Implementing three methods
-suffices for a read-only filesystem—for example, a ZIP archive:
+suffices for a read-only filesystem, such as a ZIP archive:
 
 ```csharp
 using System.IO.Compression;
@@ -882,7 +882,7 @@ await Tools.Generator.RunAsync(new ProgramOptions { Mounts = { ["/archive"] = ar
   returned streams should support `SetLength` (`ftruncate`) and persist data no later than `Close`/`Dispose` (throwing
   `IOException` on failure so `close` reports the error).
 - **Paths:** Normalized and rooted at `/` (e.g., `/a/b.txt`, without `.` or `..`). `GetInfo` is never called for `/`.
-  Entry names come from the program and may contain any byte except `/` and NUL—validate names (e.g., `\` or `:` on
+  Entry names come from the program and may contain any byte except `/` and NUL. Validate names (e.g., `\` or `:` on
   Windows) before mapping them to OS paths.
 - **Caching:** Rilica does not cache metadata and calls `GetInfo` for every path component on every access; cache
   metadata in memory if the backend is slow.
@@ -1168,7 +1168,7 @@ The variadic parameter is `params ReadOnlySpan<VariableArgument>`, accepting poi
 (pass strings as `byte*`, methods as callbacks, and external enums as their underlying integer).
 
 - **Migrating from untyped calls:** Passing a manual [argument buffer](#types-of-exported-functions) still compiles
-  after adding `--header`, but passes the buffer's address as the first argument—replace it with the arguments directly.
+  after adding `--header`, but passes the buffer's address as the first argument; replace it with the arguments directly.
 - **No runtime type checking:** C headers do not declare variadic argument types, so callers must pass what C expects
   (integer width does not matter: `1` works where C reads `1L`).
 - **16-byte values (`long double`, `__int128`):** Pass as two `ulong` values (low half first), aligned to an even
@@ -1194,7 +1194,7 @@ fixed (byte* sql = "select name from people\0"u8)
 ```
 
 - **Naming callback types:** Where C# cannot infer the target type (e.g., in [variadic arguments](#variable-arguments)
-  or `var`), name the callback struct explicitly—either the C typedef (`curl_write_callback`) or synthesized
+  or `var`), name the callback struct explicitly: either the C typedef (`curl_write_callback`) or synthesized
   `<function>_<parameter>` (`sqlite3_exec_callback`) / `<struct>_<field>` (`sqlite3_module_xOpen`). Prefer
   target-typed `new(&Method)` because parameter names can change across library versions.
 - **Lifetime and slots:** `new(&Method)` deduplicates registrations, so it can be called repeatedly without freeing
@@ -1204,7 +1204,7 @@ fixed (byte* sql = "select name from people\0"u8)
   this library (e.g., `new(FunctionPointers.sqlite3_free())`) or sentinel integers in `[-4095, 4095]` (e.g.,
   `new((void*)-1)` for `SQLITE_TRANSIENT`); arbitrary addresses (including `Marshal.GetFunctionPointerForDelegate`)
   throw `ArgumentException`.
-- **Opaque pointers from C:** Function pointers returned by C are table tokens, not executable addresses—C# cannot
+- **Opaque pointers from C:** Function pointers returned by C are table tokens, not executable addresses; C# cannot
   invoke them directly, only pass them back into C.
 - **Callback types that disallow C# methods:** Signatures with variadic arguments, by-value structs, sub-32-bit integer
   parameters after the first 8 integer/pointer parameters, unsupported C# types, or `--callback-slots 0` only support
@@ -1226,7 +1226,7 @@ fixed (int* p = values)
 - **Ambiguous overload (`CS0121`):** Cast explicitly when signatures differ only in integer width:
   `Library.Callbacks.Create((delegate*<void*, void*, int>)&Compare)`.
 - **Sub-32-bit integer parameters (untyped):** In untyped callbacks, `char` and `short` parameters arrive as `int` with
-  undefined upper bits—cast explicitly (`(sbyte)v`, `(ushort)v`). Typed header callbacks take `byte`/`short`/`bool`
+  undefined upper bits; cast explicitly (`(sbyte)v`, `(ushort)v`). Typed header callbacks take `byte`/`short`/`bool`
   directly.
 
 Common rules (with and without headers):
@@ -1234,7 +1234,7 @@ Common rules (with and without headers):
 - **Per-call state:** Delegates and lambdas cannot convert to function pointers; pass managed state through C's `void*`
   user-data parameter via `GCHandle`.
 - **Exceptions and re-entrancy:** Callbacks may call library exports re-entrantly. Managed exceptions unwind back to the
-  C# caller without running C/C++ cleanup or destructors (similar to `longjmp`, risking leaked locks or resources)—catch
+  C# caller without running C/C++ cleanup or destructors (similar to `longjmp`, risking leaked locks or resources). Catch
   exceptions inside the callback and signal cancellation to C instead.
 - **Exported function pointers:** `Library.FunctionPointers.<name>()` returns the C pointer to an exported function
   (e.g., `Library.FunctionPointers.sqlite3_free()`, or `new(...)` with headers). Only exported functions whose signature
@@ -1311,7 +1311,7 @@ int exitCode = host.Run(Hello.Exports._start_c);
 ## Assembly and prebuilt libraries
 
 AArch64 `.S` files compiled to `.o`, inline `asm`/`asm goto`, and prebuilt AArch64 `.a` archives are linked and lifted
-to IR automatically—pass them to `rilica compile` like bitcode inputs.
+to IR automatically; pass them to `rilica compile` like bitcode inputs.
 
 - `--machine-code-missing trap` compiles past unsupported instructions (trapping only if executed).
 - `--machine-code skip` ignores machine-code objects (useful when C fallbacks exist).
@@ -1381,7 +1381,7 @@ by up to 6%; see [measurements](programs-benchmark.md#compiled-ahead-with-a-prof
 - **Libraries:** Profile an application calling the library and reference the `.mibc` file in its `.csproj` via
   `<MibcFile Include="app.mibc" />` in an `ItemGroup`. Delete `obj/` before republishing if only the `.mibc` changed
   (`Executable.csproj` tracks it automatically, standard SDK projects do not).
-- **Workload coverage:** Use representative inputs—within executed methods, Native AOT treats zero-count branches as
+- **Workload coverage:** Use representative inputs. Within executed methods, Native AOT treats zero-count branches as
   cold; unexecuted methods fall back to static heuristics.
 - **Multiple workloads:** Combine profiles (e.g., compress + decompress) with a glob (`"-p:RilicaProfile=*.mibc"` or
   `Include="*.mibc"`); Native AOT sums counts across files.
@@ -1587,18 +1587,18 @@ the sysroot; pass `--gcc-toolchain="$(rilica sysroot)"` to prevent this.
 
 A sysroot is rejected if:
 
-- Its interface version does not match `rilica` — rebuild with `eng/musl/build.sh` from the matching Rilica version
+- Its interface version does not match `rilica`: rebuild with `eng/musl/build.sh` from the matching Rilica version
   (and re-run `eng/libcxx/build.sh` for C++, since rebuilding musl clears `libc++`).
-- It was built with a clang newer than Rilica's LLVM — set `RILICA_CLANG` to an older clang and rebuild.
+- It was built with a clang newer than Rilica's LLVM: set `RILICA_CLANG` to an older clang and rebuild.
 
 ### Archive indexes
 
 When linking many programs against the same static archive, run `rilica index path/to/lib.a` once (for musl,
 `eng/musl/build.sh --index`, setting `RILICA` if the CLI is not on `PATH`; ordinary builds still work without the CLI).
 
-Keep the generated `lib.a.rilica-index` beside the archive and invoke `rilica` as usual: the compiler validates the
+Keep the generated `lib.a.rilica-index` next to the archive and invoke `rilica` as usual: the compiler validates the
 index against the archive bytes and parses only selected bitcode members (`-v` prints the member count). Compilation
-never creates or refreshes indexes—regenerate them after replacing an archive or upgrading `rilica`.
+never creates or refreshes indexes; regenerate them after replacing an archive or upgrading `rilica`.
 
 Treat index files with the same trust level as the archive itself (checksums detect stale or corrupted files, not
 malicious tampering). Pass `--no-archive-index` to ignore adjacent indexes; missing, incompatible, or damaged indexes

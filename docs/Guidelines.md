@@ -12,7 +12,7 @@ Projects live under `src` and `test` at the repository root.
   - `eng`
     - `aarch64`: script that generates the AArch64 instruction table from Arm's machine-readable specification
       (`encodings.sh`), the generator program, and omitted instructions (`encodings/omitted.txt`)
-    - `bench`: benchmark scripts — guest kernel micro-benchmark with a Rulidot host runner and host instruction counter
+    - `bench`: benchmark scripts: guest kernel micro-benchmark with a Rulidot host runner and host instruction counter
       (`kbench.sh`); Rulidot's benchmark suite run alternately on Rulidot's kernel and Rilica's (`suite.sh`); and
       non-kernel program benchmarks (`programs.sh`)
       - `rulidot`: patches required by Rulidot for benchmarking
@@ -88,7 +88,7 @@ Projects live under `src` and `test` at the repository root.
 
   | Document | Audience | Content |
   |---|---|---|
-  | [README.md](../README.md) | Users & AI agents (entry point) | What Rilica is and what it can do, with concise examples of each workflow. Keep it clean and readable. It intentionally overlaps with `usage.md` so readers see what is possible at a glance — do not reduce its Usage section to links |
+  | [README.md](../README.md) | Users & AI agents (entry point) | What Rilica is and what it can do, with concise examples of each workflow. Keep it clean and readable. It intentionally overlaps with `usage.md` so readers see what is possible at a glance; do not reduce its Usage section to links |
   | [usage.md](usage.md) | Users | Complete CLI reference and hosting APIs (`--executable`, `--hosted`, `ProgramOptions`, `Mounts`, `ProgramNetwork`, C/C++/Rust builds, and C# library interop) |
   | [support-status.md](support-status.md) | Users & contributors | Supported and unsupported features, behavioral differences, and platform matrix. Update its rows whenever a feature is added or removed |
   | [design.md](design.md) and `docs/design/` | Contributors | Internal architecture, implementation details, and design rationale |
@@ -107,6 +107,8 @@ Projects live under `src` and `test` at the repository root.
   numeric measurement, edge case, caveat, and design rationale (*why* and *why not*).
 - **Prefer direct sentences and scannable structure.** Use active voice, short paragraphs, bullet lists, and tables
   when comparing options or behaviors. Keep `README.md` uncluttered for human readers.
+- **Avoid overusing em dashes (`—`).** Prefer commas, parentheses, colons, semicolons, or separate sentences in prose.
+  Reserve em dashes for table placeholders or list separators where appropriate.
 - **Keep headings and anchors stable.** Avoid renaming existing headings unless necessary; if a heading or file moves,
   update all cross-document links and anchors pointing to it.
 - **Keep design docs modular.** Place detailed subsystem design in topic files under `docs/design/` and link to them
@@ -187,7 +189,7 @@ that could affect a C library or toolchain.
 - **Recorded instruction results:** `test/Rilica.AArch64.Tests/Instructions/*.expected` stores reference hardware outputs
   for hosts that cannot execute AArch64 instructions natively (AArch64 hosts compare directly against hardware). After
   changing test cases (`IntegerInstructions.cs`, `VectorInstructions.cs`, etc.), regenerate the expected files by
-  running `InstructionTests` with `RILICA_RECORD` set to that directory — either on Linux with `aarch64-linux-gnu-gcc`
+  running `InstructionTests` with `RILICA_RECORD` set to that directory, either on Linux with `aarch64-linux-gnu-gcc`
   and `qemu-aarch64-static` (`apt-get install gcc-aarch64-linux-gnu qemu-user-static`) or on an AArch64 host with I8MM
   (Apple M2 or later; M1 lacks I8MM).
 
@@ -197,9 +199,9 @@ that could affect a C library or toolchain.
   on .NET 11, and Release on .NET 10.
 - `.github/workflows/linux-toolchain.yml` runs `test/Rilica.Cli.Tests/Toolchain` on Linux (testing C header parsing
   against clang 18–23; other test projects do not run on Linux CI). It also invokes `package.yml` to build and test the
-  NuGet packages — installing the tool, compiling a library and programs, running a hosted program against the
+  NuGet packages (installing the tool, compiling a library and programs, running a hosted program against the
   `Rilica.LinuxSyscalls` package, testing the Linux package across clang versions, and uploading the packages as run
-  artifacts.
+  artifacts).
 - `.github/workflows/macos-toolchain.yml` runs `test/Rilica.Cli.Tests/Toolchain` on macOS 26 with Homebrew LLVM 23.
 
 Workflow behavior:

@@ -170,7 +170,7 @@ SHA-3 works from C (`veor3q_u8`), but not from assembly because the reported CPU
 ### Objects of other compilers
 
 Precompiled AArch64 static libraries from gcc or clang are lifted automatically (`--machine-code lift`, default). Prefer
-bitcode when sources are available—it produces smaller, faster assemblies.
+bitcode when sources are available; it produces smaller, faster assemblies.
 
 | Feature | Supported | Result |
 |---|---|---|
@@ -256,7 +256,7 @@ warning, failure surfaces only at runtime). Representative calls are listed for 
 | Devices (`/dev/null`, `zero`, `full`, `random`, `urandom`) | Host OS | Host OS (no `/dev/full`) | Same as Arm64 | Virtual devices |
 | Standard Linux files (time zones, `/etc/passwd`, `/etc/services`, `/etc/resolv.conf`, `/proc/self/exe`) | Host OS | Host OS (plus current user in `/etc/passwd` and `/proc/self/exe`) | Same (untested) | Virtualized (most other `/proc` and `/etc` entries absent) |
 | Pseudo-terminals (`openpty`) | Yes | No (`ENOTTY`) | No | No |
-| File-backed `mmap` and cross-process file locks | Yes | Yes | No (`mmap` returns `ENODEV`, breaking SQLite WAL; locks always succeed — unsafe if shared with other processes) | Yes (file-backed `mmap` in host-addressed mode only) |
+| File-backed `mmap` and cross-process file locks | Yes | Yes | No (`mmap` returns `ENODEV`, breaking SQLite WAL; locks always succeed, which is unsafe if shared with other processes) | Yes (file-backed `mmap` in host-addressed mode only) |
 | Named semaphores & shared memory (`sem_open`, `shm_open`) | Yes (semaphores in-process only) | Same as Linux | No (`ENOENT`) | Same as Linux (host-addressed mode only) |
 | SysV shared memory (`shmget`) | Host OS | In-process only | In-process only | In-process only |
 | Sockets, `epoll` | Host OS | Emulated over `poll` | `socketpair` only (`EAFNOSUPPORT` for others); `epoll` implemented (untested) | Emulated over `WSAPoll` |

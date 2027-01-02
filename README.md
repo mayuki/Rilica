@@ -3,8 +3,8 @@
 # Rilica
 
 Rilica (**A**ssorted tools for **CIL** and **IR**, spelled backwards) links and compiles LLVM IR directly to CIL
-(.NET IL). It turns C, C++, and Rust built for Arm64 Linux (`aarch64-unknown-linux-musl`)—along with AArch64 assembly
-and prebuilt static libraries—into .NET assemblies, without WebAssembly or native shared libraries.
+(.NET IL). It turns C, C++, and Rust built for Arm64 Linux (`aarch64-unknown-linux-musl`), along with AArch64 assembly
+and prebuilt static libraries, into .NET assemblies, without WebAssembly or native shared libraries.
 
 ```text
 C / C++ / Rust (aarch64-unknown-linux-musl)
@@ -15,7 +15,7 @@ C / C++ / Rust (aarch64-unknown-linux-musl)
 Use it to:
 
 - **Compile C, C++, and Rust libraries for C#** (`rilica library`, `rilica env`) with zero-copy buffers, C-matched
-  header types, callbacks, and threads—no P/Invoke or native binaries required.
+  header types, callbacks, and threads, with no P/Invoke or native binaries required.
 - **Build .NET executables** (`rilica make`, `rilica cc`, `rilica cargo`, `--executable`) that run via `dotnet` or
   publish as self-contained Native AOT binaries on Linux, Windows, and macOS.
 - **Host programs in-process** (`--hosted` or `--executable`) with managed `Stream` I/O, cancellation, concurrent
@@ -31,7 +31,7 @@ remain supported alongside the primary Arm64 Linux workflow.
 
 See [docs/support-status.md](docs/support-status.md) for the full support matrix and limitations.
 
-- **C, C++, and Rust—real-world code.** Runs C broadly, C++ with `libc++` and exceptions (llama.cpp with native-matching
+- **C, C++, and Rust.** Runs C broadly, C++ with `libc++` and exceptions (llama.cpp with native-matching
   output), and Rust with `catch_unwind` via `rilica cargo` (Rust `core`/`alloc` and all 1,292 tests of quiche with
   BoringSSL). Unsupported IR is reported upfront per function rather than silently miscompiled.
 - **Near-native performance.** Runs at **~1.1–1.2× native speed** across 11 benchmarked C programs (zlib, Zstandard,
@@ -46,11 +46,11 @@ See [docs/support-status.md](docs/support-status.md) for the full support matrix
 - **In-process hosting.** Run programs concurrently inside a .NET app with `Stream` I/O, cancellation, virtual mounts
   (`MemoryFileSystem`, `OverlayFileSystem`), registered sub-programs (`AddProgram`), and private in-process networking
   (`ProgramNetwork`) that opens no OS ports.
-- **Arm64 Linux musl runtime across OSes.** Links bitcode musl—with `malloc` backed by .NET's `NativeMemory`—and runs on
-  `Rilica.LinuxSyscalls` across Linux, Windows, and macOS, covering files, sockets, `epoll`, threads, signals,
+- **Arm64 Linux musl runtime across OSes.** Links bitcode musl (with `malloc` backed by .NET's `NativeMemory`) and runs
+  on `Rilica.LinuxSyscalls` across Linux, Windows, and macOS, covering files, sockets, `epoll`, threads, signals,
   `setjmp`/`longjmp`, and `posix_spawn` (running nginx, Lua, and BusyBox; `fork` is not planned).
 - **AArch64 assembly and prebuilt `.a` libraries.** Automatically lifts `.S` files, inline `asm`, and prebuilt AArch64
-  static archives—including NEON, CRC32, and AES/SHA ciphers (tested with FFmpeg, dav1d, x264, OpenSSL, OpenBLAS, GMP,
+  static archives, including NEON, CRC32, and AES/SHA ciphers (tested with FFmpeg, dav1d, x264, OpenSSL, OpenBLAS, GMP,
   mbedTLS, PHP, and 26 of 39 Alpine static libraries).
 - **Linux kernels.** Builds Rulidot's UP and SMP Linux kernels through Kbuild with `rilica ld` and runs them on
   Rulidot's host or standalone ([docs/kernel.md](docs/kernel.md), [samples/KernelBoot](samples/KernelBoot)).
