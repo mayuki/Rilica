@@ -1,6 +1,6 @@
 # The tests of Rust programs (docs/Guidelines.md, "Tests on GitHub's machines"), which the other workflows skip: with the version
-# of Rust that the documents name, and with 1.98, whose LLVM is older and whose Cargo puts its output elsewhere. Once a week they
-# run with the newest version, in which Cargo may have changed again.
+# of Rust that the documents name, and with 1.98, whose LLVM is older and whose Cargo puts its output elsewhere. Once a week, and
+# where somebody starts them, they run with the newest version, in which Cargo may have changed again.
 name: Rust tests
 
 on:
@@ -52,7 +52,7 @@ jobs:
       fail-fast: false
       matrix:
         system: [Linux, macOS]
-        rust: ${{ fromJSON(github.event_name == 'schedule' && '["stable"]' || '["1.98.0", "1.101.0"]') }}
+        rust: ${{ fromJSON((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && '["stable"]' || '["1.98.0", "1.101.0"]') }}
     env:
       RUSTUP_TOOLCHAIN: ${{ matrix.rust }}
       RILICA_CLANG: ${{ matrix.system == 'macOS' && '/opt/homebrew/opt/llvm@23/bin/clang' || 'clang-20' }}

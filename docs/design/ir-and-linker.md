@@ -46,7 +46,9 @@ offsets).
   - On macOS, the NuGet package fails to load because it links a Homebrew `z3` version no longer shipped. There,
     `LlvmLibrary` tries the libLLVM beside the program first, which [the .NET tool](toolchain.md#rilica-as-a-net-tool)
     contains, because Native AOT does not look there itself. Otherwise it uses Homebrew's LLVM of the same major version
-    (`llvm@23`), and prints install instructions if that is missing too.
+    (`llvm@23`), and prints install instructions if that is missing too. It asks the system for the name `libLLVM.dylib`
+    only after both: Cargo makes macOS look in the directory of rustc too, which has an LLVM of another version under
+    that name.
 
 ### Link-time optimization
 

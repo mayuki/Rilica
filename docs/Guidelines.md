@@ -195,7 +195,8 @@ and Release on .NET 10. `.github/workflows/linux-toolchain.yml` runs the tests o
 (`test/Rilica.Cli.Tests/Toolchain`) on Linux, and those that read C headers with each version of clang from 18 to 23;
 the other tests do not run on Linux there. `.github/workflows/macos-toolchain.yml` runs the same tests of
 `src/Rilica.Cli/Toolchain` on macOS 26 with Homebrew's LLVM 23. `.github/workflows/rust-tests.yml` runs `RustTests` on
-Linux and macOS with Rust 1.98.0 and 1.101.0. The other workflows skip them.
+Linux and macOS with Rust 1.98.0 (LLVM 22, and the layout of Cargo's output before 1.100) and 1.101.0 (the version that
+the documentation names). No other workflow runs them: on Windows they are skipped.
 
 `linux-toolchain.yml` also calls `package.yml`, which makes the NuGet packages, installs the tool, compiles a library
 and programs with it, runs one of these in an application that refers to the package `Rilica.LinuxSyscalls`, and keeps
@@ -204,9 +205,6 @@ the packages as an artifact of the run. The Linux package is also tried with eac
 - **When:** for every pull request and for `main` after a merge, unless only documentation changed.
 - **What:** the pull request merged into `main`, not its newest commit alone. A pull request that conflicts with `main`
   is not run.
-- **The newest Rust:** every Monday morning in Japan, `rust-tests.yml` runs on `main` with the stable version of that
-  day, because a new Cargo can change where it puts its output. This run also fails when Rust has a newer LLVM than
-  Rilica. The versions for pull requests are fixed, so a new Rust does not stop them.
 - **Newer commits:** a new commit in a pull request cancels the previous run. On `main` a run that has started finishes
   first, and of several merges in the meantime only the newest is run.
 - **Documentation** means `docs` and every `.md` file elsewhere. If the new commits of a pull request change only
@@ -220,13 +218,17 @@ the packages as an artifact of the run. The Linux package is also tried with eac
   `gh api repos/mayuki/Rilica/actions/jobs/ID/logs`. The Linux and macOS tests write theirs to the summary of the run.
   The result files (`.trx`, `.md`, `.log`) are kept as artifacts of the run for 14 days.
 - **Slow tests:** the log names any test that takes longer than a minute, once a minute, so that a hanging test can be
-  found when the job is stopped after 20 minutes.
+  found when the time limit (10 to 20 minutes) stops the job.
 - **Toolchain:** clang is the one in GitHub's Windows image (20.1.8 in December 2026). For the Windows tests, musl and
   libc++ are built once, on Linux, by the same version. The Linux tests also use clang 20 and build their own musl.
   The Linux package is made and tried on Ubuntu 24.04 with clang 18, also by building Lua and zlib
   (`eng/toolchain/check.sh`). The macOS package is made and tried on macOS 15 in the same way, with Homebrew's LLVM 23,
   and the Windows package on Windows Server 2025 with the clang installed there. Both take the sysroot of the Linux
   package.
+- **Rust:** the versions for pull requests and `main` are fixed, so a new release does not stop a pull request. Every
+  Monday morning in Japan, `rust-tests.yml` also runs on `main` with the newest stable version, because a new Cargo can
+  change where it puts its output. "Run workflow" does the same at once. Skipped tests fail the job, so the weekly run
+  also fails when Rust has a newer LLVM than Rilica.
 - **Speed:** the machines are shared, have four processors of varying models, and do not all support the same vector
   instructions. Do not use them for benchmarks.
 
