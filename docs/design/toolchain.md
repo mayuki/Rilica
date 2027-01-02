@@ -106,10 +106,10 @@ command, like `rilica cc`: `make` keeps the file descriptors and `MAKEFLAGS` of 
   need a host compiler. The host's `strip` rejects bitcode and scripts, so BusyBox would not build.
 - **`CC`, `CXX`, and `STRIP` are paths**, because `configure` and Makefiles may store them and run later without `PATH`.
   If the path contains characters that a shell would interpret, they are only names, with a warning.
-- **libLLVM is loaded first**, which takes a few milliseconds. If a library that it needs is missing, every link fails,
-  and a `configure` script hides the linker's message: SQLite's reports `Cannot find libm functions`. So these commands
-  and `rilica cargo` stop with the names of the packages to install. `rilica cc` does not check, because clang passes
-  the linker's message on.
+- **libLLVM is loaded before the build starts**, also by `rilica cargo`. This takes a few milliseconds. If a library
+  that it needs is missing, every link fails, but a `configure` script hides the linker's message: SQLite's only
+  reports `Cannot find libm functions`. So these commands stop with the names of the packages to install. `rilica cc`
+  does not check, because it runs once per file, and clang passes the linker's message on.
 - **Replacing `gcc` and `uname` is optional (`--shims`)**, because it also affects programs that the build compiles for
   the host. The `uname` script does not affect scripts that ask the system without this command (Perl's `Config`).
 

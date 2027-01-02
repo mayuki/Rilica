@@ -54,7 +54,7 @@ internal static class EnvCommand
     public static ToolchainDirectory Find(MessageLogger logger)
     {
         // The linker reports this too, but a `configure` script hides that: it only says that the library is missing for which it
-        // has tried a link. (`rilica cc` leaves it to the linker, whose message clang passes on)
+        // has tried a link. (`rilica cc`, which runs once per file, leaves it to the linker)
         ModuleLoader.LoadLibrary();
 
         var toolchain = ToolchainDirectory.Find(Sysroot.Find(given: null, logger), logger);
