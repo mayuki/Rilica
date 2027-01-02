@@ -59,6 +59,9 @@ libc++, which are in `sysroot/aarch64-linux-musl`.
 - **.NET's runtime and libraries**, `Microsoft.Extensions.Logging`, and `System.CommandLine` (compiled into `rilica`):
   the MIT License below. Their own third-party notices are in `licenses/dotnet`.
 
+`libxml2.so.16` in `Rilica.linux-x64` is not libxml2, but a stand-in that is part of Rilica
+(`src/Rilica.Llvm/libxml2.c`).
+
 ```text
 The MIT License (MIT)
 

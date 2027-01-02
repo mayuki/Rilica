@@ -13,7 +13,7 @@ silicon, and on x64 Windows. What it compiles runs on Linux, Windows, and macOS 
 
 - The .NET 10 SDK or later
 - clang 18 to 23. Linux: `apt-get install clang`. macOS: `brew install llvm@23`. Windows:
-  `winget install LLVM.LLVM --version 22.1.8`, and add `C:\Program Files\LLVM\bin` to `PATH`
+  `winget install LLVM.LLVM --version 23.1.7`, and add `C:\Program Files\LLVM\bin` to `PATH`
 - On Linux, libraries for LLVM: `apt-get install libz3-4 libedit2 libffi8`
 
 The commands that build existing projects (`rilica cc`, `c++`, `make`, `env`, `cargo`, and `strip`) need Linux or macOS.

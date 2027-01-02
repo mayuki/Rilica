@@ -168,7 +168,7 @@ change that could affect a C library.
 - **Requiring clang and musl:** with `RILICA_TESTS_REQUIRE_TOOLCHAIN=1`, tests fail instead of skipping when clang or the
   musl sysroot is missing.
 - **libc++** is built from the version of the clang in use (18 to 23). The script downloads all of LLVM's sources for
-  that version once (130 to 170 MB, of which 60 MB are kept); the build itself takes 10 seconds. `eng/package/pack.sh`
+  that version once (130 to 180 MB, of which 60 MB are kept); the build itself takes 10 seconds. `eng/package/pack.sh`
   builds one of its own, version 20.
 - **Rust:** the first test run compiles the standard library to `artifacts/rust-tests` (2 minutes). Nothing is
   downloaded.

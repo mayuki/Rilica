@@ -145,8 +145,9 @@ toolchain directory as its linker.
 - **Flags under a condition** (`[target.'cfg(unix)']`) replace those of the build if the condition is true.
   `rilica cargo` does not evaluate conditions, so it adds its flags to each of them by `--config` as well.
 - **rustdoc gets the same flags** (`RUSTDOCFLAGS`), because it compiles and links the tests in the documentation.
-- **The version of rustc is checked first** (`rustc -vV`) for Cargo's own commands that compile. With a newer LLVM, the
-  build would fail only after minutes, with messages such as `duplicate lang item in crate core`.
+- **The version of rustc is checked first** (`rustc -vV`) for Cargo's own commands that compile. With a later version
+  than `rilica cargo` supports, the build would fail only after minutes, with messages such as
+  `duplicate lang item in crate core`.
 - **Names without Cargo's hash.** Cargo links `deps/my_tool-<hash>` and then creates a hard link `my-tool` above it. The
   hash changes with the crate's version, among other things, and a .NET application finds an assembly only by the name
   that it was built with. So the assembly and its class are named after the program (`MyTool`), and the link puts a copy
@@ -332,12 +333,12 @@ For `-shared -o libfoo.so.1.2`, `LibraryOutput` writes the assembly under that n
 
 `eng/package/pack.sh` makes [a tool with one package per
 system](https://learn.microsoft.com/dotnet/core/tools/rid-specific-tools): `Rilica`, which only names the others, and
-`Rilica.linux-x64` (67 MB), `Rilica.osx-arm64` (50 MB), and `Rilica.win-x64` (42 MB), which contain:
+`Rilica.linux-x64` (70 MB), `Rilica.osx-arm64` (77 MB), and `Rilica.win-x64` (44 MB), which contain:
 
 | Files | Size in the package | Purpose |
 |---|---|---|
 | `rilica` (`rilica.exe`) | 8 MB | The CLI, compiled by Native AOT: linking a small program takes 0.1 s instead of 1 s, and a build links often |
-| Linux: `libLLVM.so`, `libLLVMSharp.so`, `libxml2.so.16`. macOS: `libLLVM.dylib`, `libz3.*.dylib`, `libzstd.1.dylib`. Windows: `LLVM-C.dll`, `libLLVMSharp.dll` | Linux: 54 MB. macOS: 37 MB. Windows: 29 MB | Read the bitcode |
+| Linux: `libLLVM.so`, `libLLVMSharp.so`, `libxml2.so.16`. macOS: `libLLVM.dylib`, `libz3.*.dylib`, `libzstd.1.dylib`. Windows: `LLVM-C.dll`, `libLLVMSharp.dll` | Linux: 57 MB. macOS: 64 MB. Windows: 32 MB | Read the bitcode |
 | `Rilica.Runtime.dll`, `Rilica.LinuxSyscalls.dll`, `Rilica.Wasi.dll` | 0.3 MB | Merged into or embedded in the assemblies that `rilica` writes. With `--hosted`, copied beside them |
 | `sysroot/aarch64-linux-musl` | 4.6 MB | The sysroot: musl with an [index](../usage.md#archive-indexes) of `libc.a` (1.4 MB), and libc++ (3.2 MB) |
 | `LICENSE`, `THIRD-PARTY-NOTICES.md`, `licenses` | | |

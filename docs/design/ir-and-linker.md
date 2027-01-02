@@ -34,14 +34,14 @@ offsets).
   the end of the block runs after the call and is skipped on unwind, which the compiler handles. `landingpad`
   (`LandingPadInst`) and `resume` remain in the model until the linker lowers them
   ([Exceptions](compiler-memory-and-calls.md#exceptions-of-the-programs-language)).
-- **libLLVM version.** libLLVM must be at least as new as the `clang` that produced the bitcode. The version is pinned in
-  `Directory.Packages.props`. `LlvmLibrary` makes the library from NuGet load, or finds another one:
+- **libLLVM version.** libLLVM must be at least as new as the `clang` that produced the bitcode.
+  `Directory.Packages.props` pins the version. `LlvmLibrary` makes the library from NuGet load, or finds another one:
   - On x64 Linux, it needs `libxml2.so.16`, which Ubuntu 24.04 and Debian 13 lack. LLVM uses libxml2 only for the
     manifests of Windows programs, so the build compiles a stand-in of that name whose functions only abort
     (`src/Rilica.Llvm/libxml2.c`). `LlvmLibrary` loads it first, and the system's loader then takes it for the one that
     libLLVM names. If the build finds no C compiler, it only warns, and the system must have the real library.
-  - LLVMSharp loads the system's LLVM first if the same major version is installed. If no libLLVM can be loaded,
-    `LlvmLibrary` reports the missing library and the packages to install.
+  - On Linux, LLVMSharp loads the system's LLVM first if the same major version is installed. If no libLLVM can be
+    loaded, `LlvmLibrary` reports the missing library and the packages to install.
   - On macOS, the NuGet package fails to load because it links a Homebrew `z3` version no longer shipped. There,
     `LlvmLibrary` tries the libLLVM beside the program first, which [the .NET tool](toolchain.md#rilica-as-a-net-tool)
     contains, because Native AOT does not look there itself. Otherwise it uses Homebrew's LLVM of the same major version
