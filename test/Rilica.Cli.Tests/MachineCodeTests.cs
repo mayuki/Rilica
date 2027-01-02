@@ -249,7 +249,7 @@ public sealed class MachineCodeTests : IDisposable
     public void AnErrorHasAdviceWhereAllOfItIsOfMachineCode()
     {
         // Relocations in data that are not supported: of a kind that is not, and of an address where there is no room for one
-        foreach (string value in (string[])[".word added@PLT - .", ".hword table"])
+        foreach (string value in (string[])[".reloc ., R_AARCH64_PLT32, added\n.word 0", ".hword table"])
         {
             Assert.StartsWith("--machine-code skip ", AdviceFor(Caller, Assemble($"{Added}\n.data\n.globl table\ntable: {value}"), "twice"), StringComparison.Ordinal);
         }
