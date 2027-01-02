@@ -23,9 +23,8 @@ Use it to:
   spawning OS subprocesses. Hosted programs can also launch other programs registered as files (`AddProgram`).
 
 Rilica began as a way to compile [Rulidot](https://github.com/mayuki/Rulidot)'s Linux kernel (`arch/wasm` from
-[unkernel](https://github.com/pithings/unkernel)) straight from LLVM IR to CIL instead of through WebAssembly
-([docs/kernel-direct-cil.md](docs/kernel-direct-cil.md)). `wasm32-wasip1` (WASI) and Rulidot's `wasm64` Linux kernels
-remain supported alongside the primary Arm64 Linux workflow.
+[unkernel](https://github.com/pithings/unkernel)) straight from LLVM IR to CIL instead of through WebAssembly.
+`wasm32-wasip1` (WASI) and Rulidot's `wasm64` Linux kernels remain supported alongside the primary Arm64 Linux workflow.
 
 ## Highlights
 
