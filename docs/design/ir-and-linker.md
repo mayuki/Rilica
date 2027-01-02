@@ -44,11 +44,13 @@ offsets).
   - On Linux, LLVMSharp loads the system's LLVM first if the same major version is installed. If no libLLVM can be
     loaded, `LlvmLibrary` reports the missing library and the packages to install.
   - On macOS, the NuGet package fails to load because it links a Homebrew `z3` version no longer shipped. There,
-    `LlvmLibrary` tries the libLLVM beside the program first, which [the .NET tool](toolchain.md#rilica-as-a-net-tool)
-    contains, because Native AOT does not look there itself. Otherwise it uses Homebrew's LLVM of the same major version
-    (`llvm@23`), and prints install instructions if that is missing too. It asks the system for the name `libLLVM.dylib`
-    only after both: Cargo makes macOS look in the directory of rustc too, which has an LLVM of another version under
-    that name.
+    `LlvmLibrary` tries these places in order, and prints install instructions if all of them fail:
+    1. Beside the program, where [the .NET tool](toolchain.md#rilica-as-a-net-tool) has its libLLVM. Native AOT does not
+       look there itself.
+    2. Homebrew's LLVM of the same major version (`llvm@23`).
+    3. Wherever .NET and macOS find `libLLVM.dylib` by its name. This comes last because rustup makes macOS look in
+       rustc's `lib` directory too (`DYLD_FALLBACK_LIBRARY_PATH`), and the LLVM there has the same name but can be of
+       another version.
 
 ### Link-time optimization
 

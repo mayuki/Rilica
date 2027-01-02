@@ -67,11 +67,13 @@ internal static partial class LlvmLibrary
     private static nint Resolve(string name, Assembly assembly, DllImportSearchPath? searchPath)
     {
         // The binding asks for safe directories alone, so Native AOT does not look beside the program. What the system finds by the
-        // name alone comes last: for what Cargo starts, that is rustc's own LLVM, of whatever version
+        // name alone comes last: under rustup's cargo that is rustc's own LLVM, of whatever version
         string file = $"{name}.dylib";
         foreach (string directory in (string[])[AppContext.BaseDirectory, .. Homebrew.DirectoriesOf(ModuleLoader.LlvmMajorVersion).Select(static directory => $"{directory}/lib")])
         {
-            if (NativeLibrary.TryLoad(Path.Combine(directory, file), out nint library))
+            // (where the file is not there, macOS goes on to look for its name as well)
+            string path = Path.Combine(directory, file);
+            if (File.Exists(path) && NativeLibrary.TryLoad(path, out nint library))
             {
                 return library;
             }

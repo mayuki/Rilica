@@ -54,7 +54,7 @@ public sealed class LlvmLibraryTests : IDisposable
         Assert.Equal((0, ""), (result.ExitCode, result.Error));
     }
 
-    /// <remarks>Cargo has whatever it starts look for libraries in rustc's directory too, where there is an LLVM of another version.</remarks>
+    /// <remarks>rustup has macOS look for the libraries of whatever its cargo starts in rustc's directory too, where the LLVM can be of another version.</remarks>
     [Fact]
     public void IsNotTheOneOfRustc()
     {

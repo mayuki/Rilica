@@ -227,8 +227,8 @@ the packages as an artifact of the run. The Linux package is also tried with eac
   package.
 - **Rust:** the versions for pull requests and `main` are fixed, so a new release does not stop a pull request. Every
   Monday morning in Japan, `rust-tests.yml` also runs on `main` with the newest stable version, because a new Cargo can
-  change where it puts its output. "Run workflow" does the same at once. Skipped tests fail the job, so the weekly run
-  also fails when Rust has a newer LLVM than Rilica.
+  change where it puts its output. "Run workflow" on GitHub starts the same run at any time, also on another branch.
+  Skipped tests fail the job, so the weekly run also fails when Rust has a newer LLVM than Rilica.
 - **Speed:** the machines are shared, have four processors of varying models, and do not all support the same vector
   instructions. Do not use them for benchmarks.
 
