@@ -162,7 +162,9 @@ rilica env make -j4
   `--build=x86_64-pc-linux-gnu`, it cross-compiles and guesses these results instead.
 - **Use `rilica env make` afterwards.** The Makefile already names the compiler, possibly with options that `configure`
   added and `rilica make` would replace. Plain `make` does not find tools such as `aarch64-unknown-linux-musl-ar`.
-- **For a whole shell session,** run `eval "$(rilica env)"`. Without a command, `rilica env` prints the variables.
+- **For a whole shell session,** run `eval "$(rilica env)"`. Without a command, `rilica env` prints the variables. In a
+  script with `set -e`, use `variables="$(rilica env)"` and then `eval "$variables"` on the next line: `eval` alone
+  hides that `rilica env` has failed.
 - **Installed programs need two more files.** `make install` copies `app`, but not `app.dll` and
   `app.runtimeconfig.json`. Copy them to the same directory yourself, or collect the assemblies with
   [`copyTo`](#settings-for-an-output-rilicajson).
